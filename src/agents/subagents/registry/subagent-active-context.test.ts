@@ -163,7 +163,6 @@ it("shows retained completed children on later parent turns with retry/recovery 
         ? {
             taskName: "summarize_inbox",
             cleanup: "delete",
-            // #121309: delete-cleanup rows remain visible until their archive deadline.
             cleanupCompletedAt: now - 69_000,
             archiveAtMs: now + 30 * 60_000,
           }

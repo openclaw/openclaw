@@ -85,7 +85,6 @@ if (mode === "native-source") {
     });
     references.push(new WeakRef(pool));
   }
-  // An unused pool has no worker resources and needs no explicit close to be collected.
   abandonPool();
   await assertCollected();
 } else if (mode === "cleanup-deadline") {
@@ -94,6 +93,7 @@ if (mode === "native-source") {
   const noop = () => {};
   const owner = createDeadline({ enabled: () => true, expire: noop, force: noop });
   await withCaller(() => {
+    owner.cancel("SIGTERM", 300);
     owner.begin();
     owner.clear();
   });

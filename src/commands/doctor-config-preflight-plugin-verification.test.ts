@@ -8,6 +8,7 @@ import { listOfficialExternalPluginCatalogEntries } from "../plugins/official-ex
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { createColdPluginFixture } from "../plugins/test-helpers/cold-plugin-fixtures.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db-cache.js";
 import { runDoctorPluginConvergence } from "./doctor-config-preflight-plugin-verification.js";
 import { runPostCorePluginConvergence } from "./doctor/shared/post-core-plugin-convergence.js";
 
@@ -28,7 +29,12 @@ vi.mock("../plugins/clawhub.js", async (importOriginal) => ({
 }));
 
 describe("update canary plugin verification", () => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+    afterEach(async () => {
+      await closeOpenClawStateDatabaseAsync();
+      cleanup();
+    }),
+  );
 
   it("keeps an unavailable copied plugin nonblocking without fetching a replacement", async () => {
     npmInstall.mockClear();
@@ -82,7 +88,12 @@ describe("update canary plugin verification", () => {
 });
 
 describe.each(["startup", "repair"] as const)("%s consent inventory", (first) => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+    afterEach(async () => {
+      await closeOpenClawStateDatabaseAsync();
+      cleanup();
+    }),
+  );
   afterEach(() => npmInstall.mockReset());
 
   async function converge(
@@ -142,7 +153,6 @@ describe.each(["startup", "repair"] as const)("%s consent inventory", (first) =>
           expect(repair.warnings).toEqual([]);
           expect(repair.installRecords).toEqual({});
         });
-        // A completed lifecycle changes the next generation, not the invoking snapshot.
         const persisted = await withPluginCache(createPluginCache(), () =>
           readPersistedInstalledPluginIndexInstallRecordsAsync({ env }),
         );

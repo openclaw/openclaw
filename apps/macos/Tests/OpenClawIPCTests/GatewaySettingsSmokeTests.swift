@@ -6,6 +6,35 @@ import Testing
 @Suite(.serialized, .testWaitLimit)
 @MainActor
 struct GatewaySettingsSmokeTests {
+    @Test func `entering a password replaces a previously entered token`() async throws {
+        try await withHostedSettings(GatewayProfileEditor { _ in }) { hosting, window in
+            window.makeKeyAndOrderFront(nil)
+            let disclosure = try await AppKitTestSupport.waitForAccessibilityElement(
+                in: window,
+                description: "Token or password")
+            { elements in
+                elements.first { AppKitTestSupport.accessibilityName(of: $0) == "Token or password" }
+            }
+            try #require(disclosure.accessibilityPerformPress?() == true)
+            var fields: [NSTextField] = []
+            try await TestWait.state("expanded sign-in fields") {
+                hosting.layoutSubtreeIfNeeded()
+                fields = try await AppKitTestSupport.accessibilityElements(in: hosting)
+                    .compactMap { ($0 as? NSSecureTextFieldCell)?.controlView as? NSTextField }
+                return fields.count == 2
+            }
+            for (field, value) in zip(fields, ["old", "replacement"]) {
+                window.makeFirstResponder(field)
+                let editor = try #require(field.currentEditor() as? NSTextView)
+                editor.insertText(value, replacementRange: NSRange(location: NSNotFound, length: 0))
+                window.makeFirstResponder(nil)
+                try await TestWait.state("committed sign-in entry") { field.stringValue == value }
+            }
+            try await TestWait.state("password replaces token") { fields[0].stringValue.isEmpty }
+            #expect(fields[1].stringValue == "replacement")
+        }
+    }
+
     @Test func `first Reconnect prefills the Gateway and Add starts a fresh empty editor`() async throws {
         try await TestIsolation.withIsolatedState {
             let profile = try MacGatewayProfile(

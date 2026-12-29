@@ -1,16 +1,6 @@
 #!/usr/bin/env node
 import path from "node:path";
 
-/**
- * Prints selected files as NUL-delimited tokens to stdout.
- *
- * Usage:
- *   node scripts/pre-commit/filter-staged-files.mjs lint -- <files...>
- *   node scripts/pre-commit/filter-staged-files.mjs format -- <files...>
- *
- * Keep this dependency-free: the pre-commit hook runs in many environments.
- */
-
 const mode = process.argv[2];
 const rawArgs = process.argv.slice(3);
 const files = rawArgs[0] === "--" ? rawArgs.slice(1) : rawArgs;

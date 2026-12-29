@@ -2,6 +2,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import type { Selectable } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { retryBusyWorkerBegin } from "../../infra/sqlite-worker-admission-retry.js";
 import { requestSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import { currentSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import {
@@ -89,15 +90,17 @@ function worktreeTemplateMutation<Input, Output>(
     };
     try {
       assertTemplateFilesystem(input);
-      return runOpenClawStateWriteTransaction(
+      const options = openTemplateDatabase(context);
+      return retryBusyWorkerBegin(
+        options.database,
         ({ db }) => {
           requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
           const result = mutate(db, input);
           requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
           return result;
         },
-        openTemplateDatabase(context),
-        { operationLabel },
+        (operation, busyTimeoutMs) =>
+          runOpenClawStateWriteTransaction(operation, options, { operationLabel, busyTimeoutMs }),
       );
     } finally {
       owner.assertPhysicalSourceCurrent = previous;
@@ -235,10 +238,12 @@ export const worktreeTemplateOperations = {
         id,
         now,
         publication,
+        advance,
       }: {
         id: string;
         now: number;
         publication?: { cacheKey: string; previousId?: string; retainedCacheKey?: string };
+        advance?: Pick<WorktreeTemplateRecord, "sourceCommit" | "contentKey">;
       },
     ) => {
       const k = kyselyFor(db);
@@ -247,7 +252,14 @@ export const worktreeTemplateOperations = {
           db,
           k
             .updateTable("worktree_templates")
-            .set({ status: "ready", last_used_at: now })
+            .set({
+              status: "ready",
+              last_used_at: now,
+              ...(advance && {
+                source_commit: advance.sourceCommit,
+                content_key: advance.contentKey,
+              }),
+            })
             .where("id", "=", id),
         ).numAffectedRows === 1n;
       if (updated && publication) {
@@ -306,19 +318,10 @@ export const worktreeTemplateOperations = {
           : k
               .selectFrom("worktree_templates")
               .selectAll()
-              .where(
-                "cache_key",
-                "in",
-                input.selection.backend.startsWith("sandbox-")
-                  ? [
-                      input.selection.cacheKey,
-                      retainedWorktreeTemplateKey(
-                        input.selection.cacheKey,
-                        input.selection.contentKey,
-                      ),
-                    ]
-                  : [input.selection.cacheKey],
-              )
+              .where("cache_key", "in", [
+                input.selection.cacheKey,
+                retainedWorktreeTemplateKey(input.selection.cacheKey, input.selection.contentKey),
+              ])
               .where("content_key", "=", input.selection.contentKey)
               .where("backend", "=", input.selection.backend)
               .where("status", "=", "ready"),
@@ -327,11 +330,6 @@ export const worktreeTemplateOperations = {
         return undefined;
       }
       const unpublish = "id" in input && input.unpublish;
-      // Existing readers own validation; idle generations still require the
-      // exclusive owner. Admission and unpublication share this transaction.
-      if ("selection" in input && !hasTemplateReaders(db, row.id)) {
-        return undefined;
-      }
       if (unpublish && hasTemplateReaders(db, row.id)) {
         return undefined;
       }

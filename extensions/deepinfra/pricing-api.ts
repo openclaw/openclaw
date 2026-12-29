@@ -43,8 +43,6 @@ function normalizeDeepInfraTokenPricing(value: unknown): ModelDefinitionConfig["
   ) {
     return undefined;
   }
-  // Native cents/token become USD/M; the documented discount applies once to all charges.
-  // DeepInfra's public pricing renderer multiplies cached input by this input-price ratio.
   const input = inputCents * 10_000 * (1 - discount);
   const output = outputCents * 10_000 * (1 - discount);
   const cacheRead = input * cacheRatio;
@@ -53,21 +51,17 @@ function normalizeDeepInfraTokenPricing(value: unknown): ModelDefinitionConfig["
     : undefined;
 }
 
-/** Pure native price owner shared by hosted publication and chat discovery. */
 export function parseDeepInfraPricingCatalog(payload: unknown) {
   return normalizeModelPricingCatalog(payload, normalizeDeepInfraTokenPricing, {
     readModelId: (model) => model.model_name,
     readPricing: (model) => {
       const pricing = asOptionalRecord(model.pricing);
-      // Other native domains (images, time, embeddings) are not malformed chat token prices.
       return typeof pricing?.type === "string" && pricing.type !== "tokens"
         ? undefined
         : model.pricing;
     },
     isSupportedPricing: (value) => {
       const row = asOptionalRecord(value);
-      // Prose, tables, and expiry cannot establish an unconditional schedule. Retention and
-      // service-tier multipliers are separate contracts; generic cache-write semantics remain undocumented.
       return (
         row !== undefined &&
         !row.full &&

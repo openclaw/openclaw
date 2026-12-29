@@ -1,4 +1,3 @@
-// Static payload checks for installed plugins after a core update swaps package files.
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -53,7 +52,6 @@ export function isPayloadMissing(env: NodeJS.ProcessEnv, rawInstallPath?: string
   );
 }
 
-/** Finds tracked install records whose package payload is absent on disk. */
 export async function collectMissingPluginInstallPayloads(params: {
   records: Record<string, PluginInstallRecord>;
   config?: OpenClawConfig;
@@ -121,7 +119,6 @@ export async function collectMissingPluginInstallPayloads(params: {
   return missing;
 }
 
-/** Check package entries and bundle manifests without executing plugins before Gateway restart. */
 export async function runPluginPayloadSmokeCheck(params: {
   records: Record<string, PluginInstallRecord>;
   env: NodeJS.ProcessEnv;
@@ -194,7 +191,6 @@ export async function runPluginPayloadSmokeCheck(params: {
   return { checked, failures };
 }
 
-/** Verifies the exact manifest records selected for this process. */
 export async function runPluginPayloadSmokeCheckForManifestRecords(params: {
   plugins: readonly Pick<PluginManifestRecord, "id" | "rootDir" | "format">[];
   env: NodeJS.ProcessEnv;
@@ -209,7 +205,6 @@ export async function runPluginPayloadSmokeCheckForManifestRecords(params: {
       } satisfies PluginInstallRecord,
     ]),
   );
-  // Manifest snapshots do not carry install ownership; their synthetic npm source is not a ledger.
   return await runPluginPayloadSmokeCheck({
     records,
     env: params.env,
@@ -291,7 +286,6 @@ async function validatePackagePayload(params: {
   const failures: PluginPayloadSmokeFailure[] = [];
 
   const hostDependency = resolveOpenClawHostDependency(params.manifest);
-  // Older non-npm installs never guaranteed direct host links; only npm ownership can repair them.
   if (
     hostDependency &&
     (hostDependency.declaration === "peerDependencies" ||
@@ -340,13 +334,9 @@ async function validatePackagePayload(params: {
       });
     }
 
-    // Native plugin loading follows the declared extensions, not npm's main.
-    // Checking both would quarantine a loadable plugin or duplicate its real entry failure.
     return failures;
   }
 
-  // Without native extension metadata, only check an explicitly declared npm
-  // main. Conditional exports remain outside this static smoke-check contract.
   if (typeof params.manifest.main !== "string" || !params.manifest.main.trim()) {
     return failures;
   }

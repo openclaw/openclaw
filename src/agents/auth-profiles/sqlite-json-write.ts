@@ -11,7 +11,6 @@ import {
 } from "./sqlite-json.js";
 import { recordAuthProfileNativeCommit } from "./store-update-commit.js";
 
-/** Write one canonical auth cell on the caller's admitted transaction connection. */
 export function writeAuthProfileJsonCell(
   database: EngineConnection,
   target: "store" | "state",

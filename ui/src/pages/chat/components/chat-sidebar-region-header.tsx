@@ -39,7 +39,6 @@ import type {
   RegionElement,
 } from "./chat-sidebar-region-types.ts";
 
-/** Complete a single close without interfering with Close all's retained launcher. */
 export function closeEmptyMobileHost(
   props: Pick<RegionProps, "mobileHost" | "layout">,
   scopeKey: string | undefined,
@@ -60,6 +59,7 @@ export function closeEmptyMobileHost(
 
 type SidebarRegionHeaderProps = RegionProps & {
   host: RegionElement;
+  onOpenPanel: (slot: SidebarSlotId) => void;
   onOpenMobileLauncher?: () => void;
   hostedRevision: () => number;
   refreshHostedTabs: () => void;
@@ -109,7 +109,6 @@ export function PanelTypeOption(props: { type: SidebarPanelDefinition }) {
   );
 }
 
-/** Catalog projection only: native availability and open operations remain with the pane. */
 export function SidebarPanelLauncher(props: {
   definitions: SidebarPanelDefinition[];
   onOpen: (slot: SidebarSlotId) => void;
@@ -155,6 +154,7 @@ export function SidebarPanelLauncher(props: {
                     aria-disabled={!type().available ? "true" : undefined}
                     onClick={() => {
                       if (type().available) {
+                        type().prepare?.();
                         props.onOpen(type().slot);
                       }
                     }}
@@ -187,7 +187,7 @@ export function SidebarPanelLauncher(props: {
   );
 }
 
-const HOSTED_TAB_REQUESTS = [
+export const HOSTED_TAB_REQUESTS = [
   ["browser", BROWSER_PANEL_TOGGLE_EVENT, { open: true, newTab: true }],
   ["link-reader", LINK_READER_PANEL_TOGGLE_EVENT, { open: true, newTab: true }],
   ["terminal", TERMINAL_PANEL_TOGGLE_EVENT, { open: true, newSession: true }],
@@ -257,21 +257,14 @@ function TypeMenu(props: SidebarRegionHeaderProps) {
       trigger={<Icon name="plus" />}
       items={entries()()}
       onSelect={(item) => {
-        const slot = props.panelDefinitions.find(
+        const definition = props.panelDefinitions.find(
           (type) => type.available && type.slot === item.id,
-        )?.slot;
-        if (!slot) {
+        );
+        if (!definition) {
           return;
         }
-        const alreadyOpen = openSlots().has(slot);
-        props.callbacks?.openSlot(slot);
-        const request = HOSTED_TAB_REQUESTS.find(([panel]) => panel === slot);
-        if (request && alreadyOpen) {
-          props.host.deliverPanelEvent(
-            slot,
-            new CustomEvent(request[1], { detail: { ...request[2] } }),
-          );
-        }
+        definition.prepare?.();
+        props.onOpenPanel(definition.slot);
       }}
     />
   );
@@ -356,9 +349,9 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           domId: `${props.panelIdPrefix}-tab-${encodeURIComponent(JSON.stringify([panel.id, tab.id]))}`,
           contentId,
           label: tab.label,
-          labelTooltip: tab.label,
-          title: tab.title,
+          title: tab.title || tab.label,
           hostedTab: tab,
+          audio: tab.audio,
           statusLabel: tab.statusLabel,
           badge: tab.badge,
           className: tab.className,
@@ -393,7 +386,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           domId: `${props.panelIdPrefix}-tab-${encodeURIComponent(panel.id)}`,
           contentId,
           label: tab.label,
-          labelTooltip: activatesExpansion
+          title: activatesExpansion
             ? t(
                 props.layout.expanded &&
                   props.layout.expandedSide &&
@@ -452,8 +445,8 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
     }
     const hosted = state().resolveHostedTab(id);
     if (hosted) {
-      await hosted.element.closeHostedTab(hosted.tabId);
-      if (!current()) {
+      const closed = await hosted.element.closeHostedTab(hosted.tabId);
+      if (closed === false || (closed === "verified" && !activeClose?.current()) || !current()) {
         return false;
       }
       await settle();
@@ -487,13 +480,6 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
     if (desktop() && panel.slot === "conversation") {
       return false;
     }
-    if (desktop() && panel.slot === "companion") {
-      const clear = props.panelDefinitions.find((definition) => definition.slot === "companion")
-        ?.view?.onClearCompanion;
-      if (!clear || !(await clear()) || !current() || !hasPanel(panel.id)) {
-        return false;
-      }
-    }
     props.callbacks?.closeSlot(panel.slot);
     await settle();
     return !hasPanel(panel.id);
@@ -504,8 +490,6 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
       return;
     }
     activeClose = view;
-    // This owner must publish and settle every close before admitting the next one.
-    // Keeping its busy state outside an action lets those intermediate commits finish.
     view.setClosing(true);
     const current = view.current;
     try {
@@ -526,7 +510,6 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           }
         }
         if (hasPanel(panel.id)) {
-          // A resource created while another close was being confirmed was not in this request.
           if (readRegionHostedTabs(props.host, panel)?.hostedTabs.length) {
             return;
           }
@@ -535,7 +518,6 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           }
         }
       }
-      // The owner refuses completion if another resource appeared during confirmation.
       if (!current()) {
         return;
       }
@@ -683,12 +665,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           {hostedActions()}
           <Show when={desktop()}>
             <Show when={activeDefinition()}>
-              {(definition) => (
-                <ChatPanelHeaderActions
-                  headerActionView={definition().headerActionView}
-                  headerLink={definition().headerLink}
-                />
-              )}
+              {(definition) => <ChatPanelHeaderActions headerLink={definition().headerLink} />}
             </Show>
             <DesktopFrameControls
               {...props}

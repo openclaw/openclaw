@@ -276,7 +276,6 @@ unix.each([
   const f = retainedCommandFixture({ mirror, orphan });
   const before = f.rows();
   expect(before.some((row) => f.commandKeys.includes(row.install_root))).toBe(true);
-  // Reads must not silently prune durable custody before a mutation owner admits repair.
   f.store.read(f.install);
   expect(f.rows()).toEqual(before);
   const repaired = f.store.acquire(f.install, "repair", { kind: "update" });
@@ -296,7 +295,6 @@ unix.each([
   { name: "unverified helper", helper: "unknown" as const },
   { name: "surviving command group", groupAlive: true },
 ])("preserves every retained row beside a $name", (options) => {
-  // A process born at reservation time may be the command the dead spawner started.
   vi.spyOn(reservationCensus, "findCommandReservationCandidates").mockReturnValue([4242]);
   const f = retainedCommandFixture(options);
   const before = f.rows();

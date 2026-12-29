@@ -1,4 +1,3 @@
-// Keep exact-run abort wiring independent from session-wide cancellation orchestration.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ChatAbortOps } from "./chat-abort.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -20,7 +19,6 @@ export function createChatAbortOps(
     broadcast: context.broadcast,
     nodeSendToSession: context.nodeSendToSession,
     onRunAborted: (runId) => {
-      // Each manager retains the write; abort itself must not wait for SQLite.
       void context.cancelRunBoundApprovals?.(runId).catch(() => {});
     },
   };

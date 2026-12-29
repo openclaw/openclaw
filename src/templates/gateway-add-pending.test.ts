@@ -1,8 +1,13 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { isAgentDeletionBlocked } from "../agents/agent-lifecycle-registry.js";
 import { readConfigFileSnapshot } from "../config/config.js";
-import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import {
+  registerRuntimeConfigWriteListener,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   deleteSessionEntryLifecycle,
@@ -10,16 +15,24 @@ import {
   loadTranscriptEvents,
 } from "../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
+import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import { resolveSessionWorkStartError } from "../config/sessions/session-work-start.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { deleteAgentConfigEntry } from "../gateway/server-methods/agents-config-mutations.js";
+import { createDeletionCron } from "../gateway/server-methods/agents-delete.fixture.test-support.js";
+import { deleteGatewayAgent } from "../gateway/server-methods/agents-delete.js";
 import { completeAgentOnboarding } from "../gateway/server-methods/agents-onboarding.js";
 import type { GatewayRequestHandlerOptions } from "../gateway/server-methods/types.js";
+import { reviveAgentDatabasesAfterConfigCommit } from "../gateway/server-reload-agent-databases.js";
 import { createGatewaySession } from "../gateway/session-create-service.js";
+import { prepareSessionMutationFacts } from "../gateway/session-sharing-preparation.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
+import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { withResolvedClawHubSource } from "./clawhub-source.js";
+import { createTemplateCronGateway } from "./cron-gateway.js";
 import {
   applyTemplateAddForGateway,
   TemplateGatewayPlanBlockedError,
@@ -51,6 +64,7 @@ it.each([
   "revoked",
   "abort-before-commit",
   "admitted-applied",
+  "admitted-recreated",
   "admitted-session-replaced",
   "admitted-source-retry",
   "admitted-runtime-retry",
@@ -72,6 +86,10 @@ it.each([
       );
       await fs.writeFile(path.join(root, "SOUL.md"), "A calm fixture personality.\n");
       const manifest = path.join(root, "CLAW.md");
+      const retrySchedule =
+        outcome === "admitted-runtime-retry" || outcome === "admitted-config-retry";
+      const originZone = outcome === "admitted-runtime-retry" ? "America/New_York" : undefined;
+      let deviceTimeZone = originZone;
       await fs.writeFile(
         manifest,
         "---\n" +
@@ -79,6 +97,19 @@ it.each([
             schemaVersion: 1,
             agent: { id: "fixture-first", name: "First Fixture" },
             workspace: { bootstrapFiles: { "SOUL.md": { source: "SOUL.md" } } },
+            ...(retrySchedule
+              ? {
+                  automations: [
+                    {
+                      id: "weekly",
+                      enabled: false,
+                      schedule: { cron: "0 9 * * 1", timezone: "Europe/Paris" },
+                      session: "main",
+                      message: "Prepare a summary.",
+                    },
+                  ],
+                }
+              : {}),
           }) +
           "\n---\n",
       );
@@ -153,20 +184,20 @@ it.each([
       };
       await state.writeConfig(config);
       setRuntimeConfigSnapshot(config);
-      const review = outcome.startsWith("admitted-")
-        ? projectGatewayTemplateAddPlan(
-            await buildGatewayTemplateAddPlan(source, { config, sourceMcpServers: {} }),
-            source,
-            {
-              riskAcknowledgementRequired: false,
-              trustRecord: {
-                clawhubTrustDisposition: "clean",
-                clawhubTrustCheckedAt: "2026-11-04T00:00:00.000Z",
-              },
-            },
+      const reviewPlan = async () =>
+        projectGatewayTemplateAddPlan(
+          await buildGatewayTemplateAddPlan(source, {
             config,
-          )
-        : undefined;
+            sourceMcpServers: {},
+            deviceTimeZone,
+          }),
+          source,
+          { riskAcknowledgementRequired: false },
+          config,
+        );
+      const review = outcome.startsWith("admitted-") ? await reviewPlan() : undefined;
+      const outsideCreation = AsyncLocalStorage.snapshot();
+      let previousSessionId: string | undefined;
       let admittedSessionId: string | undefined;
       let current = true;
       let publicationReached = false;
@@ -192,6 +223,21 @@ it.each([
           if (prepared.status !== "completed" || !prepared.rollback) {
             throw new Error(prepared.status === "error" ? prepared.error : "Missing rollback");
           }
+          if (previousSessionId) {
+            const database = {
+              agentId,
+              path: resolveOpenClawAgentSqlitePath({ agentId, env: state.env }),
+              env: state.env,
+            };
+            const read = () =>
+              withSessionHistoryWorkerDatabase(database, (owner) =>
+                owner.readExactEntries({ env: state.env, sessionKeys: [sessionKey] }),
+              );
+            expect((await read()).entries.map((row) => row.sessionKey)).toContain(sessionKey);
+            await expect(outsideCreation(read)).rejects.toThrow(
+              "Agent database belongs to an active agent creation claim",
+            );
+          }
           return prepared.rollback;
         },
       );
@@ -210,12 +256,23 @@ it.each([
           ),
         ).toBe("A calm fixture personality.\n");
       });
-      const applyInput: Parameters<typeof applyTemplateAddForGateway>[0] = {
+      await using cleanup = new AsyncDisposableStack();
+      const scheduler = retrySchedule
+        ? cleanup.adopt(createDeletionCron(state), (fixture) => fixture.stop())
+        : undefined;
+      const assertCurrent = () => {
+        if (!current) {
+          throw new Error("Fixture authority expired");
+        }
+      };
+      const applyInput = {
+        cronGateway:
+          scheduler && createTemplateCronGateway(scheduler.cron, () => config, assertCurrent),
         source: { packageName: "@fixture/template-first", version: "1.0.0" },
         ...(outcome.startsWith("admitted-")
           ? { agentId: "fixture-first", planIntegrity: review!.planIntegrity }
           : {}),
-        getPlanningContext: async () => ({ config, sourceMcpServers: {} }),
+        getPlanningContext: async () => ({ config, sourceMcpServers: {}, deviceTimeZone }),
         policyConfig: { configPath: state.configPath, env: state.env },
         configWriteOptions: {
           beforeCommit: async () => {
@@ -228,15 +285,23 @@ it.each([
             }
           },
         },
-        assertCurrent: () => {
-          if (!current) {
-            throw new Error("Fixture authority expired");
-          }
-        },
+        assertCurrent,
         prepareAgentChat,
         waitForAgentRuntime: async () => {
+          if (previousSessionId) {
+            const committed = (await readConfigFileSnapshot()).config;
+            expect(committed.agents?.entries).toHaveProperty("fixture-first");
+            expect(await readAgentDeletionJournalAsync("fixture-first")).toBeUndefined();
+            setRuntimeConfigSnapshot(committed);
+            if (outcome === "admitted-recreated") {
+              await reviveAgentDatabasesAfterConfigCommit(["fixture-first"], (message) => {
+                throw new Error(message);
+              });
+            }
+          }
           const entry = loadSessionEntryReadOnly({ agentId: "fixture-first", sessionKey });
           expect(entry?.sessionId).toBeTruthy();
+          expect(entry?.sessionId).not.toBe(previousSessionId);
           const events = await loadTranscriptEvents({
             agentId: "fixture-first",
             sessionKey,
@@ -267,11 +332,79 @@ it.each([
           return outcome === "restart-required" ? "applied-restart-required" : "applied";
         },
         onAgentReady,
-      };
+      } satisfies Parameters<typeof applyTemplateAddForGateway>[0];
       let result = await applyTemplateAddForGateway(applyInput);
+      if (outcome === "applied" || outcome === "admitted-recreated") {
+        expect(result).toMatchObject({ status: "complete", sessionKey });
+        previousSessionId = loadSessionEntryReadOnly({
+          agentId: "fixture-first",
+          sessionKey,
+        })!.sessionId;
+        const deletion = createDeletionCron(state);
+        try {
+          await expect(
+            deleteGatewayAgent("fixture-first", true, deletion.context),
+          ).resolves.toMatchObject({
+            ok: true,
+            failed: [],
+          });
+        } finally {
+          await deletion.stop();
+        }
+        expect(await readAgentDeletionJournalAsync("fixture-first")).toMatchObject({
+          cleanupCompleted: true,
+          deleteFiles: true,
+        });
+        config = (await readConfigFileSnapshot()).config;
+        expect(config.agents?.entries).not.toHaveProperty("fixture-first");
+        setRuntimeConfigSnapshot(config);
+        await expect(
+          beginSessionEffect({
+            agentId: "fixture-first",
+            scope: "agent:fixture-first",
+            identities: [sessionKey],
+          }),
+        ).rejects.toThrow("deletion is in progress");
+        sourceEntered = false;
+        publicationReached = false;
+        admittedSessionId = undefined;
+        prepareAgentChat.mockClear();
+        onAgentReady.mockClear();
+        const other = await createGatewaySession({
+          cfg: config,
+          agentId: "main",
+          commandSource: "webchat",
+        });
+        if (!other.ok) {
+          throw new Error(other.error.message);
+        }
+        const turn = cleanup.adopt(
+          await prepareSessionMutationFacts({
+            cfg: config,
+            agentId: "main",
+            sessionKey: other.key,
+          }),
+          (facts) => facts.release(),
+        );
+        let blockedAtPublication: boolean | undefined;
+        if (outcome === "applied") {
+          cleanup.defer(
+            registerRuntimeConfigWriteListener(({ sourceConfig }) => {
+              if (sourceConfig.agents?.entries?.["fixture-first"]) {
+                blockedAtPublication ??= isAgentDeletionBlocked("fixture-first");
+              }
+            }),
+          );
+        }
+        applyInput.planIntegrity = (await reviewPlan()).planIntegrity;
+        result = await applyTemplateAddForGateway(applyInput);
+        if (outcome === "applied") {
+          expect(blockedAtPublication).toBe(false);
+        }
+        expect(turn.readCurrent(config).target.entry.sessionId).toBe(other.entry.sessionId);
+        expect(await readAgentDeletionJournalAsync("fixture-first")).toBeUndefined();
+      }
       if (outcome === "admitted-reviewed-chat-retry") {
-        // The reviewed path writes this real pending entry before runtime admission
-        // fails. Its persisted shape has no creation-mode discriminator.
         expect(result).toMatchObject({
           status: "partial",
           agentRetained: true,
@@ -315,7 +448,6 @@ it.each([
         expect(await fs.readdir(before.workspace!)).toEqual(files);
         expect(onAgentCreated).not.toHaveBeenCalled();
         expect(onAgentReady).not.toHaveBeenCalled();
-        // Refusing the mode switch must not consume or rewrite reviewed consent.
         result = await applyTemplateAddForGateway(applyInput);
         expect(result).toMatchObject({ status: "complete", sessionKey });
         expect(loadSessionEntryReadOnly({ agentId: "fixture-first", sessionKey })).toMatchObject({
@@ -345,6 +477,13 @@ it.each([
         });
         const retained = loadSessionEntryReadOnly({ agentId: "fixture-first", sessionKey });
         expect(retained?.sessionId).toBe(admittedSessionId);
+        if (retrySchedule) {
+          if (originZone) {
+            expect(retained?.templateInitialization?.deviceTimeZone).toBe(originZone);
+          } else {
+            expect(retained?.templateInitialization).not.toHaveProperty("deviceTimeZone");
+          }
+        }
         const profile = path.join(config.agents!.entries!["fixture-first"]!.workspace!, "SOUL.md");
         if (outcome === "admitted-config-retry") {
           expect(result.error?.code).toBe("add_failed");
@@ -352,8 +491,8 @@ it.each([
           await expect(fs.stat(profile)).rejects.toMatchObject({ code: "ENOENT" });
         }
         const before = outcome === "admitted-runtime-retry" ? await fs.stat(profile) : undefined;
-        // A rerun from a new client has only the kept agent's ID and the catalog coordinate.
-        const rerun = { agentId: "fixture-first", config, sourceMcpServers: {} };
+        deviceTimeZone = "Asia/Tokyo";
+        const rerun = { agentId: "fixture-first", config, sourceMcpServers: {}, deviceTimeZone };
         expect(
           await planTemplateAddForGateway({ ...rerun, source: applyInput.source }),
         ).toMatchObject({ blockers: [], planIntegrity: review!.planIntegrity });
@@ -365,6 +504,13 @@ it.each([
           expect.objectContaining({ code: "agent_id_collision" }),
         );
         result = await applyTemplateAddForGateway(applyInput);
+        expect(result, JSON.stringify(result)).toMatchObject({ status: "complete", sessionKey });
+        if (scheduler) {
+          const jobs = await scheduler.cron.list({ includeDisabled: true });
+          expect(jobs.map((job) => job.schedule)).toEqual([
+            { kind: "cron", expr: "0 9 * * 1", tz: originZone ?? "Europe/Paris" },
+          ]);
+        }
         if (before) {
           const after = await fs.stat(profile);
           expect({ ino: after.ino, mtimeMs: after.mtimeMs }).toEqual({
@@ -372,7 +518,6 @@ it.each([
             mtimeMs: before.mtimeMs,
           });
         }
-        expect(result, JSON.stringify(result)).toMatchObject({ status: "complete", sessionKey });
         expect(loadSessionEntryReadOnly({ agentId: "fixture-first", sessionKey })?.sessionId).toBe(
           admittedSessionId,
         );
@@ -407,7 +552,7 @@ it.each([
         );
         expect(loadSessionEntryReadOnly({ agentId: "fixture-first", sessionKey })).toBeUndefined();
       } else {
-        expect(publicationReached).toBe(true);
+        expect(publicationReached, JSON.stringify(result)).toBe(true);
         expect(config.agents?.entries).toHaveProperty("fixture-first");
         expect(
           loadSessionEntryReadOnly({ agentId: "fixture-first", sessionKey })?.sessionId,
@@ -417,6 +562,7 @@ it.each([
           status:
             outcome === "applied" ||
             outcome === "admitted-applied" ||
+            outcome === "admitted-recreated" ||
             outcome === "admitted-source-retry" ||
             outcome === "admitted-runtime-retry" ||
             outcome === "admitted-config-retry"
@@ -427,6 +573,7 @@ it.each([
         if (
           outcome !== "applied" &&
           outcome !== "admitted-applied" &&
+          outcome !== "admitted-recreated" &&
           outcome !== "admitted-source-retry" &&
           outcome !== "admitted-runtime-retry" &&
           outcome !== "admitted-config-retry"
@@ -437,6 +584,7 @@ it.each([
       expect(onAgentReady).toHaveBeenCalledTimes(
         outcome === "applied" ||
           outcome === "admitted-applied" ||
+          outcome === "admitted-recreated" ||
           outcome === "admitted-source-retry" ||
           outcome === "admitted-runtime-retry" ||
           outcome === "admitted-config-retry"

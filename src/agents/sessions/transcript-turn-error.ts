@@ -1,4 +1,3 @@
-/** Native agent and Gateway error surfaces can retain only the admission assertion text. */
 export function isSessionTranscriptTurnMismatchErrorMessage(
   message: string | undefined,
 ): message is string {

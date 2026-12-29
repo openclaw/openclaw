@@ -17,7 +17,6 @@ function resolveHeartbeatSummaryJobs(
   });
 }
 
-/** Missing state is empty; unreadable or unmigrated state remains an explicit failure. */
 export async function readHeartbeatSummarySnapshot(
   cfg: OpenClawConfig,
   storePath?: string,
@@ -31,7 +30,6 @@ export async function readHeartbeatSummarySnapshot(
   return resolveHeartbeatSummaryJobs(cfg, jobs);
 }
 
-/** Diagnostics stay available while the default cron partition awaits an operator choice. */
 export async function readHeartbeatSummaryForStatus(read: () => Promise<CronJob[]>) {
   try {
     return { jobs: await read(), selectionWarning: undefined };
@@ -56,7 +54,6 @@ export function projectHeartbeatSummary(job?: CronJob, selectionWarning?: string
           : "scheduled"
         : "disabled",
     everyMs: enabled ? everyMs : null,
-    // The existing diagnostics field carries the actionable pause reason when no job is selected.
     prompt: selectionWarning ?? (job?.payload.kind === "agentTurn" ? job.payload.message : ""),
     target:
       job?.delivery?.mode === "none"

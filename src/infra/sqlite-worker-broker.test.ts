@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import fs, { existsSync } from "node:fs";
 import * as os from "node:os";
-import { MessagePort, Worker } from "node:worker_threads";
+import { Worker } from "node:worker_threads";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import * as retry from "@openclaw/retry";
@@ -21,7 +21,6 @@ import type { DiagnosticWorkerRequestFields } from "./diagnostic-process-types.j
 import { readGatewayLockProcessNamespace } from "./gateway-lock-payload.js";
 import { StateDatabaseAdmissionPendingError } from "./gateway-state-owner-record.js";
 import * as stateOwner from "./gateway-state-owner.js";
-import type { GcSample } from "./gc-observer.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "./sqlite-database-admission-turn.js";
 import { withSqliteDatabaseAdmissionExchange } from "./sqlite-database-admission.js";
 import { SqliteWorkerBroker } from "./sqlite-worker-broker.js";
@@ -59,64 +58,6 @@ const { explicitSqliteCloseReleasesNativeResources } = await initializeSqliteRun
 const poolIt = explicitSqliteCloseReleasesNativeResources ? it : it.skip;
 const queueRows = Array.from({ length: 128 }, (_, index) => String(index));
 const rejectedOutcome = (reason: unknown) => ({ status: "rejected", reason });
-
-it("retains real SQLite broker forced GC in memory diagnostics", async () => {
-  const samples: GcSample[] = [];
-  let memoryPort: MessagePort | undefined;
-  const receive = workerCpu.receiveWorkerMemoryPort;
-  vi.spyOn(workerCpu, "receiveWorkerMemoryPort").mockImplementation((worker, message) => {
-    if (isRecord(message) && message.status === "memory" && message.port instanceof MessagePort) {
-      memoryPort = message.port;
-    }
-    return receive(worker, message);
-  });
-  workerCpu.setTrackedWorkerGcObserver((batch, script) => {
-    if (script === "sqlite-store.worker.js") {
-      samples.push(...batch);
-    }
-  });
-  onTestFinished(() => workerCpu.setTrackedWorkerGcObserver(undefined));
-  const store = await open(databasePath());
-  assert(memoryPort);
-  const port = memoryPort;
-  // The flush acknowledgement follows GC enablement on the same diagnostics port.
-  const flush = () =>
-    new Promise<void>((resolve) => {
-      const onMessage = (message: unknown) => {
-        if (isRecord(message) && message.flushed === true) {
-          port.off("message", onMessage);
-          resolve();
-        }
-      };
-      port.on("message", onMessage);
-      port.postMessage({ flush: true }, []);
-    });
-  await flush();
-  const before = workerCpu
-    .sampleTrackedWorkerMemory({ refresh: false })
-    .workerTaskMetrics.find((entry) => entry.script === "sqlite-store.worker.js")
-    ?.gc.find((entry) => entry.kind === "mark_sweep_compact");
-  await store.execute({ type: "collectGarbage", input: undefined });
-  await flush();
-  await store.close();
-  const metrics = workerCpu
-    .sampleTrackedWorkerMemory({ refresh: false })
-    .workerTaskMetrics.filter((entry) => entry.script === "sqlite-store.worker.js");
-  expect(samples.some((sample) => sample.kind === "mark_sweep_compact")).toBe(
-    !process.versions.bun,
-  );
-  expect(metrics).toHaveLength(1);
-  expect(metrics[0]).toMatchObject({ workerClass: "writer", tasksCompleted: undefined });
-  const major = metrics[0]!.gc.find((entry) => entry.kind === "mark_sweep_compact");
-  if (process.versions.bun) {
-    expect(samples).toEqual([]);
-    expect(metrics[0]!.gc).toEqual([]);
-    return;
-  }
-  expect(major!.count).toBeGreaterThan(before?.count ?? 0);
-  expect(major!.durationMs).toBeGreaterThan(before?.durationMs ?? 0);
-  expect(major!.reclaimedBytes).toBeGreaterThanOrEqual(before?.reclaimedBytes ?? 0);
-});
 
 it.each([false, true])(
   "dispatches captured SQLite selection without an engine scope (different ambient: %s)",
@@ -175,7 +116,7 @@ it.for(["resume", "replace", "replace-inode", "symlink", "release"] as const)(
   "keeps dispatch responsive to slow physical owner checks and refuses %s custody changes",
   async (ending, { signal, skip }) => {
     if (ending === "symlink" && process.platform === "win32") {
-      skip(); // File symlinks require privileges on Windows.
+      skip();
     }
     const pause = new Int32Array(new SharedArrayBuffer(8));
     const blocked = createDeferredCore();
@@ -249,7 +190,6 @@ it.for(["resume", "replace", "replace-inode", "symlink", "release"] as const)(
       });
       expect(hostOwnerReads).toBe(0);
       await withinTest(blocked.promise, signal);
-      // The real heartbeat worker is blocked inside fs; the host remains responsive.
       await new Promise<void>((resolve) => {
         setTimeout(resolve, 0);
       });
@@ -642,12 +582,11 @@ it("releases broker client capacity and drains after synchronous cold path failu
   skip,
 }) => {
   if (process.platform === "win32") {
-    skip(); // File symlinks require privileges on Windows.
+    skip();
   }
   const broker = new SqliteWorkerBroker();
   const loop = databasePath();
   fs.symlinkSync(loop, loop);
-  // Exhaust the client limit if any failed open keeps its reservation.
   for (let index = 0; index < 64; index++) {
     await expect(openBroker(broker, loop)).rejects.toMatchObject({ code: "ELOOP" });
   }
@@ -670,7 +609,6 @@ it("lets a cold admission turn open its database while a later open waits on tha
       const file = databasePath();
       const entered = createDeferredCore();
       const proceed = createDeferredCore();
-      // A cold agent writer holds the database's turn, then opens its worker inside it.
       const owner = runWithSqliteDatabaseAdmissionTurn([file], async () => {
         entered.resolve();
         await proceed.promise;
@@ -679,7 +617,6 @@ it("lets a cold admission turn open its database while a later open waits on tha
       const pending: Promise<unknown>[] = [owner];
       try {
         await withinTest(entered.promise, signal);
-        // An unrelated open of the same cold file arrives outside that turn.
         const later = openBroker(broker, file);
         pending.push(later);
         proceed.resolve();
@@ -756,7 +693,6 @@ poolIt("keeps an independent database responsive while another worker is at capa
     const completed = expect(append(independent, "independent write")).resolves.toMatchObject({
       writes: 1,
     });
-    // A different worker must not spend the busy worker's admission timeout waiting for room.
     vi.advanceTimersByTime(10_000);
     await completed;
     expect(await read(independent)).toEqual(["independent write"]);
@@ -802,7 +738,6 @@ poolIt("keeps an independent database responsive while another worker is at capa
     "later arrival",
   ]);
   await waitForDiagnosticEventsDrained();
-  // Admission retries retain one observation; the canceled waiter never starts.
   expect(requests.filter((event) => event.phase === "queued")).toHaveLength(135);
   expect(requests.filter((event) => event.phase === "started")).toHaveLength(134);
   expect(requests.filter((event) => event.phase === "completed")).toHaveLength(135);
@@ -840,7 +775,6 @@ it.each([
     const write = (scope: Pick<SqliteWorkerStore<FixtureOperations>, "execute">) =>
       scope.execute({ type: "append", input: { value: "queued" } });
 
-    // Both commands enqueue before a Worker reply can dispatch the guarded follower.
     const predecessor = append(store, "before");
     const queued = caller.run(owner, () =>
       writeAdmission

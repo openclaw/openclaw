@@ -1,6 +1,5 @@
 import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 
-/** Canonicalizes an adapter target into the peer id used by inbound routing. */
 export function normalizeConversationPeerId(channel: string, value: string): string {
   let normalized = value.trim();
   const channelPrefix = `${channel.trim().toLowerCase()}:`;
@@ -10,7 +9,6 @@ export function normalizeConversationPeerId(channel: string, value: string): str
   return normalized.replace(/^(user|channel|group|conversation|room|dm|thread):/i, "").trim();
 }
 
-/** Builds an opaque address from canonical transport identity, never from model-session state. */
 export function buildConversationRef(params: {
   channel: string;
   accountId: string;

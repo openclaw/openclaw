@@ -6,6 +6,10 @@ import {
   waitForControlUiFrameLayout,
 } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  desktopSafariOptions,
+  emulateDesktopSafariTouch,
+} from "./browser-dictation-phone-proof.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -13,6 +17,32 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
+  it.each(["iPhone", "iPhone2x", "iPad"] as const)(
+    "keeps the Send inset for %s in desktop Safari",
+    async (device) => {
+      await suite.withPage(desktopSafariOptions(device), async ({ page }) => {
+        await emulateDesktopSafariTouch(page);
+        await installMockGateway(page, { assistantName: "OpenClaw" });
+        await page.goto(`${suite.server.baseUrl}chat`);
+        const composer = page.locator(".agent-chat__input--chat");
+        await composer.locator("textarea").fill("Please summarize the planning notes.");
+        const send = composer.getByRole("button", { name: "Send message", exact: true });
+        await send.waitFor();
+        await waitForControlUiFrameLayout([composer]);
+        const frame = await takeControlUiScreenshotFrame(page, composer, [send], {
+          animations: "disabled",
+        });
+        await writeFile(path.join(suite.artifactDir, `desktop-${device}.png`), frame.png);
+        const gap = await send.evaluate(
+          (button) =>
+            button.closest(".agent-chat__input")!.getBoundingClientRect().right -
+            button.getBoundingClientRect().right,
+        );
+        expect(gap).toBe(device === "iPad" ? 43 : 9);
+      });
+    },
+  );
+
   it.each([
     {
       label: "desktop-mode-ipad",
@@ -33,7 +63,7 @@ suite.define(() => {
     { label: "touch-windows", platform: "Win32", userAgent: "Windows", touch: 10, ipad: false },
     { label: "iphone", platform: "iPhone", userAgent: "iPhone", touch: 5, ipad: false },
   ])(
-    "keeps the action row stable on $label",
+    "keeps right-edge clearance out of the compact composer on $label",
     async ({ label, platform, userAgent, touch, ipad }) => {
       await suite.withPage(
         {
@@ -76,16 +106,22 @@ suite.define(() => {
             console.info("iPad clearance geometry", { buttonWidth, gap: await rightControlGap() });
           };
           if (ipad) {
-            await page.setViewportSize({ width: 600, height: 1000 });
+            await page.setViewportSize({ width: 520, height: 1000 });
             await textarea.blur();
             await expect
               .poll(() => composer.getAttribute("data-composer-layout"))
               .toBe("single-line");
+            if (label === "desktop-mode-ipad") {
+              const frame = await takeControlUiScreenshotFrame(page, composer, [textarea], {
+                animations: "disabled",
+              });
+              await writeFile(path.join(suite.artifactDir, "ipad-composer-compact.png"), frame.png);
+            }
             for (const direction of ["ltr", "rtl"]) {
               await page.evaluate((value) => {
                 document.documentElement.dir = value;
               }, direction);
-              await expectButtonClearance();
+              await expect.poll(rightControlGap).toBeLessThan(16);
             }
             await page.evaluate(() => {
               document.documentElement.dir = "ltr";
@@ -100,12 +136,6 @@ suite.define(() => {
               const element = action.closest(".agent-chat__input")!;
               return element.getBoundingClientRect().right - action.getBoundingClientRect().right;
             });
-          if (label === "desktop-mode-ipad") {
-            const frame = await takeControlUiScreenshotFrame(page, composer, [textarea, send], {
-              animations: "disabled",
-            });
-            await writeFile(path.join(suite.artifactDir, "ipad-composer.png"), frame.png);
-          }
           if (ipad) {
             await expectButtonClearance();
           } else {

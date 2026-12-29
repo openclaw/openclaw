@@ -783,4 +783,3 @@ export const feishuDoctor: ChannelDoctorAdapter = {
   normalizeCompatibilityConfig,
   runConfigSequence: runFeishuDoctorSequence,
 };
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

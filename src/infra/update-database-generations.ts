@@ -7,6 +7,7 @@ import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "./node-sq
 import {
   createSqliteFileGenerationReader,
   readStableSqliteFileGeneration,
+  parseSqliteFileGeneration,
   sameSqliteFileGeneration,
   serializeSqliteFileGeneration,
   type SqliteFileGeneration,
@@ -35,6 +36,7 @@ export type UpdateDatabaseGenerationPair = {
   committed: UpdateDatabaseGenerations;
   physical: UpdateDatabaseGenerations;
   emptyReaderAlternates: Record<string, string>;
+  rebuiltIndexAlternates: Record<string, string>;
 };
 export type UpdateDatabaseWriteReceipt = {
   unchanged: boolean;
@@ -49,14 +51,10 @@ function readCommittedContent(
   inspectImage?: (imagePath: string, sourcePath: string) => void,
   retain?: () => boolean,
 ) {
-  // Checkpoint only a private copy: opening the source would compete with the
-  // restore owner's native exclusion. SQLite owns WAL/journal interpretation.
   const database = openNodeSqliteDatabase(prepared.location);
   runWithSqliteCleanup({ release: () => database.close() }, "Database generation checkpoint", () =>
     truncateSqliteWal(database, prepared.location),
   );
-  // Native admission still rejects malformed catalogs. With no recovery data,
-  // checkpointing leaves the digest-bound private image unchanged.
   inspectImage?.(prepared.location, pathname);
   const keep = retain?.();
   const family = keep
@@ -82,7 +80,6 @@ function readCommittedContent(
   return { sha256, family };
 }
 
-/** Native admission of a family with no sidecar bytes to interpret, in place of its copy. */
 function inspectDrainedSource(
   pathname: string,
   inspectImage: ((imagePath: string, sourcePath: string) => void) | undefined,
@@ -109,8 +106,6 @@ function readWalIndexHeader(pathname: string): Buffer | null {
   try {
     const before = fs.fstatSync(descriptor, { bigint: true });
     const header = Buffer.alloc(96);
-    // SQLite publishes copy 1 before copy 0. Read in the opposite order and
-    // reject a torn publication; bytes 96+ contain mutable reader/lock bookkeeping.
     const first = fs.readSync(descriptor, header, 0, 48, 0);
     const second = fs.readSync(descriptor, header, 48, 48, 48);
     const after = fs.fstatSync(descriptor, { bigint: true });
@@ -131,38 +126,29 @@ function readWalIndexHeader(pathname: string): Buffer | null {
   }
 }
 
-/**
- * A non-writing native open after every index user exits rebuilds the WAL index over the
- * retained frames: iChange restarts at zero while the last frame checksum survives. Any
- * commit after the rebuild increments iChange again.
- */
-export function hasRebuiltWalIndexOverFrames(pathname: string): boolean {
-  const wal = fs.lstatSync(`${pathname}-wal`, { bigint: true, throwIfNoEntry: false });
-  if (!wal?.isFile() || wal.size === 0n) {
-    return false;
-  }
-  try {
-    const header = readWalIndexHeader(pathname);
-    return header !== null && header.readUInt32LE(8) === 0 && header.readBigUInt64LE(24) !== 0n;
-  } catch {
-    return false;
-  }
+function isRebuiltWalIndex(before: Buffer, after: Buffer) {
+  return (
+    after.readUInt32LE(8) === 0 &&
+    after.subarray(0, 8).equals(before.subarray(0, 8)) &&
+    after.subarray(12, 40).equals(before.subarray(12, 40))
+  );
 }
 
-/** Without journal data or WAL frames, the verified family proves no commit; the index can come or go. */
 function sameWalCommitPublication(
   before: Buffer | null,
   after: Buffer | null,
   generation: SqliteFileGeneration,
 ) {
-  if (before === null ? after === null : after?.equals(before)) {
+  if (
+    before === null
+      ? after === null
+      : after !== null && (after.equals(before) || isRebuiltWalIndex(before, after))
+  ) {
     return true;
   }
   if (generation.journal || (generation.wal?.size ?? 0n) !== 0n) {
     return false;
   }
-  // The last close removes the index, even one with commit evidence; bind the closed state.
-  // A non-writing open builds one whose iChange and commit checksum stay zero.
   return (
     after === null ||
     (before === null && after.readUInt32LE(8) === 0 && after.readBigUInt64LE(24) === 0n)
@@ -173,6 +159,7 @@ type DatabaseGenerationObservation = {
   generation: string | null;
   physical: string | null;
   emptyReaderAlternate?: string;
+  rebuiltIndexAlternate?: string;
   preparedSource?: PreparedSqliteSnapshotSource;
 };
 
@@ -192,8 +179,7 @@ function readGenerationFamily(pathname: string) {
   if (entries.some((entry) => entry && !entry.isFile())) {
     throw new Error(`Database generation requires a regular file: ${pathname}`);
   }
-  // Empty WAL files carry no frames, but must still pass the regular-file gate.
-  return entries.map((entry, index) => (index === 2 && entry?.size === 0n ? undefined : entry));
+  return entries;
 }
 
 function verifyGenerationFamily(
@@ -209,17 +195,22 @@ function verifyGenerationFamily(
   ];
   if (
     files.some((file, index) =>
-      [before[index], after[index]].some((entry) =>
-        file === undefined ? entry !== undefined : !entry || !sameFileStatFingerprint(entry, file),
-      ),
+      [before[index], after[index]].some((entry) => {
+        if (index === 2 && entry?.size === 0n) {
+          return file !== undefined;
+        }
+        return file === undefined
+          ? entry !== undefined
+          : !entry || !sameFileStatFingerprint(entry, file);
+      }),
     )
   ) {
     throw new Error(`SQLite file generation changed while reading: ${pathname}`);
   }
+  return after;
 }
 
 function serializePhysicalGeneration(generation: SqliteFileGeneration, header: Buffer | null) {
-  // Published 2026.9.33/34 parents bind this exact family and full WAL-header format.
   return sha256Hex(
     JSON.stringify([
       serializeSqliteFileGeneration(
@@ -230,7 +221,6 @@ function serializePhysicalGeneration(generation: SqliteFileGeneration, header: B
   );
 }
 
-/** Fresh source bytes may reuse only a successful same-path SQLite observation. */
 export function readUnchangedUpdateDatabaseGeneration(
   pathname: string,
   receipt: SqliteDatabaseGenerationReceipt,
@@ -243,7 +233,6 @@ export function readUnchangedUpdateDatabaseGeneration(
     return undefined;
   }
   const before = readWalIndexHeader(pathname);
-  // Never carry a digest reader across observations: coarse clocks can hide writes.
   const current = readStableSqliteFileGeneration(pathname);
   const after = readWalIndexHeader(pathname);
   verifyGenerationFamily(pathname, entries, current);
@@ -256,8 +245,6 @@ export function readUnchangedUpdateDatabaseGeneration(
   if (serializePhysicalGeneration(current, after) === receipt.physical) {
     return receipt.generation;
   }
-  // A non-writing open since a closed receipt adds only a zero-commit index (iChange and
-  // checksum zero); the receipt's generation is that index's empty-reader alternate.
   const openedWithoutCommit =
     after !== null &&
     !current.journal &&
@@ -269,30 +256,52 @@ export function readUnchangedUpdateDatabaseGeneration(
     : undefined;
 }
 
-/** Isolated raw-close owner; retained images must stay inside a retained snapshot-work scope. */
 export function readUpdateDatabaseGeneration(
   pathname: string,
   inspectImage?: (imagePath: string, sourcePath: string) => void,
   retain?: { stagingRoot: string; accept: () => boolean },
+  digests?: Record<string, string>,
 ): DatabaseGenerationObservation {
+  const prior = digests?.[pathname];
+  if (digests) {
+    delete digests[pathname];
+  }
   const entries = readGenerationFamily(pathname);
   const entry = entries[0];
   if (!entry) {
     return { generation: null, physical: null };
   }
   const before = readWalIndexHeader(pathname);
-  // Acquisition binds this provisional observation; the final stable read
-  // below verifies the whole family before its generation can be published.
-  const readGeneration = createSqliteFileGenerationReader();
+  const bare = !entries[1] && !entries[2] && !retain;
+  const seed = bare && prior ? parseSqliteFileGeneration(prior).database : undefined;
+  const readGeneration = createSqliteFileGenerationReader(undefined, seed);
   const generation = readGeneration(pathname);
   const observe = (
     content: { sha256: string; family?: SqlitePrivateSnapshotFamily },
     prepared?: PreparedSqliteReadOnlyLocation,
   ): { observation: DatabaseGenerationObservation; retained: boolean } => {
-    // Without a digest-verified copy, only fresh bytes prove the digest named this content.
-    const current = readStableSqliteFileGeneration(pathname, prepared ? readGeneration : undefined);
-    const after = readWalIndexHeader(pathname);
-    verifyGenerationFamily(pathname, entries, current);
+    const final = new Map<string, SqliteFileGeneration["database"]>();
+    let bareThroughout = bare && !generation.journal && !generation.wal;
+    const verifyFinal = (read = createSqliteFileGenerationReader()) => {
+      const current = readStableSqliteFileGeneration(pathname, (file) => {
+        const next = read(file);
+        bareThroughout &&= !next.journal && !next.wal;
+        return next;
+      });
+      const after = readWalIndexHeader(pathname);
+      const family = verifyGenerationFamily(pathname, entries, current);
+      bareThroughout &&= !family[1] && !family[2];
+      return { current, after };
+    };
+    let verified = verifyFinal(
+      prepared
+        ? readGeneration
+        : createSqliteFileGenerationReader(final, bareThroughout ? seed : undefined),
+    );
+    if (!bareThroughout && verified.current.database === seed) {
+      verified = verifyFinal();
+    }
+    const { current, after } = verified;
     if (
       !sameSqliteFileGeneration(generation, current) ||
       !sameWalCommitPublication(before, after, current) ||
@@ -308,8 +317,6 @@ export function readUpdateDatabaseGeneration(
     ];
     const change = after?.subarray(8, 12).toString("hex") ?? null;
     const checksum = after?.subarray(24, 32).toString("hex") ?? null;
-    // Checkpoints, including TRUNCATE, preserve iChange and the last commit
-    // checksum. Keep that write evidence in the shipped fingerprint.
     const fingerprint = (writeChange: string | null, writeChecksum: string | null) =>
       sha256Hex(JSON.stringify([...identity, writeChange, writeChecksum]));
     const emptyReader =
@@ -327,13 +334,27 @@ export function readUpdateDatabaseGeneration(
       }
       preparedSource = { sourcePath: pathname, prepared, family: content.family };
     }
+    if (
+      digests &&
+      bareThroughout &&
+      !prepared &&
+      (current.database === seed || current.database === final.get(pathname))
+    ) {
+      digests[pathname] = serializeSqliteFileGeneration({ database: current.database });
+    }
     return {
       retained: preparedSource !== undefined,
       observation: {
         generation: fingerprint(change, checksum),
         physical: serializePhysicalGeneration(current, after),
-        // The first read-only native open can create this zero-write WAL index;
-        // closing the last writer can remove it. Neither changes committed content.
+        ...(after !== null && !generation.journal && change !== "00000000"
+          ? {
+              rebuiltIndexAlternate: fingerprint(
+                "00000000",
+                (generation.wal?.size ?? 0n) === 0n ? "0000000000000000" : checksum,
+              ),
+            }
+          : {}),
         ...(emptyReader
           ? {
               emptyReaderAlternate:
@@ -348,15 +369,10 @@ export function readUpdateDatabaseGeneration(
   };
   const drained = !generation.journal && (generation.wal?.size ?? 0n) === 0n;
   if (drained && !retain) {
-    // No journal or WAL frames to apply: the file's digest is its committed content, so a
-    // private copy adds nothing. An immutable open adds no lock, WAL, or index to the source,
-    // and the observation re-hashes it, so a write racing this read cannot publish.
     try {
       inspectDrainedSource(pathname, inspectImage);
       return observe({ sha256: generation.database.sha256 }).observation;
-    } catch {
-      // Refusals stay with the private copy below, which owns retries and their causes.
-    }
+    } catch {}
   }
   const prepared = prepareSqliteReadOnlyLocationSyncInProcess(
     pathname,
@@ -398,9 +414,6 @@ export function readUpdateDatabaseGeneration(
   );
 }
 
-/** Run only in an isolated process, after all source handles drain, or under a
- * schema-maintenance owner before live reads are admitted: raw close
- * can release this process's SQLite locks. Inspect only the supplied inventory. */
 export function readUpdateDatabaseGenerations(
   paths: readonly string[],
   inspectImage?: (imagePath: string, sourcePath: string) => void,
@@ -408,32 +421,36 @@ export function readUpdateDatabaseGenerations(
   return readUpdateDatabaseGenerationPair(paths, inspectImage).committed;
 }
 
-/** Both wire formats come from the same verified family observation. */
 export function readUpdateDatabaseGenerationPair(
   paths: readonly string[],
   inspectImage?: (imagePath: string, sourcePath: string) => void,
+  digests?: Record<string, string>,
 ): UpdateDatabaseGenerationPair {
   const committed: UpdateDatabaseGenerations = {};
   const physical: UpdateDatabaseGenerations = {};
   const emptyReaderAlternates: Record<string, string> = {};
+  const rebuiltIndexAlternates: Record<string, string> = {};
   for (const pathname of paths) {
-    const observation = readUpdateDatabaseGeneration(pathname, inspectImage);
+    const observation = readUpdateDatabaseGeneration(pathname, inspectImage, undefined, digests);
     committed[pathname] = observation.generation;
     physical[pathname] = observation.physical;
     if (observation.emptyReaderAlternate) {
       emptyReaderAlternates[pathname] = observation.emptyReaderAlternate;
     }
+    if (observation.rebuiltIndexAlternate) {
+      rebuiltIndexAlternates[pathname] = observation.rebuiltIndexAlternate;
+    }
   }
-  return { committed, physical, emptyReaderAlternates };
+  return { committed, physical, emptyReaderAlternates, rebuiltIndexAlternates };
 }
 
-/** Same raw-close restrictions as readUpdateDatabaseGenerations; never under native exclusion. */
 export function readMatchingUpdateDatabaseGeneration(
   pathname: string,
-  expected: string,
+  accepted: readonly string[],
 ): string | undefined {
-  const observed = readUpdateDatabaseGeneration(pathname);
-  return observed.generation === expected || observed.emptyReaderAlternate === expected
-    ? (observed.generation ?? undefined)
+  const { generation, emptyReaderAlternate } = readUpdateDatabaseGeneration(pathname);
+  return (generation !== null && accepted.includes(generation)) ||
+    (emptyReaderAlternate !== undefined && accepted.includes(emptyReaderAlternate))
+    ? (generation ?? undefined)
     : undefined;
 }

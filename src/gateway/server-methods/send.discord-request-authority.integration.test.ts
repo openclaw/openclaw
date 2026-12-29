@@ -112,7 +112,6 @@ describe("Gateway send through Discord's default request scheduler", () => {
   it.each(["active", "retired"] as const)(
     "preserves the %s caller across Discord 429 backoff and reopened-state recovery without replay",
     async (state) => {
-      // Keep the scheduler's deadline closed until the caller transition is observed.
       vi.useFakeTimers({ toFake: ["Date"] });
       await withOpenClawTestState(
         { prefix: "discord-send-retry-", env: { DISCORD_API_URL: undefined } },
@@ -135,7 +134,6 @@ describe("Gateway send through Discord's default request scheduler", () => {
           const request = fixture.send();
           try {
             await Promise.race([firstPost.promise, request]);
-            // Response parsing and scheduler requeueing finish before this event-loop turn.
             await setImmediate();
             expect(fixture.respond).not.toHaveBeenCalled();
             expect(fixture.post).toHaveBeenCalledOnce();
@@ -157,7 +155,6 @@ describe("Gateway send through Discord's default request scheduler", () => {
             } else {
               const unfinished = await loadUnfinishedDelivery(intent.id, testState.stateDir);
               if (unfinished) {
-                // Advance past the stored lease, then honor any remaining normal retry backoff.
                 vi.setSystemTime(Math.max(Date.now(), unfinished.availableAt ?? 0) + 1);
                 const eligibility = isDeliveryRecoveryRetryEligible(unfinished, Date.now());
                 if (!eligibility.eligible) {
@@ -197,11 +194,9 @@ describe("Gateway send through Discord's default request scheduler", () => {
                 intent.id,
                 testState.stateDir,
               );
-              // Unknown custody can compact to a failed record or prune its volatile row.
               expect([undefined, "failed"]).toContain(finalStatus);
               expect(terminalOutcomes).toHaveLength(1);
               expect(terminalOutcomes).not.toContain("sent");
-              // Recovery may read provider state; it must not create another message.
               expect(
                 fixture.httpRequests
                   .slice(beforeRecovery)

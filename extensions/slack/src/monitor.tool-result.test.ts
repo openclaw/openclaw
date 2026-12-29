@@ -1,5 +1,6 @@
 import { expectPairingReplyText } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { PluginRuntime } from "openclaw/plugin-sdk/core";
 import type {
   OpenAsyncKeyedStoreOptions,
   PluginStateActionAuthority,
@@ -24,6 +25,7 @@ import {
   startSlackMonitor,
   stopSlackMonitor,
 } from "./monitor.test-helpers.js";
+import { createSlackTestChannelRuntime } from "./monitor/channel-runtime.test-support.js";
 import { buildSlackSlashCommandMatcher } from "./monitor/commands.js";
 import { createSlackThreadTsResolver } from "./monitor/thread-resolution.js";
 import { getSlackRuntime, setSlackRuntime } from "./runtime.js";
@@ -175,19 +177,29 @@ describe("Slack monitor dispatch", () => {
     expect(replyMock.mock.calls[0]?.[0]).toMatchObject({ WasMentioned: true });
   });
 
-  it("treats replies to bot threads as implicit mentions", async () => {
-    configure({ channels: { C1: { requireMention: true } } });
-    replyMock.mockResolvedValue({ text: "hi" });
-    await run({
-      text: "following up",
-      ts: "124",
-      thread_ts: "123",
-      parent_user_id: "bot-user",
-      channel_type: "channel",
-    });
-    expect(replyMock).toHaveBeenCalledTimes(1);
-    expect(replyMock.mock.calls[0]?.[0]).toMatchObject({ WasMentioned: true });
-  });
+  it.each([
+    ["ordinary", { parent_user_id: "bot-user" }],
+    ["broadcast", { subtype: "thread_broadcast", root: { user: "bot-user", ts: "123" } }],
+    ["bot-ID-only broadcast", { subtype: "thread_broadcast", root: { bot_id: "bot-id" } }],
+  ] as const)(
+    "treats an unmentioned %s reply to the bot as an implicit mention",
+    async (_, parent) => {
+      configure({
+        groupPolicy: "allowlist",
+        channels: { C1: { requireMention: true } },
+        implicitMentions: { replyToBot: true, threadParticipation: false },
+      });
+      await run(
+        { ...parent, text: "following up", ts: "124", thread_ts: "123", channel_type: "channel" },
+        true,
+      );
+      expect(replyMock).toHaveBeenCalledTimes(1);
+      expect(replyMock.mock.calls[0]?.[0]).toMatchObject({
+        WasMentioned: true,
+        ImplicitMentionKinds: ["reply_to_bot"],
+      });
+    },
+  );
 
   it("keeps always-on message-tool-only turns private", async () => {
     configure(
@@ -635,4 +647,130 @@ describe("Slack thread failure notices", () => {
     expect(slackTestState.replyMock).toHaveBeenCalledTimes(2);
     expect(slackTestState.sendMock).toHaveBeenCalledTimes(2);
   });
+});
+
+describe("Slack joined reactions", () => {
+  beforeEach(async () => {
+    resetInboundDedupe();
+    await resetSlackTestState();
+  });
+
+  type DispatchReply = PluginRuntime["channel"]["reply"]["dispatchReplyFromConfig"];
+  type DispatchResult = Awaited<ReturnType<DispatchReply>>;
+
+  async function runDeferred(params: {
+    messages?: OpenClawConfig["messages"];
+    slack?: SlackConfig;
+    events?: Partial<SlackMessageEvent>[];
+    result?: Partial<DispatchResult>;
+  }) {
+    configure(params.slack ?? {}, { ackReaction: "eyes", ...params.messages });
+    const events = params.events ?? [{ ts: "300.1" }];
+    if (events[0]?.channel_type === "channel") {
+      getSlackClient().conversations.info.mockResolvedValue({
+        channel: { name: "general", is_channel: true },
+      });
+    }
+    const dispatchReplyFromConfig = vi.fn<DispatchReply>(async () => ({
+      queuedFinal: false,
+      counts: { tool: 0, block: 0, final: 0 },
+      deferredToActiveRun: "steer",
+      ...params.result,
+    }));
+    const monitor = startSlackMonitor(monitorSlackProvider, {
+      channelRuntime: { ...createSlackTestChannelRuntime(), reply: { dispatchReplyFromConfig } },
+    });
+    try {
+      const handler = await getSlackHandlerOrThrow("message");
+      await Promise.all(
+        events.map((overrides) =>
+          runSlackHandlerWithDispatch(handler, { event: event(overrides) }),
+        ),
+      );
+      await vi.waitFor(() => expect(dispatchReplyFromConfig).toHaveBeenCalled());
+    } finally {
+      await stopSlackMonitor(monitor);
+    }
+    await flush();
+    expect(sendMock).not.toHaveBeenCalled();
+    expect(dispatchReplyFromConfig).toHaveBeenCalledOnce();
+    return reactionAddMock.mock.calls.map(([call]) => call as { timestamp: string; name: string });
+  }
+
+  const thumbsUp = { channel: "C1", timestamp: "300.1", name: "thumbsup" };
+  const channelMessage = { ts: "300.1", channel_type: "channel" } as const;
+  const mention = { ...channelMessage, text: "<@bot-user> also this" };
+  const openChannel = { requireMention: false };
+
+  it.each([
+    ["a DM", { events: [{ ts: "300.1" }] }],
+    ["an unmentioned channel message", { slack: openChannel, events: [channelMessage] }],
+  ])("marks %s that joined the active run", async (_case, params) => {
+    expect(await runDeferred(params)).toEqual([thumbsUp]);
+  });
+
+  it("marks the last message of a debounced thread batch", async () => {
+    const reactions = await runDeferred({
+      slack: openChannel,
+      messages: { inbound: { debounceMs: 100 } },
+      events: [
+        { ...channelMessage, ts: "300.0", thread_ts: "299.1", text: "first part" },
+        { ...channelMessage, thread_ts: "299.1", text: "second part" },
+      ],
+    });
+    expect(reactions).toEqual([thumbsUp]);
+  });
+
+  it.each([undefined, { enabled: true }])(
+    "marks the message when Slack refused the acknowledgement with status reactions %j",
+    async (statusReactions) => {
+      reactMock.mockImplementation(async (call) => {
+        if ((call as { name: string }).name === "eyes") {
+          throw new Error("invalid_name");
+        }
+      });
+      const reactions = await runDeferred({ events: [mention], messages: { statusReactions } });
+      expect(reactions[0]).toEqual({ ...thumbsUp, name: "eyes" });
+      expect(reactions.filter(({ name }) => name !== "eyes")).toEqual([thumbsUp]);
+    },
+  );
+
+  it("finishes the turn when the joined reaction fails", async () => {
+    reactMock.mockRejectedValue(new Error("missing_scope"));
+    expect(await runDeferred({})).toEqual([thumbsUp]);
+  });
+
+  it.each([undefined, { enabled: true }])(
+    "keeps the acknowledgement as the only reaction with status reactions %j",
+    async (statusReactions) => {
+      const reactions = await runDeferred({ events: [mention], messages: { statusReactions } });
+      expect(new Set(reactions.map(({ name }) => name))).toEqual(new Set(["eyes"]));
+      expect(slackTestState.reactionRemoveMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["waits for its own turn", { result: { deferredToActiveRun: "followup" } }],
+    ["was denied by send policy", { result: { sendPolicyDenied: true } }],
+    ["gets message-tool replies", { result: { sourceReplyDeliveryMode: "message_tool_only" } }],
+    [
+      "is a room event",
+      {
+        slack: openChannel,
+        messages: { groupChat: { unmentionedInbound: "room_event" } },
+        events: [channelMessage],
+      },
+    ],
+    ["has scope off", { messages: { ackReactionScope: "off" } }],
+    [
+      "has scope direct in a channel",
+      { slack: openChannel, messages: { ackReactionScope: "direct" }, events: [channelMessage] },
+    ],
+    ["has no ack emoji on its account", { slack: { accounts: { default: { ackReaction: "" } } } }],
+  ] satisfies [string, Parameters<typeof runDeferred>[0]][])(
+    "adds no reaction to a message that %s",
+    async (_case, params) => {
+      expect(await runDeferred(params)).toEqual([]);
+    },
+  );
 });

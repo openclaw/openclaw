@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { sanitizeTriageUpdateFailure } from "../../commands/triage-update.js";
+import {
+  sanitizeTriageUpdateFailure,
+  writeTriageUpdateFailure,
+} from "../../commands/triage-update.js";
 import { resolveStateDir } from "../../config/paths.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { resolveInstallationTarget } from "../../infra/installation-target-context.js";
 import { readControlPlaneUpdateSentinelMeta } from "../../infra/update-control-plane-sentinel.js";
 import { preparePublicUpdateFailureIdentifiers } from "../../infra/update-failure-public-identifiers.js";
-import { writeTriageUpdateFailure } from "../../infra/update-failure-report-artifact.js";
 import { POST_CORE_UPDATE_ENV } from "../../infra/update-post-core-context.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateTriageTarget as TriageTarget } from "../../infra/update-triage.js";
@@ -49,13 +51,10 @@ export async function withUpdateFailureTriage(
   }
 }
 
-/** Capture repair code and operator context before replacing the installation. */
 export async function prepareUpdateCommandFailureTriage(
   opts: UpdateFailureTriageOptions,
   target: UpdateTriageTarget,
 ): Promise<(error: unknown) => Promise<void>> {
-  // CLI and Gateway reports for an admitted run share its identity and state scope.
-  // Standalone calls without an admitted run still own a fresh attempt.
   const updateAttemptId = opts.run?.runId ?? randomUUID();
   const mode = opts.json
     ? "json"
@@ -79,8 +78,6 @@ export async function prepareUpdateCommandFailureTriage(
     if (error instanceof ExitError) {
       throw error;
     }
-    // Recovery can replace files still owned by an uncertain command. Preserve
-    // the original failure and retained executor for its recovery owner.
     if (hasCommandProcessCleanupError(error)) {
       throw error;
     }
@@ -96,7 +93,6 @@ export async function prepareUpdateCommandFailureTriage(
       return reportUpdateCommandPendingRecovery(pending, opts);
     }
     const reportedFailure = error instanceof UpdateCommandFailure;
-    // A repair agent cannot install Node or Git or free disk; the refusal already says how.
     if (
       reportedFailure &&
       (error.result.reason === "invalid-dev-target" ||
@@ -105,8 +101,6 @@ export async function prepareUpdateCommandFailureTriage(
       return exitCliAfterOutput(defaultRuntime, error.exitCode);
     }
     const rollbackCompleted = reportedFailure && isVerifiedUpdateRollback(error.result);
-    // A healthy restored installation needs only an explicit terminal choice,
-    // never automatic diagnostics or a second managed-helper report.
     if (
       rollbackCompleted &&
       (mode !== "interactive" ||
@@ -115,7 +109,6 @@ export async function prepareUpdateCommandFailureTriage(
     ) {
       return exitCliAfterOutput(defaultRuntime, error.exitCode);
     }
-    // Post-core children return phase data; only their outer updater owns the final failure.
     if (
       (!reportedFailure || classifyUpdateOutcome(error.result) === "failed") &&
       !opts.dryRun &&
@@ -160,8 +153,6 @@ export async function prepareUpdateCommandFailureTriage(
             nextAction = await runInteractiveUpdateFailureAction({
               attemptId: updateAttemptId,
               env: opts.run?.env ?? target.env,
-              ...(failure.error ? { error: failure.error } : {}),
-              ...(failure.result ? { result: failure.result } : {}),
               ...(rollbackCompleted ? { rollbackCompleted: true } : {}),
               runtime: defaultRuntime,
             });

@@ -10,7 +10,10 @@ import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import type { SqliteTransactionOptions } from "../infra/sqlite-transaction.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { retainOpenClawStateDatabaseForIdle } from "./openclaw-state-db-cache.js";
-import type { OpenClawStateDatabase } from "./openclaw-state-db-contract.js";
+import {
+  OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+  type OpenClawStateDatabase,
+} from "./openclaw-state-db-contract.js";
 import { isStatePostgres } from "./openclaw-state-db-engine.js";
 import { runExistingOpenClawStateWriteTransaction } from "./openclaw-state-db-existing-write.js";
 import { withOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-readonly.js";
@@ -50,7 +53,6 @@ export type OpenClawStateLeaseNativeSource = {
 export type OpenClawStateLeaseDatabase = {
   scope: "shared";
   options?: OpenClawStateDatabaseOptions;
-  /** Storage compatibility only, never authority. Acquisition still claims the real lease. */
   schemaPolicy?: "existing";
 };
 const leaseSchema = ["schema_meta", "state_leases"]
@@ -101,7 +103,6 @@ export function withLeaseWriteTransaction<T>(
       { ...transactionOptions, schemaSql: leaseSchema },
     );
   }
-  // Native renewal and release are lock primitives; their callers remain outside admission.
   return withEngineStoreAdmission(() => {
     const stateDatabase = database.options?.database ?? openOpenClawStateDatabase(database.options);
     return runOpenClawStateWriteTransaction(
@@ -134,9 +135,7 @@ export function createOpenClawStateLeaseLostErrorFromDatabase(
   let loss;
   try {
     loss = readLeaseDatabase(database, (db) => readOpenClawStateLeaseLoss(db, identity));
-  } catch {
-    // Expiry still fences the owner if storage or admission is unavailable.
-  }
+  } catch {}
   return createOpenClawStateLeaseLostError(identity, cause, loss);
 }
 
@@ -210,23 +209,19 @@ export function verifyOpenClawStateLeaseOwnership(
       readLeaseDatabase(database, (db) => assertOpenClawStateLeaseOwnedInDatabase(db, params));
     const maintenance = getOpenClawDatabaseMaintenanceScope();
     if (isStatePostgres() && maintenance?.ownsSchemaMaintenance) {
-      // Doctor's synchronous lease check remains inside its admitted maintenance lifetime.
       maintenance.assertAdmission();
     }
-    // Admit only the synchronous lease check; protected operations retain their own SQL boundary.
     return withEngineStoreAdmission(read);
   } catch (error) {
     throw toOpenClawStateLeaseVerificationError(params, error);
   }
 }
 
-/** Only a live Gateway's retained handle can reuse its complete in-process writer epochs. */
 export async function prepareOpenClawStateLeaseVerification(
   native: OpenClawStateLeaseNativeSource | undefined,
   identity: OpenClawStateLeaseOwnerIdentity,
 ) {
   const opened = native?.database;
-  // Existing-schema acquisition has no retained handle; maintenance keeps durable checks.
   if (!native || !opened || native.context.maintenanceScope || isPostgresSqlConnection(opened.db)) {
     return undefined;
   }
@@ -257,7 +252,6 @@ export async function prepareOpenClawStateLeaseVerification(
         owner.assertCurrent();
         assertAccess();
         const before = !database.isOpen || database.isTransaction ? undefined : revision.read();
-        // Read the epoch before expiry: a settled renewal can extend this same grant.
         if (before !== undefined && before === epoch && Date.now() < expiresAt) {
           return;
         }
@@ -305,7 +299,7 @@ export async function releaseOpenClawStateLeaseBestEffort(
   params: Parameters<typeof releaseOpenClawStateLease>[0],
   execute?: () => Promise<void>,
 ): Promise<void> {
-  const deadline = performance.now() + LEASE_CONTENTION_RETRY_TIMEOUT_MS;
+  const startedAt = performance.now();
   let attempt = 0;
   while (true) {
     try {
@@ -317,19 +311,17 @@ export async function releaseOpenClawStateLeaseBestEffort(
       return;
     } catch (error) {
       const now = performance.now();
-      if (
-        (!isSqliteLockError(error) && !isStateDatabaseMaintenanceContention(error)) ||
-        now >= deadline
-      ) {
+      const lockContention = isSqliteLockError(error);
+      const deadline =
+        startedAt +
+        (lockContention ? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS : LEASE_CONTENTION_RETRY_TIMEOUT_MS);
+      if ((!lockContention && !isStateDatabaseMaintenanceContention(error)) || now >= deadline) {
         if (execute || isStateDatabaseMaintenanceContention(error)) {
-          // Startup can fail before worker cleanup is available. Preserve maintenance
-          // refusal so the resource owner retries this exact lease after custody ends.
           throw error;
         }
         return;
       }
       attempt += 1;
-      // Cleanup outlives caller scheduling; native timers let competing writers settle.
       await sleep(Math.min(deadline - now, computeBackoff(STATE_LEASE_WRITE_BACKOFF, attempt)));
     }
   }

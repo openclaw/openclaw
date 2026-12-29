@@ -1,8 +1,19 @@
 import { expect, it } from "vitest";
 import * as claude from "./anthropic.js";
 
-it("supports server compaction for the documented model", () => {
-  expect(claude.supportsClaudeServerCompaction({ id: "claude-fable-5-1" })).toBe(true);
+it.each([
+  ["haiku", claude.resolveClaudeHaiku55ModelIdentity],
+  ["sonnet", claude.resolveClaudeSonnet55ModelIdentity],
+  ["opus", claude.resolveClaudeOpus55ModelIdentity],
+] as const)("resolves only bounded 5.5 releases for %s", (family, resolve) => {
+  const id = `claude-${family}-5-5`;
+  expect(resolve({ id: family })).toBe(family === "haiku" ? id : undefined);
+  expect(resolve({ id: `${family}-5.5` })).toBe(id);
+  expect(resolve({ id: `anthropic/${id}-20260101` })).toBe(`${id}-20260101`);
+  expect(resolve({ id: `${id}0` })).toBeUndefined();
+  expect(resolve({ id: `${id}x` })).toBeUndefined();
+  const other = family === "opus" ? "sonnet" : "opus";
+  expect(resolve({ id: `claude-${other}-5-5` })).toBeUndefined();
 });
 
 it.each(["opus", "anthropic/claude-opus-4.8"])("supports in-history instructions for %s", (id) => {
@@ -19,8 +30,6 @@ it("does not bind the thinking prefix for an unspecified model", () => {
   expect(claude.bindsClaudeThinkingPrefix({})).toBe(false);
 });
 
-// A Claude model OpenClaw has never seen must get every restriction and no
-// optional capability, with no code change, until its /v1/models row says otherwise.
 it.each([
   "claude-zzz-9-9",
   "anthropic/claude-zzz-9-9",
@@ -35,7 +44,6 @@ it.each([
     expect(claude.usesClaude5RequestContract(ref)).toBe(true);
     expect(claude.rejectsClaudeAssistantPrefill(ref)).toBe(true);
     expect(claude.requiresClaudeBetweenToolsThinking(ref)).toBe(false);
-    // Offered by default; a rejection falls back to standard speed and is remembered.
     expect(claude.supportsClaudeFastMode(ref)).toBe(true);
   }
 });
@@ -49,7 +57,6 @@ it("applies no Claude contract to non-Claude models", () => {
   }
 });
 
-// The closed lists relax the strict contract only for these released generations.
 it.each([
   [
     "claude-3-5-sonnet-20241022",
@@ -74,8 +81,31 @@ it.each([
   expect(claude.requiresClaudeDefaultSampling({ id })).toBe(expected.sampling);
 });
 
-it("resolves the Haiku 5.5 alias", () => {
-  expect(claude.resolveClaudeHaiku55ModelIdentity({ id: "haiku-5.5" })).toBe("claude-haiku-5-5");
+it.each([
+  "opus",
+  "anthropic/sonnet",
+  "opus-5.6",
+  "sonnet-5-6",
+  "global.anthropic.claude-opus-5-6",
+  "anthropic/claude-sonnet-5.6",
+])("uses the five always-on efforts for %s and its deployments", (id) => {
+  for (const ref of [{ id }, { id: "deployment", params: { canonicalModelId: id } }]) {
+    const profile = claude.resolveClaudeMessagesThinkingProfile(ref);
+    expect(profile?.levels.map((level) => level.id)).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    expect(profile?.defaultLevel).toBe("medium");
+    expect(claude.requiresClaudeMandatoryAdaptiveThinking(ref)).toBe(true);
+    expect(claude.requiresClaudeBetweenToolsThinking(ref)).toBe(false);
+    expect(claude.supportsClaudeFastMode(ref)).toBe(false);
+    expect(claude.bindsClaudeThinkingPrefix(ref)).toBe(true);
+    expect(claude.rejectsClaudeAssistantPrefill(ref)).toBe(true);
+    expect(claude.requiresClaudeDefaultSampling(ref)).toBe(true);
+  }
 });
 
 it("keeps the Sonnet 5 family identity", () => {
@@ -111,7 +141,6 @@ it("lets listed Claude capabilities override id rules per flag without changing 
   };
   expect(claude.supportsClaudeAdaptiveThinking(listedOff)).toBe(false);
   expect(claude.supportsClaudeNativeMaxEffort(listedOff)).toBe(false);
-  // No listed xhigh flag: the id rule still answers.
   expect(claude.supportsClaudeNativeXhighEffort(listedOff)).toBe(true);
   expect(claude.supportsClaude1MContext(listedOff)).toBe(true);
 
@@ -127,30 +156,14 @@ it("lets listed Claude capabilities override id rules per flag without changing 
   expect(claude.supportsClaudeNativeXhighEffort(listedOn)).toBe(true);
   expect(claude.supportsClaudeNativeMaxEffort(listedOn)).toBe(true);
   expect(claude.supportsClaude1MContext(listedOn)).toBe(false);
-  // Sonnet 5.5 lists disabled thinking as unsupported but keeps its between-tools off mode.
   const betweenTools = { ...listedOn, id: "claude-sonnet-5-5" };
   expect(claude.requiresClaudeMandatoryAdaptiveThinking(betweenTools)).toBe(false);
 });
 
-it("reads server compaction from the listed /v1/models capability", () => {
-  const listed = (serverCompaction: boolean) => ({
-    id: "claude-zzz-9-9",
-    params: { claudeCapabilities: { serverCompaction } },
-  });
-  expect(claude.supportsClaudeServerCompaction({ id: "claude-zzz-9-9" })).toBe(false);
-  expect(claude.supportsClaudeServerCompaction(listed(true))).toBe(true);
-  expect(claude.supportsClaudeServerCompaction({ ...listed(false), id: "claude-fable-5-1" })).toBe(
-    false,
-  );
-});
-
-// Verified live on 2026-11-10 against every listed model on one account.
 it.each([
-  ["claude-fable-5-2", true],
   ["claude-opus-5-5", true],
   ["claude-opus-5", true],
   ["claude-opus-4-8", true],
-  ["claude-zzz-9-9", true],
   ["claude-fable-5-1", false],
   ["claude-sonnet-5-5", false],
   ["claude-haiku-5-5", false],

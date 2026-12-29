@@ -3,7 +3,11 @@ import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime"
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveBrowserNavigationTimeoutMs } from "../act-policy.js";
-import type { OperatorBrowserPagesOption } from "../cdp-target-filter.js";
+import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
+import {
+  isOperatorOnlyBrowserPageUrl,
+  type OperatorBrowserPagesOption,
+} from "../cdp-target-filter.js";
 import { isLocalManagedProfile } from "../config.js";
 import {
   BrowserProfileUnavailableError,
@@ -15,14 +19,17 @@ import {
   assertBrowserNavigationResultAllowed,
 } from "../navigation-guard.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
+import { setTabMuted, tabAudio } from "../pw-tab-audio.js";
 import { isManagedOnlyBrowserRequest } from "../request-policy.js";
 import type { BrowserRouteContext, ProfileContext } from "../server-context.js";
+import { observeAddressWarmupPages } from "../server-context.lifecycle.js";
 import { clearSnapshotKeysForTab } from "../snapshot-delta-cache.js";
 import { resolveBrowserTabOrThrow } from "../target-id.js";
 import {
   browserNavigationPolicyForProfile,
   handleRouteError,
   resolveProfileContext,
+  requirePwAi,
 } from "./agent.shared.js";
 import { readRouteNonNegativeInteger, readRouteTimerTimeoutMs } from "./route-numeric.js";
 import type { BrowserRequest, BrowserResponse, BrowserRouteRegistrar } from "./types.js";
@@ -30,12 +37,12 @@ import {
   jsonError,
   operatorPagesOption,
   runProfileRouteOperation,
+  toBoolean,
   toStringOrEmpty,
 } from "./utils.js";
 
 const DEFAULT_TAB_REACHABILITY_TIMEOUT_MS = 300;
 const TAB_REACHABILITY_RETRY_DELAY_MS = 250;
-// Each check is a host DNS lookup on the libuv pool (4 threads by default); leave one free.
 const TAB_URL_CHECK_CONCURRENCY = 3;
 
 async function runTabsProfileRoute(params: {
@@ -86,8 +93,6 @@ async function ensureBrowserRunning(
   signal: AbortSignal,
 ) {
   let isReachable = await checkTabReachability(ctx, profileCtx, signal);
-  // A running browser can outlive one short CDP probe; retry once before
-  // rejecting a tab mutation and leaving session-owned tabs behind.
   if (!isReachable && !signal.aborted) {
     await sleepWithAbort(TAB_REACHABILITY_RETRY_DELAY_MS);
     signal.throwIfAborted();
@@ -177,6 +182,9 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
       return { running: false, tabs: [] };
     }
     let tabs = await profileCtx.listTabs({ signal, ...operatorPages });
+    if (observeAddressWarmupPages(ctx.state().profiles.get(profileCtx.profile.name), tabs)) {
+      return { running: false, tabs: [] };
+    }
     const navigationPolicy = browserNavigationPolicyForProfile(ctx, profileCtx);
     if (navigationPolicy.ssrfPolicy) {
       const { results } = await runTasksWithConcurrency<(typeof tabs)[number]>({
@@ -191,7 +199,6 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
             return tab;
           } catch (error) {
             const failure = toBrowserErrorResponse(error);
-            // Preserve safe tab management without turning a DNS failure into a policy denial.
             return {
               ...tab,
               url: "",
@@ -206,13 +213,18 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
       tabs = results;
     }
     signal.throwIfAborted();
-    // Only an isolated browser owned by OpenClaw may follow the preview size.
-    // Attached sessions and remote CDP browsers retain their existing viewport.
-    return {
-      running: true,
-      tabs,
-      canAutoResizeViewport: isLocalManagedProfile(profileCtx.profile),
-    };
+    const managed = isLocalManagedProfile(profileCtx.profile);
+    if (managed) {
+      for (const tab of tabs) {
+        if (!tab.urlUnavailableReason) {
+          const audio = tabAudio({ cdpUrl: profileCtx.profile.cdpUrl, targetId: tab.targetId });
+          if (audio) {
+            Object.assign(tab, audio);
+          }
+        }
+      }
+    }
+    return { running: true, tabs, canAutoResizeViewport: managed };
   };
 
   const focusTab = async (
@@ -281,12 +293,55 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
         await req.assertCurrent?.(profileCtx.profile);
         const opened = await profileCtx.openTab(url, {
           label,
+          ...(isLocalManagedProfile(profileCtx.profile) &&
+            (body?.muted === true || toBoolean(req.query.operatorInput) === true) &&
+            !isOperatorOnlyBrowserPageUrl(url) && { muted: body?.muted === true }),
           signal,
           ...operatorPages,
           ...(timeoutMs === undefined ? {} : { timeoutMs }),
           ...(isManagedOnlyBrowserRequest(req) ? { requireDurableOwnership: true } : {}),
         });
         return { ...opened, resolvedProfile: profileCtx.profile.name };
+      },
+    });
+  });
+
+  app.post("/tabs/mute", async (req, res) => {
+    const body = asNullableRecord(req.body);
+    const targetId = parseRequiredTargetId(res, body?.targetId);
+    if (!targetId) {
+      return;
+    }
+    const muted = body?.muted;
+    if (typeof muted !== "boolean") {
+      return jsonError(res, 400, "muted must be a boolean");
+    }
+    await runTabsProfileRoute({
+      req,
+      res,
+      ctx,
+      mapTabError: true,
+      run: async (profileCtx, signal) => {
+        const { profile } = profileCtx;
+        const tab = resolveBrowserTabOrThrow(targetId, await profileCtx.listTabs({ signal }));
+        const target = { cdpUrl: profile.cdpUrl, targetId: tab.targetId };
+        if (!isLocalManagedProfile(profile) || !tabAudio(target)) {
+          return jsonError(res, 501, "Tab audio is unavailable");
+        }
+        await assertBrowserNavigationResultAllowed({
+          url: tab.url,
+          ...browserNavigationPolicyForProfile(ctx, profileCtx),
+          signal,
+        });
+        const pw = await requirePwAi(res, "tab audio");
+        if (!pw) {
+          return;
+        }
+        const cdpPolicy = resolveCdpControlPolicy(profile, ctx.state().resolved.ssrfPolicy);
+        const page = await pw.getPageForTargetId({ ...target, cdpPolicy });
+        signal.throwIfAborted();
+        const audio = await setTabMuted(page, target, muted);
+        return { ok: true, ...audio };
       },
     });
   });
@@ -309,9 +364,6 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
     });
   });
 
-  // Closing never contacts the tab's address, so both close routes skip the URL
-  // navigation policy that guards focus/select. Session cleanup closes tabs by raw
-  // target ID and must still end tabs that later moved to a blocked destination.
   app.delete("/tabs/:targetId", async (req, res) => {
     const targetId = parseRequiredTargetId(res, req.params.targetId);
     if (!targetId) {

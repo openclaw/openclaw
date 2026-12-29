@@ -14,6 +14,10 @@ import {
 import { createUpdateRun, finishUpdateRun } from "../infra/update-run-ledger.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync, finishUpdateRunAsync } from "../infra/update-run-write.async.js";
+import {
+  activateSecretsRuntimeSnapshot,
+  getActiveSecretsRuntimeSnapshot,
+} from "../secrets/runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -34,7 +38,6 @@ const observation = vi.hoisted(() => ({
   beforeAdmission: () => {},
 }));
 
-// Enable the production Gateway lock which ordinary in-process tests skip.
 vi.mock("../infra/gateway-lock.js", async (original) => {
   const actual = await original<typeof import("../infra/gateway-lock.js")>();
   return {
@@ -44,7 +47,6 @@ vi.mock("../infra/gateway-lock.js", async (original) => {
   };
 });
 
-// Observe the real authenticated dispatcher; do not replace admission or the handler.
 vi.mock(
   "./server/ws-connection/authenticated-request-dispatch.server-methods.runtime.js",
   async (original) => {
@@ -66,8 +68,6 @@ vi.mock(
   },
 );
 
-// The hook observes a completed filesystem effect, then invokes the real device
-// revocation owner. The original host admission still decides every grant/refusal.
 vi.mock("../infra/sqlite-worker-operation-admission.js", async (original) => {
   const actual = await original<typeof import("../infra/sqlite-worker-operation-admission.js")>();
   return {
@@ -208,7 +208,7 @@ it(
           const tool = createGatewayTool({
             senderIsOwner: true,
             requesterSenderId: "owner",
-            allowConfigReads: false,
+            allowManagementActions: false,
           });
           const invoke = (dryRun: boolean) =>
             withGatewayToolCallerIdentity(
@@ -311,13 +311,17 @@ it(
             path.join(nextCapture, name),
           );
           let ownerRevoked = false;
-          const commands = gatewayContext!.getRuntimeConfig().commands!;
+          expect(Object.isFrozen(gatewayContext!.getRuntimeConfig().commands)).toBe(true);
+          const publishCommandOwners = (owners: string[]) => {
+            const snapshot = getActiveSecretsRuntimeSnapshot()!;
+            snapshot.config.commands!.ownerAllowFrom = owners;
+            snapshot.sourceConfig.commands!.ownerAllowFrom = owners;
+            activateSecretsRuntimeSnapshot(snapshot);
+          };
           observation.beforeAdmission = () => {
             if (!ownerRevoked && nextFiles.some((file) => !fs.existsSync(file))) {
               ownerRevoked = true;
-              // Publish the synthetic config's revocation in place so only the
-              // real command-owner guard, not a config-reference check, can stop it.
-              commands.ownerAllowFrom = [];
+              publishCommandOwners([]);
             }
           };
           try {
@@ -327,7 +331,7 @@ it(
             expect(captureBytes(latestCapture)).toEqual(latestBytes);
           } finally {
             observation.beforeAdmission = () => {};
-            commands.ownerAllowFrom = ["owner"];
+            publishCommandOwners(["owner"]);
           }
           console.info(
             "cleanup RPC proof: allowed deletion; non-admin and wrong owner denied; real device revocation after one removal prevented subsequent deletion; current capture and successful outcome retained",

@@ -1,17 +1,40 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { QuestionAnswerUnconfirmedError } from "../agents/harness/gateway-question-dispatch.js";
 import {
   createAgentRunRestartAbortError,
   isAgentRunRestartAbortReason,
 } from "../agents/run-termination.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import {
+  readSessionSubmittedInput,
+  stageSessionPendingInput,
+  type SessionPendingInputReceipt,
+} from "../config/sessions/session-accessor.pending-inputs.js";
+import {
+  resolveSqliteScope,
+  toDatabaseOptions,
+} from "../config/sessions/session-accessor.sqlite-scope.js";
+import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
+import { withRecovery } from "../gateway/operator-run-recovery.test-support.js";
+import * as gatewayDispatch from "../gateway/server-in-process-dispatch.js";
+import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { resumeMarkedSessions } from "../gateway/session-restart-resume.js";
+import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { applyQueueDropPolicy } from "../utils/queue-helpers.js";
 import {
+  generateDurablePilotSequence,
   generatePilotSequence,
   initialPilotState,
   modelParentMailbox,
+  stepDurablePilot,
   stepPilot,
   stepPilotMailbox,
+  type DurablePilotEvent,
+  type DurablePilotState,
   type PilotCustody,
   type PilotEvent,
   type PilotInput,
@@ -22,6 +45,8 @@ import type { ReplyMessageInjectionAttempt } from "./session-controller.contract
 import { createReplyOperation, getSessionControllerOperation } from "./session-controller.js";
 import {
   beginSessionEffect,
+  captureSessionTarget,
+  shouldDeferImplicitReset,
   startSessionControllerInterruption,
 } from "./session-controller.lifecycle.js";
 import {
@@ -63,7 +88,6 @@ function recordClaim(source: SessionControllerInput, turns: string[], id = sourc
   });
 }
 
-/** Calls public owner operations, never the runtime reducer under test. */
 async function replay(events: readonly PilotEvent[], label: string) {
   let model = initialPilotState();
   let live = true;
@@ -280,7 +304,7 @@ describe("session controller executable pilot", () => {
       for (const source of unique) {
         retireSessionControllerInput(source);
       }
-      clearSessionControllerMailbox(unique[0]!.mailbox, () => {});
+      clearSessionControllerMailbox(unique[0]!.mailbox, () => {}, "reset");
     }
   });
 
@@ -292,7 +316,7 @@ describe("session controller executable pilot", () => {
     ]).toSorted((a, b) => a.owedAt - b.owedAt);
     const rebuild = () => owed.map((input) => reserve(key, { reservationId: input.id }));
     const initial = rebuild();
-    clearSessionControllerMailbox(initial[0]!.mailbox, () => {});
+    clearSessionControllerMailbox(initial[0]!.mailbox, () => {}, "reset");
     await Promise.allSettled(initial.map((source) => source.settlement.promise));
     const rebuilt = rebuild();
     const turns: string[] = [];
@@ -318,6 +342,191 @@ describe("session controller executable pilot", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([7, 41])(
+    "conserves durable custody across crash/replay with intercepted dispatch/model (seed=%s)",
+    (seed) =>
+      withRecovery(async (fixture, _stateDir, profile) => {
+        setRuntimeConfigSnapshot({});
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const receipts = new Map<string, SessionPendingInputReceipt>();
+        const sources = new Map<string, SessionControllerInput>();
+        const claims = new Map<string, SessionControllerMailboxClaim>();
+        const executions: string[] = [];
+        const expectedExecutions: string[] = [];
+        const target = fixture.target;
+        const database = openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(target)));
+        const events = generateDurablePilotSequence(seed);
+        const inputs = events.flatMap((event) => (event.type === "append" ? [event.input] : []));
+        const message = (id: string) => ({
+          role: "user" as const,
+          content: `Accepted input ${id}: ünicode 🦞`,
+          timestamp: 1,
+          idempotencyKey: `${id}:user`,
+          __openclaw: { senderIdentity: { type: "profile" as const, id: profile.id } },
+        });
+        const stage = async (id: string) => {
+          const input = inputs.find((candidate) => candidate.id === id)!;
+          const receipt = await stageSessionPendingInput(target, {
+            runId: id,
+            message: message(id),
+            requestFingerprint: id,
+            ...(input.recoverable
+              ? { recoverySource: { kind: "gateway" as const, snapshot: fixture.snapshot } }
+              : {}),
+            assertCurrent() {},
+          });
+          assert(receipt, "Expected real durable input acceptance");
+          receipts.set(id, receipt);
+          return receipt;
+        };
+        const claim = async (id: string) => {
+          const source = reserve(target.sessionKey, { protocolRunId: id });
+          sources.set(id, source);
+          claims.set(id, await claimSessionControllerTask(source, () => {}));
+        };
+        const releaseClaim = async (id: string) => {
+          const held = claims.get(id);
+          if (held) {
+            await release(held);
+            claims.delete(id);
+          }
+          const source = sources.get(id);
+          if (source) {
+            retireSessionControllerInput(source);
+            sources.delete(id);
+          }
+        };
+        const adopt = async (id: string) => {
+          const receipt = receipts.get(id)!;
+          assert(receipt.state === "queued", "Consumed input must not execute again");
+          await receipt.run(() => appendTranscriptMessage(target, { message: receipt.message }));
+          executions.push(id);
+          await releaseClaim(id);
+        };
+        let dispatchAvailable = false;
+        const dispatch = vi
+          .spyOn(gatewayDispatch, "dispatchGatewayRequestInProcess")
+          .mockImplementation(async (method, params) => {
+            assert(method === "chat.send");
+            assert(params && typeof params === "object" && "idempotencyKey" in params);
+            const id = String(params.idempotencyKey);
+            if (!dispatchAvailable) {
+              throw new GatewayDispatchUnavailableError(method, true);
+            }
+            const receipt = await stage(id);
+            assert(receipt.state === "queued", "Startup must not dispatch a consumed input");
+            await claim(id);
+            await adopt(id);
+            return {};
+          });
+        let model: DurablePilotState = {};
+        const prefix: DurablePilotEvent[] = [];
+        try {
+          for (const event of events) {
+            prefix.push(event);
+            vi.setSystemTime(Date.now() + 17);
+            switch (event.type) {
+              case "append":
+                await stage(event.input.id);
+                break;
+              case "claim":
+                await claim(event.id);
+                break;
+              case "adopt":
+                await adopt(event.id);
+                expectedExecutions.push(event.id);
+                break;
+              case "crash": {
+                const captured = await captureSessionQueuedInputsForRestart(target, [target]);
+                captured.preserve();
+                for (const [id, receipt] of receipts) {
+                  await releaseClaim(id);
+                  receipt.finish("interrupted", "restart-unrecoverable");
+                  await receipt.settled?.();
+                }
+                receipts.clear();
+                rotateAgentEventLifecycleGeneration();
+                break;
+              }
+              case "replay": {
+                if (event.dispatchAvailable) {
+                  expectedExecutions.push(
+                    ...Object.entries(model)
+                      .filter(([, input]) => input.custody === "queued" && input.recoverable)
+                      .map(([id]) => id),
+                  );
+                }
+                dispatchAvailable = event.dispatchAvailable;
+                const context = createContext();
+                context.resolveGatewayContext = () => context;
+                await resumeMarkedSessions({
+                  context,
+                  signal: new AbortController().signal,
+                  log: { warn() {} },
+                });
+                break;
+              }
+              case "resend": {
+                const receipt = await stage(event.id);
+                await receipt.validateCommittedReplay!();
+                receipt.release();
+                await receipt.settled?.();
+                expect(
+                  await readSessionSubmittedInput(target, `${event.id}:user`, {
+                    includeSource: true,
+                  }),
+                ).toMatchObject({ source: "transcript", message: message(event.id) });
+                break;
+              }
+            }
+            model = stepDurablePilot(model, event);
+            const context = `seed=${seed} prefix=${JSON.stringify(prefix)}`;
+            expect(executions, context).toEqual(expectedExecutions);
+            const rows = database.db
+              .prepare("SELECT * FROM session_pending_inputs WHERE session_key = ?")
+              .all(target.sessionKey);
+            expect(rows, context).toHaveLength(
+              Object.values(model).filter((input) => input.custody !== "consumed").length,
+            );
+            for (const [id, input] of Object.entries(model)) {
+              const row = rows.find((candidate) => candidate.run_id === id);
+              const committed = database.db
+                .prepare(
+                  "SELECT event_id FROM transcript_event_identities WHERE session_id = ? AND message_idempotency_key = ?",
+                )
+                .all(target.sessionId, `${id}:user`);
+              expect(committed, context).toHaveLength(input.custody === "consumed" ? 1 : 0);
+              if (input.custody === "consumed") {
+                expect(row, context).toBeUndefined();
+              } else {
+                assert(row, context);
+                expect(row.message_json, context).toBe(JSON.stringify(message(id)));
+                expect(row.consumed_event_id, context).toBeNull();
+                expect(row.state, context).toBe(
+                  input.custody === "queued" ? "queued" : "cancelled",
+                );
+                expect(row.end_cause ?? undefined, context).toBe(
+                  input.custody === "queued" ? undefined : "restart-unrecoverable",
+                );
+              }
+              expect(
+                executions.filter((executed) => executed === id),
+                context,
+              ).toHaveLength(input.custody === "consumed" ? 1 : 0);
+            }
+          }
+        } finally {
+          dispatch.mockRestore();
+          for (const [id, receipt] of receipts) {
+            await releaseClaim(id);
+            receipt.finish("interrupted", "restart-unrecoverable");
+            await receipt.settled?.();
+          }
+          vi.useRealTimers();
+        }
+      }),
+  );
 
   it.each<{ name: string; events: PilotEvent[] }>([
     {
@@ -359,6 +568,79 @@ describe("session controller executable pilot", () => {
       ],
     },
   ])("$name", async ({ name, events }) => replay(events, name));
+
+  it.each(["failed", "aborted"])(
+    "defers rollover through %s delivery on an alias",
+    async (outcome) => {
+      const sessionKey = `agent:main:pilot-delivery-${outcome}`;
+      const alias = `${sessionKey}-alias`;
+      const sessionId = "delivering-session";
+      const replacementId = "replacement-session";
+      const storeScope = "pilot-store";
+      const target = captureSessionTarget({ sessionKey, storeScope, aliases: [alias] });
+      const lookup = captureSessionTarget({ sessionKey: alias, storeScope });
+      const operation = createReplyOperation({
+        sessionKey,
+        sessionId,
+        target,
+        resetTriggered: false,
+      });
+      const delivery = createDeferredCore();
+      try {
+        operation.setPhase("running");
+        expect(shouldDeferImplicitReset(lookup, sessionId)).toBe(true);
+        operation.updateSessionId(replacementId);
+        expect(operation.hasOwnedSessionId(sessionId)).toBe(true);
+        expect(shouldDeferImplicitReset(lookup, sessionId)).toBe(false);
+        expect(shouldDeferImplicitReset(lookup, replacementId)).toBe(true);
+        if (outcome === "failed") {
+          operation.fail("run_failed", new Error("dispatch failed"));
+        } else {
+          operation.abortByUser();
+        }
+        operation.completeWithAfterClearBarrier(delivery.promise);
+        expect(operation.result?.kind).toBe(outcome);
+        expect(shouldDeferImplicitReset(lookup, sessionId)).toBe(false);
+        expect(shouldDeferImplicitReset(lookup, replacementId)).toBe(true);
+      } finally {
+        delivery.resolve();
+        operation.complete();
+        await operation.ownerSettlement;
+      }
+      expect(shouldDeferImplicitReset(lookup, sessionId)).toBe(false);
+      expect(shouldDeferImplicitReset(lookup, replacementId)).toBe(false);
+    },
+  );
+
+  it("does not mistake fenced cleanup or retained execution for delivery", async () => {
+    const sessionKey = "agent:main:pilot-fenced";
+    const target = captureSessionTarget({ sessionKey, storeScope: "pilot-store" });
+    const sessionId = "fenced-session";
+    const operation = createReplyOperation({
+      sessionKey,
+      sessionId,
+      target,
+      resetTriggered: false,
+    });
+    const releaseExecution = operation.retainExecution();
+    const delivery = createDeferredCore();
+    try {
+      operation.setPhase("running");
+      operation.registerTerminalProducerFence(async () => true);
+      expect(await operation.retireAdmissionAfterFencing()).toBe(true);
+      operation.fail("run_failed", new Error("fenced"));
+      expect(shouldDeferImplicitReset(target, sessionId)).toBe(false);
+      operation.completeWithAfterClearBarrier(delivery.promise);
+      expect(shouldDeferImplicitReset(target, sessionId)).toBe(false);
+      releaseExecution();
+      expect(shouldDeferImplicitReset(target, sessionId)).toBe(true);
+    } finally {
+      releaseExecution();
+      delivery.resolve();
+      operation.complete();
+      await operation.ownerSettlement;
+    }
+  });
 
   it("keeps a restart-interrupted lifecycle lease until the actual owner and delivery settle", async () => {
     const operation = operationFor("agent:main:pilot-lease", "pilot-lease");
@@ -408,13 +690,7 @@ describe("session controller executable pilot", () => {
     "conserves overflow identities against the existing %s queue boundary",
     (dropPolicy) => {
       let model: PilotMailbox = { capacity: 2, waiting: [], retired: [] };
-      const queue = {
-        cap: 2,
-        items: [] as PilotInput[],
-        dropPolicy,
-        droppedCount: 0,
-        summaryLines: [] as string[],
-      };
+      const queue = { cap: 2, items: [] as PilotInput[], dropPolicy };
       const retired: string[] = [];
       for (let n = 0; n < 6; n++) {
         const input = { id: "mail-" + n, authority: n % 2 ? "alice-policy" : "bob-policy" };
@@ -422,7 +698,6 @@ describe("session controller executable pilot", () => {
         if (
           applyQueueDropPolicy({
             queue,
-            summarize: (item) => item.id,
             onDrop: (items) => retired.push(...items.map((item) => item.id)),
           })
         ) {

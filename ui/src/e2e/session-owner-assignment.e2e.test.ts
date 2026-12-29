@@ -146,6 +146,7 @@ async function expectAssignmentAvatarLayout(page: Page, compact = false): Promis
         return {
           width: style.width,
           height: style.height,
+          slotWidth: getComputedStyle(slot).width,
           square: Math.abs(bounds.width - bounds.height) < 0.01,
           contained: bounds.left >= slotBounds.left && bounds.right <= slotBounds.right,
           gap: label.getBoundingClientRect().left - bounds.right,
@@ -156,6 +157,7 @@ async function expectAssignmentAvatarLayout(page: Page, compact = false): Promis
   expect(layout.length).toBeGreaterThan(0);
   for (const avatar of layout) {
     expect(avatar).toMatchObject({ width: "24px", height: "24px", square: true, contained: true });
+    expect(avatar.slotWidth).toBe("24px");
     expect(avatar.gap).toBeGreaterThanOrEqual(5.5);
   }
 }
@@ -270,9 +272,20 @@ suite.define(() => {
         async ({ page }) => {
           const gateway = await installOwnerGateway(page, false, [], "sessions");
           const roster = page.locator("openclaw-sessions-page");
-          const row = roster.locator("tbody tr").filter({
-            has: page.getByRole("checkbox", { name: `Select session: ${sessionKey}`, exact: true }),
+          const row = roster.locator(".session-row").filter({
+            has: page.getByRole("link", { name: "Owner outcome", exact: true }),
           });
+          await expectBrowser(row.getByRole("img", { name: "Created by Bob" })).toHaveCSS(
+            "width",
+            "32px",
+          );
+          await expectBrowser(row.locator(".session-row__agent")).toHaveCSS("width", "15px");
+          await row.hover();
+          const paints = await row.evaluate((element) => ({
+            row: getComputedStyle(element, "::before").backgroundColor,
+            ring: getComputedStyle(element.querySelector(".session-row__agent")!).boxShadow,
+          }));
+          expect(paints.ring.startsWith(`${paints.row} 0px 0px 0px 2px`)).toBe(true);
           await row.getByRole("button", { name: "Open session menu" }).click();
           const assignTo = page.getByRole("menuitem", { name: /^Assign to…?$/u });
           await expandAssignment(assignTo, width < 560);
@@ -306,7 +319,6 @@ suite.define(() => {
         await openSessionActions(page, surface);
         const { assignTo, panel } = ownerControls(page);
         const sibling = menuItem(page, "Move to group");
-        // Settle the opening animation before freezing raw pointer coordinates.
         await assignTo.click({ trial: true });
         const anchor = await assignTo.boundingBox();
         const target = await sibling.boundingBox();
@@ -320,7 +332,6 @@ suite.define(() => {
         const me = assignee(panel, "Me");
         await expectBrowser(me).toBeVisible();
 
-        // Native pointer steps matter: locator.hover retries around intercepting overlays.
         await page.mouse.move(target!.x + target!.width - 24, target!.y + target!.height / 2, {
           steps: 12,
         });
@@ -345,11 +356,7 @@ suite.define(() => {
         await expectBrowser(advanced).toHaveAttribute("aria-expanded", "false");
         await expectBrowser(me).toBeVisible();
 
-        // Follow a paced diagonal from the submenu-facing edge into a non-first
-        // choice. The native menu owner must keep the destination usable.
         const choice = assignee(panel, "Carol");
-        // Resolve animation/layout actionability before freezing pointer coordinates;
-        // the trial does not click or move the pointer into the submenu.
         await choice.click({ trial: true });
         const destination = await choice.boundingBox();
         const origin = await assignTo.boundingBox();
@@ -366,7 +373,6 @@ suite.define(() => {
             fromX + ((toX - fromX) * step) / 12,
             fromY + ((toY - fromY) * step) / 12,
           );
-          // This delay models pointer travel, not a wait for application readiness.
           await page.waitForTimeout(25);
         }
         await expectBrowser(assignTo).toHaveAttribute("aria-expanded", "true");
@@ -608,6 +614,10 @@ suite.define(() => {
             { length: 1000 },
             (_, i) => `Teammate ${String(i).padStart(4, "0")}`,
           );
+          const requestedPaths = new Set<string>();
+          page.on("request", (request) => {
+            requestedPaths.add(new URL(request.url()).pathname);
+          });
           const gateway = await installOwnerGateway(page, false, names);
           await gateway.deferNext("users.list");
           const trigger = page.getByRole("button", {
@@ -632,8 +642,16 @@ suite.define(() => {
           await expectBrowser(ownerChoices(page, compact)).toHaveCount(compact ? 2 : 1);
           await search.clear();
           await expectBrowser(ownerChoices(page, compact)).toHaveCount(compact ? 1005 : 1004);
+          await expect
+            .poll(() => requestedPaths.has("/api/users/profile-teammate-0000/avatar"))
+            .toBe(true);
+          const middleAvatar = "/api/users/profile-teammate-0500/avatar";
+          expect(requestedPaths.has(middleAvatar), "Offscreen teammate photo was requested").toBe(
+            false,
+          );
+          await assignee(page, "Teammate 0500", compact).scrollIntoViewIfNeeded();
+          await expect.poll(() => requestedPaths.has(middleAvatar)).toBe(true);
           await search.fill("Teammate 0999");
-          // Escape clears the query and keeps the field; the next Escape leaves the list.
           await search.press("Escape");
           await expectBrowser(search).toHaveValue("");
           await page.keyboard.press("Escape");

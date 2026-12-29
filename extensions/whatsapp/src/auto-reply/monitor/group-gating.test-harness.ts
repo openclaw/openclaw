@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { getChildLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { vi } from "vitest";
@@ -40,6 +41,7 @@ export function createGroupGatingTestHandler(params: {
     return undefined;
   });
   const handler = createWebOnMessageHandler({
+    buildContext: buildChannelInboundEventContext,
     cfg: params.cfg,
     verbose: false,
     connectionId: "group-admission-test",

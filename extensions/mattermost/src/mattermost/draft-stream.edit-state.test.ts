@@ -60,7 +60,6 @@ async function withPostFixture(
           } else if (!stored) {
             throw new Error("post not created");
           } else if (request.method === "PUT" && route === "/api/v4/posts/post-fixture") {
-            // Full UpdatePost preserves nil props/files but decodes omitted scalars to zero values.
             stored = {
               ...stored,
               message: input.message ?? "",
@@ -70,7 +69,6 @@ async function withPostFixture(
               file_ids: input.file_ids ?? stored.file_ids,
             };
           } else if (request.method === "PUT" && route === "/api/v4/posts/post-fixture/patch") {
-            // PatchPost applies mention suppression before Post.Patch replaces supplied properties.
             if (
               options.allowChannelMentions === false &&
               /\B@(channel|all|here)\b/i.test(input.message ?? "")

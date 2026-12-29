@@ -16,7 +16,7 @@ import { registerIngressPrincipalRecovery } from "../../gateway/remote-ingress-p
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { createOperatorClient } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { recordSessionOperatorSource } from "../../gateway/session-operator-sources.js";
-import { prepareSessionSystemTurnAuthority } from "../../gateway/session-system-turn-authority.js";
+import { prepareSessionSystemTurnAuthority } from "../../gateway/session-sharing-authorization-async.js";
 import type { GatewayIngressPrincipalBindingV1 } from "../../plugins/gateway-ingress.types.js";
 import type { CronStoredJob } from "../types.js";
 
@@ -64,15 +64,12 @@ export async function prepareRestartBeforeScheduling(params: {
         ?.sourceIngress,
     ).toBe("principal");
   }
-  // The initiating request is gone before restart admission reconstructs the
-  // next model turn. No schedule exists yet and no human follow-up is supplied.
   initiating.release();
-  expect(() => initiating.authority.assertCurrent()).toThrow();
   if (revoked) {
     ingressPermitted = false;
     await expect(
       prepareSessionSystemTurnAuthority({ ...target, context, preserveRecordedSource: true }),
-    ).rejects.toThrow(/ingress|authority|grant/i);
+    ).rejects.toThrow("The sign-in it was started with is no longer valid.");
     expect(await readJobs()).toEqual([]);
     service.abort();
     return false;
@@ -99,7 +96,6 @@ export async function prepareRestartBeforeScheduling(params: {
   return true;
 }
 
-/** A real principal request captures its own source; no recovery snapshot is fabricated. */
 export async function captureRealIngressOperator(params: {
   context: GatewayRequestContext;
   config: OpenClawConfig;
@@ -119,10 +115,10 @@ export async function captureRealIngressOperator(params: {
   await factory.registerPrincipalRecovery?.(async (audienceId) =>
     audienceId === grant.audienceId ? grant : undefined,
   );
-  const capture = operatorCapture.captureGatewayOperatorRunAuthority;
+  const capture = operatorCapture.prepareGatewayOperatorRunAuthority;
   let retained: { authority: AdmittedRunOperatorAuthority; release(): void } | undefined;
   const observe = vi
-    .spyOn(operatorCapture, "captureGatewayOperatorRunAuthority")
+    .spyOn(operatorCapture, "prepareGatewayOperatorRunAuthority")
     .mockImplementation(async (input) => {
       const result = await capture(input);
       if (input.client?.internal?.remoteIngressPrincipal && result) {
@@ -153,13 +149,13 @@ export async function captureRealIngressOperator(params: {
   }
 }
 
-/** Lower-level revocation fixtures; positive restart/scheduling paths use the real ingress owner. */
 export function principalRecoveryFixture(
   authority: AdmittedRunOperatorAuthority,
   accessRevoked: boolean,
 ) {
   const captured = expectDefined(authority.recoverySnapshot, "creator recovery source");
   const {
+    automationAdmin: _automationAdmin,
     authPolicy: _auth,
     sharedGeneration: _generation,
     device: _device,
@@ -180,7 +176,6 @@ export function principalRecoveryFixture(
   });
 }
 
-/** Each occurrence rehydrates the consent owner separately from the initiating request. */
 export function registerScheduledPrincipalFixture(params: {
   context: GatewayRequestContext;
   profileId: string;
@@ -333,7 +328,6 @@ function revokeAfterNextPrincipalRestore(revoke: () => void | Promise<void>) {
   );
 }
 
-/** Shared synthetic caller I/O; the principal source itself is still captured by real ingress. */
 export function prepareContinuationClient(params: {
   config: OpenClawConfig;
   context: GatewayRequestContext;

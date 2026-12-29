@@ -110,11 +110,9 @@ export function createGatewayMatrixConfig(params: {
       http: { endpoints: { responses: { enabled: true } } },
     },
   };
-  // Task-specific limits cannot change the selected treatment, runtime, or model settings.
   return mergeDeep(mergeDeep(baseConfig, params.configPatch ?? {}), {
     meta: { migrations: { skillWorkshopPlugin: true } },
     agents: matrixModelConfig(params.model, params.thinking),
-    // An options-only object disables activation, so auto must omit the whole setting.
     ...(params.mode === "auto"
       ? {}
       : { tools: { codeMode: { enabled: params.mode === "code", executor } } }),

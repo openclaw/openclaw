@@ -1,5 +1,3 @@
-// Standalone Node worker start/terminate diagnostic; no OpenClaw modules or native addons.
-// node --expose-gc scripts/perf/node-worker-churn-measure.mjs [noop|allocation|vm] [cycles=1000]
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { loadavg } from "node:os";

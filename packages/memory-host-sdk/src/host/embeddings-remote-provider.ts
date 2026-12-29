@@ -9,9 +9,6 @@ import type { EmbeddingProvider, EmbeddingProviderCallOptions } from "./embeddin
 import type { SsrFPolicy } from "./openclaw-runtime-network.js";
 import type { RemoteEmbeddingRequestAuth } from "./remote-http.js";
 
-// Remote embedding provider factory for OpenAI-compatible embeddings APIs.
-
-/** HTTP client details required by a remote embedding provider. */
 export type RemoteEmbeddingClient = {
   baseUrl: string;
   headers: Record<string, string>;
@@ -21,17 +18,13 @@ export type RemoteEmbeddingClient = {
   model: string;
 };
 
-/** Create an EmbeddingProvider backed by a remote embeddings endpoint. */
 export function createRemoteEmbeddingProvider(params: {
   id: string;
   client: RemoteEmbeddingClient;
   errorPrefix: string;
   maxInputTokens?: number;
-  /** Provider-documented cap on input items per embeddings request. */
   maxInputsPerRequest?: number;
-  /** Keep query arrays in one request when the provider has no query/document wire distinction. */
   batchQueryInputs?: boolean;
-  /** Additional payload fields; model and input remain owned by the shared request path. */
   buildRequestFields?: (kind: "query" | "document") => Record<string, unknown>;
 }): EmbeddingProvider {
   const { client } = params;
@@ -83,7 +76,6 @@ export function createRemoteEmbeddingProvider(params: {
   };
 }
 
-/** Resolve a normalized remote embedding client from provider config and model options. */
 export async function resolveRemoteEmbeddingClient(params: {
   provider: RemoteEmbeddingProviderId;
   capability?: string;

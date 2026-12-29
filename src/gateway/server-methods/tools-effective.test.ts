@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -83,6 +84,7 @@ const runtimeMocks = vi.hoisted(() => ({
   peekSessionMcpRuntime: vi.fn<() => SessionMcpRuntimeView | undefined>(() => undefined),
   resolveSessionMcpConfigSummary: vi.fn(() => ({
     fingerprint: "mcp:1:test",
+    pluginIdsByServer: new Map<string, string>(),
     serverNames: [] as string[],
   })),
   resolveAgentWorkspaceDir: vi.fn(() => "/tmp/workspace-main"),
@@ -183,6 +185,10 @@ const { applyFinalEffectiveToolPolicy } = await vi.importActual<
   typeof import("../../agents/embedded-agent-runner/effective-tool-policy.js")
 >("../../agents/embedded-agent-runner/effective-tool-policy.js");
 
+const { resolveEffectiveToolInventory } = await vi.importActual<InventoryModule>(
+  "../../agents/tools-effective-inventory.js",
+);
+
 type RespondCall = [boolean, unknown?, { code: number; message: string }?];
 async function invokeTools(
   params: Record<string, unknown> = { sessionKey: "main:abc" },
@@ -211,6 +217,28 @@ function mockSession(
   runtimeMocks.loadSessionEntry.mockReturnValueOnce(makeSession(entry, overrides));
 }
 
+function freezeInventoryClock() {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  onTestFinished(() => clock.mockRestore());
+}
+
+function previewInventory(
+  cfg: OpenClawConfig,
+  entry: Parameters<typeof mockSession>[0] = {},
+  localEmbedded?: boolean,
+) {
+  mockSession(entry, { cfg });
+  return readInventory(cfg, localEmbedded);
+}
+
+async function readInventory(cfg: OpenClawConfig, localEmbedded?: boolean) {
+  runtimeMocks.resolveEffectiveToolInventory.mockImplementation(resolveEffectiveToolInventory);
+  const respond = await invokeTools(undefined, cfg, { localEmbedded });
+  expectResponsesOk(respond);
+  const { groups, notices } = payloadOf(respond);
+  return { tools: groups.flatMap((group) => group.tools), notices };
+}
+
 function resolveEffectiveToolInventoryArg(callIndex = 0): Record<string, unknown> | undefined {
   return runtimeMocks.resolveEffectiveToolInventory.mock.calls[callIndex]?.[0];
 }
@@ -225,9 +253,16 @@ function payloadOf(respond: ReturnType<typeof vi.fn>) {
 
 const makeMcpCatalog = () => ({ version: 1, generatedAt: 1, servers: {}, tools: [] });
 
-function mockMcpConfigSummary(params: { fingerprint?: string; serverNames?: string[] } = {}): void {
+function mockMcpConfigSummary(
+  params: {
+    fingerprint?: string;
+    serverNames?: string[];
+    pluginIdsByServer?: Map<string, string>;
+  } = {},
+): void {
   runtimeMocks.resolveSessionMcpConfigSummary.mockReturnValueOnce({
     fingerprint: params.fingerprint ?? "mcp:1:test",
+    pluginIdsByServer: params.pluginIdsByServer ?? new Map(),
     serverNames: params.serverNames ?? ["reproProbe"],
   });
 }
@@ -361,37 +396,25 @@ describe("tools.effective handler", () => {
     expect(runtimeMocks.resolveEffectiveToolInventory).toHaveBeenCalledTimes(2);
     const inventoryField = field === "sessionId" ? "sessionId" : "workspaceDir";
     expect(resolveEffectiveToolInventoryArg(1)?.[inventoryField]).toBe(value);
+    const root = path.resolve(field === "spawnedWorkspaceDir" ? value : "/tmp/workspace-main");
+    expect(resolveEffectiveToolInventoryArg(1)).toMatchObject({
+      conversationCapabilityProfile: { workspace: { workspaceRoot: root, runtimeRoot: root } },
+    });
   });
 
   it("updates returned web_search availability when only the saved override changes", async () => {
-    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
-    onTestFinished(() => clock.mockRestore());
-    const { resolveEffectiveToolInventory } = await vi.importActual<InventoryModule>(
-      "../../agents/tools-effective-inventory.js",
-    );
-    runtimeMocks.resolveEffectiveToolInventory.mockImplementation(resolveEffectiveToolInventory);
+    freezeInventoryClock();
     const cfg: OpenClawConfig = {
       tools: { web: { search: { enabled: true, provider: "brave" } } },
     };
-    // Keep all other cache inputs and time fixed across both override transitions.
     for (const webSearch of [undefined, false, true, undefined]) {
-      mockSession({ toolOverrides: { webSearch } }, { cfg });
-      const respond = await invokeTools({ sessionKey: "main:abc" }, cfg);
-      expectResponsesOk(respond);
-      const payload = payloadOf(respond);
-      const toolIds = payload.groups?.flatMap((group) => group.tools?.map((tool) => tool.id) ?? []);
-      expect(toolIds?.includes("web_search")).toBe(webSearch !== false);
+      const { tools } = await previewInventory(cfg, { toolOverrides: { webSearch } });
+      expect(tools.some((tool) => tool.id === "web_search")).toBe(webSearch !== false);
     }
   });
 
   it("previews managed GitHub tools through the real inventory without credential discovery", async () => {
-    const { resolveEffectiveToolInventory } = await vi.importActual<InventoryModule>(
-      "../../agents/tools-effective-inventory.js",
-    );
-    runtimeMocks.resolveEffectiveToolInventory.mockImplementation(resolveEffectiveToolInventory);
-    // Keep the session and cache clock fixed while its selected runtime changes.
-    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
-    onTestFinished(() => clock.mockRestore());
+    freezeInventoryClock();
     for (const scenario of [
       { runtime: "openclaw", historical: "external", expected: true },
       { runtime: "external", historical: "openclaw", expected: false },
@@ -417,13 +440,6 @@ describe("tools.effective handler", () => {
           ],
         },
       };
-      mockSession(
-        {
-          agentHarnessId: scenario.historical,
-          sandbox: scenario.requiredSandbox ? "required" : undefined,
-        },
-        { cfg },
-      );
       runtimeMocks.readAcpSessionMetaForEntryAsync.mockResolvedValue(
         scenario.acp
           ? {
@@ -436,11 +452,14 @@ describe("tools.effective handler", () => {
             }
           : undefined,
       );
-      const respond = await invokeTools({ sessionKey: "main:abc" }, cfg, {
-        localEmbedded: scenario.localEmbedded,
-      });
-      expectResponsesOk(respond);
-      const tools = payloadOf(respond).groups.flatMap((group) => group.tools);
+      const { tools } = await previewInventory(
+        cfg,
+        {
+          agentHarnessId: scenario.historical,
+          sandbox: scenario.requiredSandbox ? "required" : undefined,
+        },
+        scenario.localEmbedded,
+      );
       expect(tools.some((tool) => tool.id === "gateway" || tool.id === "nodes")).toBe(false);
       const githubTools = tools.filter((tool) => tool.id.startsWith("github_"));
       expect(githubTools.map((tool) => tool.id)).toEqual(
@@ -472,23 +491,15 @@ describe("tools.effective handler", () => {
   });
 
   it("keeps cached GitHub previews separate when the selected runtime changes", async () => {
-    const { resolveEffectiveToolInventory } = await vi.importActual<InventoryModule>(
-      "../../agents/tools-effective-inventory.js",
-    );
-    runtimeMocks.resolveEffectiveToolInventory.mockImplementation(resolveEffectiveToolInventory);
-    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
-    onTestFinished(() => clock.mockRestore());
+    freezeInventoryClock();
     const cfg: OpenClawConfig = {
       plugins: {
         entries: { codex: { config: { codexDynamicToolsExclude: [" GitHub_Publish "] } } },
       },
     };
     for (const runtime of ["openclaw", "codex", "openclaw"]) {
-      mockSession({ agentRuntimeOverride: runtime }, { cfg });
-      const respond = await invokeTools({ sessionKey: "main:abc" }, cfg);
-      expectResponsesOk(respond);
-      const githubIds = payloadOf(respond)
-        .groups.flatMap((group) => group.tools)
+      const { tools } = await previewInventory(cfg, { agentRuntimeOverride: runtime });
+      const githubIds = tools
         .filter((tool) => tool.id === "github_identity_status" || tool.id === "github_publish")
         .map((tool) => tool.id);
       expect(githubIds).toEqual(
@@ -501,10 +512,6 @@ describe("tools.effective handler", () => {
   });
 
   it("refreshes partial GitHub previews when the Codex owner gains preview metadata", async () => {
-    const { resolveEffectiveToolInventory } = await vi.importActual<InventoryModule>(
-      "../../agents/tools-effective-inventory.js",
-    );
-    runtimeMocks.resolveEffectiveToolInventory.mockImplementation(resolveEffectiveToolInventory);
     const temp = createTempDirTracker();
     onTestFinished(temp.cleanup);
     const registrySnapshot = captureActivePluginRegistrySnapshot();
@@ -522,28 +529,25 @@ describe("tools.effective handler", () => {
     );
     setActivePluginRegistry(registry);
     runtimeMocks.getActivePluginRegistryVersion.mockReturnValue(1);
-    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
-    onTestFinished(() => clock.mockRestore());
+    freezeInventoryClock();
     const cfg: OpenClawConfig = {};
-    mockSession({ agentRuntimeOverride: "codex" }, { cfg });
-    const partial = await invokeTools({ sessionKey: "main:abc" }, cfg);
-    expectResponsesOk(partial);
-    const tools = payloadOf(partial).groups.flatMap((group) => group.tools);
-    expect(tools.some((tool) => tool.id === "read")).toBe(true);
-    expect(tools.some((tool) => tool.id === "github_publish")).toBe(false);
-    expect(tools.some((tool) => tool.id === "github_identity_status")).toBe(false);
-    expect(payloadOf(partial).notices).toContainEqual(
+    const session = makeSession({ agentRuntimeOverride: "codex" }, { cfg });
+    runtimeMocks.loadSessionEntry.mockReturnValue(session);
+    const partial = await readInventory(cfg);
+    expect(partial.tools.some((tool) => tool.id === "read")).toBe(true);
+    expect(partial.tools.some((tool) => tool.id === "github_publish")).toBe(false);
+    expect(partial.tools.some((tool) => tool.id === "github_identity_status")).toBe(false);
+    expect(partial.notices).toContainEqual(
       expect.objectContaining({ id: "codex-github-preview-unavailable" }),
     );
 
     restoreActivePluginRegistrySnapshot(registrySnapshot);
     runtimeMocks.getActivePluginRegistryVersion.mockReturnValue(2);
-    const upgraded = await invokeTools({ sessionKey: "main:abc" }, cfg);
-    expectResponsesOk(upgraded);
-    expect(
-      payloadOf(upgraded).groups.flatMap((group) => group.tools.map((tool) => tool.id)),
-    ).toEqual(expect.arrayContaining(["github_identity_status", "github_publish"]));
-    expect(payloadOf(upgraded).notices ?? []).not.toContainEqual(
+    const upgraded = await readInventory(cfg);
+    expect(upgraded.tools.map((tool) => tool.id)).toEqual(
+      expect.arrayContaining(["github_identity_status", "github_publish"]),
+    );
+    expect(upgraded.notices ?? []).not.toContainEqual(
       expect.objectContaining({ id: "codex-github-preview-unavailable" }),
     );
   });
@@ -551,10 +555,6 @@ describe("tools.effective handler", () => {
   it.each(["prepare_pr", "inspect_pr"])(
     "limits the GitHub preview to permitted %s actions",
     async (action) => {
-      const { resolveEffectiveToolInventory } = await vi.importActual<InventoryModule>(
-        "../../agents/tools-effective-inventory.js",
-      );
-      runtimeMocks.resolveEffectiveToolInventory.mockImplementation(resolveEffectiveToolInventory);
       const cfg: OpenClawConfig = {
         tools: {
           gatewayPolicy: {
@@ -563,12 +563,8 @@ describe("tools.effective handler", () => {
           },
         },
       };
-      mockSession({}, { cfg });
-      const respond = await invokeTools({ sessionKey: "main:abc" }, cfg);
-      expectResponsesOk(respond);
-      const tool = payloadOf(respond)
-        .groups.flatMap((group) => group.tools)
-        .find((candidate) => candidate.id === "github_publish");
+      const { tools } = await previewInventory(cfg);
+      const tool = tools.find((candidate) => candidate.id === "github_publish");
       expect(tool).toBeDefined();
       expect(tool?.rawDescription).toContain(action);
       expect(tool?.rawDescription).not.toContain("merge");
@@ -655,10 +651,6 @@ describe("tools.effective handler", () => {
   ])(
     "applies saved sandbox policy to core and warm MCP tools ($name)",
     async ({ required, sandboxTools, allowed, read }) => {
-      const { resolveEffectiveToolInventory } = await vi.importActual<InventoryModule>(
-        "../../agents/tools-effective-inventory.js",
-      );
-      runtimeMocks.resolveEffectiveToolInventory.mockImplementation(resolveEffectiveToolInventory);
       runtimeMocks.applyFinalEffectiveToolPolicy.mockImplementation(applyFinalEffectiveToolPolicy);
       const cfg: OpenClawConfig = {
         agents: { defaults: { sandbox: { mode: "off" } } },
@@ -667,13 +659,12 @@ describe("tools.effective handler", () => {
           sandbox: { tools: sandboxTools },
         },
       };
-      mockSession({ sandbox: required ? "required" : undefined, sandboxMode: "off" }, { cfg });
       mockMcpTools([makeMcpTool()]);
-      const respond = await invokeTools({ sessionKey: "main:abc" }, cfg);
-      expectResponsesOk(respond);
-      const ids = new Set(
-        payloadOf(respond).groups.flatMap((group) => group.tools.map((tool) => tool.id)),
-      );
+      const { tools } = await previewInventory(cfg, {
+        sandbox: required ? "required" : undefined,
+        sandboxMode: "off",
+      });
+      const ids = new Set(tools.map((tool) => tool.id));
       expect(ids.has("read")).toBe(read);
       expect([ids.has("web_search"), ids.has("reproProbe__probe_tool")]).toEqual([
         allowed,
@@ -683,9 +674,6 @@ describe("tools.effective handler", () => {
   );
 
   it("separates saved sandbox modes across in-flight and warm inventory requests", async () => {
-    const { resolveEffectiveToolInventory } = await vi.importActual<InventoryModule>(
-      "../../agents/tools-effective-inventory.js",
-    );
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     runtimeMocks.resolveEffectiveToolInventory.mockImplementation(async (params) => {
@@ -717,14 +705,14 @@ describe("tools.effective handler", () => {
     expect(runtimeMocks.resolveEffectiveToolInventory).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["matched", "wrong agent", "wrong key", "worker turn", "inactive"])(
-    "projects remote-exec sandbox policy with local mode off (%s)",
+  it.each(["matched", "matched codex", "wrong agent", "wrong key", "inactive"])(
+    "projects the runner's placement tool policy with local mode off (%s)",
     async (scenario) => {
       const placement =
         scenario === "inactive"
           ? localPlacement()
           : activePlacement("session-1", {
-              executionMode: scenario === "worker turn" ? "worker-turn" : "remote-exec",
+              executionMode: "remote-exec",
               agentId: scenario === "wrong agent" ? "other" : "main",
               sessionKey: scenario === "wrong key" ? "agent:main:other" : "main:abc",
             });
@@ -732,7 +720,10 @@ describe("tools.effective handler", () => {
       const getMany = vi.fn(() => new Map());
       const prepareRuntimeRefresh = vi.fn();
       mockSession(
-        { sandboxMode: "off" },
+        {
+          sandboxMode: "off",
+          ...(scenario === "matched codex" ? { agentRuntimeOverride: "codex" } : {}),
+        },
         { cfg: { agents: { defaults: { sandbox: { mode: "off" } } } } },
       );
       mockMcpTools([makeMcpTool()]);
@@ -745,8 +736,10 @@ describe("tools.effective handler", () => {
         },
       );
       expectResponsesOk(respond);
+      // A native OpenClaw placement offers the Gateway-local surface, as the
+      // runner does; other harnesses keep the agent's sandbox tool policy.
       expect(payloadOf(respond).groups.some((group) => group.source === "mcp")).toBe(
-        scenario !== "matched",
+        scenario !== "matched codex",
       );
       expect(getManyAsync).toHaveBeenCalledWith(["session-1"]);
       expect(getMany).not.toHaveBeenCalled();
@@ -784,7 +777,7 @@ describe("tools.effective handler", () => {
     async (available) => {
       const toolOverrides = { mcpToolsDeny: { docs: ["delete"] } };
       mockSession({ agentHarnessId: "codex", toolOverrides });
-      mockMcpConfigSummary();
+      mockMcpConfigSummary({ pluginIdsByServer: new Map([["reproProbe", "installed-probe"]]) });
       const catalog = makeMcpCatalog();
       const loadMcpToolCatalog = vi.fn().mockResolvedValue(available ? catalog : undefined);
       runtimeMocks.getRegisteredAgentHarness.mockReturnValueOnce({
@@ -811,6 +804,7 @@ describe("tools.effective handler", () => {
           includeSessionDenied: true,
         });
         expectPayloadGroupIds(respond, ["core", "mcp"]);
+        expect(payloadOf(respond).groups[1]?.tools[0]?.pluginId).toBe("installed-probe");
       } else {
         expectPayloadGroupIds(respond, ["core"], "mcp-not-yet-connected");
       }
@@ -855,7 +849,7 @@ describe("tools.effective handler", () => {
       };
     });
     const tool = {
-      ...createStubTool("fixture_lookup"),
+      ...createStubTool("fixture__lookup"),
       label: "Lookup",
       displaySummary: "Search the fixture.",
     };
@@ -870,7 +864,10 @@ describe("tools.effective handler", () => {
         deniedBySession: true,
       },
     });
-    mockMcpConfigSummary();
+    mockMcpConfigSummary({
+      serverNames: ["fixture"],
+      pluginIdsByServer: new Map([["fixture", "installed-owner"]]),
+    });
     mockWarmMcpRuntime(makeMcpCatalog());
     runtimeMocks.buildBundleMcpToolsFromCatalog.mockReturnValueOnce([
       tool,
@@ -889,12 +886,12 @@ describe("tools.effective handler", () => {
     expectPayloadGroupIds(respond, ["core", "mcp"]);
     const payload = payloadOf(respond);
     expect(payload.groups[1]?.tools[0]).toEqual({
-      id: "fixture_lookup",
-      label: "Lookup (bundle-mcp)",
+      id: "fixture__lookup",
+      label: "Lookup (installed-owner)",
       description: "Search the fixture.",
       rawDescription: "Search the fixture.",
       source: "mcp",
-      pluginId: "bundle-mcp",
+      pluginId: "installed-owner",
       mcpServer: "fixture",
       mcpToolName: "lookup",
       deniedBySession: true,
@@ -941,6 +938,28 @@ describe("tools.effective handler", () => {
         deniedBySession: true,
       },
     ]);
+  });
+
+  it("excludes both core and warm MCP tools for a model without tools", async () => {
+    runtimeMocks.acquireEffectiveToolInventoryRuntimeModelContext.mockImplementation(async () => ({
+      run: (project) =>
+        project({
+          modelApi: "openai-responses",
+          runtimeModel: makeProviderModelFixture({
+            id: "model",
+            provider: "fixture",
+            api: "openai-responses",
+            baseUrl: "https://catalog.example/v1",
+            compat: { supportsTools: false },
+          }),
+        }),
+      [Symbol.asyncDispose]: vi.fn(async () => {}),
+    }));
+    mockMcpTools([makeMcpTool()]);
+    const result = await readInventory({});
+    expect(runtimeMocks.buildBundleMcpToolsFromCatalog).toHaveBeenCalledOnce();
+    expect(result.tools).toEqual([]);
+    expect(result.notices?.filter((n) => n.id === "model-tools-unavailable")).toHaveLength(1);
   });
 
   it("quarantines warm MCP tools with schemas the runtime cannot project", async () => {

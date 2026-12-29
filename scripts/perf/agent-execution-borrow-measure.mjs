@@ -1,11 +1,3 @@
-// Agent execution borrowing with real worker commands and synthetic session rows.
-// --phase cold --capture sync|async measures capture and two assertions without a native handle.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-execution-borrow-measure.mjs
-//   --root <new-synthetic-directory> --source <saved-execution-owner.ts> --mode count|timing|allocation
-// Count separately; timing/allocation use original filesystem builtins. Run A1/B/A2 five times.
-// Verify one fewer main-thread stat per canonical borrow and unchanged worker results;
-// report CPU/allocation costs alongside the retained A/A controls. This is owner proof,
-// not a whole-Gateway throughput measurement; filesystem size does not affect warm capture.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -14,6 +6,7 @@ import { registerHooks, stripTypeScriptTypes, syncBuiltinESMExports } from "node
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -141,12 +134,7 @@ try {
   }
   global.gc();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const cpu = process.cpuUsage();
   const thread = process.threadCpuUsage();
@@ -160,9 +148,7 @@ try {
   let bytes;
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node) =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    bytes = sum(profile.head) / iterations;
+    bytes = sumSampledHeapBytes(profile.head) / iterations;
     inspector.disconnect();
   }
   console.log(

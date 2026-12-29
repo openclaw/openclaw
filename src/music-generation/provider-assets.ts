@@ -1,6 +1,6 @@
 import { canonicalizeBase64 } from "@openclaw/media-core/base64";
 import { maxBytesForKind } from "@openclaw/media-core/constants";
-import { extensionForMime } from "@openclaw/media-core/mime";
+import { detectMime, extensionForMime } from "@openclaw/media-core/mime";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readProviderBinaryResponse } from "../agents/provider-http-errors.js";
@@ -8,28 +8,31 @@ import { readResponseWithLimit } from "../infra/http-body.js";
 import {
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
-  fetchProviderDownloadResponse,
+  fetchProviderDownload,
   type ProviderOperationDeadline,
 } from "../media-understanding/shared.js";
 import type { GeneratedMusicAsset } from "./types.js";
 
-/** Candidate audio file returned by a provider before download. */
 type GeneratedMusicFileCandidate = {
   url: string;
   mimeType?: string;
   fileName?: string;
 };
 
+type GeneratedMusicResponseHandle = {
+  response: Response;
+  release?: () => Promise<void>;
+  mimeType?: string;
+};
+
 function normalizeSpecificAudioMimeType(value: unknown): string | undefined {
   const mimeType = normalizeOptionalString(value)?.split(";")[0]?.trim().toLowerCase();
-  // Generic binary types are less useful than known audio fallbacks for saved track names.
   if (!mimeType || mimeType === "application/octet-stream" || mimeType === "binary/octet-stream") {
     return undefined;
   }
   return mimeType;
 }
 
-/** Extract URL/file candidates from common provider response keys. */
 export function extractGeneratedMusicFileCandidates(
   payload: unknown,
   keys: readonly string[] = ["audio", "audio_file"],
@@ -65,7 +68,6 @@ export function extractGeneratedMusicFileCandidates(
   return candidates;
 }
 
-/** Convert a base64 provider payload into a generated music asset. */
 export function generatedMusicAssetFromBase64(params: {
   base64: string;
   mimeType: string;
@@ -84,7 +86,6 @@ export function generatedMusicAssetFromBase64(params: {
   };
 }
 
-/** Download a generated music URL with size limits and inferred audio metadata. */
 export async function downloadGeneratedMusicAsset(params: {
   candidate: GeneratedMusicFileCandidate;
   timeoutMs: number;
@@ -94,17 +95,12 @@ export async function downloadGeneratedMusicAsset(params: {
   index?: number;
   maxBytes?: number;
   validateBinaryResponse?: boolean;
-  /** Zero disables the binary reader's idle timeout without changing the total deadline. */
   chunkTimeoutMs?: number;
   includeSourceUrl?: boolean;
   fetchResponse?: (params: {
     deadline: ProviderOperationDeadline;
     timeoutMs: () => number;
-  }) => Promise<{
-    response: Response;
-    release?: () => Promise<void>;
-    mimeType?: string;
-  }>;
+  }) => Promise<GeneratedMusicResponseHandle>;
 }): Promise<GeneratedMusicAsset> {
   const deadline = createProviderOperationDeadline({
     timeoutMs: params.timeoutMs,
@@ -114,25 +110,20 @@ export async function downloadGeneratedMusicAsset(params: {
     deadline,
     defaultTimeoutMs: params.timeoutMs,
   });
-  const handle = params.fetchResponse
+  const handle: GeneratedMusicResponseHandle = params.fetchResponse
     ? await params.fetchResponse({ deadline, timeoutMs })
-    : {
-        response: await fetchProviderDownloadResponse({
-          url: params.candidate.url,
-          init: { method: "GET" },
-          deadline,
-          fetchFn: params.fetchFn,
-          provider: params.provider,
-          requestFailedMessage: params.requestFailedMessage,
-        }),
-      };
+    : await fetchProviderDownload({
+        url: params.candidate.url,
+        timeoutMs,
+        fetchFn: params.fetchFn,
+        provider: params.provider,
+        requestFailedMessage: params.requestFailedMessage,
+      });
   try {
-    const mimeType =
+    const declared =
       handle.mimeType ??
       normalizeSpecificAudioMimeType(handle.response.headers.get("content-type")) ??
-      normalizeSpecificAudioMimeType(params.candidate.mimeType) ??
-      "audio/mpeg";
-    const ext = extensionForMime(mimeType)?.replace(/^\./u, "") || "mp3";
+      normalizeSpecificAudioMimeType(params.candidate.mimeType);
     const maxBytes = params.maxBytes ?? maxBytesForKind("audio");
     const readOptions = {
       maxBytes,
@@ -148,6 +139,9 @@ export async function downloadGeneratedMusicAsset(params: {
     const buffer = params.validateBinaryResponse
       ? await readProviderBinaryResponse(handle.response, deadline.label, "audio", readOptions)
       : await readResponseWithLimit(handle.response, maxBytes, readOptions);
+    const detected = declared === undefined ? await detectMime({ buffer }) : undefined;
+    const mimeType = declared ?? (detected?.startsWith("audio/") ? detected : "audio/mpeg");
+    const ext = extensionForMime(mimeType)?.replace(/^\./u, "") || "mp3";
     return {
       buffer,
       mimeType,

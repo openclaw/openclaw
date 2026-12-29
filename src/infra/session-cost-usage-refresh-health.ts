@@ -10,7 +10,6 @@ export type UsageCostRefreshFailure = {
   reason: string;
 };
 
-/** Bounded health facts survive worker/process exits; successful refresh retires each fact. */
 export function openUsageCostRefreshFailures(
   env?: NodeJS.ProcessEnv,
 ): Required<PluginStateKeyedStore<UsageCostRefreshFailure>> {

@@ -157,26 +157,6 @@ func TestCodexTranslatorStripsInputWrapperEcho(t *testing.T) {
 	}
 }
 
-func TestBuildCodexTranslationPromptIncludesGuardrailsAndInput(t *testing.T) {
-	prompt := buildCodexTranslationPrompt("Hello\nworld")
-
-	for _, want := range []string{
-		"Return only the translated text",
-		"Do not wrap the response in an additional code fence",
-		"preserve every code fence already present in the input exactly",
-		"<openclaw_docs_i18n_input>",
-		"Hello\nworld",
-		"</openclaw_docs_i18n_input>",
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Fatalf("expected %q in prompt:\n%s", want, prompt)
-		}
-	}
-	if strings.Contains(prompt, "with no code fences") {
-		t.Fatalf("prompt must not instruct the translator to remove input fences:\n%s", prompt)
-	}
-}
-
 func TestRunCodexExecPromptUsesOutputLastMessage(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
@@ -225,6 +205,16 @@ input="$(cat)"
 case "$input" in
   *"Translate."*)
     echo "translation contract must not be repeated in user input" >&2
+    exit 1
+    ;;
+esac
+case "$input" in
+  *'<openclaw_docs_i18n_input>
+Hello
+  world
+</openclaw_docs_i18n_input>') ;;
+  *)
+    echo "translation input must reach stdin unchanged inside its wrapper" >&2
     exit 1
     ;;
 esac
@@ -282,7 +272,7 @@ printf 'translated from codex\n' > "$out"
 
 	got, err := runCodexExecPrompt(context.Background(), codexPromptRequest{
 		SystemPrompt: "Translate.",
-		Message:      "Hello",
+		Message:      "Hello\n  world",
 		Model:        "gpt-5.5",
 		Thinking:     "high",
 	})

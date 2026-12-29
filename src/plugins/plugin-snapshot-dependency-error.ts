@@ -1,4 +1,3 @@
-/** A managed generation cannot admit code outside its install-time source closure. */
 export class PluginSnapshotDependencyError extends Error {
   readonly code = "ERR_PLUGIN_SNAPSHOT_DEPENDENCY";
 

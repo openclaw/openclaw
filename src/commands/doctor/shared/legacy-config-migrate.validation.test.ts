@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import { migrateLegacyConfig } from "./legacy-config-migrate.js";
 import { prepareLegacyConfigMigrationRuntime } from "./legacy-config-migrate.test-support.js";
 
@@ -18,7 +19,10 @@ describe("legacy config migrate validation", () => {
       };
       const result = migrateLegacyConfig(
         raw,
-        { sourceConfigBeforeMigrations: raw },
+        {
+          sourceConfigBeforeMigrations: raw,
+          pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+        },
         semanticValidation,
       );
       expect(result.config?.agents?.defaults?.typingMode).toBe("thinking");
@@ -36,7 +40,10 @@ describe("legacy config migrate validation", () => {
       },
       session: { typingMode: "thinking" },
     };
-    const result = migrateLegacyConfig(raw, { sourceConfigBeforeMigrations: raw });
+    const result = migrateLegacyConfig(raw, {
+      sourceConfigBeforeMigrations: raw,
+      pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+    });
     expect(result.partiallyValid).toBe(true);
     expect(result.config).toEqual({
       ...raw,
@@ -52,16 +59,25 @@ describe("legacy config migrate validation", () => {
 
   it("preserves the restored MCP idle TTL during migration", () => {
     const raw = { mcp: { sessionIdleTtlMs: 1000.9 }, cron: { maxConcurrentRuns: 2 } };
-    const result = migrateLegacyConfig(raw, { sourceConfigBeforeMigrations: raw });
+    const result = migrateLegacyConfig(raw, {
+      sourceConfigBeforeMigrations: raw,
+      pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+    });
     expect(result.config?.mcp?.sessionIdleTtlMs).toBe(1000.9);
     expect(result.partiallyValid).toBeUndefined();
   });
 
   it("restores a schema-valid ambient owner after explicit roster normalization", () => {
     const raw = { agents: { ownership: "explicit", entries: { main: {}, ops: {} } } };
-    const result = migrateLegacyConfig(raw, { sourceConfigBeforeMigrations: raw });
+    const result = migrateLegacyConfig(raw, {
+      sourceConfigBeforeMigrations: raw,
+      pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+    });
     expect(result.partiallyValid).toBeUndefined();
     expect(result.config?.agents?.defaults?.systemAgent?.agentId).toBe("main");
+    expect(result.changes).toContain(
+      "Set agents.defaults.systemAgent.agentId to main for background tasks. Messages with no matching binding can now go to main without asking you to choose an agent. To route them to a different agent, add a matching rule in bindings.",
+    );
     expect(result.config).not.toHaveProperty("agents.defaults.heartbeat");
   });
 
@@ -79,6 +95,7 @@ describe("legacy config migrate validation", () => {
     const resolved = { diagnostics: { otel: { ...otel, logsExporter: "stdout" } } };
     const result = migrateLegacyConfig(authored, {
       sourceConfigBeforeMigrations: resolved,
+      pluginCompatibility: createPluginDoctorConfigContractsFixture(),
       context: { authoredRaw: authored, resolvedRaw: resolved },
     });
     expect(result.partiallyValid).toBeUndefined();

@@ -37,7 +37,6 @@ export function configureTelegramModuleMocks(stateDir: string, cfg: OpenClawConf
 
 vi.mock("openclaw/plugin-sdk/channel-outbound", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-outbound")>()),
-  // This harness proves the direct-delivery fallback, not durable owner admission.
   deliverStructuredInboundReplyWithMessageSendContext: async () => ({
     status: "unsupported",
     reason: "missing_outbound_handler",
@@ -87,7 +86,6 @@ vi.mock("./sent-message-cache.js", async (importOriginal) => ({
   wasSentByBot: () => false,
 }));
 
-/** Holds the production forward quiet window; a frozen clock keeps its 1 s delay. */
 export function holdForwardWindow() {
   vi.useFakeTimers({ toFake: ["performance"] });
   const timers = holdTelegramMediaTimeouts(1_000);
@@ -132,7 +130,6 @@ export function photoUpdate(params: MessageIds & { caption?: string }) {
   });
 }
 
-// forward_origin puts the entry on the forward debounce lane (1 s window).
 const forwardOrigin = {
   type: "user" as const,
   date: 1_736_300_000,
@@ -147,6 +144,17 @@ export function forwardedPhotoUpdate(params: MessageIds) {
   return messageUpdate(params, {
     forward_origin: forwardOrigin,
     photo: photoUpdate(params).message.photo,
+  });
+}
+
+export function voiceUpdate(params: MessageIds) {
+  return messageUpdate(params, {
+    voice: {
+      file_id: `voice-${params.messageId}`,
+      file_unique_id: `voice-unique-${params.messageId}`,
+      duration: 11,
+      mime_type: "audio/ogg",
+    },
   });
 }
 

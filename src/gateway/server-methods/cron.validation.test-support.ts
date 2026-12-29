@@ -96,14 +96,15 @@ export function createCronTestContext(
         async (
           id: string,
           patch: Partial<CronJob>,
-          precondition: (job: CronJob, nowMs: number) => void | Promise<void>,
+          precondition: Parameters<CronService["updateWithPrecondition"]>[2],
           opts?: MutationOptions,
         ) => {
           const job = jobs.find((candidate) => candidate.id === id);
           if (!job) {
             throw new Error(`unknown automation id: ${id}`);
           }
-          await precondition(job, Date.now());
+          const validation = await precondition(job, Date.now());
+          await validation?.readDelivery();
           captureAuthority(opts);
           return await update(id, patch);
         },
@@ -150,6 +151,7 @@ export function createCronTestContext(
         const nextOffset = offset + pageJobs.length;
         return {
           jobs: freezeJsonSnapshot(structuredClone(pageJobs)),
+          selectedJobIds: matchesJob ? new Set(filteredJobs.map((job) => job.id)) : undefined,
           snapshotRevision: resolveCronListSnapshotRevision(
             filteredJobs,
             resolveCronListSnapshotRows(filteredJobs),

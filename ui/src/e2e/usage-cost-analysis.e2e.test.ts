@@ -34,6 +34,7 @@ const totals = {
   cacheReadCost: 6,
   cacheWriteCost: 2,
   missingCostEntries: 0,
+  cacheUnmeasuredInput: 0,
 };
 
 const emptyTotals = createEmptyCostUsageTotals();
@@ -179,7 +180,6 @@ suite.define(() => {
           });
           await page.goto(`${suite.server.baseUrl}usage`);
           await selectUsageTimeZone(page, timeZone);
-          // The page title stays with its subtitle instead of moving into the toolbar row.
           await page.locator(".content-header--stacked .page-title").waitFor();
           const content = page.locator("main.content");
           await expect
@@ -333,7 +333,6 @@ suite.define(() => {
           },
         });
 
-        // The chart draws the selected calendar range, so "today" must contain the mocked day.
         await page.clock.setFixedTime(new Date("2026-05-14T12:00:00.000Z"));
         await page.goto(`${suite.server.baseUrl}usage`);
         const pendingRow = page.locator(".session-bar-row").filter({ hasText: "Pending session" });
@@ -345,7 +344,6 @@ suite.define(() => {
           .poll(async () => (await gateway.getRequests("sessions.usage")).at(-1)?.params)
           .toMatchObject({ mode: "utc" });
         await expect.poll(() => cachedRow.count(), { timeout: 10_000 }).toBe(1);
-        // A refreshing report still draws the whole range; pick the recorded day.
         await page.locator(".daily-bar-wrapper:not(.daily-bar-wrapper--pending)").last().click();
 
         await expect.poll(() => cachedRow.count()).toBe(1);
@@ -482,17 +480,9 @@ suite.define(() => {
       await page.getByRole("button", { name: "Cost", exact: true }).click();
       await display.click();
 
-      const windowCards = page.locator(".cost-window");
-      await expect.poll(() => windowCards.count()).toBe(4);
       await expect
-        .poll(async () => ({
-          labels: await windowCards.locator(".cost-window__label").allTextContents(),
-          values: await trimmedTexts(windowCards.locator(".cost-window__value")),
-        }))
-        .toEqual({
-          labels: ["Selected range", "Today", "Last 7 days", "Last 30 days"],
-          values: ["$32.00", "$11.00", "$20.00", "$27.00"],
-        });
+        .poll(async () => (await trimmedTexts(page.locator(".usage-metric-badge strong")))[1])
+        .toBe("$32.00");
       await expectTexts(page.locator(".daily-chart-scale span"), ["$20", "$10", "$0"]);
       await expectText(page.locator(".usage-insight-card", { hasText: "Top providers" })).toContain(
         "OpenAI",

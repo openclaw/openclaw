@@ -1,10 +1,6 @@
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-/**
- * Lazy-loaded dependency bundle for remote-profile tab operation tests.
- */
 import { afterEach, beforeEach, vi } from "vitest";
 
-/** Modules and helpers shared by remote-profile tab operation tests. */
 export type RemoteProfileTestDeps = {
   cdpModule: typeof import("./cdp.js");
   chromeModule: typeof import("./chrome.js");
@@ -21,7 +17,6 @@ export type RemoteProfileTestDeps = {
   originalFetch: typeof import("./server-context.remote-tab-ops.harness.js").originalFetch;
 };
 
-/** Loads remote-profile tab operation dependencies after Chrome mocks are installed. */
 const loadRemoteProfileTestDepsOnce = createLazyRuntimeModule(() =>
   (async () => {
     await import("./server-context.chrome-test-harness.js");
@@ -60,7 +55,6 @@ const loadRemoteProfileTestDepsOnce = createLazyRuntimeModule(() =>
 
 export const loadRemoteProfileTestDeps = loadRemoteProfileTestDepsOnce;
 
-/** Installs per-test mock reset and Playwright connection cleanup. */
 export function installRemoteProfileTestLifecycle(deps: RemoteProfileTestDeps): void {
   beforeEach(() => {
     vi.clearAllMocks();

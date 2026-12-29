@@ -1,8 +1,8 @@
 import { createRoot, createSignal } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { createDeferred } from "../../../test/helpers/promise.ts";
-import { getRenderedModalDialog } from "../test-helpers/modal-dialog.ts";
+import { getRenderedModalDialog, nextFrame } from "../test-helpers/modal-dialog.ts";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { showConfirmChoiceDialog, showConfirmDialog } from "./confirm-dialog.ts";
 import { showInputDialog } from "./input-dialog.tsx";
@@ -12,8 +12,8 @@ let controller: AbortController;
 let trigger: HTMLButtonElement;
 async function setViewport(width: number, height: number) {
   await page.viewport(width, height);
-  // The parent viewport command can finish before the test iframe resizes.
   await expect.poll(() => window.innerWidth).toBe(width);
+  await nextFrame();
 }
 beforeEach(async () => {
   await setViewport(1280, 720);
@@ -35,6 +35,29 @@ afterEach(async () => {
 });
 
 describe("promise dialog native focus and dismissal", () => {
+  it("keeps the acknowledgement above the actions after scrolling past a long title", async () => {
+    await setViewport(160, 320);
+    const result = showConfirmDialog({
+      title: `Import ${"Example".repeat(13)}?`,
+      message: "Review this template before importing it.",
+      details: "Example template",
+      requiredAcknowledgement: "I reviewed this template.",
+      confirmLabel: "Import",
+      signal: controller.signal,
+    });
+    const { dialog } = await getRenderedModalDialog(document.body);
+    await Promise.all(dialog.getAnimations().map((animation) => animation.finished));
+    const checkbox = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    checkbox.scrollIntoView({ block: "center" });
+    const actions = dialog.querySelector("openclaw-modal-actions")!;
+    expect(checkbox.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      actions.getBoundingClientRect().top,
+    );
+    await userEvent.click(checkbox);
+    await userEvent.click(button("Import"));
+    await expect(result).resolves.toBe(true);
+  });
+
   it("retains confirmation while live authority is unavailable", async () => {
     const live = createRoot((dispose) => {
       const [connected, setConnected] = createSignal(true);
@@ -108,7 +131,6 @@ describe("promise dialog native focus and dismissal", () => {
     await expect.poll(order).toEqual([secondary, primary, "Cancel"]);
     expect(document.activeElement).toBe(button("Cancel"));
     for (const name of ["close", secondary, primary, "Cancel"]) {
-      // macOS WebKit uses Option-Tab to visit each control inside the dialog.
       if (
         navigator.platform.includes("Mac") &&
         navigator.userAgent.includes("AppleWebKit") &&
@@ -160,5 +182,93 @@ describe("promise dialog native focus and dismissal", () => {
     pending.resolve(null);
     await expect(result).resolves.toBe("Synthetic session");
     expect(document.activeElement).toBe(trigger);
+  });
+});
+
+describe("shared dialog action row", () => {
+  it.each([
+    [390, 844],
+    [390, 240],
+    [320, 844],
+    [320, 240],
+    [1280, 720],
+  ])("keeps buttons even, reachable and in Tab order at %d x %d", async (width, height) => {
+    await setViewport(width, height);
+    void showConfirmChoiceDialog({
+      title: "Remove Synthetic project?",
+      message:
+        "People can no longer start sessions in this project. You can keep the cloned checkout on disk or delete it.",
+      confirmLabel: "Remove",
+      alternativeLabel: "Remove and delete checkout",
+      signal: controller.signal,
+    });
+    const { dialog } = await getRenderedModalDialog(document.body);
+    await Promise.all(dialog.getAnimations().map((animation) => animation.finished));
+    const row = document.querySelector<HTMLElement>("openclaw-modal-actions")!;
+    const buttons = ["Cancel", "Remove and delete checkout", "Remove"].map(button);
+    const box = (element: Element) => element.getBoundingClientRect();
+    const style = getComputedStyle(row);
+    const left = box(row).left + Number.parseFloat(style.paddingLeft);
+    const right = box(row).right - Number.parseFloat(style.paddingRight);
+    const lines = Map.groupBy(buttons, (action) => Math.round(box(action).top));
+    if (width === 1280) {
+      expect(lines.size).toBe(1);
+      expect(box(buttons[0]!).left).toBeGreaterThan(left + 50);
+    }
+    for (const line of lines.values()) {
+      if (width < 1280) {
+        expect(Math.abs(box(line[0]!).left - left)).toBeLessThanOrEqual(1);
+      }
+      expect(Math.abs(box(line.at(-1)!).right - right)).toBeLessThanOrEqual(1);
+    }
+    expect(box(document.querySelector(".oc-dialog__description")!).bottom).toBeLessThanOrEqual(
+      box(buttons[0]!).top,
+    );
+    const body = document.querySelector<HTMLElement>(".oc-modal-dialog__body")!;
+    body.scrollTop = body.scrollHeight;
+    expect(box(buttons[2]!).bottom).toBeLessThanOrEqual(box(body).bottom + 1);
+    document.querySelector<HTMLElement>(".oc-dialog__close")!.focus();
+    const mac = navigator.platform.includes("Mac") && /Version\/.*Safari/.test(navigator.userAgent);
+    for (const action of buttons) {
+      await (mac ? userEvent.keyboard("{Alt>}{Tab}{/Alt}") : userEvent.tab());
+      expect(document.activeElement).toBe(action);
+    }
+  });
+});
+
+describe("shared text-entry dialog composition", () => {
+  it("keeps an IME composition-confirm Enter from submitting the form", async () => {
+    const submit = vi.fn(async () => null);
+    const result = showInputDialog({
+      title: "Rename group",
+      signal: controller.signal,
+      submit,
+    });
+    const { modal } = await getRenderedModalDialog(document.body);
+    const input = modal.querySelector<HTMLInputElement>('input[name="value"]')!;
+    input.value = "に";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+
+    const confirmed = new CompositionEvent("compositionend", { bubbles: true });
+    input.dispatchEvent(confirmed);
+    const enterAfterConfirmation = (elapsedMs: number) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        keyCode: 13,
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(event, "timeStamp", { value: confirmed.timeStamp + elapsedMs });
+      input.dispatchEvent(event);
+      return event;
+    };
+
+    expect(enterAfterConfirmation(1).defaultPrevented).toBe(true);
+    expect(enterAfterConfirmation(99).defaultPrevented).toBe(true);
+    expect(enterAfterConfirmation(100).defaultPrevented).toBe(false);
+    expect(submit).not.toHaveBeenCalled();
+
+    controller.abort();
+    await expect(result).resolves.toBeNull();
   });
 });

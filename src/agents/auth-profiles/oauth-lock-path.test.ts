@@ -34,8 +34,6 @@ describe("resolveOAuthRefreshLockPath", () => {
   });
 
   it("is immune to simple concat collisions at the provider/profile boundary", () => {
-    // With a plain `${provider}:${profileId}` hash input, the pair
-    // ("a", "b:c") would collide with ("a:b", "c"). Tuple encoding rules that out.
     expect(resolveOAuthRefreshLockPath("a", "b:c")).not.toBe(
       resolveOAuthRefreshLockPath("a:b", "c"),
     );
@@ -54,7 +52,6 @@ describe("resolveOAuthRefreshLockPath", () => {
       OPENCLAW_STATE_DIR: path.join(stateDir, "second"),
     });
 
-    expect(first).not.toBe(second);
     expect(path.dirname(first)).toBe(path.join(stateDir, "first", "locks", "oauth-refresh"));
     expect(path.dirname(second)).toBe(path.join(stateDir, "second", "locks", "oauth-refresh"));
   });

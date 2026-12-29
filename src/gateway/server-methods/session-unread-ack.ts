@@ -18,12 +18,16 @@ export type SessionPatchTargetIdentity = Pick<
   | "key"
 >;
 
-const CONDITIONAL_UNREAD_ACK_ALLOWED_KEYS = new Set([
-  "agentId",
-  "expectedLifecycleRevision",
-  "expectedMarkedUnreadAt",
-  "expectedSessionId",
+export const SESSION_PATCH_ADDRESS_KEYS = [
   "key",
+  "agentId",
+  "expectedSessionId",
+  "expectedLifecycleRevision",
+] as const;
+
+const CONDITIONAL_UNREAD_ACK_ALLOWED_KEYS = new Set([
+  ...SESSION_PATCH_ADDRESS_KEYS,
+  "expectedMarkedUnreadAt",
   "unread",
 ]);
 
@@ -36,10 +40,6 @@ export function isReadMarkerOnly(patch: { unread?: boolean }): boolean {
   );
 }
 
-/**
- * A patch that carries nothing but the read acknowledgement itself (plus its
- * compare-and-swap preconditions).
- */
 function isSessionUnreadAckOnlyPatch(patch: { unread?: boolean }): boolean {
   return patch.unread === false && isReadMarkerOnly(patch);
 }

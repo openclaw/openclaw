@@ -1,6 +1,7 @@
+import AVFAudio
 import Foundation
-import OpenClawKit
 import Observation
+import OpenClawKit
 import Testing
 import XCTest
 @testable import OpenClaw
@@ -81,7 +82,7 @@ struct TalkMicrophoneMuteTests {
                 "late duplicate", isFinal: true, pttCaptureId: nil, recognitionGeneration: generation)
 
             #expect(await fixture.requests.prompts == [
-                "Talk Mode active. Reply in a concise, spoken tone.\n\nfive four",
+                "five four",
             ])
             #expect(manager.isEnabled)
             #expect(manager.isMicrophoneMuted)
@@ -113,7 +114,7 @@ struct TalkMicrophoneMuteTests {
             await manager._test_handleTranscript(
                 "late final", isFinal: true, pttCaptureId: nil, recognitionGeneration: generation)
             #expect(await fixture.requests.prompts == [
-                "Talk Mode active. Reply in a concise, spoken tone.\n\nfive four",
+                "five four",
             ])
         }
     }
@@ -139,7 +140,7 @@ struct TalkMicrophoneMuteTests {
                 toggle == .emptyUnmute ? "" : "five four", isFinal: true,
                 pttCaptureId: nil, recognitionGeneration: oldGeneration)
             let expected = toggle == .emptyUnmute ? [] : [
-                "Talk Mode active. Reply in a concise, spoken tone.\n\nfive four",
+                "five four",
             ]
             #expect(await fixture.requests.prompts == expected)
             if toggle == .remute {
@@ -223,6 +224,46 @@ struct TalkMicrophoneMuteTests {
         #expect(manager.phase == .speaking)
         #expect(!manager.isListening)
     }
+
+    #if targetEnvironment(simulator)
+    @Test func `realtime Talk reflects iOS microphone mute changes`() async {
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        let session = TalkRealtimeWebRTCSession(
+            gateway: GatewayNodeSession(),
+            sessionKey: "main",
+            transcriptStore: TalkRealtimeTranscriptStore(),
+            delegate: manager)
+        defer { manager.stop() }
+        manager._test_prepareEnabledRealtimeSessionForClose(direct: session)
+        manager.realtimeSession(session, didChangeStatus: "Connecting")
+
+        for (index, muted) in [true, false, true].enumerated() {
+            let changed = XCTestExpectation(description: "Talk reflects the iOS microphone mute state")
+            withObservationTracking {
+                _ = manager.isMicrophoneMuted
+            } onChange: {
+                changed.fulfill()
+            }
+            NotificationCenter.default.post(
+                name: AVAudioApplication.inputMuteStateChangeNotification,
+                object: AVAudioApplication.shared,
+                userInfo: [AVAudioApplication.muteStateKey: muted])
+            #expect(await XCTWaiter.fulfillment(of: [changed], timeout: 2) == .completed)
+            #expect(manager.isMicrophoneMuted == muted)
+            #expect(manager.isListening == !muted)
+            #expect(manager.isEnabled)
+            if index == 0 {
+                #expect(manager.phase == .connecting)
+                manager.realtimeSession(session, didChangeStatus: "Listening")
+                #expect(manager.isMicrophoneMuted)
+                #expect(!manager.isListening)
+            }
+        }
+
+        manager.stop()
+        #expect(manager.isMicrophoneMuted)
+    }
+    #endif
 }
 
 private actor NativeMuteRequests {

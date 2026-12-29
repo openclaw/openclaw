@@ -57,6 +57,7 @@ suite.define(() => {
               prepared++;
               return {
                 latestRevision: current.revision,
+                dictationConflict: false,
                 signature: current.text,
                 onCurrentWins: () => {
                   currentWins = true;
@@ -176,7 +177,6 @@ suite.define(() => {
               request.dispatchEvent(new Event("error"));
             }
           });
-          // Inject only the browser I/O outcome; the real chat owns every refresh and render.
           Object.defineProperty(IDBFactory.prototype, "open", {
             value(...args: Parameters<typeof open>) {
               if (recovered) {
@@ -203,6 +203,9 @@ suite.define(() => {
         const alert = notice.getByRole("alert");
         await alert.waitFor();
         expect(await alert.textContent()).toContain("Couldn’t access your saved messages.");
+        const saveWarning = page.getByText("Couldn’t save the previous draft.", { exact: true });
+        expect(await composer.inputValue()).toBe("");
+        expect(await saveWarning.count()).toBe(0);
         expect(await notice.textContent()).not.toContain("Free browser storage");
         expect(await notice.textContent()).not.toContain("older browser");
         expect(await notice.getByRole("button", { name: "Restore", exact: true }).count()).toBe(0);
@@ -231,6 +234,7 @@ suite.define(() => {
         }
         expect(await original!.evaluate((node) => node.isConnected)).toBe(true);
         await page.evaluate(() => window.dispatchEvent(new Event("test:release-storage")));
+        await saveWarning.waitFor();
         await alert.waitFor();
         expect(await original!.evaluate((node) => node.isConnected)).toBe(true);
         await page.evaluate(() => window.dispatchEvent(new Event("test:recover-storage")));
@@ -355,7 +359,6 @@ suite.define(() => {
         );
         await edited.locator(".chat-queue__edit-cancel").click();
         await expect.poll(() => left.locator(".chat-queue__edit-input").count()).toBe(0);
-        // Cancel releases the local hold; no peer mutation or retry should be needed to drain.
         await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(2);
         const first = (await gateway.getRequests("chat.send"))[1]!;
         expect(first.params).toMatchObject({
@@ -481,7 +484,6 @@ suite.define(() => {
           expect(await page.evaluate((key) => sessionStorage.getItem(key), legacyKey)).toBe(
             legacyValue,
           );
-          // Leaving Incognito reveals the retained source, never an adopted destination.
           await fixture.evaluate(({ host, view }) => {
             host.selectedChatSessionIncognito = false;
             view.update({
@@ -566,7 +568,6 @@ suite.define(() => {
         const owner = { gatewayOwner: "main-key-change", recoveryScope: "credential" };
         const legacy = { ...owner, scopeKey: "agent:main:main\u0000agent:main" };
         await store.seed(legacy, "original main draft", 10, "original");
-        // Migration has no current-defaults input: captured keys own the transfer.
         await store.prepare(owner);
         return {
           original: await store.read({

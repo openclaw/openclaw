@@ -9,7 +9,6 @@ import type { AcpSessionReadContextInput } from "./session-meta-read.types.js";
 
 export type { AcpSessionReadContextInput } from "./session-meta-read.types.js";
 
-/** Capture routing inputs before a read yields, retaining the caller's live assertion. */
 export async function captureAcpSessionReadContext(params: AcpSessionReadContextInput) {
   const cwd = tryProcessCwd();
   const assertCallerCurrent = params.assertCurrent;

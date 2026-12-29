@@ -14,10 +14,6 @@ import type {
 import type { TranscriptEntryAnchor } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { expectTypeOf } from "vitest";
 
-// Released contracts: v2026.9.9 (bcfc88812a35243893585dbeca87ca41b48272ca).
-// Transcript callback types and execution ordering have their own preparation-compat
-// and runtime.worker-preparation fixtures; these imports must remain type-only.
-// Retains released synchronous SessionManager persistence results.
 type IdWriter =
   | "appendMessage"
   | "appendCompaction"
@@ -67,7 +63,6 @@ expectTypeOf<Rewrite["commit"]>().toEqualTypeOf<
 >();
 expectTypeOf<ReturnType<Rewrite["commit"]>>().toEqualTypeOf<void>();
 
-// Retains released extension and replay methods with exact void returns.
 expectTypeOf<Parameters<ExtensionAPI["appendEntry"]>>().toEqualTypeOf<
   [customType: string, data?: unknown]
 >();
@@ -87,19 +82,25 @@ expectTypeOf<Parameters<PluginReplayState["appendCustomEntry"]>>().toEqualTypeOf
 >();
 expectTypeOf<ReturnType<PluginReplayState["appendCustomEntry"]>>().toEqualTypeOf<void>();
 
-// Retains released session-store callbacks alongside prepared replacements.
 type Patch = Parameters<typeof patchSessionEntry>[0];
+type StoreUpdate = Parameters<typeof updateSessionStoreEntry>[0]["update"];
+type EntryWrite = Partial<Omit<SessionEntry, "$creatorSession">>;
+type PublishedResult = Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null;
 expectTypeOf<Patch["update"]>().toEqualTypeOf<
   (
     entry: SessionEntry,
     context: { existingEntry?: SessionEntry },
-  ) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null
+  ) => Promise<EntryWrite | null> | EntryWrite | null
 >();
+expectTypeOf<
+  (entry: SessionEntry, context: { existingEntry?: SessionEntry }) => PublishedResult
+>().toExtend<Patch["update"]>();
 expectTypeOf<Patch["assertCommitAllowed"]>().toEqualTypeOf<(() => void) | undefined>();
 expectTypeOf<ReturnType<NonNullable<Patch["assertCommitAllowed"]>>>().toEqualTypeOf<void>();
-expectTypeOf<Parameters<typeof updateSessionStoreEntry>[0]["update"]>().toEqualTypeOf<
-  (entry: SessionEntry) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null
+expectTypeOf<StoreUpdate>().toEqualTypeOf<
+  (entry: SessionEntry) => Promise<EntryWrite | null> | EntryWrite | null
 >();
+expectTypeOf<(entry: SessionEntry) => PublishedResult>().toExtend<StoreUpdate>();
 expectTypeOf<ReturnType<typeof getSessionEntry>>().toEqualTypeOf<SessionEntry | undefined>();
 expectTypeOf<ReturnType<typeof patchSessionEntry>>().toEqualTypeOf<Promise<SessionEntry | null>>();
 expectTypeOf<ReturnType<typeof updateSessionStoreEntry>>().toEqualTypeOf<

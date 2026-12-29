@@ -69,8 +69,6 @@ export function resolveAgentWaitSource(
   if (activeChatEntry) {
     return activeChatEntry.adapter.kind === "agent" ? "agent" : "chat";
   }
-  // Cancellation can retire the controller before dispatch publishes its result;
-  // sessionless admissions also retain their RPC owner in the accepted dedupe.
   return isAcceptedAgentDedupePayload(context.dedupe.get(`agent:${runId}`)?.payload)
     ? "agent"
     : undefined;
@@ -192,16 +190,8 @@ export function replayAgentTurnIfCached(params: {
     params.acceptedOnly &&
     isAcceptedAgentDedupePayload(cached.payload) &&
     !cached.payload.reservationId &&
-    !hasUnretiredRpcSource(
-      runId,
-      {
-        sessionKey: normalizeOptionalString(cached.payload.sessionKey),
-        agentId: normalizeOptionalString(cached.payload.agentId),
-      },
-      params.context.resolveGatewayContext,
-    )
+    !hasUnretiredRpcSource(runId, params.context.resolveGatewayContext)
   ) {
-    // Durable private input owns recovery after the accepted controller is gone.
     return false;
   }
   if (cached.ok && isAcceptedAgentDedupePayload(cached.payload)) {

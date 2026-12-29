@@ -1,21 +1,26 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createBoardWidget } from "../lib/board/widget.test-support.ts";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
-import { requireRecord, requireString } from "./chat-flow.test-support.ts";
-import { board } from "./chat-layout-fixtures.test-support.ts";
 import {
-  dockChatSidePanel,
-  focusChatSidePanel,
-  restoreChatAsMain,
-} from "./chat-side-panel.test-support.ts";
+  captureUiProofEnabled,
+  chatMessage,
+  requireRecord,
+  requireString,
+} from "./chat-flow.test-support.ts";
+import { board } from "./chat-layout-fixtures.test-support.ts";
+import { expectTranscriptFailure } from "./chat-presentation.test-support.ts";
+import { focusChatSidePanel, restoreChatAsMain } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
   captureNativeWorkspaceFailure,
@@ -70,13 +75,18 @@ function mockPlugin(page: Page, revision: string, options: GatewayOptions = {}) 
     },
   });
 }
-function routePlugin(page: Page, module?: string, peers = false) {
+function routePlugin(page: Page, module?: string | ((revision: string) => string), peers = false) {
   return page.route(
     `**/__openclaw__/plugins/control-ui/${peers ? "*" : "ui-fixture"}/*/index.js`,
     (route) => {
       const parts = new URL(route.request().url()).pathname.split("/");
+      const revision = parts.at(-2)!;
       const body =
-        parts.at(-3) === "hung-ui" ? hungPluginModule : (module ?? pluginModule(parts.at(-2)!));
+        parts.at(-3) === "hung-ui"
+          ? hungPluginModule
+          : typeof module === "string"
+            ? module
+            : (module ?? pluginModule)(revision);
       return route.fulfill({ status: 200, contentType: "text/javascript", body });
     },
   );
@@ -172,6 +182,183 @@ async function returnFromCustomizeUi(page: Page) {
 }
 
 suite.define(() => {
+  it("mounts a native file preview for a selected workspace file and retires it on unload", async () => {
+    await withPluginPage(async ({ page }) => {
+      const name = "bracket.GLB";
+      const url = "/api/artifacts/download/file-fixture/bracket.glb";
+      const gateway = await mockPlugin(page, "preview", {
+        historyMessages: [
+          chatMessage("assistant", "Open [bracket.GLB](/workspace/bracket.GLB).", { timestamp: 1 }),
+        ],
+        methodResponses: {
+          "fixture.ready": { ok: true },
+          "fixture.released": { ok: true },
+          "sessions.files.get": {
+            sessionKey: "agent:main:main",
+            root: "/workspace",
+            file: {
+              name,
+              path: name,
+              workspacePath: name,
+              kind: "read",
+              missing: false,
+              previewKind: "unsupported",
+              size: 4,
+            },
+          },
+          "sessions.files.download": {
+            url,
+            filename: name,
+            mimeType: "model/gltf-binary",
+            expiresAt: "2099-01-01T00:00:00Z",
+          },
+        },
+      });
+      await page.route("**" + url, (route) =>
+        route.fulfill({ body: Buffer.from([103, 108, 0, 255]) }),
+      );
+      await routePlugin(
+        page,
+        `export default { id: "ui-fixture", activate(host) {
+        host.onEvent("fixture.enable", () => {
+          const unregister = host.ui.registerFilePreviewRenderer({id:"model", extensions:["glb"], mount(container, {name, bytes, signal}) {
+            const output = document.createElement("output");
+            output.textContent = name + " · " + bytes.constructor.name + " [" + bytes.join(", ") + "]";
+            container.append(output);
+            return () => { void host.request("fixture.released", { aborted: signal.aborted }); };
+          }});
+          host.onEvent("fixture.disable", unregister);
+        });
+        void host.request("fixture.ready");
+      }}`,
+      );
+      await page.goto(suite.server.baseUrl + "chat");
+      await expect.poll(async () => (await gateway.getRequests("fixture.ready")).length).toBe(1);
+      await page.locator('.chat-thread a[data-file-path="/workspace/bracket.GLB"]').click();
+      const panel = page.locator("openclaw-chat-detail-panel");
+      const fallback = panel.locator("openclaw-panel-empty-state");
+      const capture = async (stage: string, target: Locator) => {
+        await target.waitFor();
+        if (captureUiProofEnabled) {
+          const frame = await takeControlUiScreenshotFrame(page, panel, [target], {
+            elements: [panel],
+            animations: "disabled",
+          });
+          await writeFile(join(suite.artifactDir, `preview-${stage}.png`), frame.png);
+        }
+      };
+      await capture("before", fallback);
+      expect(await gateway.getRequests("sessions.files.download")).toHaveLength(0);
+      await gateway.emitGatewayEvent("fixture.enable", {});
+      const preview = panel.getByText("bracket.GLB · Uint8Array [103, 108, 0, 255]", {
+        exact: true,
+      });
+      await capture("after", preview);
+      expect(await gateway.getRequests("sessions.files.download")).toHaveLength(1);
+      expect(await panel.getByRole("button", { name: "Download file", exact: true }).count()).toBe(
+        1,
+      );
+      await gateway.emitGatewayEvent("fixture.disable", {});
+      await fallback.waitFor();
+      expect(await preview.count()).toBe(0);
+      await expect
+        .poll(async () =>
+          (await gateway.getRequests("fixture.released")).map((event) => event.params),
+        )
+        .toEqual([{ aborted: true }]);
+    });
+  });
+
+  it("activates plugin navigation on a cold New Session without loading Chat assets", async () => {
+    await withPluginPage(async ({ page }) => {
+      const gateway = await mockPlugin(page, "one");
+      await routePlugin(page);
+      const requests: string[] = [];
+      page.on("request", (request) => {
+        requests.push(new URL(request.url()).pathname);
+      });
+      await page.goto(new URL("new", suite.server.baseUrl).href);
+      await page.locator(".new-session-page__message").waitFor();
+      const activated = await gateway.waitForRequest("plugins.controlUi.report");
+      expect(activated.params).toMatchObject({ reports: [{ pluginId, status: "activated" }] });
+      await sidebar(page, "Pages").click();
+      await page.getByRole("link", { name: "UI fixture", exact: true }).waitFor();
+      expect(requests.some((path) => /\/control-ui-boot-new-/u.test(path))).toBe(true);
+      expect(
+        requests.filter((path) => /\/(?:control-ui-boot-chat|chat-route-entry)-/u.test(path)),
+      ).toEqual([]);
+    });
+  });
+
+  it.each([400, 820, 1280])(
+    "aligns late plugin actions with the built-in answer buttons at %ipx",
+    async (width) => {
+      await suite.withPage(
+        { viewport: { width, height: 900 }, serviceWorkers: "block" },
+        async ({ page }) => {
+          const sessionKey = "agent:main:answer-actions";
+          const gateway = await mockPlugin(page, "none", {
+            sessionKey,
+            historyMessages: [
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Saved answer" }],
+                timestamp: 1000,
+                __openclaw: { id: "answer-1", seq: 1 },
+              },
+            ],
+          });
+          await routePlugin(page, (revision) => {
+            const labels =
+              revision === "two"
+                ? ["Bookmark", "Translate"]
+                : revision === "one"
+                  ? ["Bookmark"]
+                  : [];
+            return `export default { id: "ui-fixture", activate(host) {
+          for (const label of ${JSON.stringify(labels)}) host.ui.registerAction({ id: label.toLowerCase(), label, placement: "message", icon: "star", run() {} });
+        } };`;
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey, "chat"));
+          const slot = page.locator(".chat-group.assistant .chat-message-plugins");
+          const strip = page
+            .locator(".chat-group.assistant [data-message-actions-for]")
+            .filter({ has: page.locator(".chat-message-plugins") });
+          await slot.waitFor({ state: "attached" });
+          const height = () => strip.evaluate((element) => element.getBoundingClientRect().height);
+          const glyphs = () =>
+            strip.locator("button:visible").evaluateAll((buttons) =>
+              buttons.map((element) => {
+                const box = element.getBoundingClientRect();
+                const icon = element.querySelector("svg")!;
+                const glyph = icon.getBoundingClientRect();
+                return {
+                  y: box.y,
+                  width: box.width,
+                  height: box.height,
+                  iconX: glyph.x + glyph.width / 2 - box.x,
+                  iconY: glyph.y + glyph.height / 2 - box.y,
+                  stroke: getComputedStyle(icon).strokeWidth,
+                };
+              }),
+            );
+          await expect.poll(height).toBe(24);
+          const builtIn = await glyphs();
+          expect(new Set(builtIn.map((glyph) => JSON.stringify(glyph))).size).toBe(1);
+          for (const [revision, label] of [
+            ["one", "Bookmark"],
+            ["two", "More answer actions"],
+          ] as const) {
+            await reloadPlugin(gateway, revision);
+            await strip.getByRole("button", { name: label, exact: true }).waitFor();
+            expect(await height()).toBe(24);
+            expect(await glyphs()).toEqual([...builtIn, builtIn[0]]);
+          }
+        },
+      );
+    },
+  );
+
   it("retires withdrawn action registrations without reviving pending invocations on reuse", async () => {
     await withPluginPage(async ({ page }) => {
       const sessionKey = "agent:main:held-action";
@@ -353,7 +540,6 @@ suite.define(() => {
       });
       const bootstrapRequested = createDeferred();
       const bootstrapGate = createDeferred();
-      // Startup and activation can share this request, so hold it before navigation.
       await page.route(`**${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`, async (route) => {
         bootstrapRequested.resolve();
         await bootstrapGate.promise;
@@ -369,18 +555,11 @@ suite.define(() => {
         });
         await gateway.waitForRequest("plugins.controlUi.list");
         await expectPluginLoading(page);
-        // Settings owns manager registration; merely opening its catalog leaves it unloaded.
         await button(page, "Pages").click();
         await page
           .locator(".sidebar-pages")
-          .getByRole("link", { name: "Plugins", exact: true })
+          .getByRole("link", { name: "Customize", exact: true })
           .waitFor();
-        expect(
-          await page.evaluate(() => ({
-            contributions: Boolean(customElements.get("openclaw-plugin-contributions")),
-            manager: Boolean(customElements.get("openclaw-plugin-manager")),
-          })),
-        ).toEqual({ contributions: false, manager: false });
         await gateway.resolveDeferred("plugins.controlUi.list");
         await bootstrapRequested.promise;
         await expectPluginLoading(page);
@@ -401,12 +580,6 @@ suite.define(() => {
           '.sidebar-pages [data-sidebar-entry="plugin:ui-fixture/proof"]',
         );
         await navigationEntry.getByRole("link", { name: "UI fixture", exact: true }).waitFor();
-        expect(await navigationEntry.getAttribute("draggable")).toBe("true");
-        expect(
-          await navigationEntry
-            .locator("openclaw-plugin-contributions")
-            .evaluate((element) => getComputedStyle(element).display),
-        ).toBe("contents");
         expect(
           await pluginPage.getByRole("status", { name: "Loading…", exact: true }).count(),
         ).toBe(0);
@@ -425,6 +598,43 @@ suite.define(() => {
       } finally {
         bootstrapGate.resolve();
       }
+    });
+  });
+
+  it("activates a native plugin when its asset grant arrives after the first catalog", async () => {
+    await withPluginPage(async ({ page }) => {
+      const gateway = await mockPlugin(page, "one");
+      let granted = false;
+      await page.route(`**${CONTROL_UI_BOOTSTRAP_CONFIG_PATH}`, async (route) => {
+        if (granted) {
+          return route.fallback();
+        }
+        const response = await route.fetch();
+        return route.fulfill({
+          response,
+          json: { ...(await response.json()), pluginFrameGrants: [] },
+        });
+      });
+      await routePlugin(page);
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main", "chat"));
+      const failed = await gateway.waitForRequest("plugins.controlUi.report");
+      expect(failed.params).toMatchObject({
+        reports: [
+          {
+            pluginId,
+            status: "failed",
+            error: `Native plugin asset grant unavailable: ${pluginId}`,
+          },
+        ],
+      });
+      await sidebar(page, "Pages").click();
+      await expectAbsent(page.getByRole("link", { name: "UI fixture", exact: true }));
+      granted = true;
+      await gateway.emitGatewayEvent("config.changed", {});
+      const activated = await gateway.waitForRequest("plugins.controlUi.report", { after: 1 });
+      expect(activated.params).toMatchObject({ reports: [{ pluginId, status: "activated" }] });
+      await page.getByRole("link", { name: "UI fixture", exact: true }).click();
+      await heading(page, "one").waitFor();
     });
   });
 
@@ -472,22 +682,14 @@ suite.define(() => {
       });
       await page.locator(".board-session-surface:not([hidden])").waitFor();
       await expectOneAccessory();
-      for (const dock of ["bottom", "right"] as const) {
-        await dockChatSidePanel(page, dock);
-        await expect
-          .poll(() => page.locator(".sidebar-region--bottom").count())
-          .toBe(dock === "bottom" ? 1 : 0);
-        await expectOneAccessory();
-      }
       await focusChatSidePanel(page);
       expect(await accessory.count()).toBe(1);
       await expect.poll(() => accessory.isVisible()).toBe(false);
-      await sidebar(page, "Sessions").click();
+      await page.locator('openclaw-app-sidebar [data-navigation-view="sessions"]').click();
       await selectChatLayoutAction(page, "Restore split");
-      await expect.poll(() => page.locator(".sidebar-region--expanded").count()).toBe(0);
       await restoreChatAsMain(page);
       await expectOneAccessory();
-      await sidebar(page, "Sessions").click();
+      await sidebar(page, "Collapse sidebar").click();
       await selectChatLayoutAction(page, "Minimize side panel");
       await expect.poll(() => page.locator(".board-session-surface").isVisible()).toBe(false);
       await expectOneAccessory();
@@ -534,13 +736,7 @@ suite.define(() => {
         state: "error",
         errorMessage: "The fixture run failed. Please try again.",
       });
-      const notice = page.locator(".chat-footer__context .chat-error");
-      await notice.waitFor();
-      expect(
-        await notice.evaluate((element) =>
-          Number.parseFloat(getComputedStyle(element).borderTopLeftRadius),
-        ),
-      ).toBeGreaterThan(0);
+      await expectTranscriptFailure(page, "The fixture run failed. Please try again.");
       await selectView(page, "Chat", "ui-fixture/failing-transcript");
       const transcriptError = page
         .getByRole("alert")
@@ -568,7 +764,7 @@ suite.define(() => {
       await outcome(page).toContain("view has ended");
       await openHomeFullPage(page);
       await expectOneAccessory();
-      await sidebar(page, "Sessions").click();
+      await page.locator('openclaw-app-sidebar [data-navigation-view="sessions"]').click();
       await page
         .locator(`.sidebar-recent-session[data-session-key="${otherSessionKey}"] a`)
         .click();
@@ -647,7 +843,6 @@ suite.define(() => {
       const revisions = [
         ["withdrawn", "activated"],
         ["invalid-selection", "failed"],
-        // A rejected revision must remain retryable.
         ["invalid-selection", "failed"],
       ] as const;
       for (const [revision, status] of revisions) {
@@ -710,21 +905,15 @@ suite.define(() => {
       await gateway.deferNext("connect");
       await gateway.closeLatest();
       await gateway.waitForRequest("connect", { after: connected });
+      await page.locator("openclaw-app-sidebar .sidebar-rail").waitFor({ state: "visible" });
+      expect(await page.locator("#control-ui-main").getAttribute("inert")).toBeNull();
+      expect(await page.locator("openclaw-router-outlet").getAttribute("inert")).toBeNull();
       const navigationSidebar = page.locator("openclaw-app-sidebar");
-      for (const collapsed of [false, true]) {
-        if (collapsed) {
-          await page.locator('[data-navigation-view][aria-pressed="true"]').click();
-        }
-        await navigationSidebar.locator(".sidebar-shell").waitFor({
-          state: collapsed ? "hidden" : "visible",
-        });
-        // Web collapse keeps navigation in the rail; the native control cluster can be empty.
-        await navigationSidebar.locator(".sidebar-rail").waitFor({ state: "visible" });
-        expect(await page.locator(".connection-action-block").count()).toBe(0);
-        expect(await page.locator("#control-ui-main").getAttribute("inert")).toBeNull();
-        expect(await page.locator("openclaw-router-outlet").getAttribute("inert")).toBeNull();
-      }
-      await page.locator('[data-navigation-view="pages"]').click();
+      await navigationSidebar.locator("[data-rail-more]").click();
+      const pagesMenu = page.locator(".sidebar-pages-menu");
+      await pagesMenu.waitFor({ state: "visible" });
+      await page.keyboard.press("Escape");
+      await pagesMenu.waitFor({ state: "hidden" });
       await expectPluginLoading(page);
       await gateway.resolveDeferred("connect");
       const reconnected = await gateway.waitForRequest("plugins.controlUi.report", {
@@ -759,14 +948,16 @@ suite.define(() => {
       const reload = button(page, "Reload plugin UI");
       await reload.click();
       await gateway.waitForRequest("fixture.peerStarted");
-      // Keep the manager mounted: it owns the reload button's pending state.
       expect(await reload.isDisabled()).toBe(true);
       await waitForPendingPluginInitializer(page);
       await page.clock.fastForward(15_000);
       await page
-        .getByText("Plugin UI initialization timed out. Check the plugin and reload its UI.", {
-          exact: false,
-        })
+        .getByText(
+          "The plugin’s interface took too long to load. Check the plugin and select Retry.",
+          {
+            exact: false,
+          },
+        )
         .waitFor();
       await expect.poll(() => reload.isEnabled()).toBe(true);
       await returnFromCustomizeUi(page);

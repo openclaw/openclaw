@@ -1,9 +1,3 @@
-// In-process owner workload; run with --expose-gc on an approved benchmark host.
-// Memory-only Team-shaped rows: --parentless-rows --parents 40 --children 100
-// --sessions 10000 --updates 3000 --warmup 300 --state-dir <new-dir>.
-// Run timing/allocation separately; --owner-module <path> selects an adjacent source baseline.
-// --compare-owner-module <path> measures both owners per list with alternating order.
-// Use --warmup 3000 and identical owner paths for A/A controls before judging arm differences.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import type { HeapProfiler } from "node:inspector";
@@ -288,9 +282,6 @@ const ownerRows = rows.map((row) => ({ ...row, parsedKey: parseAgentSessionKey(r
 const requesterRoots = [
   ...new Set(Array.from(snapshot.values(), (entry) => entry.requesterSessionKey)),
 ];
-const lookup = memory.getSubagentSessionReadLookup(memory.subagentRuns);
-let previousTopology = lookup.captureTopology();
-let topologyChanges = 0;
 let checksum = 0;
 let sequence = 0;
 let ownerCpuMicros = 0;
@@ -314,7 +305,6 @@ async function sampleAllocationRegion(
   read: () => void,
   profiles: HeapProfiler.SamplingHeapProfile[],
 ): Promise<void> {
-  // Temporal attribution survives V8 inlining; retain profiles only after sampling stops.
   await inspector.post("HeapProfiler.startSampling", {
     samplingInterval: 32768,
     includeObjectsCollectedByMajorGC: true,
@@ -389,11 +379,6 @@ async function resolveList() {
   const clock = now + Math.floor((sequence * 1000) / 48);
   assert.ok(resident);
   const index = resident.read(clock);
-  const topology = lookup.captureTopology();
-  if (topology !== previousTopology) {
-    topologyChanges++;
-  }
-  previousTopology = topology;
   if (sampleOwnerRegions) {
     const readDescendants = () => readActiveDescendants(index);
     const readOwners = () => {
@@ -454,7 +439,6 @@ async function run(count: number) {
   let updateCpuMicros = 0;
   let resolutionCpuMicros = 0;
   while (completed < count) {
-    // 48 updates/s : 1.44 lists/s = 100 updates per three resolution passes.
     const batch = Math.min(count - completed, [33, 33, 34][lists % 3]!);
     let before = process.threadCpuUsage();
     for (let step = 0; step < batch; step++) {
@@ -489,7 +473,6 @@ try {
   await nextTurn();
   await nextTurn();
   gcEntries.length = 0;
-  topologyChanges = 0;
   checksum = 0;
   ownerCpuMicros = 0;
   ownerReads = 0;
@@ -624,7 +607,6 @@ try {
     allocatedBytesPerUpdate:
       allocatedBytes === undefined ? undefined : allocatedBytes / work.updates,
     gc,
-    topologyChanges,
     checksum,
     heapBefore,
     heapAfter,

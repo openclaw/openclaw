@@ -10,7 +10,6 @@ export function withPluginCliServiceScheduler<T>(instance: PluginInstanceHandle,
   const host = getBoundLegacyPluginSdkResourceHost();
   const owner = instance.owner;
   let scheduler: PluginServiceSchedulerV1 | undefined;
-  // Programmatic registration can build a command tree without admitting timed work.
   const binding =
     host && owner
       ? () => {

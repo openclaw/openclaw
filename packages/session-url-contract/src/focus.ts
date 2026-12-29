@@ -1,11 +1,10 @@
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import { normalizeControlUiBasePath } from "./grammar.js";
+import { normalizeControlUiBasePath, trimTrailingChar } from "./grammar.js";
 
 const FOCUS_SEGMENT = "/focus";
 
 type ControlUiFocusDashboardTarget = {
   kind: "dashboard";
-  /** Existing canonical dashboard route, including any search or hash suffix. */
   path: string;
 };
 
@@ -49,7 +48,7 @@ export type ControlUiFocusLocation =
 function normalizePathname(pathname: string): string {
   const trimmed = pathname.trim();
   const withSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-  return withSlash.length > 1 ? withSlash.replace(/\/+$/u, "") : withSlash;
+  return withSlash.length > 1 ? trimTrailingChar(withSlash, "/") : withSlash;
 }
 
 function parseBrowserFocus(search: string): ControlUiFocusBrowserTarget | null {

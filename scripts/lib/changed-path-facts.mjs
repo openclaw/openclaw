@@ -18,10 +18,9 @@ const SURFACE_PATTERNS = [
   ["app", /^(?:apps\/|Swabble\/|appcast(?:-(?:arm64|x86_64))?\.xml$)/u],
   ["rootTest", /^test\//u],
   ["testFixture", /^test-fixtures\//u],
-  // Match reviewed skill owners so other hidden executables still fail safe.
   [
     "rootTooling",
-    /^\.agents\/skills\/(?:openclaw-pr-maintainer\/scripts\/github-activity\.sh|openclaw-changelog-update\/scripts\/verify-release-notes\.mjs|update-team-server\/controller\/[^/]+)$/u,
+    /^\.agents\/skills\/(?:openclaw-pr-maintainer\/scripts\/github-activity\.sh|openclaw-changelog-update\/scripts\/verify-release-notes\.mjs)$/u,
   ],
   [
     "rootTooling",
@@ -36,6 +35,7 @@ const TEST_ONLY_PATH_RE =
 const NATIVE_ONLY_PATH_RE =
   /^(?:apps\/android\/|apps\/ios\/|apps\/macos\/|apps\/macos-mlx-tts\/|apps\/shared\/|apps\/swabble\/|Swabble\/|appcast(?:-(?:arm64|x86_64))?\.xml$)/u;
 const ROOT_TEST_SOURCE_PATH_RE = /^test\/(?!fixtures\/).*\.[cm]?tsx?$/u;
+const ROOT_TEST_LINT_SOURCE_PATH_RE = /^test\/(?!fixtures\/).*\.[cm]?[jt]sx?$/u;
 
 /**
  * Normalizes a changed file path into repo-relative POSIX form.
@@ -51,7 +51,7 @@ export function normalizeChangedPath(inputPath, platform = process.platform) {
 /**
  * Returns shared path facts without imposing a caller's lane-selection policy.
  * @param {unknown} inputPath
- * @returns {{ path: string; surface: ChangedPathSurface; isChangedLaneTest: boolean; isRootTestSource: boolean; isTestOnly: boolean; isNativeOnly: boolean }}
+ * @returns {{ path: string; surface: ChangedPathSurface; isChangedLaneTest: boolean; isRootTestSource: boolean; isRootTestLintSource: boolean; isTestOnly: boolean; isNativeOnly: boolean }}
  */
 export function getChangedPathFacts(inputPath) {
   const path = typeof inputPath === "string" ? inputPath : "";
@@ -62,21 +62,10 @@ export function getChangedPathFacts(inputPath) {
     surface,
     isChangedLaneTest: CHANGED_LANE_TEST_PATH_RE.test(path),
     isRootTestSource: ROOT_TEST_SOURCE_PATH_RE.test(path),
+    isRootTestLintSource: ROOT_TEST_LINT_SOURCE_PATH_RE.test(path),
     isTestOnly: TEST_ONLY_PATH_RE.test(path),
     isNativeOnly: NATIVE_ONLY_PATH_RE.test(path),
   };
-}
-
-/** Numeric test-budget records stay guarded, but cannot change compiler inputs.
- * @param {string} path
- */
-export function isTestLineAllocationPath(path) {
-  return (
-    path.startsWith("config/test-lines-allocations/") &&
-    path.endsWith(".txt") &&
-    posix.normalize(path) === path &&
-    !path.includes("\\")
-  );
 }
 
 /** @param {string} arg */
@@ -93,7 +82,6 @@ export function isTestSupportFileTarget(arg) {
   return /(?:^|[._-])(?:suite|test-(?:helpers|support))(?:[._-]|$)/u.test(basename);
 }
 
-// Artifact and Docker gates retain narrower target-ownership rules than the isTestOnly fact.
 /** @param {string} changedPath */
 export function isTestOnlyPath(changedPath) {
   return (

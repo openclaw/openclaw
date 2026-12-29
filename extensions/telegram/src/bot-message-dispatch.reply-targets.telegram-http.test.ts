@@ -224,7 +224,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
             progressText: "Checking the requested result.",
           });
           await waitForBotApiCall((call) => call.method === "sendMessage");
-          // Wait for receipt adoption, not just the server accepting the card.
           await Promise.all(draftStreams.map((stream) => stream.waitForInFlight()));
           expect(draftStreams.some((stream) => stream.hasConsumedReplyTarget())).toBe(true);
           expect(acceptedCalls.find((call) => call.method === "sendMessage")?.fields).toMatchObject(
@@ -248,7 +247,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
           cfg: { messages: { groupChat: { visibleReplies: "automatic" } } },
           finalReply: {
             text: finalText,
-            // The synthetic resolver supplies the target normally added by applyReplyTagsToPayload.
             replyToId: String(finalTarget),
           },
         },
@@ -323,7 +321,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
           quote_entities: [{ type: "bold", offset: 2, length: 5 }],
         });
         expect(sends.filter((call) => call.fields.text === "The selected answer.")).toHaveLength(1);
-        // Changing the target retires the old preview after its minimum visible dwell.
         await vi.advanceTimersByTimeAsync(4_000);
         await waitForBotApiCall(
           (call) => call.method === "deleteMessage" && Number(call.fields.message_id) === 1,
@@ -442,7 +439,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
         await waitForBotApiCall(
           (call) => call.method === "sendMessage" && String(call.fields.text).includes("Exec"),
         );
-        // Exercise target reuse after receipt adoption, not rotation during an unresolved send.
         await Promise.all(draftStreams.map((stream) => stream.waitForInFlight()));
         await options?.onAssistantMessageStart?.();
         await options?.onPartialReply?.({ text: preview, delta: preview });
@@ -898,7 +894,6 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
             expect(ref).toBe(channelOptions?.hasRepliedRef);
             expect(ref).not.toBe(previousRef);
 
-            // The shared message-tool resolver owns consumption; dispatch owns reset.
             ref.value = true;
             expect(channelOptions?.hasRepliedRef?.value).toBe(true);
 

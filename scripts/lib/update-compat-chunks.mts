@@ -7,7 +7,7 @@ import { bundledModuleRegions } from "./bundled-module-regions.mjs";
 import { createNativeTypeScriptParser } from "./native-typescript.mts";
 import { controlUiBuildSiblingPid } from "./output-root-guard.mjs";
 import { isRecord as object } from "./record-shared.mjs";
-import { parseReleaseVersion } from "./release-version.mjs";
+import { compareReleaseVersions, parseReleaseVersion } from "./release-version.mjs";
 import {
   getStandaloneRuntimeProcessOutputOptions,
   standaloneRuntimeProcessBuildEntries,
@@ -24,7 +24,8 @@ import {
 
 export { isUpdateCompatibilityChunk } from "./update-compat-contract.mjs";
 const HASHED_CHUNK = /-[A-Za-z0-9_-]{8}\.m?js$/;
-const POST_SWAP_OWNER = /^src\/(?:cli\/update-cli\/|daemon\/|cli\/runtime-cleanup(?:-scope)?\.ts$)/;
+const POST_SWAP_OWNER =
+  /^src\/(?:cli\/update-cli\/|daemon\/|cli\/runtime-cleanup(?:-scope)?\.ts$|infra\/deferred-plugin-migrations\.ts$)/;
 const STANDALONE_CHUNK_PREFIXES = Object.keys(standaloneRuntimeProcessBuildEntries).flatMap(
   (name) => {
     const { chunkFileNames } = getStandaloneRuntimeProcessOutputOptions(name);
@@ -32,8 +33,6 @@ const STANDALONE_CHUNK_PREFIXES = Object.keys(standaloneRuntimeProcessBuildEntri
   },
 );
 
-// These verified releases coalesced lifecycle declarations under the cache module's region.
-// Keep this provenance correction only while those releases remain in the supported upgrade window.
 const COALESCED_REGISTRY_RELEASES = [
   {
     version: "2026.9.1",
@@ -68,6 +67,160 @@ const COALESCED_REGISTRY_RELEASES = [
     chunk: "registry-lifecycle-Dbi3yP7o.mjs",
   },
 ];
+
+// These published warmups discarded the namespaces. Keep the hashed modules and
+// every other fallback export; other imports still contribute their own requirements.
+const WORKER_PRELOAD_RELEASES = [
+  {
+    version: "2026.10.1-beta.1",
+    buildId: "2026.10.1-beta.1-release-6830fe76b3db-2026-10-05T09-04-21.530Z",
+    commit: "6830fe76b3db05ad59e8ff7f0f872d4e2639a1fe",
+    integrity:
+      "sha512-W0sRPDFaNYDprNBEbdRNz55CwaETVGla3yuD0A2bp+ccpTLnmBo7lcY042YeWedf6ofkT0JBidpMc6iC7/dhug==",
+    importer: "deferred-plugin-migrations-CnLNWy3s.mjs",
+    worker: "openclaw-state-worker-store-Be0fi-vV.mjs",
+    lease: "plugin-lifecycle-lease-B6Jhh8-l.mjs",
+  },
+  {
+    version: "2026.10.1-beta.2",
+    buildId: "2026.10.1-beta.2-release-c58cf3afa079-2026-10-06T22-13-14.441Z",
+    commit: "c58cf3afa0793257a8127ae868d5e159da6d9d0a",
+    integrity:
+      "sha512-PUWDnnOWy8pJoaBsmU4GkAQ6ZFqG3Iit7beL60io3kPoLimd66Gah6HKHKgFcgd1Clq/hm+YpzEjEGiXKuVBOQ==",
+    importer: "deferred-plugin-migrations-CnLNWy3s.mjs",
+    worker: "openclaw-state-worker-store-Be0fi-vV.mjs",
+    lease: "plugin-lifecycle-lease-B6Jhh8-l.mjs",
+  },
+  {
+    version: "2026.10.1",
+    buildId: "2026.10.1-release-e178c39e9aae-2026-10-10T17-54-10.792Z",
+    commit: "e178c39e9aae3fa440735217f9aef9574f286677",
+    integrity:
+      "sha512-C072/lxy83KP1nMCnJbipr4O+EtIR9XXbjzQFM+ol7VE5ci2MkKk5XTxfSG70jxpEVaGFeXcEmObHxR/ZHLdHw==",
+    importer: "deferred-plugin-migrations-CUu546uX.mjs",
+    worker: "openclaw-state-worker-store-Dlf-3TxV.mjs",
+    lease: "plugin-lifecycle-lease-D5gD5d-i.mjs",
+  },
+  {
+    version: "2026.10.2",
+    buildId: "2026.10.2-release-b8952d477f0c-2026-10-11T22-38-10.004Z",
+    commit: "b8952d477f0c932d8ddc6da5c89cab5a169b6ff1",
+    integrity:
+      "sha512-FuLLF+WI12ypwQ0r+pcKDcmB+kXus5N4QClaKEnaAn6GN4I1AitkOhwv0GFl2rVKpvuUBDQWIfglHNy6Trv/EQ==",
+    importer: "deferred-plugin-migrations-DtqETF3J.mjs",
+    worker: "openclaw-state-worker-store-D2eETWDK.mjs",
+    lease: "plugin-lifecycle-lease-CucEVOnG.mjs",
+  },
+  {
+    version: "2026.10.3",
+    buildId: "2026.10.3-release-59cb44796b0f-2026-10-13T07-33-17.552Z",
+    commit: "59cb44796b0f1f0daa0e37af8b1495abb45d9bc1",
+    integrity:
+      "sha512-ncl6LntMlf76K39LFhVrDXQTbaGNAG5j52f7PL5P8vIn0knWmCrvfAe9DHMslFq+47HeOWBH2CBYQH8zEb+UAA==",
+    importer: "deferred-plugin-migrations-B0Hvfw0R.mjs",
+    worker: "openclaw-state-worker-store-CR9GvnS_.mjs",
+    lease: "plugin-lifecycle-lease-CnlpkqaP.mjs",
+  },
+  {
+    version: "2026.10.4",
+    buildId: "2026.10.4-release-383c124cc32f-2026-10-15T17-18-22.749Z",
+    commit: "383c124cc32ffee3f8e56f549b88da94d269a4af",
+    integrity:
+      "sha512-+FH0StZF1tlTazM7JJGY6JePeJmhFNSRByi2Q3jXPRiLO7o4dJh2xa9Vy4Dk8Cd2ic8B7Zkf5NfEaCCWUkgqnQ==",
+    importer: "deferred-plugin-migrations-by1ypkxx.mjs",
+    worker: "openclaw-state-worker-store-RW5P1VzC.mjs",
+    lease: "plugin-lifecycle-lease-D_2q8UjY.mjs",
+  },
+  {
+    version: "2026.10.5",
+    buildId: "2026.10.5-release-1b58cb9a1b4f-2026-10-18T17-23-40.943Z",
+    commit: "1b58cb9a1b4f4353e1add63c8506db4d890962e8",
+    integrity:
+      "sha512-9rCuXMweqVKZIK3KBtGcLzesz9G6+FmQ30lvwomRhmcNWDcOtlBoqdLbPditoJMuTP55jPqXpt1AA0L8tSzFHg==",
+    importer: "deferred-plugin-migrations-oPAOg6Gs.mjs",
+    worker: "openclaw-state-worker-store-DyxE_4hz.mjs",
+    lease: "plugin-lifecycle-lease-C4cgpNrr.mjs",
+  },
+  {
+    version: "2026.10.6",
+    buildId: "2026.10.6-release-fe06181dc5ec-2026-10-22T08-54-27.830Z",
+    commit: "fe06181dc5ecc01cf8904abbfc26925925efefbc",
+    integrity:
+      "sha512-jSpQPa2Jw5rG0J2GC07j9+qHtVYIuoHjgccU88JeS+p7188sBCnvIJeuaiNPHj1zsWkuHcBv443QiEUh7qrxwA==",
+    importer: "deferred-plugin-migrations-CPWCvS-a.mjs",
+    worker: "openclaw-state-worker-store-CZqyEJAl.mjs",
+    lease: "plugin-lifecycle-lease-Du1n4Ts-.mjs",
+  },
+  {
+    version: "2026.10.7",
+    buildId: "2026.10.7-release-157d8c2bc3ea-2026-10-24T02-45-17.235Z",
+    commit: "157d8c2bc3ea2fa183afdc11088e69690bf8e64e",
+    integrity:
+      "sha512-iiZO+kFFBgQvxm17wn3Sc/MSC/GQu01PubAFVNA2Nn736HOHUbR0ra7a9NeW9wpjq3kDkSJ1RB7dTP+qVJFXig==",
+    importer: "deferred-plugin-migrations-DtQiMjDx.mjs",
+    worker: "openclaw-state-worker-store-D__V7vbD.mjs",
+    lease: "plugin-lifecycle-lease-BiT3O9Q3.mjs",
+  },
+  {
+    version: "2026.10.8",
+    buildId: "2026.10.8-release-dc2523e5a5c7-2026-10-27T05-21-21.733Z",
+    commit: "dc2523e5a5c7a309517fd7fa834add938231d526",
+    integrity:
+      "sha512-fWOIOOyddIBqeuPz82DBCdY5kNl1yD51qebAHnxlTN7SmVoH5/WSIudR/N1zDhcIIksgJXe6ZgGy5ngSRxZOrQ==",
+    importer: "deferred-plugin-migrations-DJpWKt08.mjs",
+    worker: "openclaw-state-worker-store-XwqNjOeR.mjs",
+    lease: "plugin-lifecycle-lease-Dk0sqRol.mjs",
+  },
+  {
+    version: "2026.10.9",
+    buildId: "2026.10.9-release-8b18b5578f66-2026-10-29T11-14-29.241Z",
+    commit: "8b18b5578f66eab1501cba4cef2310d88bfb9a41",
+    integrity:
+      "sha512-KbIl0/7an0/nKBo92FnJg7LFcEpFVQyOgSRfHNE9yxELg1Ebql7BmBsdLL+1dDOLZnQtuwjt6Hy45CCrmYdJNA==",
+    importer: "deferred-plugin-migrations-DiP5orVE.mjs",
+    worker: "openclaw-state-worker-store-x5r3Lkjl.mjs",
+    lease: "plugin-lifecycle-lease-DCNQD_-Y.mjs",
+  },
+];
+const RETIRED_WORKER_EXPORTS = new Set([
+  "inspectOpenClawStateDatabase",
+  "inspectOpenClawStateDatabaseGeneration",
+  "prepareOpenClawStateWorkerRuntime",
+]);
+
+function isDiscardedWorkerPreload(
+  node: ts.CallExpression,
+  source: string,
+  release: (typeof WORKER_PRELOAD_RELEASES)[number],
+) {
+  const array = node.parent;
+  if (!ts.isArrayLiteralExpression(array) || array.elements[0] !== node) {
+    return false;
+  }
+  const call = array.parent;
+  if (!ts.isCallExpression(call) || !ts.isAwaitExpression(call.parent)) {
+    return false;
+  }
+  const statement = call.parent.parent;
+  if (!ts.isExpressionStatement(statement) || !ts.isBlock(statement.parent)) {
+    return false;
+  }
+  const fn = statement.parent.parent;
+  // Fail closed on any change to the published Promise.all expression, including
+  // optional calls, wrappers, spread arguments, or different sibling imports.
+  return (
+    ts.isFunctionDeclaration(fn) &&
+    fn.name?.text === "prepareDeferredPluginMigrationRuntime" &&
+    source.slice(statement.getStart(), statement.end) ===
+      [
+        "await Promise.all([",
+        `\t\timport("./${release.worker}"),`,
+        `\t\timport("./${release.lease}"),`,
+        "\t\tprepareOpenClawStateLeaseWorkerRuntime()",
+        "\t]);",
+      ].join("\n")
+  );
+}
 
 type UpdateCompatibilityChunk = {
   path: string;
@@ -109,7 +262,6 @@ function moduleFiles(root: string): string[] {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const file = path.join(directory, entry.name);
       const relative = portable(path.relative(root, file));
-      // Independent graphs cannot supply updater bridges or record copied updater imports.
       if (
         standaloneFiles.has(relative) ||
         independentDirectories.has(relative) ||
@@ -118,14 +270,12 @@ function moduleFiles(root: string): string[] {
         continue;
       }
       if (entry.isDirectory()) {
-        // The UI publishes its independent browser graph by renaming these trees.
         if (
           directory === root &&
           (entry.name === "control-ui" || controlUiBuildSiblingPid(entry.name) !== null)
         ) {
           continue;
         }
-        // Plugin outputs and installed dependencies are independent runtime graphs.
         if (!["node_modules", "extensions", "plugin-sdk"].includes(entry.name)) {
           visit(file);
         }
@@ -153,8 +303,6 @@ function ownerAt(
 }
 
 function isPostSwapImport(owner: string, node: ts.CallExpression): boolean {
-  // The wizard starts the update, and cleanup-scope prepares its resources
-  // before running the command. Only its final drain can follow replacement.
   if (owner === "src/cli/update-cli/wizard.ts") {
     return false;
   }
@@ -248,7 +396,6 @@ function consumedExports(node: ts.CallExpression): string[] | undefined {
     awaited ||= ts.isAwaitExpression(expression.parent);
     expression = expression.parent;
   }
-  // A direct import() is a Promise; its properties are not namespace exports.
   if (!awaited) {
     return consumedPromiseAllExports(node);
   }
@@ -281,7 +428,42 @@ function consumedExports(node: ts.CallExpression): string[] | undefined {
   return undefined;
 }
 
-/** Record the package's emitted imports, without executing any package code. */
+const PATH_GUARD = { module: "@openclaw/fs-safe/path", symbol: "isPathInside" };
+
+function chunkOrigin(graph: ModuleGraph, file: string, exported: string) {
+  const binding = graph.binding(file, exported);
+  if (
+    binding?.kind === "external" &&
+    binding.external === PATH_GUARD.module &&
+    binding.symbol === PATH_GUARD.symbol
+  ) {
+    return PATH_GUARD;
+  }
+  return binding?.origin;
+}
+
+function usesRetainedReleaseUpdater(packageDir: string, version: string, files: string[]): boolean {
+  if (
+    (compareReleaseVersions(version, "2026.12.1-beta.1") ?? -1) < 0 ||
+    !fs.existsSync(path.join(packageDir, "release-launcher-forward.mjs"))
+  ) {
+    return false;
+  }
+  const required = new Set(["src/update/run.ts", "src/infra/update-retained-runtime-imports.ts"]);
+  for (const file of files) {
+    const source = fs.readFileSync(file, "utf8");
+    if (isUpdateCompatibilityChunk(source)) {
+      continue;
+    }
+    for (const [, owner] of bundledModuleRegions(source)) {
+      if (owner && required.delete(owner) && required.size === 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function recordUpdateCompatibilityRelease(params: {
   packageDir: string;
   integrity: string;
@@ -301,17 +483,30 @@ export function recordUpdateCompatibilityRelease(params: {
       "Update compatibility inventory requires an OpenClaw release build and npm SHA-512 integrity",
     );
   }
-  const historicalRegistryChunk = COALESCED_REGISTRY_RELEASES.find(
-    (release) =>
-      release.version === packageJson.version &&
-      release.buildId === build.buildId &&
-      release.commit === build.commit &&
-      release.integrity === params.integrity,
-  )?.chunk;
+  const identity = {
+    version: packageJson.version,
+    buildId: build.buildId,
+    commit: build.commit,
+    integrity: params.integrity,
+    schemaVersions: packageJson.openclaw?.schemaVersions,
+  };
+  const files = moduleFiles(distDir);
+  if (usesRetainedReleaseUpdater(packageDir, packageJson.version, files)) {
+    return { ...identity, chunks: [] };
+  }
+  const matchesRelease = (
+    release: Pick<UpdateCompatibilityRelease, "version" | "buildId" | "commit" | "integrity">,
+  ) =>
+    release.version === packageJson.version &&
+    release.buildId === build.buildId &&
+    release.commit === build.commit &&
+    release.integrity === params.integrity;
+  const historicalRegistryChunk = COALESCED_REGISTRY_RELEASES.find(matchesRelease)?.chunk;
+  const preload = WORKER_PRELOAD_RELEASES.find(matchesRelease);
   using parser = createNativeTypeScriptParser({ cwd: packageDir });
   const graph = new ModuleGraph(parser);
   const chunks = new Map<string, UpdateCompatibilityChunk>();
-  for (const file of moduleFiles(distDir)) {
+  for (const file of files) {
     const source = fs.readFileSync(file, "utf8");
     if (
       !source.includes("import(") ||
@@ -329,8 +524,6 @@ export function recordUpdateCompatibilityRelease(params: {
         if (owner && POST_SWAP_OWNER.test(owner) && isPostSwapImport(owner, node)) {
           const specifier = node.arguments[0];
           if (!specifier || !ts.isStringLiteralLikeNode(specifier)) {
-            // This inventory bridges literal dist imports. Computed package
-            // assets retain their package owner's installation contract.
             return;
           }
           if (specifier.text.startsWith(".")) {
@@ -339,10 +532,31 @@ export function recordUpdateCompatibilityRelease(params: {
             if (relative.startsWith("../")) {
               throw new Error(`Post-swap import escapes dist: ${relative}`);
             }
-            const names = consumedExports(node) ?? graph.names(target);
+            const importer = portable(path.relative(distDir, file));
+            const consumed = consumedExports(node);
+            let names = consumed ?? graph.names(target);
+            if (
+              consumed === undefined &&
+              preload &&
+              owner === "src/infra/deferred-plugin-migrations.ts" &&
+              importer === preload.importer &&
+              relative === preload.worker &&
+              isDiscardedWorkerPreload(node, source, preload)
+            ) {
+              names = names.filter((name) => {
+                if (!RETIRED_WORKER_EXPORTS.has(name)) {
+                  return true;
+                }
+                const origin = chunkOrigin(graph, target, name);
+                return (
+                  origin?.module !== "src/state/openclaw-state-worker-store.ts" ||
+                  origin.symbol !== name
+                );
+              });
+            }
             const chunk = chunks.get(relative) ?? { path: relative, imports: [], exports: [] };
             chunk.imports.push({
-              importer: portable(path.relative(distDir, file)),
+              importer,
               owner,
               exports: names.toSorted(),
             });
@@ -350,7 +564,7 @@ export function recordUpdateCompatibilityRelease(params: {
               if (chunk.exports.some((entry) => entry.exported === exported)) {
                 continue;
               }
-              let origin = graph.origin(target, exported);
+              let origin = chunkOrigin(graph, target, exported);
               if (!origin) {
                 throw new Error(
                   `Cannot trace ${relative} export ${exported} to its release source`,
@@ -375,11 +589,7 @@ export function recordUpdateCompatibilityRelease(params: {
     visit(sourceFile);
   }
   return {
-    version: packageJson.version,
-    buildId: build.buildId,
-    commit: build.commit,
-    integrity: params.integrity,
-    schemaVersions: packageJson.openclaw?.schemaVersions,
+    ...identity,
     chunks: [...chunks.values()]
       .toSorted((a, b) => a.path.localeCompare(b.path))
       .map((chunk) => ({
@@ -537,15 +747,11 @@ function collectRequiredCompatibilityChunks(
   return [...requiredByPath.values()];
 }
 
-// Older updaters import these after package activation, while their module cache still
-// holds the older release's dependency instances. Their bridges run the current export
-// in a worker so current code never links against those cached modules.
 const ISOLATED_COMPATIBILITY_ORIGINS = new Set([
   "src/cli/update-cli/update-command-fresh-doctor.ts:runUpdateFinalizationDoctorInFreshProcess",
   "src/cli/update-cli/update-command-failure-recovery.ts:verifyUpdateFailureRecovery",
   "src/infra/update-triage.ts:prepareUpdateFailureTriage",
 ]);
-// Released recovery paths load these owners' imports after activation; keep them isolated.
 const POST_ACTIVATION_RECOVERY_OWNERS = new Set([
   "src/cli/update-cli/update-command-service-recovery.ts",
   "src/cli/update-cli/update-command-triage.ts",
@@ -571,8 +777,18 @@ export function listUpdateCompatibilityChunkPaths(
   ].toSorted();
 }
 
-/** Follow the old owner's current lexical binding when its implementation moves. */
-function currentOrigin(
+export function isExternalUpdateCompatibilityExport(origin: UpdateCompatibilityOrigin): boolean {
+  return origin.module === PATH_GUARD.module && origin.symbol === PATH_GUARD.symbol;
+}
+
+export function isInlineUpdateCompatibilityExport(origin: UpdateCompatibilityOrigin): boolean {
+  return (
+    origin.module === "src/infra/update-managed-service-handoff-current.ts" &&
+    origin.symbol === "isImmutableManagedServiceUpdateHandoffProcess"
+  );
+}
+
+export function resolveUpdateCompatibilityOrigin(
   origin: UpdateCompatibilityOrigin,
   sourceDir: string,
   graph: ModuleGraph,
@@ -589,10 +805,18 @@ function currentOrigin(
   if (info.imports.has(origin.symbol) || info.exports.has(origin.symbol)) {
     throw new Error(`Cannot resolve current source binding ${origin.module}:${origin.symbol}`);
   }
+  if (
+    origin.module === "src/state/openclaw-state-lease-worker-storage.ts" &&
+    origin.symbol === "runWithOpenClawStateLeaseWorker"
+  ) {
+    const operation = path.join(sourceDir, "src/state/openclaw-state-lease-worker-operation.ts");
+    if (fs.existsSync(operation)) {
+      return graph.origin(operation, origin.symbol) ?? origin;
+    }
+  }
   return origin;
 }
 
-/** Generate only recorded hashed paths; existing public entrypoints remain build-owned. */
 export function writeUpdateCompatibilityChunks(params: {
   distDir: string;
   sourceDir: string;
@@ -607,7 +831,7 @@ export function writeUpdateCompatibilityChunks(params: {
   const origins = new Map<string, UpdateCompatibilityOrigin>();
   for (const chunk of required) {
     for (const entry of chunk.exports) {
-      const origin = currentOrigin(entry.origin, params.sourceDir, sourceGraph);
+      const origin = resolveUpdateCompatibilityOrigin(entry.origin, params.sourceDir, sourceGraph);
       origins.set(`${entry.origin.module}:${entry.origin.symbol}`, origin);
     }
   }
@@ -655,7 +879,6 @@ export function writeUpdateCompatibilityChunks(params: {
       const matches = candidates.get(key) ?? new Map<string, { file: string; exported: string }>();
       const bindingKey = `${binding.file}:${binding.symbol}`;
       const previous = matches.get(bindingKey);
-      // Prefer the declaration's own export; sorted files/names break alias ties.
       if (!previous || (file === binding.file && previous.file !== relative)) {
         matches.set(bindingKey, { file: relative, exported });
       }
@@ -677,7 +900,7 @@ export function writeUpdateCompatibilityChunks(params: {
           );
         }
         if (HASHED_CHUNK.test(chunk.path)) {
-          const actual = graph.origin(destination, entry.exported);
+          const actual = chunkOrigin(graph, destination, entry.exported);
           const expected = origins.get(`${entry.origin.module}:${entry.origin.symbol}`)!;
           if (actual?.module !== expected.module || actual?.symbol !== expected.symbol) {
             throw new Error(
@@ -714,7 +937,17 @@ export function writeUpdateCompatibilityChunks(params: {
       );
     }
     for (const entry of chunk.exports) {
+      if (isInlineUpdateCompatibilityExport(entry.origin)) {
+        lines.push(`export async function ${entry.exported}() { return false; }`);
+        continue;
+      }
       const origin = origins.get(`${entry.origin.module}:${entry.origin.symbol}`)!;
+      if (isExternalUpdateCompatibilityExport(origin)) {
+        lines.push(
+          `export { ${origin.symbol} as ${entry.exported} } from ${JSON.stringify(origin.module)};`,
+        );
+        continue;
+      }
       const matches = [...(candidates.get(`${origin.module}:${origin.symbol}`)?.values() ?? [])];
       const match = matches[0];
       if (matches.length !== 1 || !match) {
@@ -732,10 +965,6 @@ export function writeUpdateCompatibilityChunks(params: {
         chunk.path === STABLE_10_1_CLEANUP_FACADE &&
         entry.exported === "runCliDisposerAfterPending"
       ) {
-        // Published 10.1 loads the queue owner before updating, then imports this
-        // facade after replacement. Resolve through that original URL so Node uses
-        // its cached disposer queue, not the candidate's empty queue. Keep the owner
-        // path resolver-visible until upgrades from 10.1 are no longer supported.
         const owner = path.join(distDir, STABLE_10_1_CLEANUP_OWNER);
         if (!fs.existsSync(owner) || isUpdateCompatibilityChunk(fs.readFileSync(owner, "utf8"))) {
           outputs.set(
@@ -760,7 +989,6 @@ export function writeUpdateCompatibilityChunks(params: {
     const contents = `${lines.join("\n")}\n`;
     outputs.set(chunk.path, contents);
   }
-  // Finish all mappings before writing any compatibility output.
   if (params.dryRun) {
     return [...outputs.keys()].toSorted();
   }

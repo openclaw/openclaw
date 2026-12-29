@@ -2,7 +2,6 @@ import type { CronJob, CronJobExecutionResult } from "../types.js";
 
 export const CRON_ADMISSION_DEFERRED_RECEIPT_ERROR = "cron: admission deferred";
 
-/** Effects or trigger evaluation consume an occurrence even if a later admission defers. */
 export function hasUnstartedCronAdmission(result: CronJobExecutionResult): boolean {
   return (
     result.status === "skipped" &&
@@ -14,7 +13,6 @@ export function hasUnstartedCronAdmission(result: CronJobExecutionResult): boole
   );
 }
 
-/** Timed slots and exact stream buffers retain their own scheduling responsibility. */
 export function isDeferredCronAdmission(
   job: Pick<CronJob, "schedule">,
   result: CronJobExecutionResult,

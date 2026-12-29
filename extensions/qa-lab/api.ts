@@ -33,6 +33,7 @@ export {
   type QaGatewayChild,
 } from "./src/gateway-child.js";
 export { runQaSuite } from "./src/suite-launch.runtime.js";
+export { seedQaSessionTranscript } from "./src/suite-runtime-agent-session.js";
 export {
   buildQaScorecardGapReport,
   renderQaScorecardGapMarkdownReport,

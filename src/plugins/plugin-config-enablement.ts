@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { omitRetiredDreamingConfig } from "./config-normalization-shared.js";
 import { normalizePluginId, normalizePluginsConfig } from "./config-state.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { validatePluginSchemaValue } from "./schema-validator.js";
@@ -17,7 +18,6 @@ export function resolvePluginConfigEnablement(params: {
   if (!manifest?.configSchema) {
     return { mode: "ready" };
   }
-  // Settings live under the canonical lowercase policy key, not the manifest spelling.
   const settings = normalizePluginsConfig(params.config.plugins).entries[
     normalizePluginId(params.pluginId)
   ]?.config;
@@ -26,14 +26,12 @@ export function resolvePluginConfigEnablement(params: {
     origin: manifest.origin,
     schema: manifest.configSchema,
     cacheKey: manifest.schemaCacheKey ?? manifest.manifestPath,
-    value: hasConfig ? settings : {},
+    value: omitRetiredDreamingConfig(manifest, hasConfig ? settings : {}),
     applyDefaults: true,
   });
   if (result.ok) {
     return { mode: "ready" };
   }
-  // A malformed schema cannot be repaired by supplying config. Only a valid schema
-  // rejecting absent config represents setup that the operator can complete.
   if (!hasConfig && !result.schemaError) {
     return { mode: "missing" };
   }

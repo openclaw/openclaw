@@ -1,5 +1,3 @@
-// Terminal boot ownership: serialize open and reattach work so requests that
-// arrive during an async boot are delayed instead of silently discarded.
 export class TerminalTaskQueue {
   private tail: Promise<void> = Promise.resolve();
   private generation = 0;

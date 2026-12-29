@@ -3,10 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { planLegacyConfigForUpdateChannel } from "../commands/doctor/legacy-config-repair.js";
+import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
 import { setDeferredPluginMigrationConfigFacts } from "../config/deferred-plugin-migration-config.js";
 import { createConfigIO } from "../config/io.factory.js";
-import { preparePluginDoctorContractModules } from "../plugins/doctor-contract-preparation.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import { projectUpdateConfig } from "./update-config-projection.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -58,12 +58,12 @@ it("does not treat deferred plugin validation as admission for the remaining con
       command: "openclaw doctor --fix",
     },
   ]);
-  await preparePluginDoctorContractModules({
+  const contracts = await readPluginDoctorContracts({
     config: snapshot.sourceConfig,
-    surfaces: ["configRepair"],
+    surface: "configRepair",
     artifactPreservingReadOnly: true,
   });
-  expect(planLegacyConfigForUpdateChannel(snapshot)).toBeUndefined();
+  expect(planLegacyConfigWithPluginContracts(contracts, snapshot)).toBeUndefined();
 });
 
 function retiredConfig() {

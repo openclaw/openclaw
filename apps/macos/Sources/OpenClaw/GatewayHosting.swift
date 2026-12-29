@@ -16,10 +16,7 @@ enum GatewayHosting: String, Sendable {
     {
         guard hasService || hasRetainedService else { return hasCurrentSeed }
         let cli = hasService ? installedCLI : retainedCLI
-        return GatewayLaunchAgentManager.bundledRuntimeReplacementError(
-            appManaged: true,
-            installedRuntimePath: cli?.prefix.last,
-            stateDirectory: stateDirectory) == nil
+        return cli?.usesBundledPackage(stateDirectory: stateDirectory) == true
     }
 
     static func canChangeHosting(
@@ -33,8 +30,8 @@ enum GatewayHosting: String, Sendable {
             return !hasService && !hasRetainedMetadata
         }
         guard let executable = cli.prefix.first, URL(fileURLWithPath: executable).lastPathComponent == "bun",
-              self.usesSeededGateway(
-                  hasService: true, installedCLI: cli, hasCurrentSeed: false, stateDirectory: stateDirectory)
+              GatewayLaunchAgentManager.bundledRuntimeReplacementError(
+                  appManaged: true, installedRuntimePath: cli.prefix.last, stateDirectory: stateDirectory) == nil
         else { return false }
         return GatewayLaunchAgentManager.bundledRuntimeReplacementError(
             appManaged: true, installedRuntimePath: executable, stateDirectory: stateDirectory) == nil

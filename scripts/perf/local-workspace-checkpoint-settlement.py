@@ -20,7 +20,7 @@ libc = ctypes.CDLL(None, use_errno=True)
 libc.syncfs.argtypes = [ctypes.c_int]
 libc.syncfs.restype = ctypes.c_int
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-server.bind(str(args.socket))  # Refuse an existing socket or unrelated file.
+server.bind(str(args.socket))
 os.chown(args.socket, owner.st_uid, owner.st_gid)
 os.chmod(args.socket, 0o600)
 server.listen(1)

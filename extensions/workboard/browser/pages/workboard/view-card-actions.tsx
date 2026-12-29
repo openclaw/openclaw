@@ -129,7 +129,6 @@ export function CardMoveControl(input: {
       {!isActiveWorkboardCard(input.card) || statuses().length < 2 ? null : (
         <label
           class={["workboard-card__move", input.options?.wide ? "workboard-card__move--wide" : ""]}
-          title={t("workboard.fieldStatus")}
         >
           <StatusSelect />
           <span class="workboard-card__move-chevron" aria-hidden="true">
@@ -245,7 +244,12 @@ export function CardAction(
         input.workboard.onRequestUpdate?.();
         break;
       case "archive":
-        void archiveWorkboardCard({ ...context, cardId: input.card.id, archived: !input.archived });
+        void archiveWorkboardCard({
+          ...context,
+          cardId: input.card.id,
+          archived: !input.archived,
+          previewFilter: true,
+        });
         break;
       case "stop":
         void stopWorkboardCard({

@@ -43,7 +43,6 @@ type MentionConnection = {
   retryAttempt: number;
 };
 
-/** Owns one profile's temporary Inbox even when no Inbox presenter is mounted. */
 export function createMentionsCapability(
   gateway: ApplicationGateway,
   options: { connectionBootstrap?: ConnectionBootstrapCoordinator } = {},
@@ -89,7 +88,6 @@ export function createMentionsCapability(
         return;
       }
       owner.revision = result.revision;
-      // The Gateway can emit its changed revision while preparing this same snapshot.
       owner.refreshRequested &&= owner.requestedRevision > result.revision;
       owner.retryAttempt = 0;
       publish({ phase: "ready", items: result.items, error: null });
@@ -114,7 +112,6 @@ export function createMentionsCapability(
           );
         }
       } else if (accessLost) {
-        // Retire in-flight reads too; an earlier success cannot restore a revoked Inbox.
         clearTimeout(owner.retryTimer);
         connection = null;
       }
@@ -138,9 +135,10 @@ export function createMentionsCapability(
       try {
         while (isCurrent(owner) && owner.retryTimer === undefined && owner.refreshRequested) {
           owner.refreshRequested = false;
-          publish({ phase: "loading", error: null });
+          if (snapshot.phase !== "ready") {
+            publish({ phase: "loading", error: null });
+          }
           await requestSnapshot(owner, "mentions.list", {});
-          // Events during a read request one follow-up snapshot.
         }
       } finally {
         owner.refreshPromise = null;
@@ -174,7 +172,6 @@ export function createMentionsCapability(
     }
     clearTimeout(connection?.retryTimer);
     if (connection) {
-      // Keep its display identity, but never revive pre-disconnect requests.
       connection.retired = true;
     }
     const sameIdentity =
@@ -192,7 +189,6 @@ export function createMentionsCapability(
       next.selfUser === undefined &&
       canCallGatewayMethod(next, "mentions.list", "operator.read")
     ) {
-      // A fresh hello precedes users.self; unresolved identity is not access loss.
       publish({ phase: "loading", dismissing: [], error: null });
       return;
     }
@@ -236,8 +232,6 @@ export function createMentionsCapability(
     void refreshAutomatically(owner);
   };
 
-  // Subscribe before hydration so a commit cannot fall between the initial
-  // snapshot and the profile's targeted invalidation stream.
   const stopEvents = gateway.subscribeEvents((event) => {
     const owner = connection;
     const payload = asOptionalRecord(event.payload);
@@ -261,7 +255,6 @@ export function createMentionsCapability(
     owner.refreshRequested = true;
     void refreshAutomatically(owner);
   });
-  // Retire prior identity requests before hydrating the next connection's Inbox.
   const stopGateway = gateway.subscribe(synchronize);
   synchronize();
 

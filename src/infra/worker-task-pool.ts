@@ -11,7 +11,6 @@ import type {
 export { WorkerTaskError } from "@openclaw/worker-runtime";
 export type { WorkerTaskResponse } from "./worker-task-pool.types.js";
 
-/** Existing SDK surface; task custody remains an internal capability. */
 export class WorkerTaskPool<Input, Output> {
   private readonly core: WorkerTaskPoolCore<Input, Output>;
 
@@ -51,7 +50,6 @@ export class WorkerTaskPool<Input, Output> {
   }
 }
 
-/** Internal resource owners can retain task custody or use settled ordinary reads. */
 export function createOwnedWorkerTaskPool<Input, Output>(
   options: WorkerTaskPoolOptions<Output>,
   ownerOptions?: WorkerTaskPoolOwnerOptions,
@@ -63,6 +61,7 @@ export function createOwnedWorkerTaskPool<Input, Output>(
     ownerOptions,
   );
   return {
+    prewarm: (affinityKey: string) => core.prewarm(affinityKey),
     run: (
       input: WorkerTaskInput<Input>,
       taskOptions: WorkerTaskOptions<Input> &
@@ -76,6 +75,9 @@ export function createOwnedWorkerTaskPool<Input, Output>(
     closeResources: (key?: string) => core.startCloseResources(key).result,
     startCloseResources: (key?: string) => core.startCloseResources(key),
     startRotate: () => core.startRotate(),
+    get isClosed() {
+      return core.isClosed;
+    },
     getSnapshot: () => core.getSnapshot(),
     close: (error?: Error) => core.close(error),
   };

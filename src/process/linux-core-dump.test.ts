@@ -10,7 +10,7 @@ it("requires a trusted prlimit and supports the NixOS system profile", () => {
   const nixPrlimit = "/run/current-system/sw/bin/prlimit";
   vi.spyOn(fs, "accessSync").mockImplementation((candidate) => {
     if (!installed || candidate !== nixPrlimit) {
-      throw Object.assign(new Error("missing executable"), { code: "ENOENT" });
+      throw new Error("missing executable");
     }
   });
   expect(prepareAgentCoreDumpLimit("node", [], "gateway-internal")).toEqual({

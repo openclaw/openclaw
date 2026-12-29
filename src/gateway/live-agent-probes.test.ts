@@ -56,7 +56,7 @@ it("skips the shared image probe for text-only live agents unless forced", () =>
   expect(shouldRunLiveImageProbe({ agent: "claude", override: "0" })).toBe(false);
 });
 
-it("builds a retryable cron prompt with provider-specific fallback wording", () => {
+it("preserves target and model in live cron probe calls", () => {
   const spec = createLiveCronProbeSpec({
     agentId: "codex",
     sessionKey: "agent:codex:acp:test",
@@ -71,10 +71,7 @@ it("builds a retryable cron prompt with provider-specific fallback wording", () 
     });
   const claudeRetryPrompt = retryPrompt("claude-cli");
   expect(claudeRetryPrompt).toContain("mcp__openclaw__automations");
-  expect(claudeRetryPrompt).toContain("Do not use Claude native `CronCreate`");
-  expect(retryPrompt("codex")).toContain(
-    "previous OpenClaw automations MCP tool call was cancelled",
-  );
+  expect(claudeRetryPrompt).toContain("CronCreate");
   const args: { job?: unknown } = JSON.parse(spec.argsJson);
   expect(args.job).toEqual(
     expect.objectContaining({

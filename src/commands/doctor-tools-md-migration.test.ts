@@ -9,6 +9,7 @@ vi.mock("../../packages/terminal-core/src/note.js", () => ({ note: vi.fn() }));
 
 import { note } from "../../packages/terminal-core/src/note.js";
 import {
+  checkToolsMdMigrationPending,
   collectToolsMdMigrationFindings,
   maybeMigrateToolsMd,
 } from "./doctor-tools-md-migration.js";
@@ -110,6 +111,29 @@ describe("TOOLS.md migration", () => {
       expect.stringContaining("will be archived and merged into AGENTS.md when customized"),
       "TOOLS.md migration preview",
     );
+  });
+  it.each([
+    [{}, "openclaw doctor --fix"],
+    [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+    [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+    [
+      { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: "sandbox" },
+      "openclaw --container sandbox doctor --fix",
+    ],
+  ] as const)("keeps the selected context in the repair hint: %s", async (env, command) => {
+    const { cfg } = await createFixture();
+    await expect(collectToolsMdMigrationFindings(cfg, env)).resolves.toMatchObject([
+      { fixHint: `Run ${command} to merge TOOLS.md into AGENTS.md.` },
+    ]);
+  });
+  it("reports pending work without touching files until the migration runs", async () => {
+    const fixture = await createFixture();
+    await expect(checkToolsMdMigrationPending(fixture.cfg)).resolves.toBe("work");
+    await expectUnchanged(fixture, DEFAULT_AGENTS, DEFAULT_TOOLS);
+    await expectMissing(fixture.stateDir);
+
+    expectSuccess(await fixture.migrate());
+    await expect(checkToolsMdMigrationPending(fixture.cfg)).resolves.toBe("none");
   });
   it("refuses to migrate a TOOLS.md whose bytes are not valid UTF-8", async () => {
     const toolsBytes = Buffer.from([0xff, 0xfe]);

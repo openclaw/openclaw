@@ -46,14 +46,14 @@ spogo setup
 Common CLI commands
 
 - Search: `spogo search track "query"`
-- Playback: `spogo play|pause|next|prev`
+- Playback: `spogo play` (or `pause`, `next`, `prev`)
 - Devices: `spogo device list`, `spogo device set "<name|id>"`
 - Status: `spogo status`
 
 spotify_player commands (fallback)
 
 - Search: `spotify_player search "query"`
-- Playback: `spotify_player playback play|pause|next|previous`
+- Playback: `spotify_player playback play` (or `pause`, `next`, `previous`)
 - Connect device: `spotify_player connect`
 - Like track: `spotify_player like`
 

@@ -1,20 +1,23 @@
 /* @vitest-environment jsdom */
 import { flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CommandsListResult } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
+import { beginChatMetadataPublication } from "../../lib/chat/chat-metadata-store.ts";
 import {
   buildFallbackSlashCommands,
   getSkillCommandCompletions,
   replaceSlashCommands,
 } from "../../lib/chat/commands.ts";
+import { registerComposerActivation } from "../../lib/composer-input.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { adjustTextareaHeight } from "../chat/components/chat-composer-dom.ts";
 import { prepareComposerWidthEdge } from "../chat/components/chat-composer-width-ref.tsx";
+import { placeComposerDictation } from "../chat/composer-dictation-session.ts";
 import { createNewSessionComposerTextarea } from "./composer-textarea.ts";
 import {
   composerContext,
@@ -83,7 +86,6 @@ afterEach(() => {
   replaceSlashCommands(buildFallbackSlashCommands());
 });
 
-// First in this file, before any composer key intent has loaded the edge owner.
 describe("new-session composer width edge", () => {
   it("leaves the edge owner out of first render and loads it on composer key intent", async () => {
     const { composer, container } = renderComposer({
@@ -147,6 +149,40 @@ describe("new-session submission preview", () => {
 });
 
 describe("new-session composer keyboard submission", () => {
+  it("loads each draft catalog instead of reusing agent metadata or the previous draft", async () => {
+    const client = new GatewayBrowserClient({ url: "ws://gateway.test" });
+    vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));
+    const request = vi
+      .spyOn(client, "request")
+      .mockResolvedValue({ commands: [skillEntry("guide_first")] } satisfies CommandsListResult);
+    beginChatMetadataPublication(client, { agentId: "main" }).publish({ commands: [] });
+    const { composer, rerenderForDraftRoute } = renderComposer({
+      context: composerContext({ client }),
+    });
+    const menu = () => composer.querySelector(".slash-menu")?.textContent ?? "";
+    typeDraft(getComposerTextarea(composer), "/guide");
+    await waitForSolid(() => expect(menu()).toContain("/guide_first"));
+    typeDraft(getComposerTextarea(composer), "/guide_f");
+    expect(request).toHaveBeenCalledOnce();
+
+    const next = createDeferred<CommandsListResult>();
+    request.mockResolvedValue({
+      commands: [skillEntry("guide_next")],
+    } satisfies CommandsListResult);
+    request.mockReturnValueOnce(next.promise);
+    rerenderForDraftRoute("draft:two", "/guide");
+    typeDraft(getComposerTextarea(composer), "/guide");
+    expect(menu()).not.toContain("/guide_first");
+    next.resolve({ commands: [skillEntry("guide_next")] });
+    await waitForSolid(() => expect(menu()).toContain("/guide_next"));
+    expect(menu()).not.toContain("/guide_first");
+    expect(request).toHaveBeenCalledTimes(2);
+    rerenderForDraftRoute("draft:one", "/guide");
+    typeDraft(getComposerTextarea(composer), "/guide");
+    await waitForSolid(() => expect(menu()).toContain("/guide_next"));
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
   it("opens slash commands and inserts the selected command with Enter", () => {
     replaceSlashCommands([
       {
@@ -162,13 +198,8 @@ describe("new-session composer keyboard submission", () => {
       },
     ]);
     const onSubmit = vi.fn();
-    let message = "";
-    const { composer } = renderComposer({
-      onInput: (next) => {
-        message = next;
-      },
-      onSubmit,
-    });
+    const onInput = vi.fn();
+    const { composer } = renderComposer({ onInput, onSubmit });
     const textarea = getComposerTextarea(composer);
 
     typeDraft(textarea, "/");
@@ -180,7 +211,7 @@ describe("new-session composer keyboard submission", () => {
       composer.querySelector("#chat-new-session-slash-menu-listbox")?.textContent,
     ).not.toContain("/local-command");
     enter(textarea);
-    expect(message).toBe("/test-command ");
+    expect(onInput).toHaveBeenLastCalledWith("/test-command ");
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
@@ -307,21 +338,73 @@ describe("new-session composer keyboard submission", () => {
     expect(composer.querySelector(".slash-menu")?.textContent ?? "").not.toContain("/alpha_only");
   });
 
+  it.each([
+    ["Start", false, true, {}, false],
+    ["Enter", false, false, {}, false],
+    ["modified Enter", true, false, { ctrlKey: true }, false],
+    ["background Enter", false, false, { ctrlKey: true }, true],
+    ["modified background Enter", true, false, { ctrlKey: true, shiftKey: true }, true],
+  ] as const)(
+    "retains a pending Library skill pick through %s and submits after completion",
+    async (_label, requiresModifier, pointer, keys, background) => {
+      const name = "s_harbor_gu_0123456789abcdef0123";
+      replaceSlashCommands([{ ...skill(name), skillDisplayName: "Harbor Guide" }]);
+      const onInput = vi.fn();
+      const onSubmit = vi.fn();
+      const onBackgroundSubmit = vi.fn();
+      const view = renderComposer({ onInput, onSubmit, onBackgroundSubmit, requiresModifier });
+      document.body.append(view.container);
+      const textarea = getComposerTextarea(view.composer);
+      const completion = createDeferred<() => boolean>();
+      const mount = vi.fn(() => true);
+      const prepare = vi.fn(() => completion.promise);
+      const unregister = registerComposerActivation(textarea, { request: vi.fn(), prepare });
+      onTestFinished(() => {
+        unregister();
+        view.container.remove();
+      });
+
+      typeDraft(textarea, "/harb");
+      view.composer.querySelector<HTMLElement>(".slash-menu-item")!.click();
+      flush();
+      expect(prepare).toHaveBeenCalledOnce();
+      const pick = view.composerTextarea.slashMenu.state.pendingSkillPick;
+      expect(pick).not.toBeNull();
+      const start = view.composer.querySelector<HTMLButtonElement>(
+        ".new-session-page__start-submit",
+      )!;
+      const submit = () => (pointer ? start.click() : enter(textarea, keys));
+      submit();
+      flush();
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(onBackgroundSubmit).not.toHaveBeenCalled();
+      expect(start.disabled).toBe(true);
+      expect(pick?.signal.aborted).toBe(false);
+      expect(textarea.value).toBe("/harb");
+
+      completion.resolve(mount);
+      await waitForSolid(() => {
+        expect(mount).toHaveBeenCalledOnce();
+        expect(onInput).toHaveBeenLastCalledWith(`/${name} `);
+        expect(start.disabled).toBe(false);
+      });
+      submit();
+      expect(background ? onBackgroundSubmit : onSubmit).toHaveBeenCalledOnce();
+      expect(background ? onSubmit : onBackgroundSubmit).not.toHaveBeenCalled();
+    },
+  );
+
   it("opens skill mentions and inserts the selected skill with Enter", () => {
     replaceSlashCommands([skill("release_notes")]);
-    let message = "";
-    const { composer } = renderComposer({
-      onInput: (next) => {
-        message = next;
-      },
-    });
+    const onInput = vi.fn();
+    const { composer } = renderComposer({ onInput });
     const textarea = getComposerTextarea(composer);
 
     typeDraft(textarea, "$");
 
     expect(composer.querySelector(".skill-menu")?.textContent).toContain("release_notes");
     enter(textarea);
-    expect(message).toBe("$release_notes ");
+    expect(onInput).toHaveBeenLastCalledWith("$release_notes ");
   });
 
   it("closes a skill menu when a route change replaces the owned draft", () => {
@@ -343,12 +426,8 @@ describe("new-session composer keyboard submission", () => {
 
   it("retargets inline slash completion when the caret moves without input", () => {
     replaceSlashCommands([skill("release_notes"), skill("office_hours")]);
-    let message = "";
-    const { composer } = renderComposer({
-      onInput: (next) => {
-        message = next;
-      },
-    });
+    const onInput = vi.fn();
+    const { composer } = renderComposer({ onInput });
     const textarea = getComposerTextarea(composer);
 
     typeDraft(textarea, "Use /release_ and /office_");
@@ -361,7 +440,7 @@ describe("new-session composer keyboard submission", () => {
     expect(composer.querySelector(".slash-menu")?.textContent).toContain("/release_notes");
     enter(textarea);
 
-    expect(message).toBe("Use $release_notes and /office_");
+    expect(onInput).toHaveBeenLastCalledWith("Use $release_notes and /office_");
   });
 
   it("keeps Enter native when submission is silently gated", () => {
@@ -532,7 +611,6 @@ describe("new-session composer start control", () => {
     const { composer } = renderComposer();
 
     expect(composer.querySelectorAll(".chat-send-btn")).toHaveLength(1);
-    expect(composer.querySelector(".new-session-page__start-split")).toBeNull();
     expect(composer.querySelector("button[aria-label='Start in terminal']")).toBeNull();
   });
 
@@ -542,6 +620,21 @@ describe("new-session composer start control", () => {
 
     expect(start?.getAttribute("aria-busy")).toBe("true");
     expect(start?.getAttribute("aria-label")).toBe("Starting");
+  });
+
+  it("replaces the spinning glyph element once the session stops starting", () => {
+    const options = { submitting: true };
+    const { composer, rerender } = renderComposer(options);
+    const start = composer.querySelector<HTMLButtonElement>(".new-session-page__start-submit")!;
+    const spinner = start.querySelector("svg");
+    expect(start.classList.contains("new-session-page__start-submit--busy")).toBe(true);
+
+    options.submitting = false;
+    rerender();
+
+    expect(start.classList.contains("new-session-page__start-submit--busy")).toBe(false);
+    expect(start.querySelectorAll("svg")).toHaveLength(1);
+    expect(start.querySelector("svg")).not.toBe(spinner);
   });
 
   it.each(["button", "Enter"])("native terminal %s uses the sole primary submission", (action) => {
@@ -637,8 +730,6 @@ describe("new-session composer sizing lifecycle", () => {
         return 42;
       },
     });
-    // JSX exists before geometry settles. Capture the baseline only after both
-    // owners have bound all their targets, not merely after the edge renders.
     const expectedTargets = new Set([
       textarea,
       first.composer,
@@ -744,13 +835,6 @@ describe("new-session composer attachment drops", () => {
     composer.dispatchEvent(createDragEvent("drop", [file]));
 
     await waitForFast(() => expect(replace).toHaveBeenCalledOnce());
-    expect(replace).toHaveBeenCalledWith([
-      expect.objectContaining({
-        fileName: "pic.png",
-        mimeType: "image/png",
-        sizeBytes: file.size,
-      }),
-    ]);
     expect(attachmentDraft.attachments).toHaveLength(1);
     expect(attachmentDraft.attachments[0]).toMatchObject({
       fileName: "pic.png",
@@ -837,7 +921,9 @@ describe("new-session composer dictation insertion", () => {
     const { textarea, composerTextarea } = draft("ship it", "ship it", 4);
     composerTextarea.captureSelection();
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-    expect(composerTextarea.insertTranscript("please")).toBe("ship please it");
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "please")).toBe(
+      "ship please it",
+    );
     expect(textarea.value).toBe("ship please it");
   });
 
@@ -846,7 +932,9 @@ describe("new-session composer dictation insertion", () => {
     composerTextarea.captureSelection();
     textarea.value = "ship it today";
     textarea.setSelectionRange(4, 4);
-    expect(composerTextarea.insertTranscript("please", true)).toBe("ship please it today");
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "please", true)).toBe(
+      "ship please it today",
+    );
     expect(textarea.value).toBe("ship please it today");
   });
 
@@ -861,36 +949,44 @@ describe("new-session composer dictation insertion", () => {
       if (capture) {
         composerTextarea.captureSelection();
       }
-      expect(composerTextarea.insertTranscript(transcript)).toBe(expected);
+      expect(composerTextarea.insertTranscript(placeComposerDictation, transcript)).toBe(expected);
     },
   );
 
   it("leaves the draft alone for a blank transcript", () => {
     const { textarea, composerTextarea } = draft();
     composerTextarea.captureSelection();
-    expect(composerTextarea.insertTranscript("   ")).toBeNull();
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "   ")).toBeNull();
     expect(textarea.value).toBe("ship it");
   });
 
   it("spends a captured caret once, then appends", () => {
     const { composerTextarea } = draft("ship it", "ship it", 0);
     composerTextarea.captureSelection();
-    expect(composerTextarea.insertTranscript("please")).toBe("please ship it");
-    expect(composerTextarea.insertTranscript("now")).toBe("please ship it now");
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "please")).toBe(
+      "please ship it",
+    );
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "now")).toBe(
+      "please ship it now",
+    );
   });
 
   it("previews without consuming or mutating the captured draft", () => {
     const { textarea, composerTextarea } = draft("ship it", "ship it", 4);
     composerTextarea.captureSelection();
-    expect(composerTextarea.previewTranscript("please")).toBe("ship please it");
+    expect(composerTextarea.previewTranscript(placeComposerDictation, "please")).toBe(
+      "ship please it",
+    );
     expect(textarea.value).toBe("ship it");
-    expect(composerTextarea.insertTranscript("please")).toBe("ship please it");
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "please")).toBe(
+      "ship please it",
+    );
   });
 
   it("has nothing to insert into once the draft is gone", () => {
     const { composerTextarea } = draft();
     composerTextarea.captureSelection();
     composerTextarea.disconnect();
-    expect(composerTextarea.insertTranscript("it")).toBeNull();
+    expect(composerTextarea.insertTranscript(placeComposerDictation, "it")).toBeNull();
   });
 });

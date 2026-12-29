@@ -9,7 +9,6 @@ const MATTERMOST_USER_NAME_KIND =
   "plugin:mattermost-user-name" as const satisfies ChannelIngressIdentifierKind;
 export const mattermostIngressIdentity = {
   key: "sender-id",
-  // Authenticated Mattermost WebSocket post events carry the server-owned post.user_id.
   authentication: "verified",
   normalize: normalizeMattermostAllowEntry,
   aliases: [

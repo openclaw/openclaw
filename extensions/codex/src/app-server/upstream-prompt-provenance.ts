@@ -15,7 +15,6 @@ function readCodexMeta(message: AgentMessage | undefined) {
 
 const ASSISTANT_ITEM_IDS = Symbol("codexAssistantItemIds");
 
-/** Follow snapshot copies without adding provider identities to durable messages. */
 export function attachCodexAssistantItemIds<T extends AgentMessage>(
   message: T,
   itemIds: readonly string[],

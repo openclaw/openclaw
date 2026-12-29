@@ -72,9 +72,7 @@ describe("legacy tool name migrations", () => {
     };
     expect(migrate("tools.skill-library-split", raw)).toHaveLength(1);
     expect(raw.tools.allow).toEqual(["skill_workshop", "read", "skill_library"]);
-    // A deny of skill_workshop also hid personal-library authoring before the split.
     expect(raw.tools.deny).toEqual(["SKILL_WORKSHOP", "skill_library"]);
-    // Globs and lists that already cover skill_library stay unchanged.
     expect(raw.tools.sandbox.tools.alsoAllow).toEqual(["skill_*"]);
     expect(raw.agents.entries.main.tools.allow).toEqual(["skill_workshop", "skill_library"]);
     expect(raw).toHaveProperty("meta.migrations.skillLibraryToolSplit", true);

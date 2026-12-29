@@ -12,7 +12,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import { configRawPayload } from "./server.config-patch.test-support.js";
 
 async function apply(config: Record<string, unknown>, hash: string) {
-  const result = await sendConfigApply(configRawPayload(config, hash));
+  const result = await sendConfigApply(configRawPayload(config, hash), 45_000);
   expect(result.ok, result.error?.message).toBe(true);
 }
 

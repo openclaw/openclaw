@@ -136,7 +136,8 @@ enum ExecApprovalsStore {
             security: defaults.security ?? self.defaultSecurity,
             ask: defaults.ask ?? self.defaultAsk,
             askFallback: defaults.askFallback ?? self.defaultAskFallback,
-            autoAllowSkills: defaults.autoAllowSkills ?? self.defaultAutoAllowSkills)
+            autoAllowSkills: defaults.autoAllowSkills ?? self.defaultAutoAllowSkills,
+            allowAlways: defaults.allowAlways ?? true)
     }
 
     static func resolveFromFile(
@@ -155,7 +156,8 @@ enum ExecApprovalsStore {
             askFallback: agentEntry.askFallback ?? wildcardEntry.askFallback
                 ?? resolvedDefaults.askFallback,
             autoAllowSkills: agentEntry.autoAllowSkills ?? wildcardEntry.autoAllowSkills
-                ?? resolvedDefaults.autoAllowSkills)
+                ?? resolvedDefaults.autoAllowSkills,
+            allowAlways: agentEntry.allowAlways ?? wildcardEntry.allowAlways ?? resolvedDefaults.allowAlways)
         let allowlist = (wildcardEntry.allowlist ?? []) + (agentEntry.allowlist ?? [])
         let socketPath = self.expandPath(socket?.path ?? self.socketPath())
         let token = socket?.token ?? ""

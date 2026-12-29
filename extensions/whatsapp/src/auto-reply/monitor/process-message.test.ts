@@ -1,9 +1,9 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestWebInboundMessage } from "../../inbound/test-message.test-helper.js";
 
 const {
   resolvePolicyMock,
-  buildContextMock,
   isControlCommandMessageMock,
   replyPlanParamsMock,
   runChannelInboundEventParamsMock,
@@ -14,9 +14,9 @@ const {
   inboundInfoMock,
   inboundDebugMock,
   dmRouteTargetMock,
+  senderIdentityMock,
 } = vi.hoisted(() => ({
   resolvePolicyMock: vi.fn(),
-  buildContextMock: vi.fn(),
   isControlCommandMessageMock: vi.fn(() => false),
   replyPlanParamsMock: vi.fn(),
   runChannelInboundEventParamsMock: vi.fn(),
@@ -27,6 +27,10 @@ const {
   inboundInfoMock: vi.fn(),
   inboundDebugMock: vi.fn(),
   dmRouteTargetMock: vi.fn<() => string | null>(() => null),
+  senderIdentityMock: vi.fn((): { name: string; e164: string; lid?: string } => ({
+    name: "Alice",
+    e164: "+15550002222",
+  })),
 }));
 
 vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
@@ -50,15 +54,7 @@ vi.mock("./inbound-dispatch.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./inbound-dispatch.js")>();
   return {
     ...actual,
-    prepareWhatsAppInboundContext: async (
-      params: Parameters<typeof actual.prepareWhatsAppInboundContext>[0],
-    ) => {
-      const prepared = await actual.prepareWhatsAppInboundContext(params);
-      return {
-        ...prepared,
-        ctxPayload: buildContextMock(params),
-      };
-    },
+    prepareWhatsAppInboundContext: vi.fn(actual.prepareWhatsAppInboundContext),
     createWhatsAppReplyPlan: (...args: unknown[]) => {
       const params = args[0] as { replyResolver?: unknown };
       replyPlanParamsMock(params);
@@ -86,7 +82,7 @@ vi.mock("../../identity.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../identity.js")>()),
   getPrimaryIdentityId: () => null,
   getSelfIdentity: () => ({ e164: "+15550001111" }),
-  getSenderIdentity: () => ({ name: "Alice", e164: "+15550002222" }),
+  getSenderIdentity: senderIdentityMock,
 }));
 
 vi.mock("../loggers.js", async (importOriginal) => ({
@@ -101,7 +97,6 @@ vi.mock("./ack-reaction.js", async (importOriginal) => ({
 
 vi.mock("./inbound-context.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./inbound-context.js")>()),
-  resolveVisibleWhatsAppGroupHistory: (params: { history: unknown[] }) => params.history,
   resolveVisibleWhatsAppReplyContext: () => null,
 }));
 
@@ -112,13 +107,11 @@ vi.mock("./last-route.js", async (importOriginal) => ({
 
 vi.mock("./runtime-api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./runtime-api.js")>()),
-  buildHistoryContextFromEntries: () => "hi",
   createChannelMessageReplyPipeline: () => ({
     onModelSelected: () => {},
     responsePrefix: undefined,
   }),
   logVerbose: () => {},
-  resolveChannelContextVisibilityMode: () => "off",
   resolveInboundSessionEnvelopeContextAsync: async () => ({
     storePath: "/tmp",
     envelopeOptions: { includeTimestamp: false },
@@ -131,9 +124,14 @@ vi.mock("./runtime-api.js", async (importOriginal) => ({
 }));
 
 import { clearInternalHooks, registerInternalHook } from "openclaw/plugin-sdk/hook-runtime";
+import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
+import { resolveWhatsAppGroupToolPolicy } from "../../group-policy.js";
 import { attachWhatsAppIngressLifecycle } from "../../inbound/ingress-lifecycle.js";
+import { prepareWhatsAppInboundContext } from "./inbound-dispatch.js";
 import { blockedAdmission, createMonitorContext } from "./monitor.test-support.js";
 import { processMessage } from "./process-message.js";
+
+const prepareContext = vi.mocked(prepareWhatsAppInboundContext);
 
 function makePolicy() {
   return {
@@ -183,6 +181,7 @@ function callProcessMessage({
   replyLoggerInfo?: () => void;
 } = {}) {
   return processMessage({
+    buildContext: buildChannelInboundEventContext,
     ...createMonitorContext(replyLoggerInfo),
     cfg: {},
     msg: makeBaseMsg(),
@@ -196,7 +195,7 @@ function callProcessMessage({
 
 describe("processMessage inbound context", () => {
   beforeEach(() => {
-    buildContextMock.mockReset();
+    prepareContext.mockClear();
     isControlCommandMessageMock.mockReset().mockReturnValue(false);
     resolvePolicyMock.mockReset().mockReturnValue(makePolicy());
     replyPlanParamsMock.mockClear();
@@ -208,13 +207,8 @@ describe("processMessage inbound context", () => {
     inboundInfoMock.mockClear();
     inboundDebugMock.mockClear();
     dmRouteTargetMock.mockReset().mockReturnValue(null);
+    senderIdentityMock.mockReset().mockReturnValue({ name: "Alice", e164: "+15550002222" });
     clearInternalHooks();
-    buildContextMock.mockImplementation(
-      (params: { groupSystemPrompt?: string; combinedBody?: string }) => ({
-        GroupSystemPrompt: params.groupSystemPrompt,
-        Body: params.combinedBody ?? "",
-      }),
-    );
   });
 
   afterEach(clearInternalHooks);
@@ -265,7 +259,7 @@ describe("processMessage inbound context", () => {
       await callProcessMessage({
         msg: createTestWebInboundMessage({ admission: { conversation: { kind, id: targetId } } }),
       });
-      expect(buildContextMock.mock.calls[0]?.[0].groupSystemPrompt).toBe(expected);
+      expect(prepareContext.mock.calls[0]?.[0].groupSystemPrompt).toBe(expected);
     });
   });
 
@@ -282,7 +276,7 @@ describe("processMessage inbound context", () => {
       },
     });
     await callProcessMessage({ msg: createTestWebInboundMessage() });
-    expect(buildContextMock.mock.calls[0]?.[0].groupSystemPrompt).toBe("resolved peer prompt");
+    expect(prepareContext.mock.calls[0]?.[0].groupSystemPrompt).toBe("resolved peer prompt");
   });
 
   it("keeps generated media notices out of command input", async () => {
@@ -298,7 +292,7 @@ describe("processMessage inbound context", () => {
 
     expect(shouldComputeCommandAuthorizedMock).toHaveBeenCalledWith("/reset", {});
     expect(isControlCommandMessageMock).toHaveBeenCalledWith("/reset", {});
-    expect(buildContextMock.mock.calls[0]?.[0]).toMatchObject({
+    expect(prepareContext.mock.calls[0]?.[0]).toMatchObject({
       bodyForAgent: "/reset\n\n[whatsapp attachment unavailable]",
       command: { kind: "text-slash", authorized: true, body: "/reset" },
       rawBody: "/reset",
@@ -312,7 +306,7 @@ describe("processMessage inbound context", () => {
     const info = vi.fn();
     await callProcessMessage({ msg: makeBaseMsg({ body }), replyLoggerInfo: info });
 
-    expect(buildContextMock.mock.calls[0]?.[0]).toMatchObject({
+    expect(prepareContext.mock.calls[0]?.[0]).toMatchObject({
       bodyForAgent: body,
       combinedBody,
       rawBody: body,
@@ -329,53 +323,120 @@ describe("processMessage inbound context", () => {
     );
   });
 
-  it("passes pending history to context and clears it after dispatch", async () => {
-    const historyKey = "whatsapp:default:group:123@g.us";
-    const entries = [
-      {
-        sender: "Alice (+15550002222)",
-        body: "quiet pending context",
-        timestamp: 1710000000,
-        id: "quiet-msg-1",
-        senderJid: "15550002222@s.whatsapp.net",
+  it("keeps a LID toolsBySender deny once the number behind the LID is known", async () => {
+    const lid = "777000111@lid";
+    senderIdentityMock.mockReturnValue({ name: "Alice", e164: "+15550002222", lid });
+    let context: MsgContext | undefined;
+    await callProcessMessage({
+      dispatchReplyFromConfig: async ({ ctx }) => {
+        context = ctx;
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
       },
-    ];
+    });
+
+    expect(context?.SenderId).toBe("+15550002222");
+    expect(
+      resolveWhatsAppGroupToolPolicy({
+        cfg: {
+          channels: {
+            whatsapp: {
+              groups: { [GROUP_JID]: { toolsBySender: { [`id:${lid}`]: { deny: ["exec"] } } } },
+            },
+          },
+        },
+        groupId: GROUP_JID,
+        senderId: context?.SenderId,
+        senderAliases: context?.SenderAliases,
+      }),
+    ).toEqual({ deny: ["exec"] });
+  });
+
+  it("keeps only group messages received after the turn read its history", async () => {
+    const historyKey = "whatsapp:default:group:123@g.us";
+    const first = {
+      sender: "Alice (+15550002222)",
+      body: "quiet pending context",
+      timestamp: 1710000000,
+      id: "quiet-msg-1",
+      senderJid: "15550002222@s.whatsapp.net",
+    };
+    const entries = [first];
     const groupHistories = new Map([[historyKey, entries]]);
 
-    await callProcessMessage({ groupHistories });
-
-    expect(buildContextMock.mock.calls[0]?.[0]).toMatchObject({
-      groupHistory: entries,
+    const later = { ...first, body: "meeting code is TULIP-4729", id: "later" };
+    await callProcessMessage({
+      groupHistories,
+      dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
+        const entry = ctx.InboundHistory?.[0];
+        expect(entry?.messageId).toBe(first.id);
+        expect(entry && replyOptions?.pendingGroupHistory?.senders.get(entry)).toEqual([
+          "+15550002222",
+          first.senderJid,
+        ]);
+        entries.push(later);
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      },
     });
-    expect(groupHistories.get(historyKey)).toEqual([]);
+
+    expect(prepareContext.mock.calls[0]?.[0].combinedBody).toContain("quiet pending context");
+    expect(groupHistories.get(historyKey)).toEqual([later]);
   });
+
+  it("keeps a failed turn's history without replaying it to an overlapping mention", async () => {
+    const key = "whatsapp:default:group:123@g.us";
+    const first = { sender: "Alice", body: "first quiet marker" };
+    const later = { sender: "Alice", body: "later quiet marker" };
+    const entries = [first];
+    const groupHistories = new Map([[key, entries]]);
+    await expect(
+      callProcessMessage({
+        groupHistories,
+        dispatchReplyFromConfig: async () => {
+          entries.push(later);
+          await callProcessMessage({ groupHistories });
+          throw new Error("first dispatch failed");
+        },
+      }),
+    ).rejects.toThrow("first dispatch failed");
+    const overlap = prepareContext.mock.lastCall?.[0].combinedBody;
+    expect(overlap).toContain(later.body);
+    expect(overlap).not.toContain(first.body);
+    await callProcessMessage({ groupHistories });
+    const retry = prepareContext.mock.lastCall?.[0].combinedBody;
+    expect(retry).toContain(first.body);
+    expect(retry).not.toContain(later.body);
+  });
+
+  it.each([
+    ["a command reply", "/help", { commandReply: true }],
+    ["a full queue", "@bot follow up", { queueCapRejected: true }],
+    ["a refused steer", "@bot follow up", { collaborativeSteeringRefused: true }],
+    ["a blocked agent run", "@bot follow up", { beforeAgentRunBlocked: true }],
+  ] as const)(
+    "keeps pending messages for the next agent turn after %s",
+    async (_case, body, result) => {
+      const key = "whatsapp:default:group:123@g.us";
+      const pending = { sender: "Alice", body: "The dispatch code is TULIP-4729" };
+      const groupHistories = new Map([[key, [pending]]]);
+      await callProcessMessage({
+        msg: makeBaseMsg({ body }),
+        groupHistories,
+        dispatchReplyFromConfig: async () => ({
+          ...result,
+          queuedFinal: true,
+          counts: { tool: 0, block: 0, final: 1 },
+        }),
+      });
+      await callProcessMessage({ groupHistories });
+      expect(prepareContext.mock.lastCall?.[0].combinedBody).toContain(pending.body);
+    },
+  );
 
   it.each([true, false])(
     "emits canonical WhatsApp hooks only with explicit opt-in: %s",
     async (enabled) => {
       const internalReceived = vi.fn();
       registerInternalHook("message:received", internalReceived);
-      buildContextMock.mockImplementationOnce(() => ({
-        Body: "hi",
-        BodyForCommands: "hi",
-        RawBody: "hi",
-        CommandBody: "hi",
-        From: GROUP_JID,
-        To: "+15550001111",
-        SessionKey: baseRoute.sessionKey,
-        AccountId: "default",
-        MessageSid: "msg1",
-        SenderId: "+15550002222",
-        SenderName: "Alice",
-        SenderE164: "+15550002222",
-        Timestamp: 1710000000,
-        Provider: "whatsapp",
-        Surface: "whatsapp",
-        SuppressMessageReceivedHooks: true,
-        OriginatingChannel: "whatsapp",
-        OriginatingTo: GROUP_JID,
-        GroupSubject: "Test Group",
-      }));
 
       await callProcessMessage({
         cfg: enabled ? { channels: { whatsapp: { pluginHooks: { messageReceived: true } } } } : {},
@@ -451,14 +512,6 @@ describe("processMessage inbound context", () => {
   );
 
   it("passes one lifecycle and owning dispatcher through the portable turn boundary", async () => {
-    buildContextMock.mockImplementationOnce(() => ({
-      Body: "hi",
-      RawBody: "hi",
-      CommandBody: "hi",
-      SessionKey: baseRoute.sessionKey,
-      Provider: "whatsapp",
-      Surface: "whatsapp",
-    }));
     const lifecycle = {
       abortSignal: new AbortController().signal,
       onAdopted: vi.fn(async () => undefined),
@@ -484,6 +537,29 @@ describe("processMessage inbound context", () => {
     expect(runParams.raw).not.toHaveProperty("admission");
   });
 
+  it.each([
+    { name: "a direct message the agent handled", group: false, fails: false, reported: 1 },
+    { name: "a group message the agent handled", group: true, fails: false, reported: 0 },
+    { name: "a direct message whose dispatch failed", group: false, fails: true, reported: 0 },
+  ])("reports agent handling only for $name", async ({ group, fails, reported }) => {
+    const dispatchReplyFromConfig = vi.fn(async () => {
+      if (fails) {
+        throw new Error("agent unavailable");
+      }
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    });
+    const onDirectDispatch = vi.fn();
+
+    await callProcessMessage({
+      msg: group ? makeBaseMsg() : createTestWebInboundMessage(),
+      dispatchReplyFromConfig,
+      onDirectDispatch,
+    }).catch(() => false);
+
+    expect(dispatchReplyFromConfig).toHaveBeenCalledOnce();
+    expect(onDirectDispatch).toHaveBeenCalledTimes(reported);
+  });
+
   it("drops blocked admission before session record and reply dispatch", async () => {
     const result = await callProcessMessage({
       msg: createTestWebInboundMessage({
@@ -492,7 +568,7 @@ describe("processMessage inbound context", () => {
     });
 
     expect(result).toBe(false);
-    expect(buildContextMock).not.toHaveBeenCalled();
+    expect(prepareContext).not.toHaveBeenCalled();
     expect(trackBackgroundTaskMock).not.toHaveBeenCalled();
     expect(replyPlanParamsMock).not.toHaveBeenCalled();
     expect(runMessageReceivedMock).not.toHaveBeenCalled();

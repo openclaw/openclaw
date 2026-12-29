@@ -3,7 +3,6 @@ import type {
   WebSearchTestResult,
 } from "../packages/gateway-protocol/src/schema/web-search.ts";
 
-/** One managed route and one provider that still needs a key, shaped like `webSearch.status`. */
 export function buildSearchMocks(configHash: string): {
   "webSearch.status": WebSearchStatusResult;
   "webSearch.test": WebSearchTestResult;

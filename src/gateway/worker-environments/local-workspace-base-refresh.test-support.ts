@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, vi, type Mock } from "vitest";
 import { requireGit } from "../../agents/worktrees/git.js";
-import { prepareLocalWorkspaceCheckout } from "./local-workspace-checkout.js";
 import { withLocalWorkspaceProjection } from "./local-workspace-projection.js";
 import * as localWorkspaceStore from "./local-workspace-store.js";
 import { readLocalWorkspaceProjection } from "./local-workspace-store.test-support.js";
@@ -12,7 +11,6 @@ import { prepareWorkspaceBaseRefresh } from "./workspace-manifest-worker.js";
 import { localWorkspaceBaseRefreshRef } from "./workspace-result-inventory.js";
 import { workerWorkspaceResultStaging } from "./workspace-result-staging.js";
 
-/** Each stopped turn revokes the projection pass at its next durable effect. */
 export async function proveResumedBaseRefresh(params: {
   owner: LocalWorkspaceOwner;
   root: string;
@@ -53,28 +51,15 @@ export async function proveResumedBaseRefresh(params: {
   const stagedRef = localWorkspaceBaseRefreshRef(
     createHash("sha256").update(owner.worktree.id).digest("hex"),
   );
-  // Same staging as refresh_base: canonical accepts, then the projection pass is stopped.
   await expect(
     withLocalWorkspaceProjection(owner, async (state) => {
       const checkouts = await fs.mkdtemp(path.join(params.root, "refresh-"));
-      for (const [name, commit] of [
-        ["before", sourceHead],
-        ["after", selectedBase],
-      ] as const) {
-        await prepareLocalWorkspaceCheckout({
-          source: canonical,
-          destination: path.join(checkouts, name),
-          temporaryRoot: checkouts,
-          baseCommit: commit,
-          branch: "refresh",
-          signal: new AbortController().signal,
-          assertCurrent: () => {},
-        });
-      }
       const baseline = await state.baselineDocument();
       const refreshed = await prepareWorkspaceBaseRefresh({
-        beforeRoot: path.join(checkouts, "before"),
-        afterRoot: path.join(checkouts, "after"),
+        root: canonical,
+        beforeTree: sourceHead,
+        afterTree: selectedBase,
+        temporaryRoot: checkouts,
         baseCommit: selectedBase,
         baseRaw: baseline.rawManifest,
         baseRef: baseline.manifestRef,
@@ -99,7 +84,6 @@ export async function proveResumedBaseRefresh(params: {
     pending_target: "projection",
   });
   expect(await readSource(projection)).toBe("refreshed\n");
-  // Acceptance retries must not journal files already applied by the interrupted turn.
   stopAt.stage = "projection-journal";
   await withLocalWorkspaceProjection(owner, (state) => state.reuse());
   expect(await readLocalWorkspaceProjection(owner.worktree.id)).toMatchObject({

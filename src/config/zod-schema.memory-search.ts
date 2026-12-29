@@ -19,9 +19,11 @@ export const MemorySearchSchema = z
         ]),
       )
       .optional(),
+    excludePaths: z.array(z.string().min(1)).optional(),
     multimodal: z
       .strictObject({
         enabled: z.boolean().optional(),
+        allowPartial: z.boolean().optional(),
         modalities: z
           .array(z.union([z.literal("image"), z.literal("audio"), z.literal("all")]))
           .optional(),

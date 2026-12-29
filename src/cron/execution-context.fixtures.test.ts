@@ -5,8 +5,6 @@ import {
   type ScheduledContextFixture,
 } from "./execution-context.fixtures.test-support.js";
 
-// Job shapes found by scripts/dev/cron-context-replay.mts on a real Gateway,
-// anonymized. Regenerate with --emit-fixtures when new shapes appear.
 const fixtures = fixtureData as ScheduledContextFixture[];
 
 describe("scheduled execution context on stored job shapes", () => {

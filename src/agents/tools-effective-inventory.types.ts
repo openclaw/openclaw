@@ -1,8 +1,3 @@
-/**
- * Effective tool inventory contract types.
- * Shared by agent/session tool inventory resolvers and UI/API callers that
- * present enabled tools grouped by source.
- */
 import type { ReplyToMode } from "../config/types.base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
@@ -16,7 +11,6 @@ export type {
   ToolsEffectiveResult as EffectiveToolInventoryResult,
 } from "../../packages/gateway-protocol/src/schema/tools-catalog.js";
 
-/** Inputs for resolving the effective tool inventory in a session/runtime context. */
 export type ResolveEffectiveToolInventoryParams = {
   cfg: OpenClawConfig;
   conversationCapabilityProfile?: ResolvedConversationCapabilityProfile;
@@ -34,7 +28,6 @@ export type ResolveEffectiveToolInventoryParams = {
   accountId?: string | null;
   modelProvider?: string;
   modelId?: string;
-  /** Selected next-turn runtime, distinct from the last run's harness. */
   agentRuntime?: string;
   modelApi?: string | null;
   runtimeModel?: ProviderRuntimeModel;
@@ -46,8 +39,8 @@ export type ResolveEffectiveToolInventoryParams = {
   groupSpace?: string | null;
   replyToMode?: ReplyToMode;
   webSearchEnabled?: boolean;
-  /** Brokered GitHub tool listing; invocation still checks current authority. */
   githubPublicationAvailable?: boolean;
+  sessionProjectMoveEligible?: boolean;
   modelHasVision?: boolean;
   requireExplicitMessageTarget?: boolean;
   disableMessageTool?: boolean;

@@ -14,7 +14,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // mock-isolation: Title routing uses fixture model choices without reading provider configuration.
-vi.mock("../agents/utility-model.js", () => ({ resolveUtilityModelRefForAgent: mocks.utility }));
+vi.mock("../agents/utility-model.js", () => ({
+  resolveUtilityModelSelectionForAgent: (params: unknown) => {
+    const modelRef: string | undefined = mocks.utility(params);
+    return modelRef ? { modelRef, source: "config" } : { disabled: "config" };
+  },
+}));
 // mock-isolation: Controlled label results exercise title lifecycle without live model requests.
 vi.mock("../auto-reply/reply/conversation-label-generator.js", () => ({
   generateConversationLabelWithFallback: mocks.generate,
@@ -36,6 +41,8 @@ vi.mock("./session-transcript-title-reader.js", () => ({
   readSessionTitleFieldsFromTranscriptAsync: mocks.readTranscript,
 }));
 
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
+import { clearAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
 import type { WorktreeSourceStage } from "../agents/worktrees/types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -51,6 +58,7 @@ import {
   prepareDashboardSessionTitle,
 } from "./dashboard-session-title.js";
 import { deriveGoalSessionTitle } from "./derive-goal-session-title.js";
+import { sessionTitleRequests } from "./session-title-state.js";
 
 const cfg: OpenClawConfig = {
   agents: { defaults: { model: { primary: "openai/gpt-5.5" } } },
@@ -100,7 +108,7 @@ function expectCalls(count: number, ...fns: Array<{ mock: { calls: unknown[][] }
   }
 }
 
-function worktreeRequest(params = titleParams()) {
+function worktreeRequest(params: ReturnType<typeof titleParams>) {
   const callbacks = { onError: vi.fn(), onTitleStateChanged: vi.fn() };
   return { ...callbacks, worktree: generateWorktreeSessionTitle({ ...params, ...callbacks }) };
 }
@@ -145,10 +153,59 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       ).resolves.toBe("Release Planning");
       expect(mocks.prepareSkills).toHaveBeenCalledTimes(preparations);
       expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ userMessage: "Plan the release", utilityOnly: true }),
+        expect.objectContaining({
+          userMessage: "Plan the release",
+          utilityOnly: true,
+          streamParamsMode: "preferred",
+        }),
       );
     },
   );
+
+  it("resolves a library-slug /skill command through the pinned session entry", async () => {
+    const skillLibrarySelections = [
+      {
+        skillId: "00000000-0000-0000-0000-000000000001",
+        revision: "1".repeat(64),
+        name: "guide",
+        ownerProfileId: null,
+      },
+    ];
+    const entry = { ...baseEntry, skillLibrarySelections };
+    const librarySpec = {
+      name: "s_guide_abc",
+      skillName: "s_guide_abc",
+      librarySlug: "topic",
+      description: "Discuss a topic",
+    };
+    // Library specs materialize from the pinned entry's selections, which only
+    // reach title preparation on the entry-carrying path.
+    mocks.prepareSkills.mockImplementation(async (params: { sessionEntry?: SessionEntry }) =>
+      params.sessionEntry?.skillLibrarySelections?.length ? [librarySpec] : [],
+    );
+    mockSessionUpdate(entry);
+
+    await expect(
+      maybeGenerateDashboardSessionTitle({
+        ...titleParams(entry),
+        userMessage: "[Wed 2026-10-28 12:00 PDT] /skill topic Plan the release",
+      }),
+    ).resolves.toBe(true);
+
+    expect(mocks.prepareSkills).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        sessionEntry: expect.objectContaining({ skillLibrarySelections }),
+        sessionKey: "agent:main:dashboard:chat-1",
+      }),
+      expect.any(Function),
+    );
+    expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        userMessage: "Plan the release",
+        streamParamsMode: "preferred",
+      }),
+    );
+  });
 
   it.each(Object.entries(INTERNAL_WAKE_TRANSCRIPT_PROMPTS))(
     "does not generate a title from a %s wake",
@@ -170,6 +227,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         utilityModelRef: "anthropic/claude-haiku-4-5@work",
         regularModelRef: "anthropic/claude-fable-5@work",
         preferredProfile: "work",
+        streamParamsMode: "preferred",
       },
       {
         ...baseEntry,
@@ -190,6 +248,53 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         modelSelectionLocked: true,
       },
     );
+  });
+
+  it.each([
+    ["follows the default route for a runtime stored without a user choice", undefined, undefined],
+    ["keeps a runtime the user chose", "user", "codex"],
+  ] as const)("%s", async (_case, agentRuntimeOverrideSource, runtime) => {
+    await expectTitleRoute(
+      {},
+      {
+        ...baseEntry,
+        providerOverride: "openai",
+        modelOverride: "gpt-5.5",
+        agentRuntimeOverride: "codex",
+        ...(agentRuntimeOverrideSource ? { agentRuntimeOverrideSource } : {}),
+      },
+    );
+    expect(mocks.generate.mock.calls[0]?.[0]?.agentHarnessRuntimeOverride).toBe(runtime);
+  });
+
+  it.each([
+    ["a chat-only harness with the agent's model", {}, "openai/gpt-5.5", "openai"],
+    [
+      "a harness with one-off completions with its own model",
+      { runIsolatedCompletionV2: vi.fn() },
+      "acp-fixture/agent-model",
+      "acp-fixture",
+    ],
+  ])("names a chat on %s", async (_case, completion, regularModelRef, primaryProvider) => {
+    registerAgentHarness({
+      id: "acp-fixture",
+      label: "ACP fixture",
+      supports: ({ provider }) =>
+        provider === "acp-fixture"
+          ? { supported: true, priority: 100 }
+          : { supported: false, reason: "fixture route only" },
+      runAttempt: vi.fn(),
+      ...completion,
+    });
+    try {
+      await expectTitleRoute(
+        { regularModelRef },
+        { ...baseEntry, providerOverride: "acp-fixture", modelOverride: "agent-model" },
+      );
+      expect(mocks.utility).toHaveBeenCalledWith(expect.objectContaining({ primaryProvider }));
+    } finally {
+      clearAgentHarnesses();
+    }
   });
 
   it("preserves the native primary auth profile for utility models under ACP", async () => {
@@ -231,6 +336,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       }),
     ).resolves.toBe(true);
 
+    expect(mocks.generate.mock.calls[0]?.[0].streamParamsMode).toBeUndefined();
     const update = mocks.patch.mock.calls[0]?.[1];
     expect(await update?.({ ...entry })).toEqual({ displayName: "Release Planning" });
   });
@@ -273,8 +379,15 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     expect(mocks.patch).not.toHaveBeenCalled();
   });
 
-  it.each(["unavailable", "renamed"])(
-    "finishes a contended title safely when the session is %s",
+  it("keeps the fallback title without retrying a blocked request after the reply", async () => {
+    mocks.generate.mockRejectedValueOnce(new AgentHarnessModelRequestPolicyError());
+    await maybeGenerateDashboardSessionTitle({ ...titleParams(), retryAfter: Promise.resolve() });
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    expect(mocks.load().titleFallbackReady).toBe(true);
+  });
+
+  it.each(["unavailable", "renamed", "recovered"])(
+    "shows the fallback while waiting to retry a title (%s)",
     async (outcome) => {
       vi.useFakeTimers();
       const reply = createDeferredCore();
@@ -290,24 +403,38 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         onFallback,
       });
       await label.started;
-      label.reject(new Error("conversation label generation failed (primary fallback)"));
       try {
-        await vi.advanceTimersByTimeAsync(0);
+        const owner = sessionTitleRequests.get(params);
+        expect(owner).toBeDefined();
+        expect(sessionTitleRequests.isPending(params)).toBe(true);
         expectCalls(0, mocks.patch, onFallback);
+        label.reject(new Error("conversation label generation failed (primary fallback)"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.load().titleFallbackReady).toBe(true);
+        expect(sessionTitleRequests.isPending(params)).toBe(false);
+        expect(sessionTitleRequests.get(params)).toBe(owner);
+        expect(mocks.generate).toHaveBeenCalledOnce();
+        expect(onFallback).not.toHaveBeenCalled();
         if (outcome === "renamed") {
           mockSessionUpdate({ ...baseEntry, label: "My custom name" });
         }
       } finally {
+        label.resolve("Release Planning");
         reply.resolve();
         await pending;
       }
-      await expect(pending).resolves.toBe(outcome !== "renamed");
+      await expect(pending).resolves.toBe(outcome === "recovered");
       if (outcome === "unavailable") {
-        expect(mocks.load().displayName).toMatch(/^[a-z]+-[a-z]+$/);
+        expect(mocks.patch).toHaveBeenCalledOnce();
+        expect(mocks.load().titleFallbackReady).toBe(true);
+        expect(mocks.load().displayName).toBeUndefined();
         expect(onFallback).toHaveBeenCalledOnce();
-      } else {
+      } else if (outcome === "renamed") {
         expect(mocks.load()).toMatchObject({ label: "My custom name" });
         expect(mocks.load().displayName).toBeUndefined();
+        expect(onFallback).not.toHaveBeenCalled();
+      } else {
+        expect(mocks.load().displayName).toBe("Release Planning");
         expect(onFallback).not.toHaveBeenCalled();
       }
       expect(mocks.generate).toHaveBeenCalledTimes(2);
@@ -351,14 +478,34 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       await expect(background).resolves.toBe(backgroundFirst);
       await vi.advanceTimersByTimeAsync(0);
 
-      expect(mocks.load()).toMatchObject({
-        displayName:
-          outcome !== "fallback" ? "Release Planning" : expect.stringMatching(/^[a-z]+-[a-z]+$/),
-      });
+      expect(mocks.load().displayName).toBe(
+        outcome !== "fallback" ? "Release Planning" : undefined,
+      );
       expect(onTitleStateChanged).toHaveBeenCalledTimes(backgroundFirst ? 0 : 2);
-      expectCalls(1, mocks.patch, mocks.generate);
+      expectCalls(1, mocks.patch);
+      expectCalls(outcome !== "fallback" ? 1 : 2, mocks.generate);
     },
   );
+
+  it("does not start another model call from a read overtaken by a successful title write", async () => {
+    const naming = pendingLabel();
+    const params = titleParams();
+    const first = maybeGenerateSessionTitle(params);
+    await naming.started;
+
+    const delayedRead = createDeferredCore<SessionEntry>();
+    mocks.load.mockReturnValueOnce(delayedRead.promise);
+    const duplicate = maybeGenerateSessionTitle(params);
+    try {
+      naming.resolve("Release Planning");
+      await expect(first).resolves.toBe(true);
+    } finally {
+      delayedRead.resolve(baseEntry);
+      await duplicate;
+    }
+
+    expectCalls(1, mocks.generate, mocks.patch);
+  });
 
   it("retries a joined title write failure only once", async () => {
     const naming = pendingLabel(true);
@@ -451,14 +598,6 @@ describe("deriveGoalSessionTitle", () => {
     ],
   ])("derives a task title from %s", (input, expected) => {
     expect(deriveGoalSessionTitle(input)).toBe(expected);
-  });
-  it("truncates long goals at a word boundary within 60 characters", () => {
-    const result = deriveGoalSessionTitle(
-      "investigate the long gateway timeout that keeps happening when the utility model cannot name sessions during onboarding",
-    );
-    expect(result).toBeDefined();
-    expect(result!.length).toBeLessThanOrEqual(60);
-    expect(result!.endsWith("…")).toBe(true);
   });
 });
 

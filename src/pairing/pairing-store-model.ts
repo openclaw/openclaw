@@ -12,7 +12,6 @@ export const CHANNEL_PAIRING_PENDING_MAX = 3;
 
 type PairingRequest = PairingRequestRecord;
 
-/** Stable opaque id for approving a request without exposing its human pairing code. */
 export function resolveChannelPairingRequestId(
   channel: PairingChannel,
   request: PairingRequest,
@@ -21,6 +20,7 @@ export function resolveChannelPairingRequestId(
   return crypto
     .createHash("sha256")
     .update(`${channel}\0${accountId}\0${request.id}\0${request.createdAt}`)
+    .update(request.meta?.fingerprint ? `\0${request.meta.fingerprint}` : "")
     .digest("base64url")
     .slice(0, 32);
 }
@@ -68,7 +68,6 @@ export function pruneExcessRequestsByAccount(reqs: PairingRequest[]) {
 }
 
 function randomCode(): string {
-  // Human-friendly: 8 chars, upper, no ambiguous chars (0O1I).
   let out = "";
   for (let i = 0; i < PAIRING_CODE_LENGTH; i++) {
     out += PAIRING_CODE_ALPHABET[crypto.randomInt(0, PAIRING_CODE_ALPHABET.length)];

@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as breakpoints from "../../packages/markdown-core/src/text-breakpoints.js";
+import * as codeRegions from "../shared/text/code-regions.js";
 import { hasBalancedFences } from "../test-utils/chunk-test-helpers.js";
 import {
   chunkByNewline,
@@ -59,6 +61,19 @@ describe("chunkText", () => {
   ]);
 });
 
+it("skips code scans only when fitting paragraphs need no trimming", () => {
+  using scans = vi.spyOn(codeRegions, "findCodeRegions");
+  const text = "intro\n\n```\nx\n\ny\n```\n\ntail";
+  expect(chunkByParagraph(text, text.length)).toEqual([text]);
+  expect(scans).not.toHaveBeenCalled();
+
+  const padded = "intro  \n\n```\nx  \n\ny\n```\n\ntail";
+  expect(chunkByParagraph(padded, padded.length)).toEqual(["intro\n\n```\nx  \n\ny\n```\n\ntail"]);
+  expect(scans).toHaveBeenCalledTimes(1);
+  expect(chunkByParagraph("\n\nlead", 30)).toEqual(["lead"]);
+  expect(chunkByParagraph("lead\n\ntail ", 30)).toEqual(["lead\n\ntail"]);
+});
+
 it("chunkByParagraph leaves oversized indented code intact for a render-aware chunker", () => {
   const text = `    ${"A".repeat(128)}\n\n    ${"B".repeat(128)}`;
   expect(chunkByParagraph(text, 256, { splitLongParagraphs: false })).toEqual([text]);
@@ -99,6 +114,45 @@ describe("resolveTextChunkLimit", () => {
 });
 
 describe("chunkMarkdownText", () => {
+  it("checks protected spans only in windows that can reach them", () => {
+    using scans = vi.spyOn(breakpoints, "scanParenAwareBreakpoints");
+    expect(chunkMarkdownText("12345678\n~~~\nx\n~~~\nnext two\nlast", 9)).toEqual([
+      "12345678",
+      "~~~\nx\n~~~",
+      "next two",
+      "last",
+    ]);
+    expect(scans.mock.calls.map((call) => Boolean(call[3]))).toEqual([false, true, false]);
+  });
+
+  it.each([
+    ["prefix ", "[the named link](https://example.test)"],
+    ["prefix", "[the named link](https://example.test)"],
+    ["", "[the named link](https://example.test)"],
+    ["prefix ", "[a [nested] label](https://example.test/a_(b))"],
+    ["prefix ", String.raw`[a \] label](https://example.test "a title")`],
+  ])("keeps fitting links intact after %j: %s", (prefix, link) => {
+    const limit = link.length;
+    const text = `${prefix}${link} trailing words beyond the limit`;
+    for (const mode of ["length", "newline"] as const) {
+      const chunks = chunkMarkdownTextWithMode(text, limit, mode);
+      expect(chunks).toEqual([
+        ...(prefix ? [prefix.trimEnd()] : []),
+        link,
+        "trailing words beyond the limit",
+      ]);
+      expect(chunks.every((chunk) => chunk.length <= limit)).toBe(true);
+    }
+  });
+
+  it("keeps the hard limit for oversized links and treats code links literally", () => {
+    const link = `[label](${"x".repeat(60)})`;
+    const chunks = chunkMarkdownText(link, 20);
+    expect(chunks.every((chunk) => chunk.length <= 20)).toBe(true);
+    expect(chunks.join("")).toBe(link);
+    expect(chunkMarkdownText("`[a b](url)` trailing", 10)).toEqual(["`[a", "b](url)`", "trailing"]);
+  });
+
   it("keeps prose after inline triple-backtick code outside fences", () => {
     expect(
       chunkMarkdownText("```literal```\nParagraph outside code with ordinary words.", 32),

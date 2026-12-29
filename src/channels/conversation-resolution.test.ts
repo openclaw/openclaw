@@ -73,7 +73,6 @@ it.each<CommandCase>([
       messaging: {
         targetPrefixes: ["tg"],
         normalizeTarget: () => "telegram:group:-100123:topic:77",
-        // The channel owns its topic grammar; core asks it for the base conversation.
         resolveSessionConversation: () => ({
           id: "-100123:topic:77",
           baseConversationId: "-100123",
@@ -166,6 +165,18 @@ it.each([
     "explicit send thread with Direct Messages topic is left to the caller",
     { to: "-100123:direct-topic:77", threadId: "111", transport: true },
     { to: "-100123:topic:111", transport: true },
+    undefined,
+  ],
+  [
+    "explicit send thread naming the encoded forum topic",
+    { to: "-100:topic:462", threadId: "462", transport: true },
+    { to: "-100", threadId: 462, transport: true },
+    true,
+  ],
+  [
+    "same-numbered explicit thread with Direct Messages topic is left to the caller",
+    { to: "-100123:direct-topic:77", threadId: "77", transport: true },
+    { to: "-100123:topic:77", transport: true },
     undefined,
   ],
   [

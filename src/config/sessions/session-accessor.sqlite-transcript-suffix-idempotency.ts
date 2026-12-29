@@ -23,7 +23,6 @@ export type IncrementalSuffixIdempotencyMutation = {
   replacementByIdempotencyKey: readonly (readonly [string, string])[];
 };
 
-/** Prepares idempotency-owner changes before the bounded suffix write transaction. */
 export function prepareIncrementalSuffixIdempotencyMutation(params: {
   database: OpenClawAgentDatabase;
   expectedRows: readonly SqliteTranscriptStorageRow[];

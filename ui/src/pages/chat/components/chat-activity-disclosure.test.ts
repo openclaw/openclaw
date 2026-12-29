@@ -5,8 +5,10 @@ import { createNestedToolActivity } from "../../../../../src/sessions/nested-too
 import { prepareChatHistoryFixture } from "../../../test-helpers/chat-activity-fixtures.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { attachHistoryActivity } from "../chat-history-snapshot.ts";
+import { inlineCommandPresentation } from "../chat-inline-command-presentation.ts";
 import { buildChatItems } from "../chat-thread-build.ts";
 import { createProps } from "../chat-thread.test-support.ts";
+import { disclosureIcons } from "../chat-tool-icon-demand.ts";
 import {
   createActivityGroupHarness,
   createMessageGroupHarness,
@@ -22,10 +24,13 @@ import {
 } from "./chat-message.test-support.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
+const opened: string[] = [];
+const pluginToolIcons = disclosureIcons(vi.fn<() => undefined>(), () => (id) => opened.push(id));
 let summaryContainer: HTMLDivElement;
 let activityRoot: ReturnType<typeof createActivityGroupHarness>;
 let messageRoot: ReturnType<typeof createMessageGroupHarness>;
 beforeEach(() => {
+  opened.length = 0;
   summaryContainer = document.body.appendChild(document.createElement("div"));
   activityRoot = createActivityGroupHarness(summaryContainer);
   messageRoot = createMessageGroupHarness(summaryContainer);
@@ -226,6 +231,67 @@ function preparedOutcome(
   };
 }
 
+it("admits artwork only for rows revealed by each activity disclosure", async () => {
+  const runId = "nested-artwork";
+  const call = (id: string, parentToolCallId?: string) =>
+    createToolCall(id, id, {}, { runId, parentToolCallId });
+  const blocks = [call("parent"), call("child", "parent"), call("leaf", "child"), call("sibling")];
+  const denied = { ...call("denied", "parent"), details: { permissionMissing } };
+  blocks.push(denied, call("under_denied", "denied"));
+  const activity = blocks.map(({ id }) => preparedOutcome(undefined, id, { name: id, title: id }));
+  const msg = createAssistantMessage(blocks, { runId, activity });
+  const pair = ["rain", "wind"].map((id) => createToolResultBlock(id, id, "Done"));
+  pair.push(createToolResultBlock("gust", "gust", "Brief", { parentToolCallId: "wind", runId }));
+  const res = { role: "tool", runId, content: [{ type: "text", text: "Forecast" }, ...pair] };
+  const sun = createAssistantMessage([call("sun")], { runId, toolCallId: "sun" });
+  const ack = (id: string) => createToolResultMessage(id, "progress_card", "Progress card cleared");
+  const rows = [msg, res, sun, ack("one"), ack("two")].map((m, i) => createMessageEntry(`${i}`, m));
+  const tools = { ...visibleTools, inlineCommands: await inlineCommandPresentation() };
+  const report = createToolCall("cmd", "run_report", { command: "report" }, { runId });
+  rows.unshift(createMessageEntry("cmd", createAssistantMessage([report], { runId })));
+  const [groups, sibling] = [[createToolGroup("nested", rows)], createToolGroup("sibling", [])];
+  const expanded = new Set<string>();
+  const toggle = (id: string) => {
+    if (!expanded.delete(id)) {
+      pluginToolIcons.reveal([...groups, sibling], groups);
+      expanded.add(id);
+    }
+  };
+  const draw = async (selector?: string, frame = groups) => {
+    if (selector) {
+      summaryContainer.querySelector<HTMLButtonElement>(`button${selector}`)!.click();
+    }
+    activityRoot.render(frame, {
+      ...tools,
+      pluginToolIcons: pluginToolIcons.forGroup(groups[0]!, frame) ?? pluginToolIcons,
+      isToolMessageExpanded: (id) => expanded.has(id),
+      onToggleToolMessageExpanded: toggle,
+      isToolExpanded: (id) => expanded.has(id),
+      onToggleToolExpanded: toggle,
+    });
+    return settleToolBridges(summaryContainer).then(() => opened.splice(0).toSorted());
+  };
+  expect(await draw()).toEqual([]);
+  const group = ".chat-activity-group__summary";
+  const details = ".chat-tool-msg-summary:not(.chat-tool-row)";
+  expect(await draw(group)).toEqual(["parent", "sibling", "sun"]);
+  activityRoot.unmount();
+  ["sun", "other"].forEach(pluginToolIcons.forGroup(sibling, groups)!.shown!);
+  expect(await draw()).toEqual(["other"]);
+  expect(await draw(".chat-tool-row:has([aria-label=run_report])")).toEqual(["run_report"]);
+  expect(await draw(details)).toEqual(["rain", "wind"]);
+  expect(await draw(".chat-tool-row:has([aria-label=wind])")).toEqual(["gust", "wind"]);
+  expect(await draw(details)).toEqual([]);
+  expect(await draw(details)).toEqual(["gust", "rain", "wind"]);
+  expect(await draw(group)).toEqual([]);
+  expect(await draw(group)).toEqual(["gust", "parent", "rain", "sibling", "sun", "wind"]);
+  expect(await draw(".chat-tool-row:has([aria-label=parent])")).toEqual(["child", "parent"]);
+  expect(await draw(".chat-tool-row:has([aria-label=child])")).toEqual(["child", "leaf"]);
+  const next = createMessageEntry("late", createAssistantMessage([call("late")], { runId }));
+  expect(await draw(undefined, [...groups, createToolGroup("later", [next])])).toEqual([]);
+  expect(summaryContainer.querySelector(".chat-tool-row [aria-label=late]")).not.toBeNull();
+});
+
 it.each([
   { outcome: "completed", isError: false },
   { outcome: "failed", isError: true },
@@ -279,7 +345,6 @@ it.each([
     expect(container.querySelector(".chat-tool-row")).toBeNull();
     return;
   }
-  // The failed wrapper stays inspectable, with its routine child inside it.
   expect(container.querySelector(".chat-tool-disclosure__content")?.textContent).toBe(title);
   expect(container.querySelector(".chat-tool-failure")).not.toBeNull();
   expect(container.querySelector(".chat-tool-children")).toBeNull();
@@ -291,7 +356,7 @@ it.each([
 });
 
 it.each([
-  { source: "prepared outcome", expected: "Blocked" },
+  { source: "prepared outcome", expected: "Has blocked activity" },
   { source: "paginated shell results", expected: "Ran commands" },
   { source: "code failed after dispatch", dispatched: true, expected: "Ran commands" },
   { source: "code rejected before dispatch", dispatched: false, expected: "Commands" },
@@ -310,7 +375,6 @@ it.each([
                   details: { status: "completed", exitCode: 0 },
                 });
               }
-              // The recorded JSON result, not details, says whether the bridge dispatched.
               const result = { status: "failed", bridgeDispatchStarted: dispatched };
               return [
                 createAssistantMessage([createToolCall(id, "exec", { code: "return 1;" })]),
@@ -416,7 +480,9 @@ it("retires a live row hidden by its history projection without dropping its ima
     await settleToolBridges(summaryContainer);
   };
   await draw(false);
-  expect(summaryContainer.textContent).toContain("Process");
+  expect(summaryContainer.querySelector(".chat-activity-group__summary")?.textContent).toContain(
+    "Using tools",
+  );
   for (const expanded of [false, true]) {
     await draw(true, expanded);
     expect(summaryContainer.querySelector(".chat-activity-group__summary")).toBeNull();
@@ -468,7 +534,6 @@ it("preserves prepared-only outcomes and an open group when a permission row arr
   const bodyId = initial.getAttribute("aria-controls");
   initial.click();
   await draw([first, permission, last]);
-  // The earlier segment keeps its body and open state; prepared-only rows survive the split.
   const summaries = [...summaryContainer.querySelectorAll(".chat-activity-group__summary")];
   expect(summaries.map((summary) => summary.getAttribute("aria-expanded"))).toEqual([
     "true",
@@ -476,7 +541,7 @@ it("preserves prepared-only outcomes and an open group when a permission row arr
   ]);
   expect(summaries[0]?.getAttribute("aria-controls")).toBe(bodyId);
   expect(summaryContainer.querySelectorAll(`#${bodyId} .chat-tool-row`)).toHaveLength(2);
-  expect(summaries[1]?.textContent).toContain("Blocked");
+  expect(summaries[1]?.textContent).toContain("Has blocked activity");
   const permissionCard = summaryContainer.querySelector(".chat-permission-card")!;
   const follows = (a: Node, b: Node) =>
     a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
@@ -545,3 +610,117 @@ it("keeps expanded historical launches readable when a new launch refreshes acti
     }
   }
 });
+
+it("groups child-chat openings with file activity while keeping autonomous launches separate", async () => {
+  const childKey = "agent:main:dashboard:child";
+  const launch = (id: string, visible: boolean) =>
+    createMessageEntry(
+      id,
+      createAssistantMessage([
+        createToolCall(id, "sessions_spawn", { label: id, task: "Read the sources.", visible }),
+        createToolResultBlock(
+          id,
+          "sessions_spawn",
+          JSON.stringify({
+            status: "accepted",
+            childSessionKey: visible ? childKey : "agent:main:subagent:worker",
+          }),
+          { isError: false },
+        ),
+      ]),
+    );
+  const group = createToolGroup("mixed-work", [
+    createMessageEntry("read", createAssistantMessage([read("source")])),
+    launch("Child", true),
+    createMessageEntry(
+      "write",
+      createAssistantMessage([
+        createToolCall("write", "write", { path: "/repo/result.ts", content: "done" }),
+      ]),
+    ),
+    launch("Worker", false),
+  ]);
+  const onOpenSession = vi.fn();
+  const draw = async (expanded: boolean) => {
+    activityRoot.render(prepareHistoryGroups([group]), {
+      ...visibleTools,
+      isToolMessageExpanded: () => expanded,
+      pluginToolIcons,
+      subagents: { onOpenSession },
+    });
+    await settleToolBridges(summaryContainer);
+  };
+  await draw(false);
+  expect(summaryContainer.querySelectorAll(".chat-activity-group__summary")).toHaveLength(1);
+  expect(summaryContainer.textContent).not.toContain("Opened child chat");
+  expect(summaryContainer.textContent).toContain("Launched Worker");
+  const toggle = summaryContainer.querySelector<HTMLButtonElement>(".chat-tool-row__toggle")!;
+  expect(toggle).toMatchObject({ ariaExpanded: "false", ariaLabel: "Launched Worker" });
+  toggle.click();
+  expect(opened).toEqual([]);
+  await draw(true);
+  expect(summaryContainer.textContent).toContain("Opened child chat");
+  expect(summaryContainer.textContent).toContain("source.ts");
+  expect(summaryContainer.textContent).toContain("result.ts");
+  const childLink = [
+    ...summaryContainer.querySelectorAll<HTMLButtonElement>(".chat-tool-row__subagent-link"),
+  ].find((link) => link.textContent === "Child")!;
+  childLink.click();
+  expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(childKey);
+});
+
+it.each([
+  { status: "answered", grouped: true, wrapped: false },
+  { status: "answered", grouped: true, wrapped: true },
+  { status: "ready_to_verify", grouped: true, wrapped: false },
+  { status: "pending", grouped: false, wrapped: false },
+  { status: "cancelled", grouped: false, wrapped: false },
+  { status: "expired", grouped: false, wrapped: false },
+  { status: "action_unresolved", grouped: false, wrapped: false },
+  { status: undefined, grouped: false, wrapped: false },
+])(
+  "groups only answered questions ($status, wrapped=$wrapped)",
+  async ({ status, grouped, wrapped }) => {
+    const args = {
+      questions: [{ questionId: "format", header: "Format", question: "Which format?" }],
+    };
+    const details = {
+      status,
+      ...(status === "answered" ? { answers: { answers: { format: ["Markdown"] } } } : {}),
+    };
+    const output = status === "answered" ? "Format: Markdown" : (status ?? "Requested");
+    const result = { content: [{ type: "text", text: output }], details };
+    const name = wrapped ? "tool_call" : "ask_user";
+    const group = createToolGroup("question-work", [
+      createMessageEntry("before-question", createAssistantMessage([read("before")])),
+      createMessageEntry(
+        "question",
+        createAssistantMessage([
+          createToolCall("ask", name, wrapped ? { id: "openclaw:core:ask_user", args } : args),
+          createToolResultBlock(
+            "ask",
+            name,
+            wrapped ? JSON.stringify({ tool: { name: "ask_user" }, result }) : output,
+            { isError: false, ...(wrapped ? {} : { details }) },
+          ),
+        ]),
+      ),
+      createMessageEntry("after-question", createAssistantMessage([read("after")])),
+    ]);
+    const draw = async (expanded: boolean) => {
+      activityRoot.render(prepareHistoryGroups([group]), {
+        ...visibleTools,
+        isToolMessageExpanded: () => expanded,
+        isToolExpanded: () => expanded,
+      });
+      await settleToolBridges(summaryContainer);
+    };
+    await draw(false);
+    expect(summaryContainer.querySelectorAll(".chat-activity-group__summary")).toHaveLength(
+      grouped ? 1 : 2,
+    );
+    await draw(true);
+    expect(summaryContainer.textContent).toContain("Which format?");
+    expect(summaryContainer.textContent).toContain(output);
+  },
+);

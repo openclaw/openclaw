@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import type { WorkerWorkspaceManifestEntry } from "./workspace-manifest.js";
+import type {
+  WorkerWorkspaceManifest,
+  WorkerWorkspaceManifestEntry,
+} from "./workspace-manifest.js";
 
 export type LocalWorkspaceManifestNode =
   | WorkerWorkspaceManifestEntry
@@ -36,6 +39,26 @@ export function localWorkspaceManifestRootReference(
   return digest("root", baseCommit, records.get("")!.treeRef);
 }
 
+export function createLocalWorkspaceBaselineTree(
+  manifest: WorkerWorkspaceManifest,
+  preparedDirectories: readonly string[] = [],
+) {
+  const directories = new Set(manifest.directories);
+  for (let directory of preparedDirectories) {
+    while (directory && !directories.has(directory)) {
+      directories.add(directory);
+      directory = parentPath(directory);
+    }
+  }
+  return createLocalWorkspaceManifestTree([
+    ...manifest.entries,
+    ...[...directories].map((entryPath) => ({
+      path: entryPath,
+      type: "directory" as const,
+    })),
+  ]);
+}
+
 export function createLocalWorkspaceManifestTree(
   nodes: readonly LocalWorkspaceManifestNode[],
 ): Map<string, LocalWorkspaceManifestRecord> {
@@ -49,8 +72,6 @@ export function createLocalWorkspaceManifestTree(
   const root: Pending = { node: { path: "", type: "directory" }, priority: "" };
   const pending = new Map<string, Pending>([["", root]]);
   const rightSpines = new Map<string, Pending[]>();
-  // Sorted siblings form the same deterministic treap as incremental insertion.
-  // Link it first so each node and ancestor is hashed only once during a full build.
   for (const node of nodes.toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
     if (node.path === "") {
       throw new Error("The workspace manifest root cannot be changed");
@@ -124,7 +145,6 @@ function manifestRecord(
   return record;
 }
 
-/** Each directory owns a deterministic sibling treap, so a flat directory is incremental too. */
 export function updateLocalWorkspaceManifestTree(
   records: Map<string, LocalWorkspaceManifestRecord>,
   changes: readonly LocalWorkspaceManifestChange[],
@@ -254,7 +274,6 @@ export function updateLocalWorkspaceManifestTree(
   if (!records.has("")) {
     write({ path: "", type: "directory" }, null, null, null);
   }
-  // Descendants disappear before their directories; new ancestors precede children.
   const ordered = changes.toSorted((left, right) => {
     if (Boolean(left.node) !== Boolean(right.node)) {
       return left.node ? 1 : -1;

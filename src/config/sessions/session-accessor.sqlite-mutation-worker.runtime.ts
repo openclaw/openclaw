@@ -60,15 +60,9 @@ import type { ValidatedCanonicalSessionValidationBatch } from "./session-canonic
 import type { SessionColdWorkerData } from "./session-cold-storage-worker.js";
 import type { SessionColdMutationResult } from "./session-cold-storage.types.js";
 
-async function settleReclamationDatabase(pathname: string): Promise<{
-  cleanupWarnings: string[];
-  settled: boolean;
-}> {
-  const outcome = await settleOpenClawAgentDatabaseWorkerClose(pathname);
-  return {
-    cleanupWarnings: outcome.errors.map((error) => error.message),
-    settled: outcome.settled,
-  };
+async function settleReclamationDatabase(pathname: string, options?: { skipCheckpoint?: boolean }) {
+  const { errors, ...status } = await settleOpenClawAgentDatabaseWorkerClose(pathname, options);
+  return { ...status, cleanupWarnings: errors.map((error) => error.message) };
 }
 
 function throwReclamationFailure(
@@ -79,7 +73,7 @@ function throwReclamationFailure(
   if (!cleanup.settled) {
     throw new AggregateError(
       [error, ...cleanup.cleanupWarnings.map((warning) => new Error(warning))],
-      "SQLite session reclamation failed and Worker cleanup is incomplete; restart OpenClaw before deleting the owning agent",
+      `SQLite session reclamation failed and Worker cleanup is incomplete (${cleanup.pending}); restart OpenClaw before deleting the owning agent`,
       { cause: error },
     );
   }
@@ -111,13 +105,11 @@ export async function runColdMutationWorkerPort(
         },
         operationId,
       );
-      if (result.result.cleanupIncomplete) {
-        throw new Error(
-          "Cold transcript worker cleanup is incomplete; restart OpenClaw before another maintenance operation",
-        );
-      }
-      // Source readers and the agent lease have settled before closing this task's shared state.
-      closeOpenClawStateDatabaseByPath(request.coordination.databasePath);
+      // A cold batch releases its own lease while other workers still use shared state.
+      // Leave WAL truncation to the shared database owner so writers can keep running.
+      closeOpenClawStateDatabaseByPath(request.coordination.databasePath, {
+        checkpointMode: "PASSIVE",
+      });
       return result;
     },
   );
@@ -137,8 +129,9 @@ async function runColdMutationWorker(
 ) {
   const {
     mutateSessionColdTranscriptInWorker,
-    prepareSessionColdRestoreInWorker,
     assertSessionColdSourceCurrent,
+    prepareColdBatchCommit,
+    prepareColdSweepNavigation,
   } = await import("./session-cold-storage-worker.js");
   const { prepareSessionColdSourceGuard, SessionColdSourceRefusedError } =
     await import("./session-cold-storage-source-guard.worker.js");
@@ -156,92 +149,135 @@ async function runColdMutationWorker(
     });
   };
   assertSourceCurrent();
-  // Restore materialization must finish before requesting any write admission.
-  const coldRecords =
-    data.plan.kind === "cold-restore"
-      ? await prepareSessionColdRestoreInWorker(data.plan)
-      : undefined;
   using sourceGuard = prepareSessionColdSourceGuard(
     data.plan.databaseOptions,
     data.plan.kind === "cold-restore" ? data.plan.guard?.sources : undefined,
     data.sourceMatches,
   );
   const commitGate = data.commitGate;
+  const assertPending = () => assertSqliteReclamationAuthority(commitGate, () => undefined);
   let result: SessionColdMutationResult;
   let validation: OpenClawAgentDatabaseValidation | undefined;
-  try {
-    result = await withWorkerWriteAdmission(
+  let transactionDatabase: EngineConnection | undefined;
+  const onCommit: Parameters<typeof mutateSessionColdTranscriptInWorker>[2] = (
+    database,
+    sourceValidation,
+  ) => {
+    transactionDatabase = database.db;
+    for (const { index, matches } of data.sourceMatches ?? []) {
+      const match = sourceValidation?.conversationMatches.find((value) => value.index === index);
+      if (!match) {
+        throw new Error("Cold restoration omitted its source alternatives");
+      }
+      for (const alternative of match.alternatives) {
+        Atomics.store(matches, alternative + 1, 1);
+      }
+      Atomics.store(matches, 0, 1);
+    }
+    waitForSqliteReclamationCommit(commitGate, () =>
+      port.postMessage({ type: "commit-request", operationId }),
+    );
+    assertPhysicalSource();
+    assertSqliteReclamationAuthority(commitGate);
+  };
+  const admit = (run: () => SessionColdMutationResult) =>
+    withWorkerWriteAdmission(
       port,
       operationId,
       data.plan.databaseOptions,
-      async (openedDatabase) => {
-        let transactionDatabase: EngineConnection | undefined;
+      (openedDatabase) => {
         try {
-          return mutateSessionColdTranscriptInWorker(
-            data.plan,
-            coldRecords,
-            (database, sourceValidation) => {
-              transactionDatabase = database.db;
-              // Native admission can service the grant before its message arrives.
-              for (const { index, matches } of data.sourceMatches ?? []) {
-                const match = sourceValidation?.conversationMatches.find(
-                  (value) => value.index === index,
-                );
-                if (!match) {
-                  throw new Error("Cold restoration omitted its source alternatives");
-                }
-                for (const alternative of match.alternatives) {
-                  Atomics.store(matches, alternative + 1, 1);
-                }
-                Atomics.store(matches, 0, 1);
-              }
-              waitForSqliteReclamationCommit(commitGate, () =>
-                port.postMessage({ type: "commit-request", operationId }),
-              );
-              assertPhysicalSource();
-              assertSqliteReclamationAuthority(commitGate);
-            },
-            sourceGuard,
-          );
-        } catch (error) {
-          // The native transaction has rolled back before a post-grant refusal is returned.
-          if (error instanceof SessionColdSourceRefusedError) {
-            return {
-              archivedTranscripts: 0,
-              externalizedTranscripts: 0,
-              restored: false,
-              refusedSource: error.refusal,
-            };
-          }
-          throw error;
+          return run();
         } finally {
           validation = getOpenClawAgentDatabaseValidation(openedDatabase);
-          if (
-            transactionDatabase &&
-            (!transactionDatabase.isOpen || !transactionDatabase.isTransaction)
-          ) {
-            markSqliteReclamationSettled(commitGate);
-          }
         }
       },
       assertSourceCurrent,
+      data.plan.kind === "cold-restore",
     );
+  const closeOptions = data.plan.kind === "cold-restore" ? undefined : { skipCheckpoint: true };
+  try {
+    try {
+      if (data.plan.kind === "cold-restore") {
+        const { restoreSessionColdTranscriptInWorker } =
+          await import("./session-cold-storage-restore.js");
+        result = await restoreSessionColdTranscriptInWorker(
+          data.plan,
+          admit,
+          onCommit,
+          sourceGuard,
+        );
+      } else {
+        const batch =
+          data.plan.kind === "cold-batch"
+            ? prepareColdBatchCommit(data.plan, assertPending)
+            : undefined;
+        const preparedSweep =
+          data.plan.kind === "cold-sweep" && data.plan.afterSeq !== undefined
+            ? prepareColdSweepNavigation(data.plan, assertPending)
+            : undefined;
+        const preparedDetach =
+          data.plan.kind === "cold-detach"
+            ? (
+                await import("./session-cold-storage-detach.worker.js")
+              ).prepareColdDetachmentInWorker(
+                { ...data.plan.databaseOptions, path: data.plan.storePath },
+                data.plan.candidate,
+                assertPending,
+              )
+            : undefined;
+        assertPending();
+        result = await admit(() =>
+          mutateSessionColdTranscriptInWorker(
+            data.plan,
+            undefined,
+            onCommit,
+            sourceGuard,
+            preparedDetach,
+            batch,
+            assertPending,
+            preparedSweep,
+          ),
+        );
+      }
+    } catch (error) {
+      if (!(error instanceof SessionColdSourceRefusedError)) {
+        throw error;
+      }
+      result = {
+        archivedTranscripts: 0,
+        externalizedTranscripts: 0,
+        restored: false,
+        refusedSource: error.refusal,
+      };
+    } finally {
+      if (
+        transactionDatabase &&
+        (!transactionDatabase.isOpen || !transactionDatabase.isTransaction)
+      ) {
+        markSqliteReclamationSettled(commitGate);
+      }
+    }
   } catch (error) {
-    const cleanup = await settleReclamationDatabase(data.plan.databaseOptions.path);
+    const cleanup = await settleReclamationDatabase(data.plan.databaseOptions.path, closeOptions);
     throwReclamationFailure(error, cleanup, commitGate);
   }
-  const cleanup = await settleReclamationDatabase(data.plan.databaseOptions.path);
+  const cleanup = await settleReclamationDatabase(data.plan.databaseOptions.path, closeOptions);
+  if (!cleanup.settled) {
+    throw new Error(
+      `Cold transcript worker cleanup is incomplete (${cleanup.pending}); restart OpenClaw before another maintenance operation`,
+    );
+  }
   const workerResult = {
     result,
     ...(cleanup.cleanupWarnings.length > 0 ? { cleanupWarnings: cleanup.cleanupWarnings } : {}),
-    ...(!cleanup.settled ? { cleanupIncomplete: true } : {}),
   };
   return {
     type: "reclaimed",
     operationId,
     result: workerResult,
     settled: true,
-    validation: cleanup.settled ? validation : undefined,
+    validation,
   } satisfies SqliteMutationWorkerMessage<typeof workerResult>;
 }
 
@@ -256,10 +292,9 @@ export async function runReclamationWorkerPort(
   let lease: OpenClawAgentDatabaseWorkerLeaseReceipt | undefined;
   let operationId = pooledTask?.operationId ?? 0;
   let failureCleanup: Awaited<ReturnType<typeof settleReclamationDatabase>> | undefined;
-  let checkpointResultOwnedByRequest = false;
   const checkpointPath = sqliteReaderDatabasePathKey(databaseOptions.path);
   const stopCheckpointRelay = onSqliteWalCheckpoint(({ databasePath, ...snapshot }) => {
-    if (!checkpointResultOwnedByRequest && databasePath === checkpointPath && claim?.isCurrent()) {
+    if (databasePath === checkpointPath && claim?.isCurrent()) {
       port.postMessage({
         type: "checkpoint",
         operationId,
@@ -268,7 +303,6 @@ export async function runReclamationWorkerPort(
     }
   });
   const closeDatabase = async () => {
-    checkpointResultOwnedByRequest = false;
     const cleanup = await settleReclamationDatabase(databaseOptions.path);
     claim?.release();
     claim = undefined;
@@ -282,7 +316,6 @@ export async function runReclamationWorkerPort(
       | SqliteCanonicalValidationWorkerRequest
       | SqliteReclamationWorkerCloseRequest
       | { type: "admission" };
-    // Admission replies also reach the iterator; the active request consumes them below.
     if (request.type === "admission") {
       return undefined;
     }
@@ -300,9 +333,10 @@ export async function runReclamationWorkerPort(
           const cleanup = await closeDatabase();
           if (pooledTask) {
             if (!cleanup.settled) {
-              throw new Error("Canonical validation task could not close its agent database");
+              throw new Error(
+                `Canonical validation task could not close its agent database (${cleanup.pending})`,
+              );
             }
-            // Keep native close under this task's coordinator and parent's writer admission.
             closeOpenClawStateDatabaseByPath(request.coordination.databasePath);
           }
           return {
@@ -313,12 +347,9 @@ export async function runReclamationWorkerPort(
         try {
           claim?.assertCurrent();
           if (request.type === "reclaim") {
-            // Canonical-only workers do not need the deletion graph; load it before admission.
             ({ reclaimSqliteSessionInTransaction } =
               await import("./session-accessor.sqlite-reclamation.js"));
           }
-          // Parsing and validation stay outside foreground write admission. The batch
-          // never crosses threads; certification compares the exact captured inputs.
           const canonical =
             request.type === "canonical-validation"
               ? await import("./session-canonical-validation.js")
@@ -397,9 +428,6 @@ export async function runReclamationWorkerPort(
                     validation: getOpenClawAgentDatabaseValidation(database),
                   } satisfies SqliteReclamationPreparation;
                 }
-                // Deferred periodic work outside this synchronous page unit still needs its relay.
-                checkpointResultOwnedByRequest =
-                  request.type === "reclaim" && request.plan.kind === "maintenance-pages";
                 const conversationPublication: ConversationPublication[] = [];
                 const reclaimed =
                   request.type === "canonical-validation"
@@ -411,7 +439,6 @@ export async function runReclamationWorkerPort(
                           }
                           const counts = { validatedRows: 0, certifiedRows: 0, oversizedRows: 0 };
                           if (request.initializeCanonicalValidation) {
-                            // The parent may have revoked proof this fresh worker still sees on disk.
                             canonical.seedCanonicalSessionValidation(transactionDatabase);
                           } else {
                             if (!prepared) {
@@ -453,7 +480,6 @@ export async function runReclamationWorkerPort(
                             ),
                         },
                       );
-                // Warm results must not revive proof invalidated by the parent between requests.
                 if (openedForRequest) {
                   validation = getOpenClawAgentDatabaseValidation(database);
                 }
@@ -461,7 +487,6 @@ export async function runReclamationWorkerPort(
                   ? { ...reclaimed, conversationPublication }
                   : reclaimed;
               } finally {
-                checkpointResultOwnedByRequest = false;
                 clearNodeSqliteKyselyCacheForDatabase(sqlPublicationAnchor(database.db));
               }
             },
@@ -475,7 +500,6 @@ export async function runReclamationWorkerPort(
             validation,
           } satisfies SqliteMutationWorkerMessage<typeof result>;
         } catch (error) {
-          // Canonical validation retains its scoped native-failure/drain contract.
           if (
             (request.type === "reclaim" || request.type === "prepare") &&
             !pooledTask &&
@@ -505,7 +529,6 @@ export async function runReclamationWorkerPort(
   };
   try {
     for await (const messages of on(port, "message")) {
-      // Completed request and reply data must not survive in the waiting iterator.
       const closed = await runRequest(messages.pop());
       if (closed) {
         return closed;

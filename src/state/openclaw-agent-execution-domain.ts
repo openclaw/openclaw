@@ -25,7 +25,6 @@ import type {
 } from "./openclaw-agent-execution-identity.types.js";
 import type { readAgentDatabaseRequestPreparation } from "./openclaw-agent-execution-preparation.js";
 
-/** Request-local physical facts stay on the native side of every live host grant. */
 export function bindAgentDatabasePhysicalSources(
   preparation: ReturnType<typeof readAgentDatabaseRequestPreparation>,
 ): void {
@@ -47,7 +46,6 @@ export function bindAgentDatabasePhysicalSources(
   assertSqliteWorkerRequestCustody(operation.owner);
 }
 
-/** Initial native acceptance binds the file before its identity can be published to the host. */
 export function acceptAgentDatabaseNativeFile(
   input: { databasePath: string; expectedIdentity?: AgentDatabaseExecutionFileIdentity },
   admittedIdentity: string,
@@ -87,7 +85,6 @@ export type AgentDatabaseAdmissionRestriction = (
   dispatch: (request: SqliteWorkerAdmissionRequest) => void,
 ) => void;
 
-/** A domain restriction must obtain exactly one grant for the original native stage. */
 export function requestRestrictedAgentDatabaseAdmission(
   request: SqliteWorkerAdmissionRequest,
   restriction?: AgentDatabaseAdmissionRestriction,
@@ -133,7 +130,6 @@ export type AgentDatabaseDomainOperations = {
   "database.domain.close": { input: { id: string }; output: void };
 };
 
-/** One admitted publication scope borrows the canonical connection; it never owns its close. */
 export function createAgentDatabaseDomainOwner(context: {
   databasePath: string;
   assertCurrent(): EngineConnection;
@@ -174,14 +170,22 @@ export function createAgentDatabaseDomainOwner(context: {
       const backend = factory(input.input, {
         databasePath: context.databasePath,
         database,
-        admitSearchExtensions: (definitions: Readonly<Record<string, SearchSchema>>) => {
+        admitSearchExtensions: (
+          definitions: Readonly<Record<string, SearchSchema>>,
+          options?: { rebuild: true },
+        ) => {
           if (!authority.active) {
             throw new Error("Agent publication cleanup cannot admit search extensions");
           }
-          admitAgentEngineSearchExtensions(database, definitions, (stage) => {
-            context.assertCurrent();
-            context.admit(stage);
-          });
+          admitAgentEngineSearchExtensions(
+            database,
+            definitions,
+            (stage) => {
+              context.assertCurrent();
+              context.admit(stage);
+            },
+            options?.rebuild,
+          );
         },
         admit: (
           stage: "prepare" | "transaction" | "commit",
@@ -226,7 +230,10 @@ export function createAgentDatabaseDomainOwner(context: {
     input: AgentDatabaseDomainOperations["database.domain.execute"]["input"],
   ) => {
     const current = requireBinding(input.id);
-    const loading = current.backend[SQLITE_WORKER_PREPARE_COMMAND]?.(input.command.type);
+    const loading = current.backend[SQLITE_WORKER_PREPARE_COMMAND]?.(
+      input.command.type,
+      input.command,
+    );
     if (loading) {
       await loading;
     }
@@ -273,7 +280,6 @@ export function createAgentDatabaseDomainOwner(context: {
     ) {
       bind(input);
       requireBinding(input.id).backend.assertSettled?.();
-      // End the synchronous factory admission before invoking either asynchronous preparation hook.
       await Promise.resolve();
       await prepareCommand(input);
     },

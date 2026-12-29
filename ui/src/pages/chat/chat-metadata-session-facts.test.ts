@@ -65,7 +65,6 @@ it("keeps unrelated chat metadata when deletion also refreshes the roster", asyn
   });
   await refreshChatMetadata(state);
   request.mockClear();
-  // The deletion owner emits the exact removal followed by a broad roster notice.
   for (const payload of [
     { sessionKey: "agent:other:removed", agentId: "other", reason: "delete" },
     { reason: "delete" },
@@ -177,7 +176,6 @@ it.each(["agent:work:current", "global"])(
     );
     expect(picker.disabled).toBe(false);
     expect(request).toHaveBeenCalledWith("sessions.describe", { key, agentId: "work" });
-    // Actual membership events still refresh the matching windows.
     emitEvent({
       type: "event",
       event: "sessions.changed",

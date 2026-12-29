@@ -99,7 +99,6 @@ test("failed worker cleanup does not block archive, reopen, or Undo, and retains
   await disposeSessionReadContexts();
   await closeOpenClawAgentDatabasesAsync(path.dirname(storePath));
   closeOpenClawAgentDatabasesForTest(path.dirname(storePath));
-  // Reopening uses a fresh projection binding while retaining the same worker services.
   context = { ...context };
   expect(entry()).toMatchObject({
     sessionId,

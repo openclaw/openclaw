@@ -6,9 +6,7 @@ read_when:
   - Working on mitigations for T-ACCESS-001, T-ACCESS-002, T-ACCESS-003
 ---
 
-Threats in the initial access tactic (AML.TA0004) of the [MITRE ATLAS](https://atlas.mitre.org/) framework. Each entry lists the ATLAS technique, attack vector, affected components, current mitigations, residual risk, and recommendations.
-
-The trust boundaries and data flows these threats cross are defined in the [threat model index](/security/THREAT-MODEL-ATLAS), which also holds the risk matrix, the recommendations summary, and the ATLAS technique mapping.
+Threats in the initial access tactic (AML.TA0004) of [MITRE ATLAS](https://atlas.mitre.org/). The [threat model index](/security/THREAT-MODEL-ATLAS) has the trust boundaries, risk matrix, and recommendations.
 
 ## T-ACCESS-001: Pairing code interception
 
@@ -24,15 +22,15 @@ The trust boundaries and data flows these threats cross are defined in the [thre
 
 ## T-ACCESS-002: AllowFrom spoofing
 
-| Attribute               | Value                                                                                                                                                                                                                                                                                                                                       |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **ATLAS ID**            | AML.T0040 - AI Model Inference API Access                                                                                                                                                                                                                                                                                                   |
-| **Description**         | Attacker spoofs an allowed sender identity on a channel                                                                                                                                                                                                                                                                                     |
-| **Attack vector**       | Channel-dependent - phone number spoofing, username impersonation                                                                                                                                                                                                                                                                           |
-| **Affected components** | Per-channel AllowFrom validation                                                                                                                                                                                                                                                                                                            |
-| **Current mitigations** | Channel-specific identity verification; graded identifier-authentication gate uses `min(entry, subject)` over `verified > asserted > unverified > mutable` with exact match provenance and default minimum `asserted` (#123782/#123793). Channels declare per-identifier strength; security audit warns on inert mutable entries (#131129). |
-| **Residual risk**       | Medium - some channels remain vulnerable to spoofing                                                                                                                                                                                                                                                                                        |
-| **Recommendations**     | Continue per-channel `verified` adoption and downstream strength mappers; document channel-specific risks                                                                                                                                                                                                                                   |
+| Attribute               | Value                                                                                                                                                                                                                   |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **ATLAS ID**            | AML.T0040 - AI Model Inference API Access                                                                                                                                                                               |
+| **Description**         | Attacker spoofs an allowed sender identity on a channel                                                                                                                                                                 |
+| **Attack vector**       | Channel-dependent - phone number spoofing, username impersonation                                                                                                                                                       |
+| **Affected components** | Per-channel AllowFrom validation                                                                                                                                                                                        |
+| **Current mitigations** | Channel-specific identity verification. Identifiers are graded `verified`, `asserted`, `unverified`, or `mutable`, and matching needs at least `asserted` by default. The security audit warns about `mutable` entries. |
+| **Residual risk**       | Medium - some channels remain vulnerable to spoofing                                                                                                                                                                    |
+| **Recommendations**     | Extend `verified` identifiers to more channels; document channel-specific risks                                                                                                                                         |
 
 ## T-ACCESS-003: Token theft
 

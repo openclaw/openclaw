@@ -8,14 +8,7 @@ const provider: ProviderConfig = {
   baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com",
   api: "bedrock-converse-stream",
   auth: "aws-sdk",
-  models: [
-    modelDefinition("model", {
-      name: "Model",
-      reasoning: false,
-      contextWindow: 8192,
-      maxTokens: 4096,
-    }),
-  ],
+  models: [modelDefinition("model")],
 };
 
 it.each<{
@@ -41,7 +34,6 @@ it.each<{
   });
   expect(result.apiKey).toBe(expected);
   if (!expected) {
-    // EC2/ECS instance-role auth must not acquire a fabricated AWS_PROFILE marker (#61194).
     expect(result).toBe(provider);
   }
 });

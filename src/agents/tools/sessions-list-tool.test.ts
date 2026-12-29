@@ -1,4 +1,3 @@
-// Register closed mocks before runtime imports; keep the shared row fixtures real.
 import "./sessions-list.mocks.test-support.js";
 import { Value } from "typebox/value";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,15 +10,17 @@ const { mocks } = await import("./sessions-list.mocks.test-support.js");
 
 import { VALID_CONFIG, getSessionsListDetails, sessionRow } from "./sessions-list.test-support.js";
 
-function mockRows(sessions: unknown[], path = "/tmp/sessions.json") {
+function mockRows(sessions: unknown[]) {
   mocks.gatewayCall.mockImplementation(async (opts: unknown) =>
-    (opts as { method?: string }).method === "sessions.list" ? { path, sessions } : {},
+    (opts as { method?: string }).method === "sessions.list"
+      ? { path: "/tmp/sessions.json", sessions }
+      : {},
   );
 }
 function groupRow(key: string, classification: string, sessionId: string, peerKind?: string) {
   return { key, kind: "group", classification, sessionId, ...(peerKind ? { peerKind } : {}) };
 }
-function projectedRow(key: string, classification: string, extra: Record<string, unknown> = {}) {
+function projectedRow(key: string, classification: string, extra: Record<string, unknown>) {
   return { key, kind: "direct", classification, ...extra };
 }
 function globalConfig(owned = true): OpenClawConfig {
@@ -140,6 +141,45 @@ describe("sessions-list-tool", () => {
       ]);
     },
   );
+
+  it("keeps the inventory scan width after filtering rows", async () => {
+    const rows = Array.from({ length: 252 }, (_, i) =>
+      i >= 199 && i < 250
+        ? sessionRow(`agent:other:dashboard:${i}`, "dashboard", "other")
+        : sessionRow(`agent:main:dashboard:${i}`),
+    );
+    mocks.gatewayCall.mockImplementation(async ({ params: { offset, limit } }) => ({
+      sessions: rows.slice(offset, offset + limit),
+      hasMore: offset + limit < rows.length,
+      nextOffset: offset + limit < rows.length ? offset + limit : undefined,
+    }));
+    const page = await list({ limit: 200 }, { inventoryScan: () => ({}) });
+    expect(page).toMatchObject({ count: 200, nextOffset: 251 });
+    expect(mocks.gatewayCall).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists an unsearched kind filter in one owner-backed page", async () => {
+    const rows = [
+      sessionRow("agent:main:main", "main"),
+      sessionRow("agent:main:dashboard:fixture", "dashboard"),
+    ];
+    mocks.gatewayCall.mockImplementation(async (request: unknown) => {
+      const { limit, offset } = (request as { params: { limit: number; offset: number } }).params;
+      const sessions = rows.slice(offset, offset + limit);
+      return { sessions, hasMore: offset + sessions.length < rows.length };
+    });
+
+    const result = await list({ limit: 1, kinds: ["group"] }, { requireSessionReadOwner: true });
+
+    expect(result.sessions).toEqual([]);
+    expect(mocks.gatewayCall).toHaveBeenCalledTimes(1);
+    expect(mocks.gatewayCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "sessions.list",
+        params: expect.objectContaining({ limit: 200 }),
+      }),
+    );
+  });
 
   it("never exposes incognito rows or hidden hierarchy references to cross-session tools", async () => {
     mocks.gatewayCall.mockResolvedValue({
@@ -265,6 +305,29 @@ describe("sessions-list-tool", () => {
       expect(rows?.every((row) => !Object.hasOwn(row, "archivedAt"))).toBe(true);
     },
   );
+
+  it.each([
+    ["true", true],
+    [" TRUE ", true],
+    ["false", false],
+    [false, false],
+    [undefined, false],
+    [null, false],
+    ["yes", false],
+    ["ALL", false],
+    [1, false],
+  ] as const)("forwards archived=%j as %j", async (input, archived) => {
+    mocks.gatewayCall.mockResolvedValue({ sessions: [] });
+
+    await createTool().execute("call-archived", { archived: input });
+
+    expect(mocks.gatewayCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "sessions.list",
+        params: expect.objectContaining({ archived }),
+      }),
+    );
+  });
 
   it.each([true, false])("preserves fixed-store owner attribution (owned=%s)", async (owned) => {
     const store = owned ? "/tmp/shared-sessions.sqlite" : "/tmp/ownerless-shared.sqlite";

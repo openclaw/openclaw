@@ -1,9 +1,3 @@
-// Renders inbound native Messages polls into agent-visible text. Without this
-// a poll balloon reaches the agent as the raw 0xFFFD placeholder its text
-// column carries, so the agent sees an empty message and asks the sender to
-// resend. imsg already decodes the poll (question/options/votes); this turns
-// that structured event into a readable prompt the agent can act on, including
-// numbered options so it can vote by 1-based index via the poll-vote action.
 import type { IMessagePoll } from "./types.js";
 
 export function renderIMessagePollBody(
@@ -13,13 +7,8 @@ export function renderIMessagePollBody(
 ): string | null {
   const options = poll.options ?? [];
 
-  // Vote update: prefer imsg's full selection snapshot. Its singular `vote`
-  // field is only the first decoded entry, not necessarily the option that
-  // changed. Older imsg builds without `votes` still use the singular fallback.
   if (poll.kind === "vote" || (poll.vote && options.length === 0)) {
     if (poll.votes) {
-      // An empty snapshot carries no vote-level participant, but it still only
-      // describes the event sender's selections—not the state of the full poll.
       const snapshotParticipant =
         poll.votes.find((vote) => vote.participant?.trim())?.participant?.trim() ||
         sender?.trim() ||
@@ -71,14 +60,6 @@ export function renderIMessagePollBody(
     tally.set(vote.option_id, (tally.get(vote.option_id) ?? 0) + 1);
   }
 
-  // Cue the vote action explicitly. The agent has the poll-vote tool, but given
-  // a flat notification it tends to answer the poll with a prose text reply
-  // instead of casting a vote. Naming the action + index makes voting the
-  // obvious path. An earlier version dropped the call-to-action to stop the
-  // model from also verbalizing its pick, but that suppressed voting entirely;
-  // the poll_vote_echo guard now drops any redundant spoken answer, so the
-  // call-to-action is safe. The `📊 Poll:` prefix also matches the trigger
-  // phrasing agents key their vote instructions on.
   const optionList = options
     .map((option, index) => {
       const count = tally.get(option.id) ?? 0;

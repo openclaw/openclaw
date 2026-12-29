@@ -1,9 +1,3 @@
-/**
- * Browser HTTP auth helpers.
- *
- * Validates browser-control bearer token or password headers with constant-time
- * comparison against resolved control auth.
- */
 import type { IncomingMessage } from "node:http";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";

@@ -414,7 +414,6 @@ export async function runToolSearchGatewayLane(params: {
     throwToolSearchGatewayRequestFailure({
       cause,
       fetchJson,
-      // The log owner preserves attribution and redaction across bounded-buffer rollover.
       gatewayLogs:
         gatewayLogMark === undefined ? "" : (env.gateway.readLogsSince?.(gatewayLogMark) ?? ""),
       lane,
@@ -439,8 +438,6 @@ export async function runToolSearchGatewayLane(params: {
   }>;
   const lastRequest = laneRequests.at(-1) ?? {};
   const declaredTools = Array.isArray(lastRequest.body?.tools) ? lastRequest.body.tools : [];
-  // The last provider request contains the terminal target result, while earlier
-  // requests contain discovery results needed to prove the complete structured flow.
   const providerToolOutputs = laneRequests
     .map((request) => request.toolOutput)
     .filter((value): value is string => typeof value === "string" && value.length > 0)
@@ -457,8 +454,6 @@ export async function runToolSearchGatewayLane(params: {
           ?.toolOutput
       : undefined,
   );
-  // Responses providers may carry system text in instructions or input items;
-  // inspect the full recorded prompt so late directory entries are not lost.
   const providerPromptText = [lastRequest.instructions, lastRequest.allInputText]
     .filter((value): value is string => typeof value === "string")
     .join("\n");

@@ -137,7 +137,6 @@ async function runCallbackContext() {
   assert.ok(directError);
   assert.equal(directError.message, "synthetic callback context error");
   assert.equal(Reflect.get(directError, "code"), "E_ROOT");
-  // Bun already omits these fields at its first native hop; both paths must preserve what arrives.
   if (!process.versions.bun) {
     assert.equal(Reflect.get(directError, "errcode"), 73);
     assert.equal(Reflect.get(directError, "errno"), -5);
@@ -243,7 +242,6 @@ async function runBlockedLifecycle(ending: "terminate" | "natural-exit", databas
         return;
       }
       assert.ok(performance.now() < deadline, `Deadline waiting for ${label}`);
-      // Only the named producer's port is serviced; main never pumps its event loop.
       Atomics.wait(pause, 0, 0, 1);
     }
   }
@@ -298,7 +296,6 @@ async function runBlockedLifecycle(ending: "terminate" | "natural-exit", databas
     assert.equal(microtaskRan, false);
     assert.equal(promiseCallbackRanWhileBlocked, false);
 
-    // Native teardown must release the descendant's lock and roll back its write.
     database.exec("BEGIN IMMEDIATE");
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM proof").get()?.count, 1);
     database.exec("ROLLBACK");
@@ -318,7 +315,6 @@ async function runBlockedLifecycle(ending: "terminate" | "natural-exit", databas
 }
 
 async function runGenerationLifecycle(directory: string, databasePath: string) {
-  // Source-loader startup can register its worker after the entry module begins.
   await nextTurn();
   const initialWorkers = getTrackedWorkerLifecycleSnapshot().workerCount;
   const order: string[] = [];
@@ -341,7 +337,6 @@ async function runGenerationLifecycle(directory: string, databasePath: string) {
       const queuedOwner = { source };
       const siblingOwner = { source };
       const firstOwnerFinished = createDeferredCore();
-      // Domain owners share the captured source through the existing generation contract.
       source.retain(queuedOwner, async () => {
         try {
           order.push("owner-close-start");
@@ -486,7 +481,6 @@ async function runExplicitUnboundLifecycle() {
   assert.equal(idleSource, source);
   let ownerClosed = false;
   source.retain({}, async () => {
-    // Already admitted owners may finish queued work while shutdown drains them.
     const queued = createRetainedNativeWorker(
       echoWorkerSource,
       { eval: true, execArgv: [] },
@@ -552,7 +546,6 @@ async function runCloseRetry(ending: "close-live-worker" | "close-owner-retry") 
     reply = createDeferredCore<unknown>();
     worker.postMessage(8, []);
     assert.equal(await reply.promise, 9);
-    // A refused close must not block new work on the same native source either.
     const sibling = source.create(echoWorkerSource, { eval: true, execArgv: [] });
     await sibling.terminate();
     if (ending === "close-live-worker") {
@@ -604,7 +597,6 @@ async function runCloseTeardownFailure() {
   source.retain({}, async () => {
     ownerAttempts++;
   });
-  // Fault only the real supervisor's native teardown, not source admission or settlement.
   Worker.prototype.terminate = function () {
     assert.notEqual(this.threadId, -1);
     joinSupervisor = () => this.terminate();
@@ -631,11 +623,16 @@ async function runCloseTeardownFailure() {
   }
 }
 
-async function runReferenceLiveness() {
-  const worker = createRetainedNativeWorker(
+async function runReferenceLiveness(directory: string) {
+  const { createPluginCaptureOwner } =
+    await import("../plugins/plugin-capture-native-resource.client.js");
+  const source = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
+  const captures = await createPluginCaptureOwner(source);
+  const worker = source.create(
     `const { parentPort } = require("node:worker_threads");
     parentPort.on("message", value => setImmediate(() => parentPort.postMessage(value + 1)));`,
     { eval: true, execArgv: [] },
+    captures.descriptor,
   );
   let reply = createDeferredCore<unknown>();
   worker.on("message", (value) => reply.resolve(value));
@@ -651,8 +648,23 @@ async function runReferenceLiveness() {
   await roundTrip();
   worker.unref();
   await worker.getHeapStatistics();
-  console.log(JSON.stringify({ ending: "reference-liveness", activeCompleted: true }));
-  // Deliberately leave the idle child open: only the host reference owner permits exit.
+  const storage = { stateDir: directory, placement: "state" } as const;
+  const [first, retained] = await Promise.all([
+    captures.createSource(1, storage, "liveness-first-"),
+    captures.createSource(2, storage, "liveness-retained-"),
+  ]);
+  assert.equal(existsSync(first.directory), true);
+  assert.equal(existsSync(retained.directory), true);
+  await captures.releaseSource(1);
+  assert.equal(existsSync(first.directory), false);
+  assert.equal(existsSync(retained.directory), true);
+  console.log(
+    JSON.stringify({
+      ending: "reference-liveness",
+      activeCompleted: true,
+      activeCaptureCompleted: true,
+    }),
+  );
 }
 
 assert.equal(isMainThread, true, "the fixture must block the process main thread");
@@ -679,7 +691,7 @@ if (ending === "close-live-worker" || ending === "close-owner-retry") {
 } else if (ending === "close-teardown-failure") {
   await runCloseTeardownFailure();
 } else if (ending === "reference-liveness") {
-  await runReferenceLiveness();
+  await runReferenceLiveness(directory);
 } else if (ending === "generation") {
   await runGenerationLifecycle(directory, databasePath);
 } else if (ending === "explicit-unbound") {

@@ -40,7 +40,6 @@ function mount(initiallyExpanded: boolean, height = 80) {
 
 async function settleAnimations(element: HTMLElement) {
   flush();
-  // Deliver the resize, then observe replacements instead of tracking cancelled promises.
   await new Promise<void>((resolve) => {
     requestAnimationFrame(() => resolve());
   });
@@ -95,7 +94,6 @@ it("reverses a pointer collapse, accommodates new content, and settles when park
   await settleAnimations(disclosure);
   expect(disclosure.open).toBe(true);
   expect(artifact.closest("[inert]")).toBeNull();
-  // The body is not stuck at the old height when its real content grows.
   expect(disclosure.getBoundingClientRect().height).toBeGreaterThan(160);
   await toggle(summary);
   view.update({ height: 160, presented: false });
@@ -107,7 +105,6 @@ it("opens from the collapsed height and reverses from the visible height", async
   const { disclosure, summary } = mount(false);
   const body = disclosure.querySelector<HTMLElement>(".chat-details-desktop-section__body")!;
   const animate = body.animate.bind(body);
-  // Pause at creation before a resize callback can retarget advancing geometry.
   const animationSpy = vi.spyOn(body, "animate").mockImplementation((frames, options) => {
     const animation = animate(frames, options);
     animation.pause();
@@ -150,12 +147,10 @@ it("reveals content that arrives after an initially empty opening", async () => 
   onTestFinished(() => animationSpy.mockRestore());
   view.update({ height: 80, presented: true });
   flush();
-  // Keep async content clipped before its resize observer can start the reveal.
   expect(body.getBoundingClientRect().height).toBe(0);
   await new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   });
-  // Async section content starts at the retained empty geometry instead of flashing full size.
   expect(body.getBoundingClientRect().height).toBe(0);
   const reveal = body.getAnimations()[0]!;
   reveal.finish();

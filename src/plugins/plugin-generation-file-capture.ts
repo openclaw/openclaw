@@ -21,7 +21,6 @@ import {
   type PluginCapturedSourceFact,
 } from "./plugin-source-verification.js";
 
-/** Publish only verified dependency links; real nested installs keep their own bytes. */
 export function linkPluginGenerationDependency(
   link: string,
   target: string,
@@ -44,7 +43,6 @@ export function linkPluginGenerationDependency(
   acquirePluginSource(() => fs.mkdirSync(path.dirname(link), { recursive: true, mode: 0o700 }));
   if (process.platform === "win32") {
     if (entry) {
-      // MoveFileEx cannot replace a directory junction. Unlink only the reparse point.
       if (!fs.lstatSync(link).isSymbolicLink()) {
         throw new Error(`Dependency link became a real entry: ${link}`);
       }
@@ -80,7 +78,6 @@ export function linkPluginGenerationDependency(
   return true;
 }
 
-/** Native child imports can follow host identity without borrowing parent resolver hooks. */
 function linkPluginGenerationHostModule(link: string, target: string): boolean {
   if (fs.lstatSync(link, { throwIfNoEntry: false })) {
     return false;
@@ -90,8 +87,6 @@ function linkPluginGenerationHostModule(link: string, target: string): boolean {
     fs.symlinkSync(target, link, "file");
     return true;
   } catch (error) {
-    // Directory junctions can work where file links are denied. Keep the
-    // existing parent redirect; never copy a second SDK graph.
     if (!["EPERM", "EACCES", "ENOSYS", "ENOTSUP"].some((code) => hasErrnoCode(error, code))) {
       throw error;
     }
@@ -99,10 +94,6 @@ function linkPluginGenerationHostModule(link: string, target: string): boolean {
   }
 }
 
-/**
- * Native Workers do not inherit the parent resolver. Link a captured relative import
- * to the canonical host module instead of capturing another SDK identity.
- */
 export function linkBundledSharedModule(
   link: string,
   shared: string,
@@ -112,7 +103,6 @@ export function linkBundledSharedModule(
   if (linkPluginGenerationHostModule(link, shared)) {
     additions.add(link);
   }
-  // Recovery can already contain the link; denied links still allow asset capture.
   if (fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) {
     hostModuleLinks.add(link);
   }
@@ -144,7 +134,6 @@ export function createPluginSourceLinkCapture() {
   };
 }
 
-/** Capture each selected package file once, retaining its source facts and ordered receipt. */
 export function createPluginGenerationFileCapture({
   boundary,
   destination,
@@ -202,17 +191,14 @@ export function createPluginGenerationFileCapture({
     realParent?: string,
     sourceEntry?: fs.BigIntStats,
   ): Generator<void, void, void> {
-    // One step per visited entry bounds directory traversal as well as file copying.
     yield;
     const metrics = getPluginGenerationMetrics();
-    // Metadata can precede its package body; promotion never replaces those captured bytes.
     if (capturedPaths.get(path.resolve(source)) === target || hostModuleLinks?.has(target)) {
       return;
     }
     const prepared = nativeAdmission.resolvePreparedSource(source);
     const input = prepared?.path ?? source;
     const inputBoundary = prepared?.boundary ?? boundary;
-    // Directory recursion shares child metadata and the real parent; only links need a path walk.
     const entry =
       !prepared && realParent
         ? (sourceEntry ?? acquirePluginSource(() => fs.lstatSync(input, { bigint: true })))
@@ -237,12 +223,10 @@ export function createPluginGenerationFileCapture({
     const captured = capturedPaths.get(real);
     capturedPaths.set(path.resolve(source), target);
     originalSources.set(target, path.resolve(source));
-    // SDK companion loaders receive copied paths; those exact aliases retain this owner.
     capturedPaths.set(target, target);
     if (!capturedPaths.has(real)) {
       capturedPaths.set(real, target);
     }
-    // Receipts cover copied empty directories as well as file contents.
     receipt.marker(
       `${stat.isDirectory() ? "directory" : "file"}\0${path.relative(destination, target)}\0`,
     );
@@ -283,8 +267,6 @@ export function createPluginGenerationFileCapture({
       if (!realParent) {
         fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
       }
-      // Register before copying or admission can fail: known aliases must remain
-      // rejected by the acquisition owner even when the first attempt is incomplete.
       additions.add(target);
       const retainedFile = retained?.files.get(path.relative(directory, target));
       const retainedReference = retained?.source.native?.references.has(target);
@@ -298,7 +280,6 @@ export function createPluginGenerationFileCapture({
         metrics.originalBytes += Number(stat.size);
       }
       if (retainedReference) {
-        // The fork owns this validated reference; the new lease must admit its own native owner.
         fs.unlinkSync(target);
       }
       const native = sourceOnly
@@ -306,10 +287,8 @@ export function createPluginGenerationFileCapture({
         : nativeAdmission.materialize(real, inputBoundary, target, stat, source);
       let copiedContent: PluginCapturedSourceFact | undefined;
       if (!native && retainedFile && !retainedReference) {
-        // The receipt verifies the private copy against these retained content facts.
         copiedContent = retainedFile;
       } else if (!native) {
-        // A second filename for a prefetched entry retains its first bytes.
         copiedContent = copyPluginSourceFile(
           captured ?? real,
           captured ? directory : inputBoundary,
@@ -348,8 +327,6 @@ export function createPluginGenerationFileCapture({
       );
       if (compiledSource) {
         if (!executionAliases.has(relative)) {
-          // Node's ESM-to-CJS bridge requires an existing .js execution path.
-          // Publish it with admitted bytes; load hooks own the compiled contents.
           const alias = path.join(".compiled", `${relative}.js`);
           const output = path.join(directory, alias);
           fs.mkdirSync(path.dirname(output), { recursive: true, mode: 0o700 });
@@ -370,11 +347,8 @@ export function createPluginGenerationFileCapture({
   const capture = (source: string, target: string): void => {
     using batch = createRootFileCopyBatchSync();
     using opened = createRootFileOpenBatchSync();
-    // Synchronous consumers retain one batch for the complete recursive copy.
     const steps = copy(source, target, batch.copyFile.bind(batch), opened.openFile.bind(opened));
-    while (!steps.next().done) {
-      // Drain the same acquisition steps without yielding to the host.
-    }
+    while (!steps.next().done) {}
   };
   return Object.assign(capture, {
     *steps(source: string, target: string): Generator<void, void, void> {
@@ -401,7 +375,6 @@ export function createPluginGenerationFileCapture({
               }
             }
           }
-          // No pinned fs-safe root survives an actual asynchronous host yield.
           if (!done) {
             yield;
           }

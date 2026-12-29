@@ -16,7 +16,6 @@ const rec = (id: string, extra: Partial<Envelope> = {}): LoadedRecord => ({
   valid: true,
   body: "",
   raw: "",
-  // Fixture metadata carries only the envelope fields connections read; IDs follow the ID pattern.
   metadata: { lifecycle: "active", ...extra } as Envelope,
 });
 const fixture = (count = 1): ScanResult => ({
@@ -32,7 +31,6 @@ const fixture = (count = 1): ScanResult => ({
         attribution_confidence: {
           level: "low",
           basis: "Speaker unresolved",
-          // The longest quote the evidence schema allows.
           evidence: [
             { path: "source.txt", sha256: "a".repeat(64), quote: "expensive".repeat(444) },
           ],
@@ -45,6 +43,7 @@ const fixture = (count = 1): ScanResult => ({
   ontology: null,
   sources: [],
   issues: [],
+  verifiedOccurrenceExcerpts: new Map(),
   checkedAt: "",
 });
 const checked = (r: any) => {
@@ -56,7 +55,6 @@ it("compact default rows keep graph identity and uncertainty without evidence; r
   const data = fixture();
   const small = checked(connections(data, { id: "node-aaa", includeEndpoints: true })),
     full = checked(connections(data, { id: "node-aaa", view: "full", includeEndpoints: true }));
-  // A single page has no next page to compare a snapshot against.
   expect(small.snapshot).toBe(undefined);
   expect(full.snapshot).toBeTruthy();
   expect(small.total).toBe(full.total);

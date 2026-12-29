@@ -45,7 +45,6 @@ beforeEach(() => {
 });
 
 it.runIf(process.platform !== "win32").each([
-  // mode, exit code, activated, untouched listener, staged, ledger status
   ["success", 0, true, false, true, "running"],
   ["no-op", 0, false, true, true, "skipped"],
   ["cancel", 0, false, true, true, "skipped"],

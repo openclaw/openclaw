@@ -1,4 +1,3 @@
-// Optional V8 accounting for archive-worker-churn-measure.ts; never loaded by production.
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { GCProfiler, getHeapStatistics } from "node:v8";

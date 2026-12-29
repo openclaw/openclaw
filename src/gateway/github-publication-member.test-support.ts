@@ -1,6 +1,7 @@
 import { onTestFinished } from "vitest";
 import type { GitHubPublicationRequesterSnapshot } from "../state/github-publication-requester.js";
-import { restoreGitHubPublicationRequester } from "./github-publication-requester.js";
+import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   createGitHubPublicationRequesterFixture,
   createRequesterPolicyFixture,
@@ -16,7 +17,7 @@ export async function createPublicationMemberFixture() {
   return configurePublicationMember(await createRequesterPolicyFixture());
 }
 
-export function configurePublicationMember<
+export async function configurePublicationMember<
   T extends Awaited<ReturnType<typeof createRequesterPolicyFixture>>,
 >(f: T) {
   f.config.gateway!.openclawId = { enabled: true };
@@ -35,6 +36,7 @@ export function configurePublicationMember<
   let current: OpenClawIdTunnelPrincipal | undefined = principal;
   setOpenClawIdTunnelPrincipalLookup(() => current);
   const config = requireVisitorPublicationPolicy(f);
+  await setCanonicalUserProfileRole(f.guestProfile, "operator");
   const capture = () =>
     createGitHubPublicationRequesterFixture({
       profileId: f.guestProfile,
@@ -57,13 +59,12 @@ export async function restorePublicationMemberRequester(
   json: string,
   f: Awaited<ReturnType<typeof createRequesterPolicyFixture>>,
 ) {
-  const requester = await restoreGitHubPublicationRequester(
-    json,
-    f.guestSource.session,
-    f.guestSource.context.getCommittedRuntimeConfig,
-  );
-  onTestFinished(requester.release);
-  return requester;
+  const restored = await admitGitHubPublicationRequester(f.guestSource.session, {
+    stored: json,
+    getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+  });
+  onTestFinished(restored.release);
+  return restored.requester;
 }
 
 export function memberRetryMismatchCases() {

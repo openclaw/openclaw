@@ -21,6 +21,7 @@ function usageSegments() {
       when: "context.max_tokens",
       text: "\u00A0| 📚[{context.pct_used|meter:5:braille}]{context.max_tokens|num}",
     },
+    { when: "cost.turn_usd_lower_bound", text: "\u00A0💰≥{cost.turn_usd_lower_bound|fixed:4}" },
     { when: "cost.turn_usd", text: "\u00A0💰{cost.turn_usd|fixed:4}" },
   ];
 }
@@ -73,8 +74,6 @@ type CacheEntry = {
 const fileCache = new Map<string, CacheEntry>();
 const MAX_CACHED_TEMPLATE_FILES = 64;
 const MAX_WARNED_TEMPLATE_OVERRIDES = 256;
-// Retain recent warning keys without accumulating every historical config value.
-// LRU eviction intentionally allows old invalid overrides to warn again.
 const warnedTemplateOverrides = createDedupeCache({
   maxSize: MAX_WARNED_TEMPLATE_OVERRIDES,
   ttlMs: 0,
@@ -161,7 +160,6 @@ function readTemplateFile(path: string): TemplateReadResult {
 
 function cacheTemplateFile(path: string): UsageBarTemplate | undefined {
   const template = resolveTemplateOrWarn(readTemplateFile(path), "file", path);
-  // Evict before allocating a watcher, but preserve other entries on same-path retries.
   if (!fileCache.has(path) && fileCache.size >= MAX_CACHED_TEMPLATE_FILES) {
     const oldestKey = fileCache.keys().next().value;
     if (oldestKey !== undefined) {
@@ -172,7 +170,6 @@ function cacheTemplateFile(path: string): UsageBarTemplate | undefined {
   const entry: CacheEntry = { template, abort: new AbortController() };
   if (entry.template) {
     entry.watcher = (async () => {
-      // Preserve configured symlink targets, including links in parent directories.
       const canonical = await realpath(path);
       const authority = await root(dirname(canonical), { hardlinks: "allow" });
       if (entry.abort.signal.aborted) {

@@ -56,13 +56,11 @@ beforeEach(async () => {
   });
 });
 
-// Store rollback and archive restoration are exercised by doctor-auth-shared-receipt.test.ts.
 it("retries a rolled-back state", () => {
   receipt.targetTable = "auth_profile_state";
   receipt.expectedStateSha256 = digest({ version: 1, order: { openai: ["openai:default"] } });
   fs.mkdirSync(path.dirname(receipt.targetDatabasePath), { recursive: true });
   using target = new DatabaseSync(receipt.targetDatabasePath);
-  // A rolled-back target has its schema but no imported row.
   target.exec(
     "CREATE TABLE auth_profile_state (state_key TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL)",
   );

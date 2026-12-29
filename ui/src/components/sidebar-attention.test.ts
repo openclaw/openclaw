@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
@@ -13,13 +14,16 @@ import {
   type SidebarAttentionStore,
 } from "../app/sidebar-attention-store.ts";
 import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
-import {
-  createApplicationContextProvider,
-  hiddenScopeUpgradeCapability,
-} from "../test-helpers/application-context.ts";
+import { createApplicationContextProvider } from "../test-helpers/application-context.ts";
 import { createStorageMock as createTestStorageMock } from "../test-helpers/storage.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
+import {
+  dismissSidebarAttention,
+  isSidebarAttentionDismissed,
+  reconcileSidebarAttentionDismissals,
+} from "./sidebar-attention-dismissals.ts";
+import { inboxSeenId, isNewInboxEntry } from "./sidebar-attention-entries.ts";
 import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
 import { cronPage } from "./sidebar-attention-store.test-support.ts";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
@@ -29,17 +33,8 @@ import "./sidebar-attention.tsx";
 
 const ATTENTION_KEY = 'openclaw.control.sidebarAttention.v2:["ws://gateway.test","alice"]';
 
-function cronResponse(id?: string, nextRunAtMs?: number) {
-  const page = cronPage(id);
-  const job = page.jobs[0];
-  if (job && nextRunAtMs !== undefined) {
-    Object.assign(job, {
-      lastRunStatus: "ok",
-      nextRunAtMs,
-      nextRunAt: new Date(nextRunAtMs).toISOString(),
-    });
-  }
-  return { ...page, snapshotRevision: "sidebar-attention-cron-fixture" };
+function cronResponse(id?: string) {
+  return { ...cronPage(id), snapshotRevision: "sidebar-attention-cron-fixture" };
 }
 
 const mentionItem = (id: string) => ({ ...inboxMention(id), sessionKey: "agent:writer:review" });
@@ -50,8 +45,6 @@ function authStatus(ts: number, status: "missing" | "ok" = "missing"): ModelAuth
 
 function authItems(agentId: string, modelAuthStatus = authStatus(1)) {
   return buildSidebarAttentionEntries({
-    cronJobs: [],
-    cronSchedulerEnabled: true,
     modelAuthStatus,
     modelAuthAgentId: agentId,
     now: 0,
@@ -89,23 +82,13 @@ function eventGateway(
   snapshot: object,
   connection: Partial<ApplicationGateway["connection"]> = { gatewayUrl: "ws://gateway.test" },
 ) {
-  let listener: Parameters<ApplicationGateway["subscribeEvents"]>[0] | undefined;
+  const harness = createGatewayHarness(null);
+  harness.update(snapshot);
+  Object.assign(harness.gateway.connection, connection);
   return {
-    gateway: {
-      snapshot,
-      connection,
-      subscribe: () => () => undefined,
-      subscribeEvents: (next: NonNullable<typeof listener>) => {
-        listener = next;
-        return () => undefined;
-      },
-    } as unknown as ApplicationGateway,
-    emit: (event: string) => listener?.({ type: "event", event, payload: {} }),
+    gateway: harness.gateway,
+    emit: (event: string) => harness.emitEvent(event, {}),
   };
-}
-
-function cronStatus(jobs: number, enabled = true) {
-  return { enabled, triggersEnabled: true, jobs };
 }
 
 function issues(element: ParentNode, suffix: string) {
@@ -126,9 +109,14 @@ async function openPanel(element: ParentNode, trigger: HTMLButtonElement) {
 }
 
 describe("model auth attention", () => {
-  it.each([undefined, "expired"] as const)(
-    "does not require sign-in for routine OAuth expiry (%s)",
-    (reasonCode) => {
+  it.each([
+    [undefined, undefined, true],
+    ["expired", undefined, false],
+    ["expired", Date.now() + 3_600_000, false],
+    ["expired", 1, true],
+  ] as const)(
+    "requires sign-in for nonrenewable OAuth expiry but not a pending refresh (%s)",
+    (reasonCode, refreshExpiresAt, requiresSignIn) => {
       const items = authItems("main", {
         ts: 1,
         providers: [
@@ -137,12 +125,27 @@ describe("model auth attention", () => {
             displayName: "OpenAI",
             status: "expired",
             profiles: [
-              { profileId: "openai:account", type: "oauth", status: "expired", reasonCode },
+              {
+                profileId: "openai:account",
+                type: "oauth",
+                status: "expired",
+                reasonCode,
+                refreshExpiresAt,
+              },
             ],
           },
         ],
       });
-      expect(items).toEqual([]);
+      if (requiresSignIn) {
+        expect(items[0]).toMatchObject({
+          kind: "modelAuthExpired",
+          inlineAction: { label: "Sign in", routeId: "model-providers" },
+        });
+        const visited = new Set(items.flatMap((item) => inboxSeenId(item) ?? []));
+        expect(items.map((item) => isNewInboxEntry(item, visited))).toEqual(items.map(() => true));
+      } else {
+        expect(items).toEqual([]);
+      }
     },
   );
   it.each([
@@ -165,13 +168,20 @@ describe("model auth attention", () => {
     expect(item?.detail).toContain(status);
   });
   it.each([
-    ["setup_inactive", "refresh_failed", "Sign in", "openai:z-login"],
-    [undefined, "refresh_failed", "Review account", "main"],
-    ["missing_credential", "expired", "Review account", "main"],
-    ["setup_inactive", "expired", undefined, undefined],
+    ["setup_inactive", "refresh_failed", [["Sign in", "Signed-in account"]]],
+    [
+      undefined,
+      "refresh_failed",
+      [
+        ["Sign in", "Signed-in account"],
+        ["Update API key", "API key"],
+      ],
+    ],
+    ["missing_credential", "expired", [["Review account", "main"]]],
+    ["setup_inactive", "expired", []],
   ] as const)(
     "handles mixed account inventory with reason %s and OAuth %s",
-    (reasonCode, oauthReason, action, context) => {
+    (reasonCode, oauthReason, expected) => {
       const snapshot = authStatus(1);
       snapshot.providers = [
         {
@@ -189,14 +199,74 @@ describe("model auth attention", () => {
           ],
         },
       ];
-      const item = authItems("main", snapshot)[0];
-      expect(item?.inlineAction?.label).toBe(action);
-      expect(item?.meta?.context).toBe(context);
+      const items = authItems("main", snapshot);
+      expect(items.map((item) => [item.inlineAction?.label, item.meta?.context])).toEqual(expected);
     },
   );
-  it("keeps identical provider warnings distinct across agents", () => {
-    expect(authItems("main")[0]?.signature).toBe("agent:main\nopenai");
-    expect(authItems("writer")[0]?.signature).toBe("agent:writer\nopenai");
+  it.each([
+    { type: "api_key", status: "static", reconnectRequired: true },
+    { type: "token", status: "expired", logoutSupported: true },
+  ] as const)("opens provider settings for a $type without a direct repair", (profile) => {
+    const snapshot = authStatus(1, "ok");
+    snapshot.providers[0]!.profiles.push({ profileId: "openai:managed", ...profile });
+    expect(authItems("main", snapshot)[0]?.action).toEqual({
+      kind: "navigate",
+      routeId: "model-providers",
+      search: "?provider=openai",
+    });
+  });
+  it("shares a dismissal only when both agents use the same shared account", () => {
+    const snapshot = authStatus(1, "ok");
+    const profile = {
+      profileId: "openai:team",
+      type: "api_key",
+      status: "static",
+      reconnectRequired: true,
+      shared: true,
+    } as const;
+    snapshot.providers[0]!.profiles = [profile];
+    const first = authItems("main", snapshot)[0]!;
+    const second = authItems("writer", snapshot)[0]!;
+    const shared = { modelAuthExpired: [first.dismissal!.signature] };
+    expect(isSidebarAttentionDismissed(shared, second.dismissal!)).toBe(true);
+    expect(second.inlineAction?.agentId).toBe("writer");
+    snapshot.providers[0]!.profiles = [{ ...profile, shared: undefined }];
+    const local = authItems("writer", snapshot)[0]!.dismissal!;
+    expect(isSidebarAttentionDismissed(shared, local)).toBe(false);
+    expect(
+      isSidebarAttentionDismissed({ modelAuthExpired: [local.signature] }, second.dismissal!),
+    ).toBe(false);
+  });
+  it("does not apply a missing provider dismissal to another agent or a new account failure", ({
+    onTestFinished,
+  }) => {
+    vi.stubGlobal("localStorage", createTestStorageMock());
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const missing = authItems("main")[0]!.dismissal!;
+    const dismissed = dismissSidebarAttention(ATTENTION_KEY, missing);
+    expect(isSidebarAttentionDismissed(dismissed, authItems("writer")[0]!.dismissal!)).toBe(false);
+    const snapshot = authStatus(2);
+    const provider = snapshot.providers[0]!;
+    provider.status = "expired";
+    provider.profiles = ["Work", "Studio"].map((displayName) => ({
+      displayName,
+      profileId: `openai:${displayName}`,
+      email: "team@example.test",
+      type: "oauth",
+      status: "expired",
+      reasonCode: "refresh_failed",
+    }));
+    provider.profileOrder = ["openai:Studio"];
+    const items = authItems("main", snapshot);
+    const stored = reconcileSidebarAttentionDismissals({
+      key: ATTENTION_KEY,
+      active: items.map((item) => item.dismissal!),
+      scope: { modelAuthAgentId: "main", modelAuthStatus: snapshot },
+    });
+    expect(isSidebarAttentionDismissed(stored, items[1]!.dismissal!)).toBe(false);
+    expect(items.map((item) => item.meta?.context)).toEqual(["Work", "Studio"]);
   });
 
   it("keeps a missing canonical route visible beside CLI OAuth", () => {
@@ -250,7 +320,9 @@ describe("sidebar attention refresh ownership", () => {
   });
 
   async function mountAttention(
-    overrides: Partial<Pick<ApplicationContext, "agentSelection" | "gateway" | "overlays">> = {},
+    overrides: Partial<
+      Pick<ApplicationContext, "agentSelection" | "settingsAgentSelection" | "gateway" | "overlays">
+    > = {},
   ) {
     const sources = {
       config: { current: { openclawIdEnabled: false }, subscribe: () => () => undefined },
@@ -265,7 +337,6 @@ describe("sidebar attention refresh ownership", () => {
         state: { selectedId: null, scopeId: null },
         subscribe: () => () => undefined,
       },
-      scopeUpgrade: hiddenScopeUpgradeCapability,
       ...overrides,
       agents: { state: { agentsList: null }, subscribe: () => () => undefined },
     } as unknown as Parameters<typeof createSidebarAttentionStore>[0];
@@ -382,7 +453,6 @@ describe("sidebar attention refresh ownership", () => {
   it("wraps panel focus across collapsed details, expanded actions and an empty tab", async () => {
     const request = respond({
       "cron.list": cronResponse(),
-      "cron.status": cronStatus(0),
       "models.authStatus": authStatus(1),
     });
     const harness = createGatewayHarness(mockClient(request));
@@ -427,7 +497,6 @@ describe("sidebar attention refresh ownership", () => {
     wrap(issues(element, "panel__list")!);
     expect(document.activeElement).toBe(first);
 
-    // Escape closes the open header menu alone and leaves focus on its trigger.
     first.click();
     await waitForFast(() => expect(first.getAttribute("aria-expanded")).toBe("true"));
     first.dispatchEvent(
@@ -447,7 +516,6 @@ describe("sidebar attention refresh ownership", () => {
         : null;
       await openPanel(element, trigger);
 
-      // jsdom can focus the frame but does not emit the browsing-context blur.
       frame?.focus();
       window.dispatchEvent(new Event("blur"));
       flush();
@@ -465,7 +533,6 @@ describe("sidebar attention refresh ownership", () => {
     let result = { gatewayInstanceId: "boot-a", revision: 1, items: [mentionItem("first")] };
     const request = respond({
       "cron.list": cronResponse(),
-      "cron.status": cronStatus(0),
       "models.authStatus": { ts: 1, providers: [] },
       "mentions.list": () => result,
     });
@@ -521,6 +588,192 @@ describe("sidebar attention refresh ownership", () => {
     expect(issues(element, "panel")).toBeNull();
   });
 
+  function seenProfile() {
+    const state = {
+      mentions: [mentionItem("first")],
+      stored: {} as Record<string, unknown>,
+      readsFail: false,
+      writesFail: false,
+      revision: 1,
+    };
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      const entries = asNullableRecord(asNullableRecord(params)?.entries);
+      const expected = asNullableRecord(asNullableRecord(params)?.expectedEntries);
+      switch (method) {
+        case "cron.list":
+          return cronResponse();
+        case "models.authStatus":
+          return { ts: 1, providers: [] };
+        case "mentions.list":
+          return {
+            gatewayInstanceId: "boot-a",
+            revision: state.revision,
+            items: state.mentions,
+          };
+        case "users.prefs.get":
+          if (state.readsFail) {
+            throw new Error("read timed out");
+          }
+          return { status: "ok", entries: state.stored };
+        case "users.prefs.set":
+          if (state.writesFail) {
+            throw new Error("write timed out");
+          }
+          if (
+            Object.entries(expected ?? {}).some(
+              ([key, value]) => JSON.stringify(state.stored[key] ?? null) !== JSON.stringify(value),
+            )
+          ) {
+            return { status: "conflict" };
+          }
+          state.stored = { ...state.stored, ...entries };
+          return { status: "ok" };
+      }
+      throw new Error(`Unexpected request: ${method}`);
+    });
+    const device = async () => {
+      const harness = createGatewayHarness(mockClient(request));
+      harness.update({
+        hello: {
+          type: "hello-ok",
+          protocol: 1,
+          server: { bootId: "boot-a", connId: "connection-a" },
+          auth: { role: "operator", scopes: ["operator.read"] },
+          features: { methods: ["mentions.list", "users.prefs.get", "users.prefs.set"] },
+        },
+        selfUser: { id: "bob", identity: { type: "profile", id: "bob" }, name: "Bob" },
+      });
+      const mounted = await mountAttention({
+        gateway: harness.gateway,
+        agentSelection: selection("main", "main"),
+      });
+      const count = () => issues(mounted.element, "button__count")?.textContent?.trim() ?? null;
+      return {
+        count,
+        waiting: () => issues(mounted.element, "button__waiting") !== null,
+        marked: () =>
+          [...mounted.element.querySelectorAll("[data-inbox-new] [data-mention-id]")].map((row) =>
+            row.getAttribute("data-mention-id"),
+          ),
+        open: () => openPanel(mounted.element, mounted.trigger),
+        navigate: () => Object.assign(mounted.element, { activeRouteId: "cron" }),
+        close: async () => {
+          mounted.trigger.click();
+          await waitForFast(() => expect(issues(mounted.element, "panel")).toBeNull());
+        },
+        receive: (...events: Array<"mentions" | "prefs">) => {
+          for (const event of events) {
+            if (event === "mentions") {
+              state.revision += 1;
+              harness.emitEvent("mentions.changed", {
+                gatewayInstanceId: "boot-a",
+                revision: state.revision,
+              });
+            } else {
+              harness.emitEvent("users.prefs.changed", {
+                profileId: "bob",
+                keys: ["ui.inbox.seen"],
+              });
+            }
+          }
+        },
+      };
+    };
+    const storedIds = () => (state.stored["ui.inbox.seen"] as { ids: string[] } | undefined)?.ids;
+    return { state, device, storedIds };
+  }
+
+  it("counts only requests that arrived since this profile last opened Notifications", async () => {
+    const profile = seenProfile();
+    const desktop = await profile.device();
+    const phone = await profile.device();
+
+    await waitForFast(() => expect([desktop.count(), phone.count()]).toEqual(["1", "1"]));
+    await desktop.open();
+    expect(desktop.marked()).toEqual(["first"]);
+    await desktop.close();
+    expect(desktop.count()).toBeNull();
+    expect(desktop.waiting()).toBe(true);
+
+    profile.state.mentions = [mentionItem("second"), mentionItem("first")];
+    desktop.receive("mentions", "prefs");
+    phone.receive("mentions", "prefs");
+    await waitForFast(() => expect([desktop.count(), phone.count()]).toEqual(["1", "1"]));
+
+    await desktop.open();
+    await phone.open();
+    await phone.close();
+    desktop.receive("prefs");
+    await waitForFast(() => expect(desktop.count()).toBeNull());
+    expect(desktop.marked()).toEqual(["second"]);
+    await desktop.close();
+    expect(desktop.waiting()).toBe(true);
+
+    profile.state.mentions = [mentionItem("third"), mentionItem("second"), mentionItem("first")];
+    desktop.receive("mentions");
+    await waitForFast(() => expect(desktop.count()).toBe("1"));
+    await desktop.open();
+    await desktop.close();
+    profile.state.mentions = [mentionItem("fourth"), mentionItem("second"), mentionItem("first")];
+    phone.receive("mentions");
+    await waitForFast(() => expect(phone.count()).toBe("1"));
+    await phone.open();
+    await phone.close();
+    await waitForFast(() => expect(profile.storedIds()).toHaveLength(4));
+  });
+
+  it("records a visit when a route change closes Notifications", async () => {
+    const profile = seenProfile();
+    const desktop = await profile.device();
+    await waitForFast(() => expect(desktop.count()).toBe("1"));
+    await desktop.open();
+    desktop.navigate();
+    await waitForFast(() => expect(profile.storedIds()).toHaveLength(1));
+    expect(desktop.count()).toBeNull();
+  });
+
+  it("shows the reload snapshot's total until the snapshot carries a new count", async () => {
+    const { element, trigger } = await mountAttention();
+    const badge = () => [
+      issues(element, "button__count")?.textContent?.trim() ?? null,
+      issues(element, "button__waiting") !== null,
+      trigger.getAttribute("aria-label"),
+    ];
+    Object.assign(element, { cachedCount: 23 });
+    await waitForFast(() => expect(badge()).toEqual(["9+", false, "23 notifications"]));
+    Object.assign(element, { cachedNewCount: 3 });
+    await waitForFast(() => expect(badge()).toEqual(["3", false, "3 new notifications"]));
+    Object.assign(element, { cachedNewCount: 0 });
+    await waitForFast(() => expect(badge()).toEqual([null, true, "23 notifications"]));
+  });
+
+  it("leaves rows unmarked until a read succeeds and retries a failed save on the next visit", async () => {
+    const profile = seenProfile();
+    profile.state.readsFail = true;
+    const desktop = await profile.device();
+    await waitForFast(() => expect(desktop.count()).toBe("1"));
+    await desktop.open();
+    expect(desktop.marked()).toEqual([]);
+    profile.state.readsFail = false;
+    await desktop.close();
+    await waitForFast(() => expect(profile.storedIds()).toHaveLength(1));
+    expect(desktop.count()).toBeNull();
+
+    profile.state.mentions = [mentionItem("second"), ...profile.state.mentions];
+    desktop.receive("mentions");
+    await waitForFast(() => expect(desktop.count()).toBe("1"));
+    profile.state.writesFail = true;
+    await desktop.open();
+    await desktop.close();
+    await waitForFast(() => expect(desktop.count()).toBe("1"));
+    expect(profile.storedIds()).toHaveLength(1);
+    profile.state.writesFail = false;
+    await desktop.open();
+    await desktop.close();
+    await waitForFast(() => expect(profile.storedIds()).toHaveLength(2));
+    expect(desktop.count()).toBeNull();
+  });
+
   it("retains an open panel during a move but resets it after a genuine disconnect", async () => {
     const { element, provider, trigger } = await mountAttention();
     await openPanel(element, trigger);
@@ -544,7 +797,6 @@ describe("sidebar attention refresh ownership", () => {
   it("keeps loaded health attention across a view-only remount", async () => {
     const request = respond({
       "cron.list": cronResponse("failed"),
-      "cron.status": cronStatus(1),
       "models.authStatus": authStatus(1),
     });
     const harness = createGatewayHarness(mockClient(request));
@@ -553,65 +805,13 @@ describe("sidebar attention refresh ownership", () => {
       gateway: harness.gateway,
       agentSelection: selection("main", null),
     });
-    await waitForFast(() => expect(issues(element, "button__count")?.textContent).toBe("2"));
+    await waitForFast(() => expect(issues(element, "button__count")?.textContent).toBe("1"));
 
     element.remove();
     provider.append(element);
 
-    expect(issues(element, "button__count")?.textContent).toBe("2");
+    expect(issues(element, "button__count")?.textContent).toBe("1");
   });
-
-  it("keeps overdue jobs out of the Inbox while the scheduler is disabled", async () => {
-    vi.spyOn(Date, "now").mockReturnValue(300_002);
-    const request = respond({
-      "cron.list": cronResponse("overdue-id", 1),
-      "cron.status": cronStatus(1, false),
-    });
-    const harness = createGatewayHarness(mockClient(request));
-    harness.update({ selfUser: { id: "alice", name: "Alice" } });
-
-    const { element } = await mountAttention({ gateway: harness.gateway });
-
-    await waitForFast(() => expect(request).toHaveBeenCalledWith("cron.status", {}));
-    expect(issues(element, "button__count")).toBeNull();
-  });
-
-  it.each(["visible", "hidden"] as const)(
-    "publishes a quiet automation's overdue warning after a %s deadline without polling",
-    async (presentation) => {
-      vi.useFakeTimers();
-      vi.setSystemTime(Date.UTC(2026, 8, 22));
-      let visibility: DocumentVisibilityState = "visible";
-      vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
-      vi.stubGlobal("localStorage", createTestStorageMock());
-      const deadline = Date.now() + 300_000;
-      const request = respond({
-        "cron.list": cronResponse("quiet-deadline", Date.now()),
-        "cron.status": cronStatus(1),
-      });
-      const harness = createGatewayHarness(mockClient(request));
-      const { element } = await mountAttention({ gateway: harness.gateway });
-      expect(request).toHaveBeenCalledTimes(2);
-      if (presentation === "hidden") {
-        visibility = "hidden";
-        document.dispatchEvent(new Event("visibilitychange"));
-      }
-      await vi.advanceTimersByTimeAsync(deadline - Date.now());
-      flush();
-      expect(issues(element, "button__count")).toBeNull();
-      await vi.advanceTimersByTimeAsync(1);
-      flush();
-      if (presentation === "hidden") {
-        expect(issues(element, "button__count")).toBeNull();
-        visibility = "visible";
-        document.dispatchEvent(new Event("visibilitychange"));
-        flush();
-      }
-      expect(issues(element, "button__count")?.textContent).toBe("1");
-      await vi.advanceTimersByTimeAsync(30 * 60_000);
-      expect(request).toHaveBeenCalledTimes(2);
-    },
-  );
 
   it.each(["open", "close"] as const)(
     "does not let obsolete %s focus steal a later interaction",
@@ -667,10 +867,9 @@ describe("sidebar attention refresh ownership", () => {
   ])("restores approval focus only within the initiating panel ($name)", async ({ reopen }) => {
     const resolution = deferred<unknown>();
     const request = respond({
-      "exec.approval.resolve": () => resolution.promise,
+      "approval.resolve": () => resolution.promise,
       "update.status": { sentinel: null, updateAvailable: null },
       "cron.list": cronResponse(),
-      "cron.status": cronStatus(0),
       "exec.approval.list": [],
       "plugin.approval.list": [],
       "openclaw.approval.list": [],
@@ -689,8 +888,9 @@ describe("sidebar attention refresh ownership", () => {
       await waitForFast(() => expect(element.querySelector(decisionSelector)).not.toBeNull());
       element.querySelector<HTMLButtonElement>(decisionSelector)!.click();
       expect(decideApproval).toHaveBeenCalledExactlyOnceWith("allow-once", "selected");
-      expect(request).toHaveBeenCalledWith("exec.approval.resolve", {
+      expect(request).toHaveBeenCalledWith("approval.resolve", {
         id: "selected",
+        kind: "exec",
         decision: "allow-once",
       });
       await waitForFast(() =>
@@ -738,7 +938,6 @@ describe("sidebar attention refresh ownership", () => {
           pendingCron.promise,
           Promise.resolve(cronResponse("current")),
         ],
-        "cron.status": Array.from({ length: 3 }, () => Promise.resolve(cronStatus(1))),
         "models.authStatus": [
           Promise.resolve(authStatus(1)),
           staleAuth.promise,
@@ -785,7 +984,6 @@ describe("sidebar attention refresh ownership", () => {
       localStorage.setItem(
         ATTENTION_KEY,
         JSON.stringify({
-          cronFailed: ["dismissed-cron"],
           modelAuthExpired: ["agent:writer\nold-provider"],
         }),
       );
@@ -809,10 +1007,12 @@ describe("sidebar attention refresh ownership", () => {
       await waitForFast(() => expect(attention(element, "modelAuthExpired")).not.toBeNull());
 
       now = 200_000;
-      emit("cron");
+      emit("cron.inventory.changed");
       invalidateModelAuthStatusRequests(client);
       emit("chat.metadata.changed");
-      await waitForFast(() => expect(request).toHaveBeenCalledTimes(6));
+      await waitForFast(() =>
+        expect(request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(2),
+      );
 
       selectionState.selectedId = "writer";
       for (const listener of selectionListeners) {
@@ -821,7 +1021,7 @@ describe("sidebar attention refresh ownership", () => {
 
       flush();
       expect(attention(element, "modelAuthExpired")).toBeNull();
-      expect(attention(element, "cronFailed")).not.toBeNull();
+      expect(store.hasFailedAutomation).toBe(true);
       expect(attention(element, "updateAvailable")).not.toBeNull();
       expect(element.querySelector('[data-approval-id="approval-1"]')).not.toBeNull();
 
@@ -830,7 +1030,7 @@ describe("sidebar attention refresh ownership", () => {
           request.mock.calls.filter(([method]) => method === "models.authStatus"),
         ).toHaveLength(3),
       );
-      emit("cron");
+      emit("cron.inventory.changed");
       expect(request.mock.calls.filter(([method]) => method === "cron.list")).toHaveLength(2);
       switchedAuth.resolve(authStatus(2));
       await waitForFast(() => expect(authText(element)).toContain("writer"));
@@ -851,20 +1051,44 @@ describe("sidebar attention refresh ownership", () => {
 
       expect(authText(element)).toContain("writer");
       expect(localStorage.getItem(ATTENTION_KEY)).toBe(storedDismissals);
-      expect(attention(element, "cronFailed")).not.toBeNull();
+      expect(store.hasFailedAutomation).toBe(true);
       expect(attention(element, "updateAvailable")).not.toBeNull();
       expect(element.querySelector('[data-approval-id="approval-1"]')).not.toBeNull();
     },
   );
 
-  it("opens top-mounted attention downward and clears stale live automation alerts", async () => {
+  it("opens provider recovery with the alert's agent, not the previous Settings agent", async () => {
+    const request = respond({ "cron.list": cronResponse(), "models.authStatus": authStatus(1) });
+    const { gateway } = createGatewayHarness(mockClient(request));
+    const settings = selection("research");
+    settings.set = (id) => {
+      settings.state.selectedId = id;
+    };
+    const { element, trigger } = await mountAttention({
+      gateway,
+      agentSelection: selection("writer"),
+      settingsAgentSelection: settings,
+    });
+    const navigate = vi.fn(() => settings.state.selectedId);
+    element.onNavigate = navigate;
+    await openPanel(element, trigger);
+    const primary = () =>
+      attention(element, "modelAuthExpired")?.querySelector<HTMLButtonElement>(
+        ".sidebar-issues-panel__action--primary",
+      );
+    await waitForFast(() => expect(primary()).toBeTruthy());
+    primary()!.click();
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("model-providers", undefined);
+    expect(navigate).toHaveReturnedWith("writer");
+  });
+
+  it("opens top-mounted attention downward and offers account help", async () => {
     const request = queuedResponses({
-      "cron.list": [cronResponse("failed"), cronResponse()],
-      "cron.status": [cronStatus(1), cronStatus(0)],
+      "cron.list": [cronResponse()],
       "models.authStatus": [authStatus(1)],
     });
     const client = { request } as unknown as GatewayBrowserClient;
-    const { gateway, emit } = eventGateway(
+    const { gateway } = eventGateway(
       {
         client,
         phase: "connected",
@@ -895,7 +1119,7 @@ describe("sidebar attention refresh ownership", () => {
     const { element, trigger } = await mountAttention({ gateway, overlays, agentSelection });
     vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 10, 32, 32));
     trigger.click();
-    await waitForFast(() => expect(attention(element, "cronFailed")).not.toBeNull());
+    await waitForFast(() => expect(attention(element, "modelAuthExpired")).not.toBeNull());
     const panel = issues(element, "panel")!;
     expect(panel.style).toMatchObject({ top: "50px", bottom: "" });
     expect(panel.style.getPropertyValue("--sidebar-issues-panel-top")).toBe("50px");
@@ -924,10 +1148,6 @@ describe("sidebar attention refresh ownership", () => {
     } finally {
       custodianAlertStore.dismiss();
     }
-    await openPanel(element, trigger);
-
-    emit("cron");
-    await waitForFast(() => expect(attention(element, "cronFailed")).toBeNull());
   });
 });
 
@@ -966,7 +1186,9 @@ describe("update attention", () => {
     expect(resolveSidebarUpdateAttention(context)).toBeNull();
 
     gatewaySnapshot.hello.auth.scopes = ["operator.read"];
-    expect(resolveSidebarUpdateAttention(context)).not.toBeNull();
+    const informational = resolveSidebarUpdateAttention(context);
+    expect(informational).toMatchObject({ requiresAction: false });
+    expect(isNewInboxEntry(informational!, new Set())).toBe(false);
 
     gatewaySnapshot.hello.auth.scopes = ["operator.admin"];
     overlaySnapshot.updateCampaignStatusHydrated = true;

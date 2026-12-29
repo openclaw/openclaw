@@ -1,8 +1,6 @@
-// Declarative CLI command catalog for startup policy and fast-path routing.
 import { hasFlag } from "./argv.js";
 import type { CliCommandCatalogEntry, CliCommandPathPolicy } from "./command-catalog-types.js";
 
-// These commands own their state boundary; bootstrap must not observe or initialize it first.
 const PASSIVE_STARTUP_POLICY = {
   configGuard: "skip",
   loadPlugins: "never",
@@ -23,7 +21,6 @@ function hasCliOption(argv: readonly string[], name: string): boolean {
 }
 
 const modelRunStartupPolicy: CliCommandCatalogEntry["policy"] = {
-  // Gateway model runs need only non-observing client config validation.
   configGuard: ({ options }) =>
     options?.gateway === true && options.local !== true ? "validate" : "run",
 };
@@ -36,7 +33,6 @@ const serviceInstallStartupPolicy: CliCommandCatalogEntry["policy"] = {
   networkProxy: "bypass",
 };
 
-/** Command path registry used before Commander registration has loaded all plugins. */
 export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   {
     commandPath: ["setup"],
@@ -45,21 +41,19 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
         options?.reset === true || hasFlag(argv, "--reset") ? "defer" : "skip",
       loadPlugins: "never",
       ensureCliPath: false,
+      networkProxy: ({ argv }) => (hasCliOption(argv, "--terminal-path") ? "bypass" : "default"),
     },
   },
   {
     commandPath: ["qa"],
-    // Private QA commands create or inspect repo-owned fixtures. They must not
-    // read, validate, migrate, or inherit proxy policy from operator state.
     policy: { configGuard: "skip", loadPlugins: "never", networkProxy: "bypass" },
   },
   {
     commandPath: ["database"],
-    // Release-local database inspection must not observe default state or load runtime policy.
     policy: { ...PASSIVE_STARTUP_POLICY, hideBanner: true },
   },
   {
-    commandPath: ["crestodian"], // hidden alias
+    commandPath: ["crestodian"],
     policy: { configGuard: "skip", loadPlugins: "never", ensureCliPath: false },
   },
   {
@@ -67,7 +61,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     policy: {
       configGuard: ({ argv }) => (hasFlag(argv, "--local") ? "run" : "skip"),
       loadPlugins: ({ argv }) => hasFlag(argv, "--local"),
-      pluginRegistry: { scope: "all" },
+      pluginRegistry: { scope: "local-agent" },
       networkProxy: ({ argv }) => (hasFlag(argv, "--local") ? "default" : "bypass"),
     },
   },
@@ -85,15 +79,11 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   { commandPath: ["capability", "model", "run"], policy: modelRunStartupPolicy },
   {
     commandPath: ["transcripts"],
-    // Lists, summaries, and artifact paths own stdout; startup notes must not corrupt them.
     policy: { ownsProtocolStdout: true, hideBanner: true },
   },
-  // The message runner selects config preparation from the action's execution mode.
   { commandPath: ["message"], policy: { configGuard: "defer", loadPlugins: "never" } },
   { commandPath: ["docs"], policy: { configGuard: "skip" } },
   { commandPath: ["tools", "usage"], policy: PASSIVE_STARTUP_POLICY },
-  // Destructive maintenance owns a validity-aware, non-observing config read.
-  // Startup migrations would mutate the SQLite state these commands may refuse to remove.
   { commandPath: ["reset"], policy: { configGuard: "skip" } },
   { commandPath: ["uninstall"], policy: { configGuard: "skip" } },
   {
@@ -217,13 +207,11 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   {
     commandPath: ["gateway", "auth-token"],
     exact: true,
-    // The command owns a non-observing config read; exec SecretRefs still need the CLI PATH.
     policy: { configGuard: "skip", loadPlugins: "never", networkProxy: "bypass" },
   },
   {
     commandPath: ["gateway", "recover-lock"],
     exact: true,
-    // Recovery must reach the lock before config preflight can request state ownership.
     policy: { configGuard: "skip", loadPlugins: "never", networkProxy: "bypass" },
   },
   {
@@ -244,8 +232,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   {
     commandPath: ["gateway", "health"],
     exact: true,
-    // The routed JSON command owns its config read; running the startup guard first
-    // duplicates config/state initialization before the health socket can open.
     policy: { configGuard: "skip", networkProxy: "bypass" },
     route: { id: "gateway-health" },
   },
@@ -268,22 +254,18 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     policy: {
       configGuard: "skip",
       ensureCliPath: false,
-      ownsProtocolStdout: true,
       networkProxy: "bypass",
     },
     route: { id: "sessions" },
   },
   {
     commandPath: ["agents", "list"],
-    // Output combines config with shared-state provenance and optional read-only
-    // channel metadata, so the route should not preload bundled plugin runtimes.
     policy: { configGuard: "skip", loadPlugins: "never", networkProxy: "bypass" },
     route: { id: "agents-list" },
   },
   {
     commandPath: ["config", "file"],
     exact: true,
-    // A path query must work before config validation and must not initialize state.
     policy: {
       ...PASSIVE_STARTUP_POLICY,
       ownsProtocolStdout: true,
@@ -313,7 +295,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   ...["set", "patch"].map((subcommand): CliCommandCatalogEntry => ({
     commandPath: ["config", subcommand],
     exact: true,
-    // The command acquires state ownership before config validation can write ancillary state.
     policy: { configGuard: "defer", loadPlugins: "never", networkProxy: "bypass" },
   })),
   {
@@ -322,14 +303,12 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     policy: PASSIVE_STARTUP_POLICY,
     route: { id: "models-status" },
   },
-  // Default-policy children must remain distinct from the passive parent action.
   ...["refresh", "set", "set-image", "aliases", "fallbacks", "image-fallbacks", "scan"].map(
     (subcommand): CliCommandCatalogEntry => ({ commandPath: ["models", subcommand] }),
   ),
   { commandPath: ["models", "auth"], policy: { stateStoreGuard: "run" } },
   {
     commandPath: ["models", "accounts"],
-    // Personal credentials belong to the selected Gateway, not local model state.
     policy: PASSIVE_STARTUP_POLICY,
   },
   {
@@ -349,8 +328,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     },
     route: { id: "models-status" },
   },
-  // The unregistered legacy root stays reserved so plugin registration cannot claim it.
-  // The built-in tools root shares its policy so stray Gateway RPC names fail fast.
   ...["tool", "tools"].map((command): CliCommandCatalogEntry => ({
     commandPath: [command],
     policy: { loadPlugins: "never", ensureCliPath: false, networkProxy: "bypass" },
@@ -367,14 +344,20 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     exact: true,
     policy: { configGuard: "skip", loadPlugins: "never", networkProxy: "bypass" },
   },
-  // automations is a commander alias for cron; argv-derived command paths keep the typed token.
   {
     commandPath: ["automations"],
     policy: { configGuard: "skip", networkProxy: "bypass" },
   },
   { commandPath: ["backup"], policy: { configGuard: "skip", networkProxy: "bypass" } },
-  // Local TUI aliases run the embedded agent in this process, like `agent --local`.
-  { commandPath: ["chat"], policy: { networkProxy: "default" } },
+  {
+    commandPath: ["chat"],
+    policy: {
+      hideBanner: true,
+      ensureCliPath: false,
+      networkProxy: "default",
+    },
+    route: { id: "tui" },
+  },
   { commandPath: ["config"], policy: { networkProxy: "bypass" } },
   { commandPath: ["cron"], policy: { configGuard: "skip", networkProxy: "bypass" } },
   { commandPath: ["dashboard"], policy: { networkProxy: "bypass" } },
@@ -387,9 +370,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   })),
   {
     commandPath: ["devices"],
-    // Every devices subcommand either dispatches to the Gateway or uses the
-    // explicit local pairing fallback. None should observe canonical state
-    // before the Gateway-owned mutation runs.
     policy: { configGuard: "validate", networkProxy: "bypass" },
   },
   {
@@ -401,8 +381,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     policy: {
       configGuard: "skip",
       loadPlugins: "never",
-      // Local maintenance must acquire ownership before config-health observation
-      // can open the canonical database.
       networkProxy: ({ argv }) =>
         hasCliOption(argv, "--state-sqlite") || hasCliOption(argv, "--client-credentials")
           ? "bypass"
@@ -432,7 +410,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   },
   {
     commandPath: ["browser", "extension"],
-    // Desktop browser helpers validate config without Gateway Doctor or state migrations.
     policy: { configGuard: "validate", loadPlugins: "never", networkProxy: "bypass" },
   },
   {
@@ -444,7 +421,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     commandPath: ["node"],
     policy: { networkProxy: "bypass" },
   },
-  // Controllers can target an older live node; its process owns state preparation.
   ...["install", "uninstall", "start", "stop", "restart"].map(
     (subcommand): CliCommandCatalogEntry => ({
       commandPath: ["node", subcommand],
@@ -452,21 +428,23 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
       policy: { configGuard: "validate", loadPlugins: "never" },
     }),
   ),
-  // Remote pairing verification owns a read-only identity lookup, including before its action.
   { commandPath: ["node", "identity"], exact: true, policy: PASSIVE_STARTUP_POLICY },
   { commandPath: ["node", "status"], exact: true, policy: PASSIVE_STARTUP_POLICY },
-  {
-    commandPath: ["node", "worker"],
+  ...[
+    ["node", "worker"],
+    ["approvals", "native"],
+    ["exec-approvals", "native"],
+  ].map((commandPath): CliCommandCatalogEntry => ({
+    commandPath,
     exact: true,
     policy: {
-      // The app worker owns node startup, not Gateway channel schemas or Doctor preflight.
       configGuard: "validate",
       hideBanner: true,
       loadPlugins: "never",
       ownsProtocolStdout: true,
       networkProxy: "bypass",
     },
-  },
+  })),
   {
     commandPath: ["node", "run"],
     exact: true,
@@ -491,10 +469,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   { commandPath: ["nodes"], policy: { networkProxy: "bypass" } },
   { commandPath: ["nodes", "status"], exact: true, policy: { configGuard: "skip" } },
   { commandPath: ["nodes", "list"], exact: true, policy: { configGuard: "skip" } },
-  // Built-in node commands are Gateway RPCs. Keep their CLI processes off the
-  // writable canonical state database, including commands whose RPC mutates
-  // Gateway-owned pairing state. Bare and plugin-provided node commands retain
-  // the config guard because plugin discovery still needs validated config.
   ...[
     "describe",
     "pending",
@@ -528,14 +502,27 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   { commandPath: ["security"], policy: { networkProxy: "bypass" } },
   { commandPath: ["system"], policy: { networkProxy: "bypass" } },
   { commandPath: ["resume"], policy: { networkProxy: "bypass" } },
-  { commandPath: ["terminal"], policy: { networkProxy: "default" } },
+  {
+    commandPath: ["terminal"],
+    policy: {
+      hideBanner: true,
+      ensureCliPath: false,
+      networkProxy: "default",
+    },
+    route: { id: "tui" },
+  },
   {
     commandPath: ["tui"],
-    policy: { networkProxy: ({ argv }) => (hasFlag(argv, "--local") ? "default" : "bypass") },
+    policy: {
+      configGuard: ({ argv }) => (hasFlag(argv, "--local") ? "run" : "validate"),
+      hideBanner: true,
+      ensureCliPath: false,
+      networkProxy: ({ argv }) => (hasFlag(argv, "--local") ? "default" : "bypass"),
+    },
+    route: { id: "tui" },
   },
   { commandPath: ["uninstall"], policy: { networkProxy: "bypass" } },
-  // Update commands retain their own config, state, and protocol admission boundaries.
-  ...["migrate", "restore", "finish"].map((action): CliCommandCatalogEntry => ({
+  ...["migrate", "restore", "finish", "publish-app"].map((action): CliCommandCatalogEntry => ({
     commandPath: ["update", action],
     exact: true,
     policy: { ...PASSIVE_STARTUP_POLICY, hideBanner: true, ownsProtocolStdout: true },
@@ -556,7 +543,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   },
   ...["admit", "preflight"].map((action): CliCommandCatalogEntry => ({
     commandPath: ["update", action],
-    // Malformed internal argv must keep protocol stdout and read-only startup policy too.
     policy: { ...PASSIVE_STARTUP_POLICY, hideBanner: true, ownsProtocolStdout: true },
   })),
   {
@@ -569,11 +555,15 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     exact: true,
     policy: { configGuard: "skip", ownsProtocolStdout: true, networkProxy: "bypass" },
   },
-  {
-    commandPath: ["plugins", "update"],
+  ...["plugins", "hooks"].map((command): CliCommandCatalogEntry => ({
+    commandPath: [command, "update"],
     exact: true,
-    policy: { hideBanner: true },
-  },
+    policy: {
+      hideBanner: command === "plugins",
+      configGuard: ({ argv, options }) =>
+        options?.dryRun === true || hasFlag(argv, "--dry-run") ? "defer" : "run",
+    },
+  })),
   {
     commandPath: ["plugins", "list"],
     exact: true,
@@ -585,9 +575,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     exact: true,
     policy: PASSIVE_STARTUP_POLICY,
   },
-  // Authoring commands operate on a target package, not operator config, and a
-  // scaffolded plugin build can run through an older CLI; the startup guard
-  // would abort them on a host config they never read.
   ...["build", "validate", "init"].map((subcommand): CliCommandCatalogEntry => ({
     commandPath: ["plugins", subcommand],
     exact: true,
@@ -651,6 +638,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
       policy: { configGuard: "skip", loadPlugins: "never", networkProxy: "bypass" },
     }),
   ),
+  { commandPath: ["skills", "lint"], exact: true, policy: PASSIVE_STARTUP_POLICY },
   { commandPath: ["skills", "install"], exact: true },
   {
     commandPath: ["skills", "search"],
@@ -659,7 +647,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   },
   {
     commandPath: ["memory"],
-    // The action owns state admission; pre-action validation must not observe config health.
     policy: { configGuard: "validate", loadPlugins: "always", pluginRegistry: { scope: "memory" } },
   },
   {

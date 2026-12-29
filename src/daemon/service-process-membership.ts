@@ -22,7 +22,6 @@ export function resolveServiceProcessMembershipBlock(
   if (membership === "unknown") {
     return "service-membership-unverified";
   }
-  // Darwin containment proves an external terminal even when a root-owned login is unreadable.
   return !ancestryComplete && (platform !== "darwin" || membership !== "outside")
     ? "service-ancestry-unverified"
     : undefined;
@@ -60,7 +59,6 @@ function readResourceCoalition(pid: number): ResourceCoalition | null | undefine
     return undefined;
   }
   if (result.status !== 0) {
-    // macOS 12 refuses `print pid/<pid>` for most processes (exit 1, EPERM).
     return readNativeResourceCoalition(pid);
   }
   const lines = result.stdout.trim().split(/\r?\n/);
@@ -120,33 +118,27 @@ function readResourceCoalition(pid: number): ResourceCoalition | null | undefine
     : undefined;
 }
 
-function inspectLaunchdMembership(gatewayPid: number): ServiceProcessMembership {
-  const expected = new Set([process.pid, gatewayPid]);
-  const result = spawnPsSync(
-    ["-o", "pid=,pgid=,sess=", "-p", [...expected].join(",")],
-    PROBE_TIMEOUT_MS,
-  );
-  if (result.error || result.status !== 0) {
-    return "unknown";
-  }
+function inspectLaunchdMembership(
+  gatewayPid: number,
+  subjectPid = process.pid,
+): ServiceProcessMembership {
   const groups = new Map<number, number>();
-  for (const line of result.stdout.trim().split(/\r?\n/)) {
-    const match = /^\s*([1-9]\d*)\s+([1-9]\d*)\s+(?:0x)?[\da-f]+\s*$/i.exec(line);
-    const pid = Number(match?.[1]);
+  for (const pid of new Set([subjectPid, gatewayPid])) {
+    const result = spawnPsSync(["-o", "pid=,pgid=,sess=", "-p", String(pid)], PROBE_TIMEOUT_MS);
+    if (result.error || result.status !== 0) {
+      return "unknown";
+    }
+    const match = /^([1-9]\d*) +([1-9]\d*) +(?:0x)?[\da-f]+$/i.exec(result.stdout.trim());
     const group = Number(match?.[2]);
-    if (!match || !expected.has(pid) || groups.has(pid) || !Number.isSafeInteger(group)) {
+    if (Number(match?.[1]) !== pid || !Number.isSafeInteger(group)) {
       return "unknown";
     }
     groups.set(pid, group);
   }
-  if (groups.size !== expected.size) {
-    return "unknown";
-  }
-  if (groups.get(process.pid) === groups.get(gatewayPid)) {
+  if (groups.get(subjectPid) === groups.get(gatewayPid)) {
     return "inside";
   }
-  // Reparenting and setsid can remove ancestry/group evidence while launchd still owns the job.
-  const caller = readResourceCoalition(process.pid);
+  const caller = readResourceCoalition(subjectPid);
   const gateway = readResourceCoalition(gatewayPid);
   if (caller === undefined || gateway === undefined) {
     return "unknown";
@@ -157,7 +149,6 @@ function inspectLaunchdMembership(gatewayPid: number): ServiceProcessMembership 
   if (!caller || caller.id === gateway.id) {
     return caller ? "inside" : "outside";
   }
-  // A job's earlier instance can leave children under the same name with another ID.
   return !caller.name || !gateway.name
     ? "unknown"
     : caller.name === gateway.name
@@ -165,9 +156,27 @@ function inspectLaunchdMembership(gatewayPid: number): ServiceProcessMembership 
       : "outside";
 }
 
+export function inspectLaunchdProcessMembershipSync(
+  subjectPid: number,
+  managedPid: number,
+): ServiceProcessMembership {
+  if (
+    !Number.isSafeInteger(subjectPid) ||
+    subjectPid <= 0 ||
+    !Number.isSafeInteger(managedPid) ||
+    managedPid <= 0
+  ) {
+    return "unknown";
+  }
+  try {
+    return inspectLaunchdMembership(managedPid, subjectPid);
+  } catch {
+    return "unknown";
+  }
+}
+
 function readLinuxProcessGroupId(pid: number): number | undefined {
   const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-  // comm may contain spaces, newlines and parentheses; pgrp follows its final closing parenthesis.
   const match = /^([1-9]\d*) \([\s\S]*\) (\S) (\d+) ([1-9]\d*)(?:\s|$)/.exec(stat);
   const group = Number(match?.[4]);
   return match &&
@@ -235,7 +244,6 @@ function readSystemdMembership(
     : { hierarchy: null, atRoot: [...memberships.values()].every((entry) => entry.path === "/") };
 }
 
-/** One process against an observed systemd cgroup, including a stopped service. */
 export function inspectSystemdProcessMembershipSync(
   pid: number,
   controlGroup: string,
@@ -260,7 +268,6 @@ export function inspectSystemdProcessMembershipSync(
   }
 }
 
-/** Native containment survives parent exit; environment markers never establish it. */
 export function inspectServiceProcessMembershipSync(
   gatewayPid: number,
   platform: NodeJS.Platform = process.platform,
@@ -286,7 +293,6 @@ export function inspectServiceProcessMembershipSync(
         if (!(gateway.hierarchy === null ? gateway.atRoot : gateway.path === "/")) {
           return "unknown";
         }
-        // Process-group supervisors can still kill reparented children without a service cgroup.
         const callerGroup = readLinuxProcessGroupId(process.pid);
         const gatewayGroup = readLinuxProcessGroupId(gatewayPid);
         return callerGroup === undefined || gatewayGroup === undefined
@@ -303,8 +309,6 @@ export function inspectServiceProcessMembershipSync(
           ? "inside"
           : "outside";
     }
-  } catch {
-    // An unreadable native observation cannot prove the caller escaped the service.
-  }
+  } catch {}
   return "unknown";
 }

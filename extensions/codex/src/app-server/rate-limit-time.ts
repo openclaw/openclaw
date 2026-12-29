@@ -1,4 +1,3 @@
-/** Human-readable Codex quota reset times; no account or routing decisions. */
 const ONE_SECOND_MS = 1000;
 const ONE_MINUTE_MS = 60_000;
 const ONE_HOUR_MS = 60 * ONE_MINUTE_MS;

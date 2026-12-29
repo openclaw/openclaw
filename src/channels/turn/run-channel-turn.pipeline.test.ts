@@ -1,4 +1,3 @@
-// Preserve mock setup before modules that consume it.
 // oxfmt-ignore
 import { channelTurnMocks } from "./run-channel-turn.test-support.js";
 import path from "node:path";
@@ -15,7 +14,6 @@ import { dispatchAssembledChannelTurn } from "./lifecycle.js";
 import {
   createCtx,
   createRecordInboundSession,
-  createDispatch,
   createDirectDeliveryDispatch,
   createReplyDispatchReceipt,
   expectDispatched,
@@ -60,7 +58,7 @@ function dispatchTestAssembledTurn(overrides: Partial<AssembledChannelTurn>) {
 }
 function runDelivery(
   delivery: AssembledChannelTurn["delivery"],
-  dispatch = createDispatch(),
+  dispatch: Dispatch,
   overrides: Partial<AssembledChannelTurn> = {},
 ) {
   return dispatchTestAssembledTurn({
@@ -172,9 +170,7 @@ describe("channel turn pipeline", () => {
     const dispatch = vi.fn<Dispatch>(async ({ dispatcherOptions }) => {
       try {
         await dispatcherOptions.deliver({ ...fixture.reply }, fixture.finalInfo);
-      } catch {
-        // The buffered dispatcher already owns delivery-error reporting.
-      }
+      } catch {}
       return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
     });
 
