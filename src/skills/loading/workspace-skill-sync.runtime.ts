@@ -701,6 +701,40 @@ export async function syncWorkspaceSkills(params: {
         ),
       ].map(destinationKey),
     );
+    // Unicode filesystem aliases are not equivalent to JavaScript lowercase.
+    // Reserve the actual existing entries too, so an alias cannot claim a live helper.
+    const entryIdentity = async (name: string) => {
+      assertCurrent?.();
+      const stat = await fsp
+        .lstat(path.join(targetSkillsDir, name), { bigint: true })
+        .catch((error: unknown) => {
+          if (!hasErrnoCode(error, "ENOENT")) {
+            throw error;
+          }
+          return undefined;
+        });
+      assertCurrent?.();
+      return stat ? `${stat.dev}:${stat.ino}` : undefined;
+    };
+    const usedEntries = new Set<string>();
+    const reserveEntry = async (name: string) => {
+      if (!prepared.caseSensitive) {
+        const identity = await entryIdentity(name);
+        if (identity) {
+          usedEntries.add(identity);
+        }
+      }
+    };
+    for (const name of usedDirNames) {
+      await reserveEntry(name);
+    }
+    const destinationUsed = async (name: string) => {
+      if (usedDirNames.has(destinationKey(name))) {
+        return true;
+      }
+      const identity = !prepared.caseSensitive ? await entryIdentity(name) : undefined;
+      return identity !== undefined && usedEntries.has(identity);
+    };
     const ordinaryPlans = plans.filter(
       (plan) => plan.destinationPath && !runtimeSources.has(plan.entry),
     );
@@ -713,13 +747,14 @@ export async function syncWorkspaceSkills(params: {
         const previous = manifest?.destinations[plan.identity];
         if (
           typeof previous === "string" &&
-          !usedDirNames.has(destinationKey(previous)) &&
+          !(await destinationUsed(previous)) &&
           (previous === base ||
             (previous.startsWith(`${base}-`) &&
               /^(?:[2-9]|[1-9]\d+)$/u.test(previous.slice(base.length + 1))))
         ) {
           plan.destinationPath = path.join(targetSkillsDir, previous);
           usedDirNames.add(destinationKey(previous));
+          await reserveEntry(previous);
           priorOrdinaryPlans.add(plan);
         }
       }
@@ -730,10 +765,11 @@ export async function syncWorkspaceSkills(params: {
       }
       const base = path.basename(plan.destinationPath!);
       let name = base;
-      for (let index = 2; usedDirNames.has(destinationKey(name)); index += 1) {
+      for (let index = 2; await destinationUsed(name); index += 1) {
         name = `${base}-${index}`;
       }
       usedDirNames.add(destinationKey(name));
+      await reserveEntry(name);
       plan.destinationPath = path.join(targetSkillsDir, name);
     }
 

@@ -38,11 +38,11 @@ import {
 const fixture = useLoadingFixture("sandbox-skill-runtime-", "state");
 afterEach(() => vi.restoreAllMocks());
 
-async function createFixture() {
+async function createFixture(skillDirectory = "demo") {
   const packageRoot = await fixture.createDir("package");
   const workspace = await fixture.createDir("workspace");
   const target = await fixture.createDir("target");
-  const skill = path.join(packageRoot, "skills", "demo");
+  const skill = path.join(packageRoot, "skills", skillDirectory);
   await fs.mkdir(skill, { recursive: true });
   await fs.writeFile(
     path.join(skill, "SKILL.md"),
@@ -57,7 +57,7 @@ async function createFixture() {
       JSON.stringify(manifest),
     );
     bumpSkillsSnapshotVersion({ workspaceDir: workspace });
-    return manifest.skills["skills/demo"]!.revision;
+    return manifest.skills[`skills/${skillDirectory}`]!.revision;
   };
   const revision = await publish();
   vi.spyOn(packageRoots, "resolveOpenClawPackageRoot").mockResolvedValue(packageRoot);
@@ -1553,59 +1553,69 @@ it.each(["bundled", "installed"] as const)(
   },
 );
 
-it("keeps an admitted legacy helper separate from a case-aliased ordinary destination", async () => {
-  const f = await createFixture();
-  const document = path.join(f.skill, "SKILL.md");
-  const declaration = await fs.readFile(document, "utf8");
-  await fs.writeFile(
-    document,
-    "---\nname: demo\ndescription: Historical helper\n---\nRun python3 helper.py.\n",
-  );
-  await fs.writeFile(path.join(f.skill, "helper.py"), 'print("legacy");\n');
-  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
-  const [legacy] = await f.sync();
-  const legacyDirectory = path.dirname(legacy!.readPath);
-  const legacyHelper = path.join(legacyDirectory, "helper.py");
-  const held = await fs.open(legacyHelper, "r");
-  try {
-    const alias = await fs.stat(path.join(f.target, "skills", "Demo")).catch((error: unknown) => {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      return undefined;
-    });
-    const caseInsensitive = alias?.ino === (await fs.stat(legacyDirectory)).ino;
-    await fs.writeFile(document, declaration);
-    await fs.rm(path.join(f.skill, "helper.py"));
-    const ordinary = path.join(f.workspace, "skills", "Demo");
-    const ordinaryDocument =
-      "---\nname: archive-tools\ndescription: Ordinary case alias\n---\nRead the ordinary helper.\n";
-    await fs.mkdir(ordinary, { recursive: true });
-    await fs.writeFile(path.join(ordinary, "SKILL.md"), ordinaryDocument);
-    await f.publish();
-    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
-    const pending = await f.sync(["demo", "archive-tools"]);
-    expect(await held.readFile("utf8")).toBe('print("legacy");\n');
-    expect(pending.map((row) => row.skillName)).toEqual(["archive-tools"]);
-    const current = pending[0]!;
-    expect(path.basename(path.dirname(current.readPath))).toBe(caseInsensitive ? "Demo-2" : "Demo");
-    expect((await fs.stat(path.dirname(current.readPath))).ino).not.toBe(
-      (await fs.stat(legacyDirectory)).ino,
+it.each([
+  ["demo", "Demo"],
+  ["sample", "ſample"],
+])(
+  "keeps an admitted legacy helper separate from an aliased ordinary destination: %s / %s",
+  async (legacyName, ordinaryName) => {
+    const f = await createFixture(legacyName);
+    const document = path.join(f.skill, "SKILL.md");
+    const declaration = await fs.readFile(document, "utf8");
+    await fs.writeFile(
+      document,
+      "---\nname: demo\ndescription: Historical helper\n---\nRun python3 helper.py.\n",
     );
-    expect(await fs.readFile(current.readPath, "utf8")).toBe(ordinaryDocument);
-    expect(await fs.readdir(path.dirname(current.readPath))).toEqual(["SKILL.md"]);
-    f.admission.mockResolvedValue({
-      kind: "installed",
-      image: "image",
-      container: "container",
-      family: "node",
-      executable: "/usr/bin/node",
-    });
-    const ready = await f.sync(["demo", "archive-tools"]);
-    expect(ready.map((row) => row.skillName).toSorted()).toEqual(["archive-tools", "demo"]);
-    expect(ready.find((row) => row.skillName === "archive-tools")).toEqual(current);
-    expect(await fs.readFile(legacyHelper, "utf8")).toBe('print("legacy");\n');
-  } finally {
-    await held.close();
-  }
-});
+    await fs.writeFile(path.join(f.skill, "helper.py"), 'print("legacy");\n');
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    const [legacy] = await f.sync();
+    const legacyDirectory = path.dirname(legacy!.readPath);
+    const legacyHelper = path.join(legacyDirectory, "helper.py");
+    const held = await fs.open(legacyHelper, "r");
+    try {
+      const alias = await fs
+        .stat(path.join(f.target, "skills", ordinaryName))
+        .catch((error: unknown) => {
+          if (!hasErrnoCode(error, "ENOENT")) {
+            throw error;
+          }
+          return undefined;
+        });
+      const caseInsensitive = alias?.ino === (await fs.stat(legacyDirectory)).ino;
+      await fs.writeFile(document, declaration);
+      await fs.rm(path.join(f.skill, "helper.py"));
+      const ordinary = path.join(f.workspace, "skills", ordinaryName);
+      const ordinaryDocument =
+        "---\nname: archive-tools\ndescription: Ordinary case alias\n---\nRead the ordinary helper.\n";
+      await fs.mkdir(ordinary, { recursive: true });
+      await fs.writeFile(path.join(ordinary, "SKILL.md"), ordinaryDocument);
+      await f.publish();
+      await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+      const pending = await f.sync(["demo", "archive-tools"]);
+      expect(await held.readFile("utf8")).toBe('print("legacy");\n');
+      expect(pending.map((row) => row.skillName)).toEqual(["archive-tools"]);
+      const current = pending[0]!;
+      expect(path.basename(path.dirname(current.readPath))).toBe(
+        caseInsensitive ? `${ordinaryName}-2` : ordinaryName,
+      );
+      expect((await fs.stat(path.dirname(current.readPath))).ino).not.toBe(
+        (await fs.stat(legacyDirectory)).ino,
+      );
+      expect(await fs.readFile(current.readPath, "utf8")).toBe(ordinaryDocument);
+      expect(await fs.readdir(path.dirname(current.readPath))).toEqual(["SKILL.md"]);
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        image: "image",
+        container: "container",
+        family: "node",
+        executable: "/usr/bin/node",
+      });
+      const ready = await f.sync(["demo", "archive-tools"]);
+      expect(ready.map((row) => row.skillName).toSorted()).toEqual(["archive-tools", "demo"]);
+      expect(ready.find((row) => row.skillName === "archive-tools")).toEqual(current);
+      expect(await fs.readFile(legacyHelper, "utf8")).toBe('print("legacy");\n');
+    } finally {
+      await held.close();
+    }
+  },
+);
