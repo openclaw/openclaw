@@ -331,7 +331,7 @@ class ChatCompletedWorkLayoutTest {
     showToolResults(listOf(script), preparedActivity("confirmed-script-start" to unpaired))
     val confirmed = toolGroup().assert(hasText("Commands"))
     confirmed.performClick()
-    composeRule.onNodeWithText(nativeString("Script execution")).assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Execution details")).assertIsDisplayed()
     composeRule.runOnIdle {
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"confirmed-script","args":{"input":"1 + 1"}}}""")
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"item","data":{"itemId":"tool:confirmed-script","kind":"tool","phase":"end","title":"Exec","toolCallId":"confirmed-script","name":"exec","status":"completed"}}""")
@@ -507,22 +507,28 @@ class ChatCompletedWorkLayoutTest {
         Triple("terminal", """{"action":"read","sessionId":"example-terminal"}""", "Terminal"),
         Triple("mcp__openclaw__exec", """{"title":"Inspect saved report","description":"Check the saved report","input":"console.log('report-ready')"}""", "Inspect saved report"),
         Triple("mcp_openclaw_exec", """{"title":"Inspect saved report","command":"/bin/sh -lc '\nprintf command-ready\nprintf tail-ready'"}""", "printf command-ready"),
+        Triple("exec", null, nativeString("Execution details")),
       )
     for ((index, case) in detailCases.withIndex()) {
       val (name, arguments, label) = case
       val id = "detail-$index"
       val isCommand = index == 2
       val items = """[{"itemId":"tool:$id","toolCallId":"$id","name":"${if (index == 0) "terminal" else "exec"}","kind":"tool","phase":"end","title":"${if (index == 0) "Terminal" else "Exec"}","status":"completed","commandBearing":${index != 0}}]"""
-      showToolResults(listOf(toolCall(id, name, arguments), toolResult("$id-result", name, "Retained report output.", false, toolCallId = id)), preparedActivity("$id-start" to items, "$id-result" to items))
+      val output = if (arguments == null) "ready" else "Retained report output."
+      val history = listOfNotNull(arguments?.let { toolCall(id, name, it) }, toolResult("$id-result", name, output, false, toolCallId = id))
+      val activity = if (arguments == null) preparedActivity("$id-result" to items) else preparedActivity("$id-start" to items, "$id-result" to items)
+      showToolResults(history, activity)
       val details = toolGroup().assert(hasText(if (index == 0) "Terminal" else "Ran commands"))
       if (details.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == nativeString("Expanded")) details.performClick()
       details.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
       details.performClick()
-      val row = composeRule.onNode(hasText(label) and hasClickAction() and hasText(nativeString("Tool activity")).not())
-      row.assertIsDisplayed()
+      val row = composeRule.onNode(hasClickAction() and hasText(nativeString("Tool activity")).not() and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
+      if (arguments == null) capture("unknown-exec-details")
+      assertions.checkSucceeds { row.assertIsDisplayed().assert(hasText(label)) }
       if (!isCommand) composeRule.onNodeWithText(nativeString("$"), useUnmergedTree = true).assertDoesNotExist()
       row.performClick()
-      composeRule.onNodeWithText("Retained report output.").assertIsDisplayed()
+      if (arguments == null) capture("unknown-exec-output")
+      composeRule.onNodeWithText(output).assertIsDisplayed()
       if (isCommand) composeRule.onNodeWithText("\nprintf command-ready\nprintf tail-ready").assertIsDisplayed()
       if (index == 1) composeRule.onNodeWithText("description: Check the saved report").assertIsDisplayed()
       if (!isCommand) composeRule.onNodeWithText(nativeString("$"), useUnmergedTree = true).assertDoesNotExist()

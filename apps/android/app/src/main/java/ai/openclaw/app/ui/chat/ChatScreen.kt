@@ -3047,10 +3047,23 @@ private fun ToolActivityItem(
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.take(120)
-            ?: when {
-              running -> nativeString("Running a script")
-              tool.activity?.status == "completed" -> nativeString("Ran a script")
-              else -> nativeString("Script execution")
+            ?: if (
+              tool.arguments
+                ?.get("code")
+                .asJsonStringOrNull()
+                ?.isNotBlank() == true ||
+              tool.arguments
+                ?.get("input")
+                .asJsonStringOrNull()
+                ?.isNotBlank() == true
+            ) {
+              when {
+                running -> nativeString("Running a script")
+                tool.activity?.status == "completed" -> nativeString("Ran a script")
+                else -> nativeString("Script execution")
+              }
+            } else {
+              nativeString("Execution details")
             }
         } else {
           tool.activity?.title ?: completedToolDisplayName(tool.name)
