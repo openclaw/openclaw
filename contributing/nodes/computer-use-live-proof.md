@@ -52,7 +52,7 @@ Run Linux proof on a Crabbox Linux host, not on a macOS container. A direct AWS 
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y at-spi2-core dbus-x11 gir1.2-gtk-3.0 jq openbox python3-gi x11-utils xdotool xvfb
+sudo apt-get install -y at-spi2-core dbus-x11 gir1.2-gtk-3.0 gjs jq openbox x11-utils xdotool xvfb
 
 dbus-run-session -- bash
 ```

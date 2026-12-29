@@ -841,6 +841,10 @@ final class ChatReadingPosition {
 
     private var lastPull: CGFloat = 0
 
+    var viewportHeight: CGFloat? {
+        self.scroller?.bounds.height
+    }
+
     var mode: ScrollFollowTarget? {
         self.policy.mode
     }
@@ -924,6 +928,10 @@ final class ChatReadingPosition {
 
     func olderPageWillPrepend(finishesCachedPage: Bool = false) {
         ChatBehaviorProbe.mark("older-prepend")
+        self.holdReadingRow(finishesCachedPage: finishesCachedPage)
+    }
+
+    func holdReadingRow(finishesCachedPage: Bool = false) {
         guard let collection = self.scroller, let capture = self.geometry(collection) else { return }
         let visible = self.rows.keys.compactMap { self.row($0, in: collection) }.filter {
             $0.frame.maxY > capture.visibleMinY + 0.5 && $0.frame.minY < capture.visibleMaxY
@@ -966,10 +974,15 @@ final class ChatReadingPosition {
         }
         self.prependSignpost.begin()
         self.prependClock?.stop()
-        self.prependClock = JumpClock { [weak self] elapsed in
+        let rows = Self.rowCount(collection)
+        let height = collection.contentSize.height
+        self.prependClock = JumpClock { [weak self, weak collection] elapsed in
             guard let self else { return false }
             if self.policy.prepend != nil {
                 if elapsed < 1.5 {
+                    if let collection, collection.contentSize.height == height, Self.rowCount(collection) != rows {
+                        return true
+                    }
                     self.reconcileIfNeeded(observedPrependFrame: true)
                     if let key = self.policy.takePrependSeek() { self.seekPrependAnchor(key) }
                 } else {
@@ -980,6 +993,10 @@ final class ChatReadingPosition {
             return self.policy.prepend != nil && elapsed < 1.5
         }
         self.sentinel?.setNeedsLayout()
+    }
+
+    private static func rowCount(_ collection: UICollectionView) -> Int {
+        (0..<collection.numberOfSections).reduce(0) { $0 + collection.numberOfItems(inSection: $1) }
     }
 
     private static func takeKey(
