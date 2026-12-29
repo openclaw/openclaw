@@ -100,11 +100,24 @@ private struct ChatTypingCoverBoundary: View {
     }
 }
 
+private struct ChatTypingSubmissionBoundary: View {
+    @Environment(NodeAppModel.self) private var appModel
+    let probe: ChatTypingRenderProbe
+
+    var body: some View {
+        let cards = self.appModel.chatPresentation.viewModel?.visibleQuestionCards ?? []
+        let submitting = cards.contains { $0.status() == .submitting }
+        let ready = submitting && self.appModel.pendingDesktopCommand == nil
+        ChatTypingRenderBoundary(phase: ready ? 1 : 0, probe: self.probe)
+    }
+}
+
 private struct ChatTypingRenderedOwner: View {
     var rootCover = RootSidebarPresentation(isPresented: false)
     let sidebar = RootSidebarPresentation(isPresented: false)
     let coverProbe = ChatTypingRenderProbe()
     let desktopProbe = ChatTypingRenderProbe()
+    let submissionProbe = ChatTypingRenderProbe()
 
     var body: some View {
         NavigationStack {
@@ -114,6 +127,7 @@ private struct ChatTypingRenderedOwner: View {
                 startFirstGatewaySetup: nil)
         }
         .background(ChatTypingCoverBoundary(probe: self.coverProbe))
+        .background(ChatTypingSubmissionBoundary(probe: self.submissionProbe))
         .modifier(RootSidebarObscuredEnvironment(
             presentation: self.sidebar, isDrawerLayout: false, isRootCovered: self.rootCover.isPresented))
     }
@@ -738,16 +752,19 @@ final class ChatTypingFocusTests: XCTestCase {
         let card = try XCTUnwrap(replacement.visibleQuestionCards.first { $0.id == first.id })
         XCTAssertTrue(card.beginSkip())
         XCTAssertEqual(replacement.pendingDesktopHandoffs.first?.sourceID, "desktop-d")
-        // Wait for Chat to process the submission in the same render as an unrelated, stale command.
         app.pendingDesktopCommand = .init(
             sourceID: "stale-command",
             open: true,
             sessionKey: replacement.sessionKey,
             agentID: "main",
             authorityGeneration: app.operatorAuthorityGeneration &- 1)
-        ChatTypingMainRunLoop.settle { app.pendingDesktopCommand == nil }
+        // Clearing the command can precede SwiftUI applying the new desktop state.
+        ChatTypingMainRunLoop.settle { renderedOwner.submissionProbe.renderedPhase == 1 }
+        XCTAssertNil(app.pendingDesktopCommand)
+        XCTAssertEqual(card.status(), .submitting)
         XCTAssertEqual(renderedOwner.desktopProbe.renderedPhase, 0)
         XCTAssertTrue(Self.desktopWebView(in: controller.view) === visible)
+        XCTAssertTrue(visible.isHidden)
         card.markSkippedLocally()
         ChatTypingMainRunLoop.settle {
             guard let next = Self.desktopWebView(in: controller.view) else { return false }
