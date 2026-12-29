@@ -4,7 +4,10 @@ import {
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { describe, expect, it } from "vitest";
-import { resolveProviderObservedTelegramThreadSpec } from "./message-cache-codec.js";
+import {
+  hasProviderObservedTelegramThreadBinding,
+  resolveProviderObservedTelegramThreadSpec,
+} from "./message-cache-codec.js";
 import {
   type PersistedTelegramMessageCacheValue,
   resolveTelegramMessageCachePersistentScopeKey,
@@ -338,6 +341,33 @@ describe("Telegram retained message history", () => {
       scope: "direct-messages",
       id: 77,
     });
+  });
+
+  it("preserves only provider-observed topic authority when reopening v1 rows", async () => {
+    const { retained } = openStores();
+    await retained.register(`${keyPrefix}0000000030`, {
+      version: 1,
+      sourceMessage: message(30, { message_thread_id: 77 }),
+      threadId: "77",
+      threadBinding: { kind: "provider-observed-v1", threadSpec: { scope: "forum", id: 77 } },
+    });
+    await retained.register(`${keyPrefix}0000000031`, {
+      version: 1,
+      sourceMessage: message(31, { message_thread_id: 77 }),
+      threadId: "77",
+    });
+    resetTelegramMessageCacheForTest();
+    resetPluginStateStoreForTests();
+    const cache = createCache();
+    const observed = await get(cache, 30);
+    const unverified = await get(cache, 31);
+    const forum = { scope: "forum", id: 77 } as const;
+    expect(hasProviderObservedTelegramThreadBinding(observed, forum)).toBe(true);
+    expect(
+      hasProviderObservedTelegramThreadBinding(observed, { scope: "direct-messages", id: 77 }),
+    ).toBe(false);
+    expect(unverified?.threadId).toBe("77");
+    expect(hasProviderObservedTelegramThreadBinding(unverified, forum)).toBe(false);
   });
 
   it("merges late media against a concurrently edited canonical source", async () => {

@@ -57,12 +57,8 @@ import {
 } from "./message-topic-binding.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
 import {
-  isRecoverableTelegramNetworkError,
-  isTelegramClientRejection,
+  classifyTelegramReactionFailure,
   isTelegramMisdirectedRequestError,
-  isTelegramPermissionError,
-  isTelegramRateLimitError,
-  isTelegramServerError,
 } from "./network-errors.js";
 import { resolveTelegramPollVisibility } from "./poll-visibility.js";
 import { renderTelegramAccountProgressDraftPreview } from "./progress-draft-preview.js";
@@ -88,39 +84,15 @@ import { resolveTelegramTopicNameCacheScope, updateTopicName } from "./topic-nam
 
 const reactionLog = createSubsystemLogger("telegram/reactions");
 
-function describeReactionFailure(error: unknown): [string, string] {
-  if (error instanceof Error && error.message === TOPIC_BINDING_ERROR) {
-    return ["TOPIC_BINDING_ERROR", `${TOPIC_BINDING_ERROR} Do not retry.`];
-  }
-  if (isTelegramPermissionError(error)) {
-    return [
-      "permission_denied",
-      "Telegram denied the reaction. Check bot access and chat permissions. Do not retry.",
-    ];
-  }
-  if (isTelegramRateLimitError(error)) {
-    return ["rate_limited", "Telegram rate-limited the reaction."];
-  }
-  if (isTelegramMisdirectedRequestError(error)) {
-    return [
-      "network_error",
-      "Telegram reported a misdirected request (421). Wait briefly before retrying the reaction.",
-    ];
-  }
-  if (isTelegramClientRejection(error)) {
-    return [
-      "api_rejected",
-      "Telegram rejected the reaction request. Check the message and chat. Do not retry.",
-    ];
-  }
-  if (isTelegramServerError(error)) {
-    return ["server_error", "Telegram reported a server error while reacting."];
-  }
-  if (isRecoverableTelegramNetworkError(error)) {
-    return ["network_error", "A network error prevented confirmation of the Telegram reaction."];
-  }
-  return ["reaction_failed", "The Telegram reaction was not confirmed."];
-}
+const reactionFailureHints = {
+  permission_denied:
+    "Telegram denied the reaction. Check bot access and chat permissions. Do not retry.",
+  rate_limited: "Telegram rate-limited the reaction.",
+  api_rejected: "Telegram rejected the reaction request. Check the message and chat. Do not retry.",
+  server_error: "Telegram reported a server error while reacting.",
+  network_error: "A network error prevented confirmation of the Telegram reaction.",
+  reaction_failed: "The Telegram reaction was not confirmed.",
+};
 
 const TELEGRAM_EMOJI_LIST_LIMIT = 100;
 const TELEGRAM_REACTION_HINT_LIMIT = 20;
@@ -345,16 +317,22 @@ export async function handleTelegramAction(
         remove,
       });
     } catch (err) {
-      if (String(err).includes("REACTION_INVALID")) {
+      if (err instanceof Error && err.message === TOPIC_BINDING_ERROR) {
+        reactionLog.warn("Telegram reaction failed: TOPIC_BINDING_ERROR");
         return jsonResult({
           ok: false,
-          reason: "REACTION_INVALID",
+          reason: "TOPIC_BINDING_ERROR",
           emoji,
-          hint: `This reaction is unavailable.${await describeAllowedReactions()}`,
+          hint: `${TOPIC_BINDING_ERROR} Do not retry.`,
         });
       }
-      const [reason, hint] = describeReactionFailure(err);
-      reactionLog.warn(`Telegram reaction failed: ${reason}`);
+      const reason = classifyTelegramReactionFailure(err);
+      const hint =
+        reason === "REACTION_INVALID"
+          ? `This reaction is unavailable.${await describeAllowedReactions()}`
+          : reason === "network_error" && isTelegramMisdirectedRequestError(err)
+            ? "Telegram reported a misdirected request (421). Wait briefly before retrying the reaction."
+            : reactionFailureHints[reason];
       return jsonResult({ ok: false, reason, emoji, hint });
     }
     const change = remove || isEmpty ? { removed: true } : { added: emoji };

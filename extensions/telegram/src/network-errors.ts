@@ -328,6 +328,28 @@ export function isRecoverableTelegramNetworkError(err: unknown): boolean {
   return false;
 }
 
+export function classifyTelegramReactionFailure(err: unknown) {
+  if (/REACTION_INVALID/i.test(formatErrorMessage(err))) {
+    return "REACTION_INVALID";
+  }
+  if (isTelegramPermissionError(err)) {
+    return "permission_denied";
+  }
+  if (isTelegramRateLimitError(err)) {
+    return "rate_limited";
+  }
+  if (isTelegramMisdirectedRequestError(err)) {
+    return "network_error";
+  }
+  if (isTelegramClientRejection(err)) {
+    return "api_rejected";
+  }
+  if (isTelegramServerError(err)) {
+    return "server_error";
+  }
+  return isRecoverableTelegramNetworkError(err) ? "network_error" : "reaction_failed";
+}
+
 export function isRetryableTelegramApiError(err: unknown): boolean {
   return (
     isRecoverableTelegramNetworkError(err) ||

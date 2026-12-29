@@ -1,11 +1,12 @@
 import { Api, HttpError } from "grammy";
 import { createTypingCallbacks } from "openclaw/plugin-sdk/channel-outbound";
-import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   getOrCreateAccountThrottler,
   releaseAccountThrottler,
   runReplaceableTelegramRequest,
 } from "./account-throttler.js";
+import { handleTelegramAction } from "./action-runtime.js";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
 import { buildTelegramMessageContextForTest } from "./bot-message-context.test-harness.js";
 import { resolveDispatchTelegramContext } from "./bot-message-dispatch-context.js";
@@ -13,6 +14,7 @@ import { asTelegramClientFetch } from "./client-fetch.js";
 import { sendTypingTelegram } from "./send-actions.js";
 import { createTelegramRequestWithDiag } from "./send-context.js";
 import { editForumTopicTelegram, renameForumTopicTelegram } from "./send-forum-topics.js";
+import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 
 const logs = vi.hoisted(() => ({ apiError: vi.fn(), httpWarning: vi.fn() }));
 const safeFailure = 'network request failed transport={"code":"ECONNRESET","syscall":"read"}';
@@ -34,7 +36,7 @@ vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => {
       const logger = actual.createSubsystemLogger(subsystem);
       return subsystem === "telegram/api"
         ? { ...logger, error: logs.apiError }
-        : subsystem === "telegram/diagnostic"
+        : subsystem === "telegram/diagnostic" || subsystem === "telegram/reactions"
           ? { ...logger, warn: logs.httpWarning }
           : logger;
     },
@@ -47,6 +49,24 @@ beforeEach(() => {
   logs.httpWarning.mockClear();
 });
 afterEach(() => vi.unstubAllEnvs());
+
+describe("Telegram reaction diagnostics", () => {
+  const fixture = useTelegramHttpFixture();
+
+  it("logs only the failure category once for a rejected reaction", async () => {
+    fixture.rejections.push({ error_code: 403, description: privateText });
+    const result = await handleTelegramAction(
+      { action: "react", chatId: "123", messageId: 456, emoji: "👍" },
+      { channels: { telegram: { ...fixture.cfg.channels.telegram, reactionLevel: "minimal" } } },
+      { conversationReadOrigin: "direct-operator" },
+    );
+    expect(result.details).toMatchObject({ ok: false, reason: "permission_denied" });
+    expect(logs.apiError).toHaveBeenCalledExactlyOnceWith(
+      "telegram reaction failed: permission_denied",
+    );
+    expect(logs.httpWarning).not.toHaveBeenCalled();
+  });
+});
 
 it.each(["unsafe-fields", "no-fields"])("redacts %s request data", async (kind) => {
   const cause =
