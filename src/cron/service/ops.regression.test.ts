@@ -295,7 +295,7 @@ it.each([
     name: "edited back",
     delivered: true,
     editName: true,
-    nextRun: "2026-03-02T11:00:00Z",
+    nextRun: "2026-03-03T09:00:00Z",
   },
   {
     name: "late crossing",
@@ -374,7 +374,7 @@ it.each([
     expect(recovered?.nextRunAtMs).toBe(Date.parse(nextRun));
     expect(runner).toHaveBeenCalledTimes(2);
 
-    if (delivered && !minutely && !editName) {
+    if (delivered && !minutely) {
       state.deps.cronEnabled = true;
       now = retry;
       await onTimer(state);
