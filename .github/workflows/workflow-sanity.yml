@@ -80,28 +80,31 @@ jobs:
       - name: Fail on tabs in workflow files
         if: steps.scope.outputs.changed == 'true'
         run: |
-          python - <<'PY'
-          from __future__ import annotations
+          node --input-type=module <<'NODE'
+          import { readdirSync, readFileSync, statSync } from 'node:fs';
+          import { join } from 'node:path';
 
-          import pathlib
-          import sys
+          function* workflows(directory) {
+            const entries = readdirSync(directory, { withFileTypes: true });
+            entries.sort((a, b) => Buffer.from(a.name).compare(Buffer.from(b.name)));
+            for (const entry of entries) {
+              const path = join(directory, entry.name);
+              if (entry.name.endsWith('.yml') || entry.name.endsWith('.yaml')) yield path;
+              if (entry.isDirectory()) yield* workflows(path);
+            }
+          }
 
-          root = pathlib.Path(".github/workflows")
-          bad: list[str] = []
-          for path in sorted(root.rglob("*.yml")):
-            if b"\t" in path.read_bytes():
-              bad.append(str(path))
-
-          for path in sorted(root.rglob("*.yaml")):
-            if b"\t" in path.read_bytes():
-              bad.append(str(path))
-
-          if bad:
-            print("Tabs found in workflow file(s):")
-            for path in bad:
-              print(f"- {path}")
-            sys.exit(1)
-          PY
+          const root = '.github/workflows';
+          const files = statSync(root, { throwIfNoEntry: false })?.isDirectory() ? workflows(root) : [];
+          const bad = [...files].filter(path => readFileSync(path).includes(0x09));
+          // List .yml before .yaml and keep the component order within each group.
+          bad.sort((a, b) => Number(a.endsWith('.yaml')) - Number(b.endsWith('.yaml')));
+          if (bad.length) {
+            console.log('Tabs found in workflow file(s):');
+            for (const path of bad) console.log('- ' + path);
+            process.exitCode = 1;
+          }
+          NODE
 
       - name: Setup Python
         if: steps.scope.outputs.changed == 'true'

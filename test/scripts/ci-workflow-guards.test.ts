@@ -5640,6 +5640,35 @@ ${step.run}`,
     expect(goSetup.with?.cache).toBe(false);
   });
 
+  it("reports tabs across both workflow suffixes in component order", () => {
+    const cwd = tempDirs.make("openclaw-workflow-tabs-");
+    const dir = path.join(cwd, ".github", "workflows");
+    const run = expectDefined(
+      requiredWorkflowStep(
+        readWorkflowSanityWorkflow().jobs.actionlint.steps,
+        "Fail on tabs in workflow files",
+      ).run,
+      "workflow tab check",
+    );
+    mkdirSync(path.join(dir, "a"), { recursive: true });
+    writeFileSync(path.join(dir, "good.yaml"), "name: clean\n");
+    writeFileSync(path.join(dir, "ignored.txt"), "\t");
+    const clean = runWorkflowShellScript(run, { cwd });
+    expect([clean.status, clean.stdout, clean.stderr]).toEqual([0, "", ""]);
+
+    const bad = ["a/nested.yml", "a-sibling.yml", ".hidden.yaml"];
+    for (const name of bad) {
+      writeFileSync(path.join(dir, name), Buffer.from([0xff, 0x09]));
+    }
+    const rejected = runWorkflowShellScript(run, { cwd });
+    expect(rejected.status).toBe(1);
+    expect(rejected.stderr).toBe("");
+    expect(rejected.stdout.trimEnd().split(/\r?\n/u)).toEqual([
+      "Tabs found in workflow file(s):",
+      ...bad.map((name) => `- ${path.join(".github", "workflows", name)}`),
+    ]);
+  });
+
   it("bounds the workflow sanity ShellCheck download", () => {
     const workflow = readWorkflowSanityWorkflow();
     const shellcheckStep = requiredWorkflowStep(
