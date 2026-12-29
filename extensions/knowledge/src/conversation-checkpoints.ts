@@ -6,7 +6,7 @@ export const checkpointTitle = "Knowledge scribe checkpoint · Learn from conver
 export const partPrefix = checkpointTitle + " · Part ";
 
 type Note = Pick<LoadedRecord, "id" | "title" | "body" | "revision" | "hash">;
-type Page = { note: Note; lines: string[] };
+type Page = { part: number; note: Note; lines: string[] };
 type Cursor = {
   through: number;
   listedAt?: number;
@@ -162,7 +162,9 @@ function tabCursor(line: string, receipts: Receipts) {
       : !next) &&
     !remarks.some(Boolean);
   const legacyNames =
-    activity === undefined && first.length === 1 && /^agent:\S+$/u.test(key)
+    (activity === undefined || (activity === "" && !receipt)) &&
+    first.length === 1 &&
+    /^agent:\S+$/u.test(key)
       ? /[:.]$/u.test(key)
         ? [key, ...legacyKeys(key)]
         : [key]
@@ -421,7 +423,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
   let last: Page | undefined;
   let nextPart = 1;
   for (const [part, note] of [...notes].toSorted(([a], [b]) => b - a)) {
-    const page = { note, lines: note.body.split("\n") };
+    const page = { part, note, lines: note.body.split("\n") };
     last ??= page;
     nextPart = Math.max(nextPart, part + 1);
     for (const [n, line] of page.lines.entries()) {
@@ -492,8 +494,11 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     if (skippedAt > (complete?.through ?? -Infinity)) {
       throw ambiguous(key);
     }
+    // A scoped completion may have rolled over without replacing the old partial row.
     const partialWidens =
       partial !== undefined &&
+      partialTarget !== undefined &&
+      (target === undefined || partialTarget.page.part >= target.page.part) &&
       complete?.coveredFrom !== undefined &&
       partial.partialBefore < complete.coveredFrom;
     const activePartial =

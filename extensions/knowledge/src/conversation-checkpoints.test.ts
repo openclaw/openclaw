@@ -84,6 +84,16 @@ it.each(["agent:main:signal:group:example=", "agent:main:project[blue]"])(
   },
 );
 
+it.each(["agent:main:signal:group:example=", "agent:main:project[blue]"])(
+  "preserves the whole key in a receiptless checkpoint with empty activity for %s",
+  (sessionKey) => {
+    const page = note(1, `${sessionKey}\t${iso}\t`);
+    const find = conversationCheckpoints(new Map([[1, page]]), receipts);
+    expect(find(sessionKey).cursor?.through).toBe(through);
+    expect(find(sessionKey.split(/[=[\]]/u)[0]!).cursor).toBeUndefined();
+  },
+);
+
 it("does not borrow a cursor from a neighboring structured key", () => {
   const neighbor = key + ".";
   const page = note(1, [neighbor, iso, through + 5, receiptId].join("\t"));
@@ -339,6 +349,41 @@ it("keeps the previous complete cursor when a partial run rolls over", () => {
   expect(complete.body).not.toContain("partial:");
   expect(conversationCheckpoints(notes, receipts)(key).cursor?.through).toBe(nextThrough);
   expect(notes.get(1)?.body.startsWith(base)).toBe(true);
+});
+
+it("settles a scoped completion rolled over from a nearly full partial page", () => {
+  const marker = through + 5;
+  const start = through - 60_000;
+  const notes = new Map([[1, note(1, "x".repeat(9_892) + "\n")]]);
+  const plan = () => conversationCheckpoints(notes, receipts)(key);
+  const partial = plan().write(through, marker, original, undefined, undefined, {
+    partialBefore: start - 1,
+  });
+  expect(partial.title).toBe(title);
+  notes.set(1, note(1, partial.body));
+  expect(plan().cursor?.partialBefore).toBe(start - 1);
+
+  const complete = plan().write(through, marker, original, undefined, undefined, {
+    coveredFrom: start,
+  });
+  expect(complete.title).toBe(note(2, "").title);
+  notes.set(2, note(2, complete.body));
+  expect(plan().cursor).toEqual({
+    through,
+    listedAt: marker,
+    requestId: original,
+    coveredFrom: start,
+  });
+
+  // A later continuation can still widen that completed window at the same boundary.
+  notes.set(
+    3,
+    note(
+      3,
+      partial.body.split("\n").find((row) => row.startsWith("partial:"))!,
+    ),
+  );
+  expect(plan().cursor?.partialBefore).toBe(start - 1);
 });
 
 it("replaces the partial and the older writable cursor in its continuation", () => {
