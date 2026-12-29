@@ -317,7 +317,7 @@ export function renderChatPrimaryActionsSolid(
   const labels = () =>
     props.suggestionComposer
       ? (["chat.sessionSuggestions.suggest", "chat.sessionSuggestions.suggestMessage"] as const)
-      : !props.canAbort || props.followUpMode === undefined || props.followUpMode === "interrupt"
+      : !props.turnOpen || props.followUpMode === undefined || props.followUpMode === "interrupt"
         ? (["chat.runControls.send", "chat.runControls.sendMessage"] as const)
         : props.followUpMode === "steer"
           ? (["chat.queue.steer", "chat.followUpModeSteer"] as const)
