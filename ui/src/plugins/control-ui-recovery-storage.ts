@@ -15,11 +15,13 @@ export function createPluginRecoveryStorage(
     return null;
   }
   const revision = gateway.connectionRevision;
+  const generation = client.connectionGeneration;
   const prefix = `${pluginRecoveryAccountPrefix(client.gatewayUrl, scope)}${JSON.stringify(pluginId)}:`;
   const assertCurrent = () => {
     assertActivationCurrent();
     if (
       gateway.connectionRevision !== revision ||
+      client.connectionGeneration !== generation ||
       gateway.snapshot.phase !== "connected" ||
       gateway.snapshot.client !== client ||
       readOfflineStorageScope({ client, connected: true }) !== scope

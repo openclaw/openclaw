@@ -13,6 +13,7 @@ import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
 import { MissingCronCreatorChannelError } from "../cron/scheduled-tool-policy.js";
+import { rememberBoundedKey } from "../infra/dedupe.js";
 import { logWarn } from "../logger.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
@@ -52,6 +53,9 @@ import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "./tool-policy.js
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
 export { resolveProviderToolPolicy };
+
+const MAX_MIGRATION_WARNINGS = 256;
+const seenMigrationWarnings = new Set<string>();
 
 const SUBAGENT_TOOL_DENY_ALWAYS = [
   "gateway",
@@ -390,12 +394,14 @@ export function resolveEffectiveToolPolicy(params: {
         .filter((entry) => entry.grants.length > 0);
       const uncovered = uncoveredEntries.flatMap((entry) => entry.grants);
       if (uncovered.length > 0) {
-        logWarn(
+        const warning =
           `tools policy: profile "${profile}"${agentId ? ` (agent "${agentId}")` : ""} has ` +
-            `configured tool sections (${uncoveredEntries.map((entry) => entry.section).join(" / ")}) that no longer implicitly widen ` +
-            `the profile. Add alsoAllow: [${uncovered.map((toolName) => `"${toolName}"`).join(", ")}] ` +
-            `explicitly if these tools should be available. See #47487.`,
-        );
+          `configured tool sections (${uncoveredEntries.map((entry) => entry.section).join(" / ")}) that no longer implicitly widen ` +
+          `the profile. Add alsoAllow: [${uncovered.map((toolName) => `"${toolName}"`).join(", ")}] ` +
+          `explicitly if these tools should be available. See #47487.`;
+        if (rememberBoundedKey(seenMigrationWarnings, warning, MAX_MIGRATION_WARNINGS)) {
+          logWarn(warning);
+        }
       }
     }
   }
