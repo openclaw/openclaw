@@ -531,7 +531,7 @@ export async function runActiveReplySteer(
       if (answersOneRequest) {
         return notice;
       }
-      const claim = createUnconfirmedInputNoticeClaim(
+      const deliveryClaim = createUnconfirmedInputNoticeClaim(
         activeReplyOperation,
         channelRouteDedupeKey({
           channel: followupRun.originatingChannel,
@@ -539,18 +539,16 @@ export async function runActiveReplySteer(
           accountId: followupRun.originatingAccountId,
           threadId: followupRun.originatingThreadId,
         }),
+        () => {
+          if (replyOperationRunState) {
+            replyOperationRunState.replyCompletion = resolveReplyCompletion(
+              replyOperationRunState.replyCompletion?.expectation ?? "required",
+              "pending",
+            );
+          }
+        },
       );
-      const acquire = () => {
-        const acquired = claim.acquire();
-        if (!acquired && replyOperationRunState) {
-          replyOperationRunState.replyCompletion = resolveReplyCompletion(
-            replyOperationRunState.replyCompletion?.expectation ?? "required",
-            "pending",
-          );
-        }
-        return acquired;
-      };
-      return setReplyPayloadMetadata(notice, { deliveryClaim: { ...claim, acquire } });
+      return setReplyPayloadMetadata(notice, { deliveryClaim });
     }
     if (finalization.aborted) {
       if (replyOperationRunState) {

@@ -55,6 +55,7 @@ import {
 } from "./dispatch-from-config.transcript.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply.js";
 import {
+  mayRoutedReplyHaveArrived,
   resolveRoutedReplyDeliveryOutcome,
   shouldRetryReplyDispatch,
 } from "./reply-dispatch-outcome.js";
@@ -483,13 +484,24 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
             normalizedPayload,
           )
         : undefined);
-    const routeFinalPayload = (finalPayload: ReplyPayload) =>
-      state.routeReplyToOriginating(finalPayload, {
-        abortSignal,
-        kind: "final",
-        ...(hasTranscriptOwner || isCommandReply ? { mirror: false } : {}),
-      });
-    if (shouldRouteToOriginating && payloadMetadata?.deliveryClaim?.acquire() === false) {
+    const claim = shouldRouteToOriginating ? payloadMetadata?.deliveryClaim : undefined;
+    const mayAttempt = async () => !claim || (await claim.acquire(abortSignal));
+    const routeFinalPayload = async (finalPayload: ReplyPayload) => {
+      let mayHaveArrived = true;
+      try {
+        const routed = await state.routeReplyToOriginating(finalPayload, {
+          abortSignal,
+          kind: "final",
+          ...(hasTranscriptOwner || isCommandReply ? { mirror: false } : {}),
+        });
+        mayHaveArrived = routed !== null && mayRoutedReplyHaveArrived(routed);
+        return routed;
+      } finally {
+        claim?.settle(mayHaveArrived);
+      }
+    };
+    if (!(await mayAttempt())) {
+      throwIfFinalDeliveryAborted();
       return { queuedFinal: false, routedFinalCount: 0 };
     }
     let result = await routeFinalPayload(normalizedPayload);
@@ -504,7 +516,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         deferFinalTtsText && normalizedPayload.mediaUrl
           ? normalizeOptionalString(normalizedPayload.text)
           : undefined;
-      if (fallbackText && shouldRetryReplyDispatch(routedOutcome)) {
+      if (fallbackText && shouldRetryReplyDispatch(routedOutcome) && (await mayAttempt())) {
         result =
           (await routeFinalPayload(
             copyReplyPayloadMetadata(normalizedPayload, { text: fallbackText }),

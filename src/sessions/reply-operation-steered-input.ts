@@ -1,8 +1,12 @@
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { matchTranscriptRun } from "../config/sessions/transcript-message-identity.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import { readUnsentRecording } from "./user-turn-transcript-admission.js";
 import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
+
+type UnconfirmedNotice = { attempt?: Promise<boolean>; waiting: number };
 
 type SteeredInputState = {
   recordings?: Set<UserTurnTranscriptRecorder>;
@@ -11,7 +15,7 @@ type SteeredInputState = {
   steers: number;
   steeredAtSourceReplies?: number;
   gatedSteers?: number;
-  unconfirmedNotices?: Map<string, object>;
+  unconfirmedNotices?: Map<string, UnconfirmedNotice>;
 };
 
 const steeredInputByOperation = resolveGlobalSingleton(
@@ -133,20 +137,50 @@ export function claimSteeredUserInputAcknowledgmentGate(
   return "required";
 }
 
-export function createUnconfirmedInputNoticeClaim(operation: object, chat: string) {
+export function createUnconfirmedInputNoticeClaim(
+  operation: object,
+  chat: string,
+  onLeftToAnother: () => void,
+) {
   const notices = (readState(operation).unconfirmedNotices ??= new Map());
-  const notice = {};
+  const notice = notices.get(chat) ?? { waiting: 0 };
+  notices.set(chat, notice);
+  let settleAttempt: ((mayHaveArrived: boolean) => void) | undefined;
   return {
-    acquire: () => {
-      if (!notices.has(chat)) {
-        notices.set(chat, notice);
+    async acquire(signal?: AbortSignal): Promise<boolean> {
+      notice.waiting += 1;
+      try {
+        while (notice.attempt) {
+          if (await racePromiseWithAbortSignal(notice.attempt, signal)) {
+            onLeftToAnother();
+            return false;
+          }
+        }
+      } catch (error) {
+        if (signal?.aborted) {
+          return false;
+        }
+        throw error;
+      } finally {
+        notice.waiting -= 1;
       }
-      return notices.get(chat) === notice;
+      const { promise, resolve } = createDeferredCore<boolean>();
+      notice.attempt = promise;
+      settleAttempt = resolve;
+      return true;
     },
-    release: () => {
-      if (notices.get(chat) === notice) {
-        notices.delete(chat);
+    settle(mayHaveArrived: boolean): void {
+      if (!settleAttempt) {
+        return;
       }
+      if (!mayHaveArrived) {
+        notice.attempt = undefined;
+        if (notice.waiting > 0) {
+          onLeftToAnother();
+        }
+      }
+      settleAttempt(mayHaveArrived);
+      settleAttempt = undefined;
     },
   };
 }

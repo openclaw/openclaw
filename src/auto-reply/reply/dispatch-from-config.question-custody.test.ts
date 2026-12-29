@@ -13,6 +13,7 @@ import {
   MISSING_REPLY_NOTICE_TEXT,
   resolveReplyCompletion,
 } from "../../agents/reply-completion.js";
+import { createChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { onDiagnosticEvent, type DiagnosticEventPayload } from "../../infra/diagnostic-events.js";
 import { EmbeddedQuestionBroker } from "../../infra/embedded-question-broker.js";
@@ -40,6 +41,7 @@ import {
   sessionBindingMocks,
   sessionStoreMocks,
   setDiscordTestRegistry,
+  ttsMocks,
 } from "./dispatch-from-config.shared.test-harness.js";
 import {
   automaticDirectReplyConfig,
@@ -49,6 +51,7 @@ import {
   dispatchReplyFromConfig,
   globalBeforeAll0,
   firstToolResultPayload,
+  installCaptionedVoiceTestPlugin,
   requireToolResultHandler,
   setNoAbort,
   getSessionControllerOperation,
@@ -503,6 +506,7 @@ describe("question custody", () => {
     type Steer = () => Promise<ReplyPayload | undefined>;
     type Message = {
       to?: string;
+      accountId?: string;
       threadId?: number;
       ctx?: Partial<MsgContext>;
       cfg?: OpenClawConfig;
@@ -557,6 +561,7 @@ describe("question custody", () => {
               OriginatingTo: to,
               From: "telegram:alice",
               To: to,
+              AccountId: message.accountId,
               MessageThreadId: message.threadId,
               SessionKey: key,
               MessageSid: messageId,
@@ -581,6 +586,7 @@ describe("question custody", () => {
                   ...source,
                   messageId,
                   originatingTo: to,
+                  originatingAccountId: message.accountId,
                   originatingThreadId: message.threadId,
                   turnAdoptionLifecycle: opts?.turnAdoptionLifecycle,
                 };
@@ -621,19 +627,30 @@ describe("question custody", () => {
       });
     }
 
-    it("tells each chat and thread once per run", async () => {
+    it("tells each chat, thread, and account once per run", async () => {
       for (const name of ["first", "second"]) {
         await withUnconfirmedRun(name, async ({ send, loseConfirmations }) => {
           const family = { to: "telegram:family" };
           const thread = { ...family, threadId: 7 };
-          const messages = [undefined, undefined, undefined, family, family, thread, thread].map(
-            (message) => send(message),
-          );
+          const account = { accountId: "second-bot" };
+          const messages = [
+            undefined,
+            undefined,
+            undefined,
+            family,
+            family,
+            thread,
+            thread,
+            account,
+            account,
+          ].map((message) => send(message));
           await loseConfirmations();
           const [, repeated] = await Promise.all(messages.map(({ result }) => result));
           expect(messages.map(({ sent }) => sent)).toEqual([
             [notice],
             [],
+            [],
+            [notice],
             [],
             [notice],
             [],
@@ -685,9 +702,15 @@ describe("question custody", () => {
         }),
       },
       {
+        outcome: "may have been sent, but not confirmed",
+        told: true,
+        first: () => ({
+          delivery: { deliver: async () => ({ visibleReplySent: true, ambiguous: true }) },
+        }),
+      },
+      {
         outcome: "fails before sending",
         told: false,
-        sent: [notice, MISSING_REPLY_NOTICE_TEXT],
         first: () => ({
           delivery: {
             deliver: async () => {
@@ -697,15 +720,28 @@ describe("question custody", () => {
         }),
       },
       {
+        outcome: "is refused by the platform",
+        told: false,
+        first: () => ({
+          delivery: {
+            deliver: async () => {
+              throw new PlatformMessageNotDispatchedError("messages_tab_disabled", {
+                cause: undefined,
+                retryable: false,
+              });
+            },
+          },
+        }),
+      },
+      {
         outcome: "is hidden by the channel",
         told: false,
-        sent: [notice, MISSING_REPLY_NOTICE_TEXT],
         first: () => ({ delivery: { deliver: async () => ({ visibleReplySent: false }) } }),
       },
       {
         outcome: "is canceled by a hook",
         told: false,
-        sent: [MISSING_REPLY_NOTICE_TEXT],
+        sent: [],
         first: () => ({
           delivery: { beforeDeliver: (payload) => (payload.text === notice ? null : payload) },
         }),
@@ -713,13 +749,23 @@ describe("question custody", () => {
       {
         outcome: "is emptied by a hook",
         told: false,
-        sent: [MISSING_REPLY_NOTICE_TEXT],
+        sent: [],
         first: () => ({
           delivery: {
             beforeDeliver: (payload) =>
               payload.text === notice ? { ...payload, text: "" } : payload,
           },
         }),
+      },
+      {
+        outcome: "is emptied by a message_sending plugin",
+        told: false,
+        sent: [""],
+        first: () => {
+          hookMocks.runner.hasHooks.mockImplementation((name) => name === "message_sending");
+          hookMocks.runner.runMessageSending.mockResolvedValueOnce({ content: "" });
+          return {};
+        },
       },
       {
         outcome: "is dropped by a channel transform",
@@ -765,29 +811,178 @@ describe("question custody", () => {
       );
     });
 
-    it("counts a routed notice only when it may have been sent", async () => {
-      await withUnconfirmedRun("routed", async ({ send, loseConfirmations }) => {
-        const routed: Message = { ctx: { Provider: "slack", Surface: "slack" } };
-        const firstRoute = createDeferred<Awaited<ReturnType<typeof mocks.routeReply>>>();
-        mocks.routeReply.mockReturnValueOnce(firstRoute.promise);
-        const batch = [send(routed), send(routed)].map(({ result }) => result);
-        await loseConfirmations();
-        await Promise.race(batch);
-        expect(mocks.routeReply).toHaveBeenCalledTimes(1);
-
-        firstRoute.resolve({
-          ok: false,
-          delivered: false,
-          cause: new PlatformMessageNotDispatchedError("offline", { cause: undefined }),
+    it.each([
+      { outcome: "arrives", second: [] },
+      { outcome: "is refused", second: [notice] },
+    ])("waits until the first notice $outcome", async ({ outcome, second }) => {
+      await withUnconfirmedRun(`slow-${outcome}`, async ({ send, loseConfirmations }) => {
+        const steered = createDeferred();
+        const deliver = vi.fn(async () => {
+          await steered.promise;
+          await new Promise(setImmediate);
+          if (outcome === "is refused") {
+            throw new PlatformMessageNotDispatchedError("refused", {
+              cause: undefined,
+              retryable: false,
+            });
+          }
         });
-        await Promise.all(batch);
-        await send(routed).result;
-        await send(routed).result;
-        expect(mocks.routeReply.mock.calls.map(([params]) => params.payload.text)).toEqual([
-          notice,
-          MISSING_REPLY_NOTICE_TEXT,
-          notice,
+        const first = send({ delivery: { deliver } });
+        const next = send({
+          resolve: async (steer) => {
+            const reply = await steer();
+            await vi.waitFor(() => expect(deliver).toHaveBeenCalled());
+            steered.resolve();
+            return reply;
+          },
+        });
+        await loseConfirmations();
+        await Promise.all([first.result, next.result]);
+        expect([first.sent, next.sent]).toEqual([[notice], second]);
+      });
+    });
+
+    type RouteResult = Awaited<ReturnType<typeof mocks.routeReply>>;
+    const routed: Message = { ctx: { Provider: "slack", Surface: "slack" } };
+    const routedTexts = () => mocks.routeReply.mock.calls.map(([params]) => params.payload.text);
+    const notSent = (options?: { retryable: false }) => ({
+      ok: false,
+      delivered: false,
+      cause: new PlatformMessageNotDispatchedError("offline", { cause: undefined, ...options }),
+    });
+
+    it.each<{ outcome: string; told: boolean; result: RouteResult }>([
+      { outcome: "arrived", told: true, result: { ok: true, delivered: true } },
+      {
+        outcome: "is kept for a later retry",
+        told: true,
+        result: { ...notSent(), queueCustody: "held" },
+      },
+      {
+        outcome: "may have arrived",
+        told: true,
+        result: { ok: true, delivered: false, ambiguous: true },
+      },
+      {
+        outcome: "failed for an unknown reason",
+        told: true,
+        result: { ok: false, delivered: false, cause: new Error("connection reset") },
+      },
+      {
+        outcome: "arrived in part",
+        told: true,
+        result: {
+          ...notSent(),
+          cause: createChannelPartialDeliveryError(notSent().cause, {
+            messageIds: ["first-part"],
+            visibleReplySent: true,
+          }),
+        },
+      },
+      { outcome: "failed before sending", told: false, result: notSent() },
+      {
+        outcome: "was refused by the platform",
+        told: false,
+        result: notSent({ retryable: false }),
+      },
+      {
+        outcome: "was canceled by a hook",
+        told: false,
+        result: { ok: true, delivered: false, suppressed: true },
+      },
+    ])("counts a routed notice that $outcome as told: $told", async ({ outcome, told, result }) => {
+      await withUnconfirmedRun(
+        `routed-${outcome.replaceAll(" ", "-")}`,
+        async ({ send, loseConfirmations }) => {
+          const firstRoute = createDeferred<RouteResult>();
+          mocks.routeReply.mockReturnValueOnce(firstRoute.promise);
+          const batch = [send(routed), send(routed), send(routed)];
+          await loseConfirmations();
+          await vi.waitFor(() => expect(routedTexts()).toEqual([notice]));
+          firstRoute.resolve(result);
+          await Promise.all(batch.map((message) => message.result));
+          await send(routed).result;
+          expect(routedTexts()).toEqual(told ? [notice] : [notice, notice]);
+        },
+      );
+    });
+
+    it.each([
+      { waiting: "another message still waits", others: 1, last: notice },
+      { waiting: "nobody else waits", others: 0, last: MISSING_REPLY_NOTICE_TEXT },
+    ])(
+      "does not count on an aborted message to send the notice when $waiting",
+      async ({ waiting, others, last }) => {
+        await withUnconfirmedRun(
+          `routed-abort-${waiting.replaceAll(" ", "-")}`,
+          async ({ send, loseConfirmations }) => {
+            const firstRoute = createDeferred<RouteResult>();
+            mocks.routeReply.mockReturnValueOnce(firstRoute.promise);
+            const abort = new AbortController();
+            const first = send(routed);
+            const aborted = send({ ...routed, replyOptions: { abortSignal: abort.signal } });
+            const rest = Array.from({ length: others }, () => send(routed));
+            await loseConfirmations();
+            await vi.waitFor(() => expect(routedTexts()).toEqual([notice]));
+            abort.abort();
+            await aborted.result;
+            expect(routedTexts()).toEqual([notice]);
+            firstRoute.resolve(notSent());
+            await Promise.all([first, ...rest].map((message) => message.result));
+            expect(routedTexts()).toEqual([notice, last]);
+          },
+        );
+      },
+    );
+
+    it("passes the notice on until one is sent", async () => {
+      await withUnconfirmedRun("routed-chain", async ({ send, loseConfirmations }) => {
+        mocks.routeReply
+          .mockResolvedValueOnce(notSent())
+          .mockResolvedValueOnce(notSent({ retryable: false }));
+        const batch = Array.from({ length: 5 }, () => send(routed));
+        await loseConfirmations();
+        await Promise.all(batch.map((message) => message.result));
+        expect(routedTexts()).toEqual([notice, notice, notice]);
+      });
+    });
+
+    it("counts the text that replaces a failed voice notice", async () => {
+      installCaptionedVoiceTestPlugin("telegram");
+      ttsMocks.state.synthesizeFinalAudio = true;
+      const voice: Message = { ...routed, cfg: { tts: { auto: "always" } } };
+      await withUnconfirmedRun("routed-voice", async ({ send, loseConfirmations }) => {
+        mocks.routeReply.mockResolvedValueOnce(notSent());
+        const first = send(voice);
+        await loseConfirmations();
+        await first.result;
+        await send(voice).result;
+        expect(
+          mocks.routeReply.mock.calls.map(([{ payload }]) => [payload.text, payload.mediaUrl]),
+        ).toEqual([
+          [notice, expect.any(String)],
+          [notice, undefined],
         ]);
+      });
+    });
+
+    it("does not keep the others waiting when a routed notice throws", async () => {
+      await withUnconfirmedRun("routed-throw", async ({ send, loseConfirmations }) => {
+        mocks.routeReply.mockRejectedValueOnce(new Error("route crashed"));
+        const batch = [send(routed), send(routed)];
+        await loseConfirmations();
+        await Promise.allSettled(batch.map((message) => message.result));
+        expect(routedTexts().filter((text) => text === notice)).toEqual([notice]);
+      });
+    });
+
+    it("still says that an answer is missing when nobody else can send the notice", async () => {
+      await withUnconfirmedRun("alone", async ({ send, loseConfirmations }) => {
+        mocks.routeReply.mockResolvedValueOnce(notSent());
+        const only = send(routed);
+        await loseConfirmations();
+        await only.result;
+        expect(routedTexts()).toEqual([notice, MISSING_REPLY_NOTICE_TEXT]);
       });
     });
 
