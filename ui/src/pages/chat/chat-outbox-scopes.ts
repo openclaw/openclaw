@@ -1,3 +1,4 @@
+import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
@@ -22,7 +23,10 @@ import {
   resolveStoredUiConversationIdentity,
   resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
-import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
+import {
+  parseSessionChangedEvent,
+  type ParsedSessionChangedEvent,
+} from "../../lib/sessions/session-row-reconcile.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatOutboxOwner,
@@ -111,14 +115,28 @@ export function readChatOutboxLane(
   return queue.length ? { ...scope, queue } : null;
 }
 
+function isTranscriptOnlyUpdate(
+  event: string,
+  [scope, payload]: ParsedSessionChangedEvent,
+): boolean {
+  const transcriptUpdate =
+    event === "session.message" || (event === "sessions.changed" && payload.phase === "message");
+  if (!transcriptUpdate || scope.runId || scope.clientRunId) {
+    return false;
+  }
+  const message = readSessionMessageIdentity(payload.message);
+  return message?.role !== "user" && !message?.runId;
+}
+
 export function collectChatOutboxes(host: ChatHost, event?: GatewayEventFrame): StoredChatOutbox[] {
   const owner = chatOutboxOwner(host);
   owner.syncHost(host, { notify: false });
   noteRecoveryPane(host, owner);
-  const eventScope = event ? readSessionChangedEvent(event.payload) : undefined;
-  if (event && !eventScope) {
+  const parsed = event && parseSessionChangedEvent(event.payload);
+  if (event && (!parsed || isTranscriptOnlyUpdate(event.event, parsed))) {
     return [];
   }
+  const eventScope = parsed?.[0];
   const scopes = new Map(
     listStoredChatOutboxes(host).map((outbox) => [storedChatOutboxScopeKey(outbox), outbox]),
   );

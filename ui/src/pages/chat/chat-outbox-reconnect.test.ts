@@ -2178,27 +2178,48 @@ it("does not dispatch a changed recorded destination after a settings wait", asy
   expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({ routingSessionKey: second });
 });
 
-it("blocks a later input only in the held input's recorded route", async () => {
-  const host = makeChatHost({
-    sessionKey: second,
-    chatQueue: [
-      { ...queued("held-a", "A one stays held", 1, "held"), routingSessionKey: first },
-      { ...queued("later-a", "A two must wait", 2, "waiting-idle"), routingSessionKey: first },
-      { ...queued("ready-b", "B may send", 3, "waiting-idle"), routingSessionKey: second },
-    ],
-    requestHandlers: { "chat.send": ack("ok"), "chat.history": idleChatHistory(second) },
-  });
-  admitAndSubscribe(host);
-  await flushChatQueueForEvent(host);
-  expect(
-    requestCalls(host.request, "chat.send").map(
-      ([, params]) => requireRecord(params, "send").message,
-    ),
-  ).toEqual(["B may send"]);
-  expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
-    { id: "held-a" },
-    { id: "later-a" },
-  ]);
+describe("Matrix threads sharing an outbox", () => {
+  const held = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+  const ready = "agent:main:matrix:direct:@alice:example.org:thread:$ab";
+  const note = { role: "assistant", model: "gateway-injected" };
+  const update = { sessionKey: held, hasActiveRun: false, lastRunId: "previous" };
+  const entry = { ...update, messageId: "entry" };
+  const reply = { ...note, __openclaw: { runId: "command" } };
+
+  it.each([
+    ["injected note", 0, "session.message", { ...entry, message: note }],
+    ["omitted body", 0, "session.message", entry],
+    ["collapsed update", 0, "sessions.changed", { ...update, phase: "message" }],
+    ["idle session", 1, "sessions.changed", { sessionKey: ready, hasActiveRun: false }],
+    ["user message", 1, "session.message", { ...entry, message: { role: "user" } }],
+    ["run", 1, "session.message", { ...entry, runId: "run" }],
+    ["client run", 1, "session.message", { ...entry, clientRunId: "client" }],
+    ["command reply", 1, "session.message", { ...entry, message: reply }],
+  ] as const)(
+    "%s keeps the held thread blocked (automatic sends in the other thread = %i)",
+    async (_, sends, event, payload) => {
+      const host = makeChatHost({
+        sessionKey: ready,
+        chatQueue: [
+          queued("held-a", "A one stays held", 1, "held", { routingSessionKey: held }),
+          queued("later-a", "A two must wait", 2, "waiting-idle", { routingSessionKey: held }),
+          queued("ready-b", "B may send", 3, "waiting-idle", { routingSessionKey: ready }),
+        ],
+        requestHandlers: { "chat.send": ack("ok"), "chat.history": idleChatHistory(ready) },
+      });
+      admitAndSubscribe(host);
+      await resumeStoredChatOutboxes(host, gatewayEventFrame(event, payload));
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(sends);
+      await flushChatQueueForEvent(host);
+      expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+        { sessionKey: ready, message: "B may send" },
+      ]);
+      expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+        { id: "held-a", sendState: "held" },
+        { id: "later-a", sendState: "waiting-idle" },
+      ]);
+    },
+  );
 });
 
 it("retires an owned history wait when its recorded route leaves the pane", async () => {
