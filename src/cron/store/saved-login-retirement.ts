@@ -110,6 +110,9 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
     .map(({ scopes }) => scopes)
     .find((scopes) => Array.isArray(scopes) && !scopes.includes("operator.admin"));
   const signedScript = requiresOperatorSource || payload?.kind === "operatorScript";
+  const acceptedTransfer =
+    !["agentTurn", "systemEvent"].includes(String(payload?.kind)) &&
+    savedSnapshot(operatorSource)?.profileId === ownerProfileId;
   const accessSource =
     snapshots.length || signedScript
       ? savedAccessSource(
@@ -148,7 +151,7 @@ export function retireSavedCronLogin(config: Record<string, unknown>): {
       ...(scopeLimit ? { scopeLimit } : {}),
       ...(accessSource ? { accessSource } : {}),
       ...(guestLimit ? { guestLimit } : {}),
-      ...(ownerTransferPending && !useTransferredOwnerAccount
+      ...(ownerTransferPending && !useTransferredOwnerAccount && !acceptedTransfer
         ? { ownerTransferPending: true }
         : {}),
       ...(dashboardOrigin

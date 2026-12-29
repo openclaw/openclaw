@@ -64,7 +64,10 @@ export async function executeJobCore(
   if (abortSignal?.aborted) {
     return resolveAbortError();
   }
-  const transferError = resolveCronOwnerTransferError(job);
+  const transferError =
+    job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent"
+      ? resolveCronOwnerTransferError(job)
+      : undefined;
   if (transferError) {
     return { status: "error", error: transferError, executionStarted: false };
   }

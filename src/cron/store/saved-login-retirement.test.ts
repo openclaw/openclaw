@@ -32,6 +32,21 @@ it("keeps the recorded owner over the person who saved last", () => {
   ).toEqual({ ...job, ownerProfileId: "alice", accessSource: { kind: "gateway" } });
 });
 
+it.each([
+  { kind: "script", signedBy: "bob", waits: false },
+  { kind: "script", signedBy: "alice", waits: true },
+  { kind: "agentTurn", signedBy: "bob", waits: true },
+])("a handed-over $kind signed in by $signedBy waits: $waits", ({ kind, signedBy, waits }) => {
+  const { config } = retireSavedCronLogin({
+    ...job,
+    payload: { kind },
+    ownerProfileId: "bob",
+    ownerTransferPending: true,
+    operatorSource: login({ profileId: signedBy }),
+  });
+  expect(config.ownerTransferPending ?? false).toBe(waits);
+});
+
 it("keeps a script copy and a stream with their person", () => {
   expect(
     retireSavedCronLogin({
