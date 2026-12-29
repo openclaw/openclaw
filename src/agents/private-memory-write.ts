@@ -24,7 +24,8 @@ export async function isMemoryFilePath(
     .replace(/(^|\/)user\.md$/, "$1USER.md");
   return (
     !path.isAbsolute(relativePath) &&
-    normalizeMemoryArtifactRelativePath(caseFoldedPath) !== undefined
+    (normalizeMemoryArtifactRelativePath(caseFoldedPath) !== undefined ||
+      /^memory\/.+\.md$/.test(caseFoldedPath))
   );
 }
 

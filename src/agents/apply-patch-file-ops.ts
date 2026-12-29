@@ -80,6 +80,10 @@ export async function resolvePatchFileOps(options: ApplyPatchFileOptions): Promi
       await guard(filePath);
       return await operations.createFileExclusive(filePath, content);
     },
+    remove: async (filePath) => {
+      await guard(filePath);
+      await operations.remove(filePath);
+    },
   };
 }
 
