@@ -1,10 +1,9 @@
 import { mergeCatalog } from "../lib/merge-catalog.ts";
 import type { TranslationMap } from "../lib/types.ts";
-import { enUpdateProgress } from "./en-update-progress.ts";
 import { enUpdateToast } from "./en-update-toast.ts";
 import { en } from "./en.ts";
 
-const { run: toastRun, dialog: toastDialog } = enUpdateProgress.updates;
+const { run: toastRun, dialog: toastDialog } = enUpdateToast.updates;
 
 const enUpdateActions = {
   updates: {

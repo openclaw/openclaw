@@ -95,7 +95,7 @@ import {
 import { createSidebarAttentionStore } from "./sidebar-attention-store.ts";
 import { createStartupLifecycle, type StartupStep } from "./startup-lifecycle.ts";
 import { bindUpdateConfigWriteInterlock } from "./update-config-interlock.ts";
-import { bindUpdateToast } from "./update-toast.tsx";
+import { bindUpdateToast } from "./update-toast.ts";
 import { openUpdateFailureTriage } from "./update-triage.ts";
 import { seedUserPreferences } from "./user-prefs-cache.ts";
 import { createWebPushCapability } from "./web-push.ts";

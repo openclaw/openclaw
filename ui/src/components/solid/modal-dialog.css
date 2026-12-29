@@ -244,6 +244,11 @@ openclaw-modal-dialog.viewport-edge-to-edge > .oc-modal-dialog {
   box-shadow: none;
 }
 
+openclaw-modal-dialog.viewport-edge-to-edge > .oc-modal-dialog > .mobile-update {
+  margin: calc(var(--safe-area-top) + 12px) calc(var(--safe-area-right) + 68px) 4px
+    calc(var(--safe-area-left) + 12px);
+}
+
 openclaw-modal-dialog.viewport-edge-to-edge > .oc-modal-dialog > .oc-modal-dialog__body,
 openclaw-modal-dialog.drawer > .oc-modal-dialog > .oc-modal-dialog__body,
 openclaw-modal-dialog.drawer--floating > .oc-modal-dialog > .oc-modal-dialog__body {

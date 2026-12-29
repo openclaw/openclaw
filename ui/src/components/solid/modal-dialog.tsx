@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 export function ModalDialogContent(props: {
   label: string;
   description: string;
+  notice?: JSX.Element;
   children?: JSX.Element;
   bindDialog: (element: HTMLDialogElement) => void;
   bindOverlayContainer: (element: HTMLElement) => void;
@@ -17,6 +18,7 @@ export function ModalDialogContent(props: {
       aria-description={props.description || undefined}
     >
       <span class="oc-modal-dialog__focus-guard" data-modal-focus-edge="start" tabindex={0} />
+      {props.notice}
       <div class="oc-modal-dialog__body">{props.children}</div>
       <div ref={props.bindOverlayContainer} class="oc-modal-dialog__overlay-content" />
       <span class="oc-modal-dialog__focus-guard" data-modal-focus-edge="end" tabindex={0} />

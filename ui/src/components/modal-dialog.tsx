@@ -1,5 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { onSettled } from "solid-js";
+import { MobileUpdate, updateDialog, setUpdateDialog } from "../app/mobile-update.tsx";
 import { acquireNativeOverlayOcclusion } from "../lib/native-overlay-occlusion.ts";
 import { composedParent } from "../lib/navigation-click.ts";
 import { focusProgrammatically } from "../lib/programmatic-focus.ts";
@@ -76,6 +77,7 @@ function setModalLayer(host: HTMLElement, open: boolean) {
   if (open) {
     layers.add(host);
   }
+  setUpdateDialog([...layers].at(-1));
   if (wasOpen !== layers.size > 0) {
     doc.defaultView?.dispatchEvent(
       new CustomEvent("openclaw:native-modal-state", { detail: { open: layers.size > 0 } }),
@@ -544,6 +546,7 @@ export const ModalDialog = defineSolidBridge<ModalDialogProperties, ModalDialogM
     const policy = createModalPolicy(host);
     return (
       <ModalDialogContent
+        notice={<MobileUpdate enabled={updateDialog() === host} layer="dialog" />}
         bindDialog={policy.bindDialog}
         bindOverlayContainer={policy.bindOverlayContainer}
         label={props.label}

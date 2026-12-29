@@ -267,7 +267,6 @@ const sourceFiles = [
   "en-systems.ts",
   "en-update-actions.ts",
   "en-update-history.ts",
-  "en-update-progress.ts",
   "en-update-toast.ts",
   "en-tool-diagnostics.ts",
   "en-transcripts.ts",
