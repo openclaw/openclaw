@@ -784,8 +784,8 @@ button.provider-row__summary:hover {
 }
 
 /* A question reads as a sentence, not as a section label. */
-.model-providers__start .settings-section__heading {
+.model-providers__start h2 {
   font-size: var(--control-ui-text-lg);
-  letter-spacing: normal;
+  letter-spacing: 0;
   text-transform: none;
 }
