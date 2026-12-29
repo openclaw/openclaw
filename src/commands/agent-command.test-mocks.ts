@@ -192,12 +192,25 @@ vi.mock("../skills/loading/workspace-skill-prompt.js", () => ({
   buildSkillSnapshot: vi.fn(() => undefined),
 }));
 
+// mock-isolation: Command suites supply skill entries without scanning host workspaces.
 vi.mock("../skills/loading/workspace-skill-loader.js", () => {
   const loadVisibleSkills = vi.fn<
     typeof import("../skills/loading/workspace-skill-loader.js").loadVisibleSkills
   >(() => []);
   return {
     loadVisibleSkills,
+    prepareWorkspaceSkillSelection: vi.fn<
+      typeof import("../skills/loading/workspace-skill-loader.js").prepareWorkspaceSkillSelection
+    >(async (workspaceDir, opts) => ({
+      entries: loadVisibleSkills(workspaceDir, opts),
+      skillFilter: opts?.skillFilter,
+      prepareUnfiltered: async () =>
+        loadVisibleSkills(workspaceDir, {
+          ...opts,
+          skillFilter: undefined,
+          agentSkillFilter: "ignore",
+        }),
+    })),
     prepareWorkspaceSkills: async (...args: Parameters<typeof loadVisibleSkills>) =>
       loadVisibleSkills(...args),
     loadWorkspaceSkills: vi.fn(() => []),
