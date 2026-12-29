@@ -231,12 +231,14 @@ describe("llama.cpp provider plugin", () => {
     const selected = {
       ...model,
       compat: undefined,
+      requestTimeoutMs: 42_000,
       params: { modelPath: DEFAULT_LLAMA_CPP_MODEL_URI },
     };
     const configured = { ...base, model: selected, phase: "configured" as const };
     const count = () => normalize(configured)?.parameterCount;
 
     expect(count()).toBe(7_518_069_290);
+    expect(normalize(configured)?.requestTimeoutMs).toBe(42_000);
     expect(selected).not.toHaveProperty("parameterCount");
     const pinnedDefault = `${DEFAULT_LLAMA_CPP_MODEL_URI}#${DEFAULT_LLAMA_CPP_MODEL_REVISION}`;
     selected.params.modelPath = pinnedDefault;

@@ -266,7 +266,9 @@ and slug until `grantTtlHours` passes; other agents need their own approval. It 
 offered only when OpenClaw can identify the agent. The plugin keeps up to 1,024
 standing grants and drops the oldest beyond that.
 
-An unresolved approval is denied after at most 600 seconds.
+An unresolved approval is denied after at most 600 seconds. Neither `opTimeoutMs`
+nor the [operation timeouts](/gateway/configuration-reference#operation-timeouts)
+change how long an approval stays valid.
 
 Policy is checked before every read, including cached ones. Disabling the plugin, or
 removing, denying, or retargeting a slug, takes effect without waiting for the cache to

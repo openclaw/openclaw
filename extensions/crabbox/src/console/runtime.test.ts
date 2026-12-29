@@ -179,6 +179,33 @@ describe("Crabbox CLI operations", () => {
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]).toBeDefined();
   });
+  it.for([undefined, 1_000, 300_000])(
+    "keeps the two-minute review and ticket expiry independent of the operation budget (%s)",
+    async (budget, { onTestFinished }) => {
+      const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+      onTestFinished(() => {
+        now.mockRestore();
+      });
+      const run = vi.fn(async () => result("released"));
+      const service = makeConsole(config, {
+        run,
+        cfg:
+          budget === undefined ? {} : { timeouts: { "plugin.crabbox.console.approval": budget } },
+      });
+      const command = { action: "stop", id: "example" };
+      const review = await service.approval(caller, command);
+      expect(review?.timeoutMs).toBe(120_000);
+      now.mockReturnValue(3_000);
+      review?.onResolution("allow-once");
+      await expect(service.execute(caller, command)).resolves.toMatchObject({ ok: true });
+      const expiring = await service.approval(caller, command);
+      now.mockReturnValue(5_000);
+      expiring?.onResolution("allow-once");
+      now.mockReturnValue(123_000);
+      await expect(service.execute(caller, command)).rejects.toThrow(/approval/);
+      expect(run).toHaveBeenCalledOnce();
+    },
+  );
   it("consumes a one-time approval even when a replacement session cannot use it", async () => {
     const run = vi.fn(async () => result("released"));
     const service = makeConsole(config, { run });

@@ -1,8 +1,13 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   MANAGED_LLAMA_CPP_CONFIG_REQUIRED_MESSAGE,
   resolveManagedLlamaCppProviderConfig,
 } from "./src/managed-provider-config.js";
+
+export function resolveLocalServiceReadyTimeoutMs(config?: OpenClawConfig): number {
+  return resolveTimeoutMs("plugin.llama-cpp.server-ready", 30_000, config);
+}
 
 export function inspectEmbeddingProviderSetup(params: {
   config: OpenClawConfig;

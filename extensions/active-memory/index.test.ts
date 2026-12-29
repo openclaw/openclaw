@@ -229,7 +229,7 @@ describe("active-memory plugin", () => {
       return { payloads: [{ text: summary }] };
     });
   const resolveCliBackendDispatchEligibility = vi.fn(
-    () => undefined as { provider: string } | undefined,
+    async (): Promise<{ provider: string } | undefined> => undefined,
   );
   const runtimeRunEmbeddedAgent = vi.fn(async (params: Record<string, unknown>) => {
     const sessionId =
@@ -2312,6 +2312,58 @@ describe("active-memory plugin", () => {
     expectRecallContains(await result, "User usually orders ramen.");
     expectLinesToContain(getActiveMemoryLines(sessionKey), "Active Memory: status=ok");
   });
+
+  it("injects CLI recall after a two-second eligibility lookup and a full preflight window", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const eligibility = createDeferred<{ provider: string }>();
+    resolveCliBackendDispatchEligibility.mockReturnValueOnce(eligibility.promise);
+    const sessionToggle = createDeferred<undefined>();
+    const lookup = vi.fn(() => sessionToggle.promise);
+    vi.spyOn(api.runtime.state, "openKeyedStore").mockReturnValue({ lookup });
+    const result = runRecall();
+    await vi.advanceTimersByTimeAsync(2_000);
+    eligibility.resolve({ provider: "fixture-cli" });
+    await vi.advanceTimersByTimeAsync(1_499);
+    sessionToggle.resolve(undefined);
+
+    expectRecallContains(await result, "lemon pepper wings");
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(lastRecallParams().timeoutMs).toBe(45_000);
+  });
+
+  it.each(["outer timeout", "overdue timer", "host cancellation"] as const)(
+    "does not start preflight or recall after %s during CLI eligibility",
+    async (stop) => {
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      configFile.timeouts = { "plugin.active-memory.before-prompt-hook": 2_500 };
+      const eligibility = createDeferred<{ provider: string }>();
+      resolveCliBackendDispatchEligibility.mockReturnValueOnce(eligibility.promise);
+      const host = new AbortController();
+      const completed = vi.fn();
+      const result = runRecall({
+        hookInvocation: { signal: host.signal, assertActive: () => host.signal.throwIfAborted() },
+      }).then(completed);
+      if (stop === "overdue timer") {
+        vi.spyOn(performance, "now").mockReturnValue(performance.now() + 2_500);
+      } else if (stop === "outer timeout") {
+        await vi.advanceTimersByTimeAsync(2_499);
+        expect(completed).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(completed).toHaveBeenCalledExactlyOnceWith(undefined);
+      } else {
+        host.abort();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(completed).toHaveBeenCalledExactlyOnceWith(undefined);
+      }
+      eligibility.resolve({ provider: "fixture-cli" });
+      await vi.advanceTimersByTimeAsync(0);
+      await result;
+
+      expect(completed).toHaveBeenCalledExactlyOnceWith(undefined);
+      expect(api.runtime.agent.session.resolveStorePath).not.toHaveBeenCalled();
+      expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    },
+  );
 
   it("fails open at the live deadline when pre-recall session state stalls", async () => {
     vi.useFakeTimers();

@@ -216,7 +216,6 @@ function buildSetupResult(params: {
         mode: params.config.models?.mode ?? "merge",
         providers: {
           [LLAMA_CPP_PROVIDER_ID]: buildLlamaCppProviderConfig({
-            config: params.config,
             existing: switchingFromExternal ? undefined : existing,
             managed: params.managed,
             modelInventory:
@@ -477,9 +476,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     }
 
     const planExisting = ctx.config.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
-    const provider = planExisting?.localService
-      ? planExisting
-      : buildLlamaCppProviderConfig({ config: ctx.config });
+    const provider = planExisting?.localService ? planExisting : buildLlamaCppProviderConfig();
     const planCacheDir = resolveLlamaCppModelCacheDir(provider);
     if (candidate) {
       const source = resolveLlamaCppModelSource(candidate.model);

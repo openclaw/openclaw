@@ -61,6 +61,11 @@ function extractBundledProviderPolicySurface(
   mod: Record<string, unknown>,
 ): BundledProviderPolicySurface | null {
   const surface: BundledProviderPolicySurface = extractProviderPolicySurface(mod) ?? {};
+  if (typeof mod.resolveLocalServiceReadyTimeoutMs === "function") {
+    Object.assign(surface, {
+      resolveLocalServiceReadyTimeoutMs: mod.resolveLocalServiceReadyTimeoutMs,
+    });
+  }
   if (typeof mod.supportsNativeAudioInput === "function") {
     Object.assign(surface, { supportsNativeAudioInput: mod.supportsNativeAudioInput });
   }

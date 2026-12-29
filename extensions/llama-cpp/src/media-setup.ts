@@ -246,7 +246,6 @@ export async function runLlamaCppMediaSetup(
     presetPath = resolveLlamaCppPresetPath(managed);
     const selectedIds = new Set(recipes.map((recipe) => recipe.id));
     const provider = buildLlamaCppProviderConfig({
-      config: ctx.config,
       existing,
       managed,
       modelInventory: [

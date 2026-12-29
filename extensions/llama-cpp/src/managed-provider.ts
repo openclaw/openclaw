@@ -5,6 +5,7 @@ import type {
   ProviderWrapStreamFnContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { llamaCppProviderDiscovery } from "../provider-discovery.js";
 import {
   DEFAULT_LLAMA_CPP_MODEL_REVISION,
@@ -113,18 +114,29 @@ export function registerLlamaCppProvider(
     ],
     normalizeResolvedModel: ({ config, model, phase }) => {
       const provider = config?.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
-      const source = model.params?.modelPath;
       if (
         phase !== "configured" ||
-        model.parameterCount !== undefined ||
         model.provider !== LLAMA_CPP_PROVIDER_ID ||
+        !provider?.localService
+      ) {
+        return undefined;
+      }
+      const timedModel =
+        model.requestTimeoutMs === undefined && provider.timeoutSeconds === undefined
+          ? {
+              ...model,
+              requestTimeoutMs: resolveTimeoutMs("plugin.llama-cpp.inference", 600_000, config),
+            }
+          : undefined;
+      const source = model.params?.modelPath;
+      if (
+        model.parameterCount !== undefined ||
         model.api !== "openai-completions" ||
-        !provider?.localService ||
         model.baseUrl !== provider.baseUrl ||
         !resolveLlamaCppPresetPath(provider.localService) ||
         typeof source !== "string"
       ) {
-        return undefined;
+        return timedModel;
       }
       // The default recipe pins its revision outside its public URI. Match the
       // same pin for size only, leaving the selected artifact and cache path alone.
@@ -135,7 +147,9 @@ export function registerLlamaCppProvider(
           ? DEFAULT_LLAMA_CPP_MODEL_URI
           : path,
       );
-      return recipe ? { ...model, parameterCount: recipe.parameterCount } : undefined;
+      return recipe
+        ? { ...(timedModel ?? model), parameterCount: recipe.parameterCount }
+        : timedModel;
     },
     prepareDynamicModel: async (ctx) => {
       if (ctx.config?.models?.providers?.[LLAMA_CPP_PROVIDER_ID]?.localService) {

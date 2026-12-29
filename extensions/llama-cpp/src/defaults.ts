@@ -1,20 +1,17 @@
 import os from "node:os";
 import path from "node:path";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { resolveManagedResourceStateDir } from "openclaw/plugin-sdk/state-paths";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 
 export const LLAMA_CPP_HF_PREFIX = /^(?:hf|huggingface):(?:\/\/)?/iu;
 export const LLAMA_CPP_PROVIDER_ID = "llama-cpp";
 export const LLAMA_CPP_PROVIDER_LABEL = "llama.cpp";
 export const LLAMA_CPP_LOCAL_AUTH_MARKER = "llama-cpp-local";
 export const LLAMA_CPP_DEFAULT_PORT = 19_432;
-const LLAMA_CPP_READY_TIMEOUT_MS = 30_000;
 const LLAMA_CPP_IDLE_STOP_MS = 10 * 60_000;
 
 export const DEFAULT_LLAMA_CPP_MODEL_ID = "gemma-4-e4b-it-q4_k_m";
@@ -173,7 +170,6 @@ export function buildLlamaCppModel(
 
 export function buildLlamaCppProviderConfig(
   params: {
-    config?: OpenClawConfig;
     existing?: ModelProviderConfig;
     managed?: {
       baseUrl: string;
@@ -201,9 +197,6 @@ export function buildLlamaCppProviderConfig(
     baseUrl:
       managed?.baseUrl ?? existing?.baseUrl ?? `http://127.0.0.1:${LLAMA_CPP_DEFAULT_PORT}/v1`,
     api: "openai-completions",
-    timeoutSeconds:
-      existing?.timeoutSeconds ??
-      resolveTimeoutSeconds("plugin.llama-cpp.inference", 600, params.config),
     ...(managed
       ? {
           localService: {
@@ -211,13 +204,6 @@ export function buildLlamaCppProviderConfig(
             command: managed.command,
             args: managed.args,
             healthUrl: managed.healthUrl,
-            readyTimeoutMs:
-              existing?.localService?.readyTimeoutMs ??
-              resolveTimeoutMs(
-                "plugin.llama-cpp.server-ready",
-                LLAMA_CPP_READY_TIMEOUT_MS,
-                params.config,
-              ),
             idleStopMs: existing?.localService?.idleStopMs ?? LLAMA_CPP_IDLE_STOP_MS,
           },
         }

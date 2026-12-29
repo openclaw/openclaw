@@ -82,11 +82,12 @@ describe("matrix scenario runtime shared", () => {
     { observeTrigger: false, reply: false, error: "did not observe the trigger event" },
     { observeTrigger: true, reply: false, error: undefined },
     { observeTrigger: true, reply: true, error: "unexpected SUT reply" },
+    { observeTrigger: true, reply: true, early: true, error: "unexpected SUT reply" },
   ])(
-    "requires observed ingress throughout the no-reply window (trigger=$observeTrigger, reply=$reply)",
-    async ({ observeTrigger, reply, error }) => {
+    "requires observed ingress throughout the no-reply window (trigger=$observeTrigger, reply=$reply, early=$early)",
+    async ({ observeTrigger, reply, early, error }) => {
       vi.useFakeTimers();
-      const replyAt = Date.now() + 8_000;
+      const replyAt = Date.now() + (early ? 2_000 : 8_000);
       let polls = 0;
       mockMatrixQaHttp(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : input);
@@ -98,8 +99,9 @@ describe("matrix scenario runtime shared", () => {
         }
         polls += 1;
         if (polls > 1) {
+          const pollMs = Number(url.searchParams.get("timeout"));
           await new Promise<void>((resolve) => {
-            setTimeout(resolve, Number(url.searchParams.get("timeout")));
+            setTimeout(resolve, reply ? Math.min(pollMs, replyAt - Date.now()) : pollMs);
           });
         }
         const event =
@@ -126,7 +128,7 @@ describe("matrix scenario runtime shared", () => {
               "trigger event: $trigger\ntrigger sender: @observer:matrix-qa.test\nwaited 8000ms with no SUT reply",
           });
       try {
-        await vi.advanceTimersByTimeAsync(7_999);
+        await vi.advanceTimersByTimeAsync(early ? 1_999 : 7_999);
         expect(settled).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
         expect(settled).toHaveBeenCalledOnce();

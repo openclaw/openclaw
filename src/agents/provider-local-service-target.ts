@@ -4,6 +4,7 @@ import type {
   ModelProviderLocalServiceConfig,
 } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveDirectBundledProviderPolicySurface } from "../plugins/provider-policy-surface.js";
 import type { ProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
 
 export type ProviderLocalServiceTarget = {
@@ -21,9 +22,26 @@ export type ProviderLocalServiceLease = { release: () => void };
 
 export function configuredLocalService(
   provider: Pick<ModelProviderConfig, "localService" | "name">,
+  providerId: string,
+  config?: OpenClawConfig,
 ): ProviderLocalServiceTarget["service"] {
   const service = provider.localService;
-  return service && provider.name ? { ...service, providerName: provider.name } : service;
+  if (!service) {
+    return undefined;
+  }
+  const readyTimeoutMs =
+    service.readyTimeoutMs ??
+    resolveDirectBundledProviderPolicySurface(providerId)?.resolveLocalServiceReadyTimeoutMs?.(
+      config,
+    );
+  if (!provider.name && readyTimeoutMs === service.readyTimeoutMs) {
+    return service;
+  }
+  return {
+    ...service,
+    ...(provider.name ? { providerName: provider.name } : {}),
+    ...(readyTimeoutMs !== undefined ? { readyTimeoutMs } : {}),
+  };
 }
 
 export type AcquireConfiguredProviderLocalService = (
@@ -42,7 +60,7 @@ export function resolveConfiguredProviderLocalServiceTarget(
   if (!isConfiguredProviderBaseUrl(target.baseUrl, readConfiguredProviderBaseUrl(provider))) {
     throw new Error(`Local endpoint must match models.providers.${target.providerId}.baseUrl`);
   }
-  return { ...target, service: configuredLocalService(provider) };
+  return { ...target, service: configuredLocalService(provider, target.providerId, config) };
 }
 
 function readConfiguredProviderBaseUrl(

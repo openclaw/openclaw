@@ -4,7 +4,7 @@ import type {
   PluginServiceSchedulerV1,
   PluginServiceSessionWorkV1,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
+import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { actions, consoleTools, describeAction, docsFor, fieldsFor } from "./catalog.js";
 import { createConsoleRunner, previewCoordinator, type PinnedTransport } from "./coordinator.js";
 import { leaseView, record } from "./lease.js";
@@ -68,7 +68,7 @@ type Operation = {
 const perSession = 32;
 const historyLimit = 128;
 const keepMs = 30 * 60_000;
-const MAX_REVIEW_MS = 120_000;
+const reviewMs = 120_000;
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const number = (value: unknown, fallback: number) => (typeof value === "number" ? value : fallback);
 const keyFor = (actor: Caller, plan: Plan) =>
@@ -373,10 +373,6 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     if (tickets.size >= 64) {
       throw new Error("Too many pending approvals. Retry after they expire.");
     }
-    const reviewMs = Math.min(
-      MAX_REVIEW_MS,
-      resolveTimeoutMs("plugin.crabbox.console.approval", MAX_REVIEW_MS, deps.cfg),
-    );
     const deadline = Date.now() + reviewMs;
     let resolved = false;
     return {

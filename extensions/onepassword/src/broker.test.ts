@@ -148,6 +148,25 @@ it.each([
   expect(getItem).not.toHaveBeenCalled();
 });
 
+it.for([undefined, 1_000, 900_000])(
+  "keeps ten minutes for approval regardless of the operation budget (%s)",
+  async (budget, { onTestFinished }) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.onepassword.approval": budget }));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const { broker, advance, getItem } = setup();
+    const access = await prepareGet(broker, "delayed", "approval");
+    const approval = access.hook?.requireApproval;
+    expect(approval?.timeoutMs).toBe(600_000);
+    advance(2_000);
+    expect(getItem).not.toHaveBeenCalled();
+    await approval?.onResolution?.("allow-once");
+    await access.get();
+    expect(getItem).toHaveBeenCalledOnce();
+  },
+);
+
 it("handles allow-once, deny, timeout, and cancellation decisions", async () => {
   const { broker, expectAudit, pending } = setup();
   const approved = await prepareGet(broker, "approve-1", "approval", "one use");
