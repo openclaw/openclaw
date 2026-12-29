@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../test/helpers/run-node-script.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { deriveSessionTotalTokens, normalizeUsage } from "../usage.js";
 import { declarePromptHistoryRewrite } from "./prompt-cache-observability.js";
@@ -71,6 +72,31 @@ describe("prompt cache request observer", () => {
     currentTestScope = String(++testScope);
   });
   afterEach(restoreMocksAndEnvs);
+
+  it("distinguishes internal tool ID rewrites from changes to the encoded prefix", async () => {
+    vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
+    const observer = createObserver(scopedKey("tool-id"));
+    const request = async (id: string, wireId: string, cacheRead: number) => {
+      const message = makeAgentAssistantMessage({
+        content: [{ type: "toolCall", id, name: "lookup", arguments: {} }],
+      });
+      await observer.onModelRequest(model, { messages: [message] });
+      const input = [{ type: "function_call", call_id: wireId, name: "lookup", arguments: "{}" }];
+      observer.onModelUsage({ input: 100, cacheRead }, fingerprint({ input }));
+      return observer.getObservation();
+    };
+    await request("call_a|item_1", "call_a", 20_000);
+    expect(await request("call_a|item_2", "call_a", 8_000)).toMatchObject({
+      changes: [{ code: "historyRewrite", detail: expect.stringContaining("content[0].id") }],
+      providerPrefix: "prefix-match",
+      dropCause: "provider-cache-reuse-lost:unchanged-prefix",
+    });
+    expect(await request("call_b|item_3", "call_b", 0)).toMatchObject({
+      changes: [{ code: "historyRewrite" }],
+      providerPrefix: "message:0.call_id",
+      dropCause: "tracked-input-change",
+    });
+  });
 
   it("pairs a drop with the last measured wire request across missing usage and run boundaries", async () => {
     const sessionId = scopedKey("wire-pair");
