@@ -714,7 +714,15 @@ export function applyToolCatalogCompaction(
       return false;
     }
     const { source } = classifyAgentToolSource(tool);
-    return (source === "mcp" && aliases?.has(tool.name)) || selected({ source, name: tool.name });
+    return (
+      (source === "mcp" && aliases?.has(tool.name)) ||
+      (params.selectPluginTools !== undefined &&
+        getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined &&
+        (catalogRef.directClientToolNames?.has(tool.name) === true ||
+          (catalogRef.hasSessionToolListing === true &&
+            !catalogRef.sessionPinnedToolNames?.has(tool.name)))) ||
+      selected({ source, name: tool.name })
+    );
   };
   const isDirectVisible = createFamilyVisibility({
     tools,

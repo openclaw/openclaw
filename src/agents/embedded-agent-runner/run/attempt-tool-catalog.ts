@@ -121,6 +121,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         getPluginToolMeta(match)?.mcp &&
         deferredBySelector({ source: "mcp", name })
       ) {
+        if (additive && definitions && !listed) {
+          legacyRefusalAliases = new Set(legacyRefusalAliases).add(name);
+        }
         if (!deferredBySelector({ source: "mcp", name: match.name })) {
           (aliases ??= new Set()).add(match.name);
         }
@@ -156,26 +159,28 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     } else if (snapshot?.bindings) {
       names = new Set();
       const reserved = normalizeReservedToolNames(legacyRefusalAliases);
+      for (const [name, identity] of snapshot.bindings) {
+        if (identity && !(snapshot.requesterChanged && reserved.has(name.toLowerCase()))) {
+          placeVerified(name, identity);
+        }
+      }
       if (additive) {
-        const namesFor = createSessionToolNameResolver(snapshot.bindings, reserved, () =>
-          collectAllowedToolNames({
+        const marked = tools.filter(
+          (tool) => getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined,
+        );
+        const namesFor = createSessionToolNameResolver(snapshot.bindings, reserved, () => [
+          ...collectAllowedToolNames({
             tools: current.effectiveTools,
             clientTools: input.bundleTools.clientTools,
           }),
-        );
-        for (const tool of tools) {
-          if (getPluginToolMeta(tool)?.alwaysLoadedRank === undefined) {
-            continue;
-          }
+          ...(names ?? []),
+          ...marked.map((tool) => tool.name),
+        ]);
+        for (const tool of marked) {
           const published = namesFor(tool, !snapshot.requesterChanged);
           if (published.length !== 1 || published[0] !== tool.name) {
             (publishedNames ??= new Map()).set(tool.name, published);
           }
-        }
-      }
-      for (const [name, identity] of snapshot.bindings) {
-        if (identity && !(snapshot.requesterChanged && reserved.has(name.toLowerCase()))) {
-          placeVerified(name, identity);
         }
       }
     }
