@@ -1459,7 +1459,6 @@
     "native.android.b6a850f75a8ff0d7": "Paylaşılan bir Gateway belirtecini veya operatör tarafından sağlanan bir belirteci yapıştırın.",
     "native.android.b6b59c587196816e": "Önce",
     "native.android.b6cbb8ccb07243d6": "${thousands} bin",
-    "native.android.b6d478bc81620948": "Yanıtın başlangıcı şöyle. %1$s",
     "native.android.b6d4a2bc10e2a8e9": "Sohbeti yenile",
     "native.android.b6fe88c88e3b6e43": "Gateway, etkin ${issue.target.title} sağlayıcısını belirleyemedi",
     "native.android.b703bcf5f901c629": "Video kaydet",

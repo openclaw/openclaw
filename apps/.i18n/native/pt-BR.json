@@ -1455,7 +1455,6 @@
     "native.android.b6a850f75a8ff0d7": "Cole um token compartilhado do Gateway ou um token emitido pelo operador.",
     "native.android.b6b59c587196816e": "Antes",
     "native.android.b6cbb8ccb07243d6": "${thousands} mil",
-    "native.android.b6d478bc81620948": "Aqui está o início da resposta. %1$s",
     "native.android.b6d4a2bc10e2a8e9": "Atualizar chat",
     "native.android.b6fe88c88e3b6e43": "O Gateway não identificou o provedor ${issue.target.title} ativo",
     "native.android.b703bcf5f901c629": "Gravar vídeo",
