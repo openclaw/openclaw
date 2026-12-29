@@ -57,7 +57,8 @@ async function openSessionWorkspaceFileView(
   sessionWorkspaceForHost(state).publish();
 }
 
-function revealSessionWorkspaceFile(state: SessionWorkspaceHost, path: string) {
+function revealSessionWorkspaceFile(state: SessionWorkspaceHost, filePath: string) {
+  const path = filePath.replace(/^\.\//, "");
   const workspace = getSessionWorkspace(state);
   selectSessionWorkspacePreview(state, null, { restoreNavigation: false });
   clearWorkspaceTimer(workspace);

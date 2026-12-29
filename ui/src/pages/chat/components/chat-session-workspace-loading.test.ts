@@ -136,10 +136,10 @@ it.each(["file", "missing", "repository", "oversized", "unavailable", "directory
   async (status) => {
     const { state, resolve, props, settled, reload, listFiles, listing } = await fixture();
     const workspace = getSessionWorkspace(state);
-    const folder = status === "file" ? "./@team" : "reports";
-    const target = `${folder}/last.md`;
-    workspace.browserPath = status === "file" ? "@team" : folder;
-    workspace.pendingReveal = `${workspace.browserPath}/last.md`;
+    const folder = status === "repository" ? "" : "./@team";
+    const target = folder ? `${folder}/last.md` : "./@report.md";
+    workspace.browserPath = folder ? "@team" : "";
+    workspace.pendingReveal = target.slice(2);
     const local = status === "file" || status === "missing";
     const page: SessionWorkspaceListResult = {
       ...listing,
@@ -154,13 +154,15 @@ it.each(["file", "missing", "repository", "oversized", "unavailable", "directory
     }
     const path = `/workspace/${target}`;
     const statFiles = vi.fn().mockResolvedValue({ files: [{ path, status }] });
-    const getFile = vi.fn().mockResolvedValue({ file: textFile(target, "last") });
+    const getFile = vi
+      .fn()
+      .mockResolvedValue({ file: textFile(target.slice(2), "last", { workspacePath: target }) });
     if (status === "oversized" || status === "unavailable") {
       getFile.mockRejectedValue(
         gatewayRequestError("INVALID_REQUEST", status, {
           details: {
             type: status === "oversized" ? "session_file_too_large" : "session_file_not_found",
-            path: target,
+            path: target.slice(2),
           },
         }),
       );

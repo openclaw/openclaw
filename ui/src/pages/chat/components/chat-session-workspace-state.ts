@@ -326,10 +326,12 @@ async function confirmWorkspaceFile(
   relativePath: string,
 ) {
   if (!root) {
+    const matches = (path: unknown) =>
+      typeof path === "string" && path.replace(/^\.\//, "") === relativePath.replace(/^\.\//, "");
     try {
       const result = await state.sessions.getFile(sessionKey, relativePath, { agentId });
       const file = result?.file;
-      return file && !file.missing && (file.workspacePath ?? file.path) === relativePath;
+      return file && !file.missing && matches(file.workspacePath ?? file.path);
     } catch (error) {
       const details = error instanceof GatewayRequestError ? error.details : null;
       return (
@@ -338,7 +340,7 @@ async function confirmWorkspaceFile(
         "type" in details &&
         details.type === "session_file_too_large" &&
         "path" in details &&
-        details.path === relativePath
+        matches(details.path)
       );
     }
   }
@@ -404,7 +406,7 @@ export function loadSessionWorkspace(
         const name = pendingReveal.slice(pendingReveal.lastIndexOf("/") + 1);
         const literal =
           browser.path.startsWith("./") ||
-          (!browser.path && files?.root && (name.startsWith("@") || /^~(?:$|[\\/])/.test(name)));
+          (!browser.path && (name.startsWith("@") || /^~(?:$|[\\/])/.test(name)));
         const target = entry?.path ?? (literal ? `./${pendingReveal}` : pendingReveal);
         const confirmed = entry
           ? entry.kind === "file"
