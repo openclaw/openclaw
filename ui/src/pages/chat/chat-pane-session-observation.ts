@@ -231,6 +231,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     const canonicalListPublished =
       previousCanonical?.sessions === this.context.sessions &&
       canonicalListRevision > previousCanonical.revision;
+    const { transcriptOnly } = stateValue;
     const selectedSessionDeleted = this.context.sessions.deletionState(
       state.sessionKey,
       resolveChatAgentId(state),
@@ -277,11 +278,12 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     this.canonicalSessionList = {
       sessions: this.context.sessions,
       revision: canonicalListRevision,
-      outboxState: canonicalListPublished
-        ? outboxState
-        : previousCanonical?.sessions === this.context.sessions
-          ? previousCanonical.outboxState
-          : undefined,
+      outboxState:
+        canonicalListPublished && !transcriptOnly
+          ? outboxState
+          : previousCanonical?.sessions === this.context.sessions
+            ? previousCanonical.outboxState
+            : undefined,
     };
     if (applySelectedSessionProjection(state, selectedSession)) {
       if (this.presented) {
@@ -313,6 +315,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       this.presented,
     );
     this.reconcileWaitingApprovalSnapshot();
+    if (transcriptOnly) {
+      return;
+    }
     if (reconciledLocalCompletion) {
       void resumeStoredChatOutboxes(state);
       return;

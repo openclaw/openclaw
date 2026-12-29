@@ -129,8 +129,8 @@ export function createSessionManagedListRefresh(
         isErrorCurrent: (() => boolean) | undefined,
       ) => PrimarySessionListPresentation;
       retirePublication: () => void;
-      absorb: () => void;
-      retry: (delayMs: number) => void;
+      absorb: () => boolean;
+      retry: (delayMs: number, transcriptOnly?: boolean) => void;
       options: (agentId?: string | null) => SessionRefreshOptions;
     };
   },
@@ -327,7 +327,10 @@ export function createSessionManagedListRefresh(
         const current = consumer.presentation?.isCurrent() === true;
         if (current) {
           if (isAgentDatabaseInspectionPendingError(failure?.error)) {
-            primary.retry(resolveGatewayReadRetryDelayMs(failure?.error, primaryRetryAttempt++));
+            primary.retry(
+              resolveGatewayReadRetryDelayMs(failure?.error, primaryRetryAttempt++),
+              consumer.options.transcriptOnly,
+            );
           } else {
             primaryRetryAttempt = 0;
           }
@@ -447,10 +450,11 @@ export function createSessionManagedListRefresh(
   };
 
   const admitPrimary = (
-    explicitOptions?: SessionRefreshOptions,
+    request?: SessionRefreshOptions | "event",
     bootstrap = false,
     isErrorCurrent?: () => boolean,
   ): Promise<SessionRefreshAttempt | null> => {
+    const explicitOptions = request === "event" ? primary.options() : request;
     if (
       primaryRead ||
       (!explicitOptions &&
@@ -483,10 +487,14 @@ export function createSessionManagedListRefresh(
       queuedPrimary = null;
     }
     requestedRoster = false;
-    if (!options.append) {
-      primary.absorb();
-    }
     const prepared = prepareSessionRefreshOptions(options, snapshot);
+    if (!options.append) {
+      const independent = primary.absorb();
+      if (request === "event" || options.transcriptOnly) {
+        prepared.transcriptOnly =
+          !independent && !queued?.completions.some(({ options: other }) => !other.transcriptOnly);
+      }
+    }
     const consumer: PrimarySessionListRead = {
       options: prepared,
       completion: createDeferredCore(),
@@ -699,7 +707,7 @@ export function createSessionManagedListRefresh(
         if (!isPageActive() || !primary.demanded()) {
           return false;
         }
-        await admitPrimary(primary.options());
+        await admitPrimary("event");
       }
       return true;
     },

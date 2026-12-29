@@ -25,6 +25,7 @@ export function createSessionEventRefreshCoordinator({
   let pending: object | null = null;
   let revision = 0;
   let queued = false;
+  let independent = false;
   let retryAt: number | null = null;
   let fallback: ReturnType<typeof setTimeout> | undefined;
   let windowExpiry: number | undefined;
@@ -34,6 +35,10 @@ export function createSessionEventRefreshCoordinator({
   let cancelWindowExpiry: (() => void) | undefined;
   const needsRefresh = () => queued || (!windowRead && windowWake?.queued);
 
+  const queue = (transcriptOnly = false) => {
+    queued = true;
+    independent ||= !transcriptOnly;
+  };
   const clearTimer = () => {
     clearTimeout(timer);
     timer = 0;
@@ -60,6 +65,7 @@ export function createSessionEventRefreshCoordinator({
     const event = queued;
     const wake = windowWake;
     if (wake) {
+      independent ||= wake.queued;
       wake.queued = false;
     }
     queued = false;
@@ -90,6 +96,9 @@ export function createSessionEventRefreshCoordinator({
     clearTimer();
     queued = false;
     retryAt = null;
+    const hasIndependentTrigger = independent || Boolean(windowWake?.queued);
+    independent = false;
+    return hasIndependentTrigger;
   };
   const acceptWindowExpiry = (receipt: SessionWindowExpiry | null | undefined, append = false) => {
     const next = receipt?.at;
@@ -175,18 +184,18 @@ export function createSessionEventRefreshCoordinator({
     scheduleFallback() {
       fallback ??= setTimeout(() => {
         fallback = undefined;
-        queued = true;
+        queue();
         arm();
       }, 60_000);
     },
-    scheduleRetry(delayMs: number) {
+    scheduleRetry(delayMs: number, transcriptOnly = false) {
       retryAt = monotonicDeadlineAfter(delayMs);
-      queued = true;
+      queue(transcriptOnly);
       clearTimer();
       arm(false);
     },
-    schedule() {
-      queued = true;
+    schedule(transcriptOnly = false) {
+      queue(transcriptOnly);
       arm();
     },
     setActive(next: boolean, markDirty = false) {
@@ -195,7 +204,9 @@ export function createSessionEventRefreshCoordinator({
         arm(false);
         return;
       }
-      queued ||= markDirty;
+      if (markDirty) {
+        queue();
+      }
       clearTimer();
     },
     absorb,

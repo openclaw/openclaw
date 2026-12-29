@@ -22,6 +22,7 @@ import type { SessionChangedRowResult } from "./session-row-reconcile.ts";
 export type SessionState = {
   result: SessionsListResult | null;
   resultCached?: boolean;
+  transcriptOnly?: boolean;
   agentId: string | null;
   modelOverrides: Readonly<Record<string, string | null>>;
   loading: boolean;
@@ -67,6 +68,7 @@ export type SessionListOptions = SchemaContract<
 export type SessionRefreshOptions = SessionListOptions & {
   force?: boolean;
   backgroundHydrate?: boolean;
+  transcriptOnly?: boolean;
 };
 
 export type SessionRefreshOutcome =

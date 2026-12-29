@@ -11,7 +11,10 @@ import {
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
-import type { SessionChangedRowResult } from "../../lib/sessions/session-row-reconcile.ts";
+import {
+  isTranscriptOnlyUpdate,
+  type SessionChangedRowResult,
+} from "../../lib/sessions/session-row-reconcile.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
 import { invalidateChatBranches, refreshChatBranches } from "./chat-history-branches.ts";
 import {
@@ -298,7 +301,7 @@ function handleSessionMessageEvent(
       state.pendingSessionMessageReloadSessionKey = null;
       return true;
     }
-    void refreshCurrentChatSessionList(state).then(() => {
+    void refreshCurrentChatSessionList(state, isTranscriptOnlyUpdate(frame, event)).then(() => {
       if (!state.pendingSessionMessageReloadSessionKey || state.chatRunId !== runIdBeforeApply) {
         return;
       }

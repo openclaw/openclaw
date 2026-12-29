@@ -122,11 +122,15 @@ function buildChatSessionListOptions(state: ChatSessionListHost): SessionListOpt
   };
 }
 
-export function refreshCurrentChatSessionList(host: ChatSessionRefreshHost): Promise<void> {
+export function refreshCurrentChatSessionList(
+  host: ChatSessionRefreshHost,
+  transcriptOnly = false,
+): Promise<void> {
   return host.sessions.refresh({
     ...buildChatSessionListOptions(host),
     ...scopedAgentListParamsForSession(host, host.sessionKey),
     force: true,
+    ...(transcriptOnly ? { transcriptOnly } : {}),
   });
 }
 

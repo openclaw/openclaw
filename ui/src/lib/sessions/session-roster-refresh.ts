@@ -159,7 +159,8 @@ export function createSessionRosterRefresh(
         foregroundPublicationGeneration += 1;
       },
       absorb: () => eventRefreshCoordinator.absorb(),
-      retry: (delayMs) => eventRefreshCoordinator.scheduleRetry(delayMs),
+      retry: (delayMs, transcriptOnly) =>
+        eventRefreshCoordinator.scheduleRetry(delayMs, transcriptOnly),
       options: (agentId) => replacementOptions(agentId),
     },
   });
@@ -188,7 +189,13 @@ export function createSessionRosterRefresh(
     const warmRevision = primaryWindows.revision;
     const isCurrent = () =>
       host.connection.isCurrent(scope) && publicationGeneration === foregroundPublicationGeneration;
-    const { append = false, force: _force, backgroundHydrate = false, ...requestOptions } = options;
+    const {
+      append = false,
+      force: _force,
+      backgroundHydrate = false,
+      transcriptOnly,
+      ...requestOptions
+    } = options;
     const { offset: _offset, ...pageOptions } = requestOptions;
     const durableListOptions = append
       ? prepareSessionRefreshOptions(pageOptions, host.snapshot())
@@ -277,7 +284,7 @@ export function createSessionRosterRefresh(
               observations.rowRevision,
             )
           ) {
-            eventRefreshCoordinator.schedule();
+            eventRefreshCoordinator.schedule(transcriptOnly);
           }
           const notifyObserved = observations.stageObservedRows(
             result?.sessions ?? [],
@@ -311,6 +318,7 @@ export function createSessionRosterRefresh(
               deletedSessions: [],
             },
             error ? "session-observer" : undefined,
+            transcriptOnly,
           );
           notifyObserved();
           return { options, matchesRequestedQuery: true, result, outcome: { status: "refreshed" } };
@@ -356,12 +364,11 @@ export function createSessionRosterRefresh(
     refresh: (isCurrent) =>
       host.background(eventRefreshCoordinator, async () => {
         if (!isPageActive() || !demanded()) {
-          eventRefreshCoordinator.setActive(false, true);
+          eventRefreshCoordinator.setActive(false);
+        } else if (await requests.refreshEvent(isCurrent)) {
           return;
         }
-        if (!(await requests.refreshEvent(isCurrent))) {
-          eventRefreshCoordinator.schedule();
-        }
+        eventRefreshCoordinator.schedule(true);
       }),
   });
 
@@ -607,6 +614,7 @@ export function createSessionRosterRefresh(
       options: {
         agentId?: string | null;
         primarySnapshotApplied?: boolean;
+        transcriptOnly?: boolean;
         affectsPrimary?: boolean;
         affectedLists?: ReadonlySet<ManagedSessionList>;
         readAt?: number;
@@ -622,7 +630,7 @@ export function createSessionRosterRefresh(
         !options.primarySnapshotApplied &&
         (options.affectsPrimary ?? matchesAgent(lastListOptions.agentId))
       ) {
-        eventRefreshCoordinator.schedule();
+        eventRefreshCoordinator.schedule(options.transcriptOnly);
       }
       if (affected) {
         scheduleManagedLists((entry) => affected.has(entry), undefined, {

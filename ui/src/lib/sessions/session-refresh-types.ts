@@ -24,7 +24,11 @@ export type SessionListRefreshHost = {
 };
 
 export type SessionRosterRefreshHost = SessionListRefreshHost & {
-  publish: (state: SessionState, errorSource?: "session-observer" | "operation" | "list") => void;
+  publish: (
+    state: SessionState,
+    errorSource?: "session-observer" | "operation" | "list",
+    transcriptOnly?: boolean,
+  ) => void;
   onWarmListsRetired: (agentIds: ReadonlySet<string>) => void;
   observerError: () => string | null;
   onCanonicalList: (

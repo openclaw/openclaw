@@ -4,6 +4,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import {
+  createGatewayHarness,
+  createTestSessionCapability,
+} from "../../lib/sessions/session-capability.test-support.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
@@ -271,7 +275,25 @@ function queuedSendFixture() {
     status: "done",
   };
   const messages: unknown[] = [];
+  const request = makeRequestMock({
+    "sessions.list": () => listRefresh.promise,
+    "chat.history": () => ({ messages, sessionInfo: idle }),
+    "chat.send": (params: { message: string; idempotencyKey: string }) => {
+      messages.push(
+        untimedMessage("user", params.message, {
+          id: "queued-user",
+          seq: 1,
+          idempotencyKey: `${params.idempotencyKey}:user`,
+        }),
+      );
+      return { runId: params.idempotencyKey, status: "started", messageSeq: 1 };
+    },
+  });
+  const client = createTestGatewayClient(request);
+  const { gateway, emitEvent } = createGatewayHarness(client);
   const host = makeChatHost({
+    client,
+    sessions: createTestSessionCapability(gateway),
     chatQueue: [
       {
         id: "queued-after-server-run",
@@ -283,27 +305,13 @@ function queuedSendFixture() {
         sessionKey: "agent:main",
       },
     ],
-    requestHandlers: {
-      "sessions.list": () => listRefresh.promise,
-      "chat.history": () => ({ messages, sessionInfo: idle }),
-      "chat.send": (params: { message: string; idempotencyKey: string }) => {
-        messages.push(
-          untimedMessage("user", params.message, {
-            id: "queued-user",
-            seq: 1,
-            idempotencyKey: `${params.idempotencyKey}:user`,
-          }),
-        );
-        return { runId: params.idempotencyKey, status: "started", messageSeq: 1 };
-      },
-    },
     sessionsResult: sessionsResult(active),
   });
   const admission = captureChatOutboxAdmission(host, host.sessionKey);
   expect(admitStoredChatComposerQueueItemResult(host, admission, host.chatQueue[0]!)).toBe(
     "admitted",
   );
-  const { pane } = createTestChatPane({ client: host.client!, sessions: host.sessions });
+  const { pane } = createTestChatPane({ client, sessions: host.sessions });
   pane.state = host as unknown as ChatPageHost;
   pane.applySessionsState(host.sessions.state);
   const unsubscribe = host.sessions.subscribe((state) => pane.applySessionsState(state));
@@ -317,7 +325,10 @@ function queuedSendFixture() {
     host,
     listRefresh,
     pane,
-    calls: (method: string) => host.request.mock.calls.filter(([name]) => name === method),
+    emitEvent,
+    active,
+    request,
+    calls: (method: string) => request.mock.calls.filter(([name]) => name === method),
   };
 }
 
@@ -594,10 +605,10 @@ it.each([
 });
 
 it("releases a restored queued send when the canonical session state records idle", async () => {
-  const { pane, host, listRefresh, idle, calls } = queuedSendFixture();
+  const { pane, host, listRefresh, idle, request, calls } = queuedSendFixture();
   pane.active = true;
   await vi.waitFor(() =>
-    expect(host.request.mock.calls.map(([method]) => method)).toEqual(["sessions.list"]),
+    expect(request.mock.calls.map(([method]) => method)).toEqual(["sessions.list"]),
   );
 
   listRefresh.resolve(sessionsResult(idle));
@@ -613,4 +624,86 @@ it("keeps a queued send parked after a non-canonical idle publication", async ()
   expect(host.sessions.canonicalListRevision).toBe(0);
   expect(host.chatQueue).toHaveLength(1);
   expect([...calls("chat.history"), ...calls("chat.send")]).toEqual([]);
+});
+
+it.each(["note", "note and user", "session.message"] as const)(
+  "resumes a waiting send only with user activity or an independent list read (%s)",
+  async (source) => {
+    vi.useFakeTimers();
+    cleanups.push(() => vi.useRealTimers());
+    const { host, pane, listRefresh, idle, calls, emitEvent } = queuedSendFixture();
+    const update = { sessionKey: idle.key, agentId: "main", phase: "message" };
+    if (source === "session.message") {
+      host.chatRunId = "server-run";
+      handlePageGatewayEvent(
+        pane.state!,
+        gatewayEventFrame("session.message", {
+          sessionKey: idle.key,
+          messageId: "note",
+          message: { role: "assistant", model: "gateway-injected" },
+        }),
+      );
+    } else {
+      emitEvent(gatewayEventFrame("sessions.changed", update));
+      if (source === "note and user") {
+        emitEvent(gatewayEventFrame("sessions.changed", { ...update, messageRole: "user" }));
+      }
+    }
+    listRefresh.resolve(sessionsResult(idle));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.dynamicImportSettled();
+    expect(host.sessions.canonicalListRevision).toBe(1);
+    expect(calls("sessions.list")).toHaveLength(1);
+    if (source !== "note and user") {
+      expect(calls("chat.send")).toHaveLength(0);
+      expect(host.chatQueue).toHaveLength(1);
+      await host.sessions.refresh({ force: true });
+    }
+    await vi.waitFor(() => expect(calls("chat.send")).toHaveLength(1));
+  },
+);
+
+it("keeps user activity that arrives while a note refresh waits for a previous read", async () => {
+  vi.useFakeTimers();
+  cleanups.push(() => vi.useRealTimers());
+  const { host, active, listRefresh, idle, calls, request, emitEvent } = queuedSendFixture();
+  const first = createDeferred<SessionsListResult>();
+  request.mockImplementationOnce(() => first.promise);
+  const reading = host.sessions.refresh({ force: true });
+  const update = { sessionKey: idle.key, agentId: "main", phase: "message" };
+  emitEvent(gatewayEventFrame("sessions.changed", update));
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(calls("sessions.list")).toHaveLength(1);
+  emitEvent(gatewayEventFrame("sessions.changed", { ...update, messageRole: "user" }));
+  first.resolve(sessionsResult(active));
+  await reading;
+  listRefresh.resolve(sessionsResult(idle));
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.dynamicImportSettled();
+  expect(host.sessions.canonicalListRevision).toBe(2);
+  expect(calls("sessions.list")).toHaveLength(2);
+  expect(calls("chat.send")).toHaveLength(1);
+});
+
+it("keeps a queued item through a runless note with a projected idle row", async () => {
+  const { host, idle, calls, emitEvent } = queuedSendFixture();
+  host.chatRunId = "server-run";
+  emitEvent(
+    gatewayEventFrame("sessions.changed", {
+      sessionKey: idle.key,
+      phase: "message",
+      session: idle,
+    }),
+  );
+  await vi.dynamicImportSettled();
+  expect(host.chatRunId).toBeNull();
+  expect(calls("chat.send")).toHaveLength(0);
+});
+
+it("resumes a waiting send when a restored page first observes idle", async () => {
+  const { listRefresh, idle, calls } = queuedSendFixture();
+  globalThis.dispatchEvent(new Event("pagehide"));
+  globalThis.dispatchEvent(new Event("pageshow"));
+  listRefresh.resolve(sessionsResult(idle));
+  await vi.waitFor(() => expect(calls("chat.send")).toHaveLength(1));
 });

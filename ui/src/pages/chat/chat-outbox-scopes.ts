@@ -1,8 +1,3 @@
-import {
-  normalizeSessionProjectionRunId,
-  readSessionMessageIdentity,
-} from "@openclaw/gateway-client/browser";
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
@@ -28,8 +23,8 @@ import {
   resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import {
-  parseSessionChangedEvent,
-  type ParsedSessionChangedEvent,
+  isTranscriptOnlyUpdate,
+  readSessionChangedEvent,
 } from "../../lib/sessions/session-row-reconcile.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
@@ -119,35 +114,14 @@ export function readChatOutboxLane(
   return queue.length ? { ...scope, queue } : null;
 }
 
-function isTranscriptOnlyUpdate(
-  event: string,
-  [scope, payload]: ParsedSessionChangedEvent,
-): boolean {
-  const transcriptUpdate =
-    event === "session.message" || (event === "sessions.changed" && payload.phase === "message");
-  if (!transcriptUpdate || scope.runId || scope.clientRunId) {
-    return false;
-  }
-  if (payload.message === undefined) {
-    return payload.messageRole !== "user" && payload.messageHasRun !== true;
-  }
-  const message = asNullableRecord(payload.message);
-  const metadata = asNullableRecord(message?.["__openclaw"]);
-  return (
-    readSessionMessageIdentity(message)?.role !== "user" &&
-    !normalizeSessionProjectionRunId(metadata?.runId)
-  );
-}
-
 export function collectChatOutboxes(host: ChatHost, event?: GatewayEventFrame): StoredChatOutbox[] {
   const owner = chatOutboxOwner(host);
   owner.syncHost(host, { notify: false });
   noteRecoveryPane(host, owner);
-  const parsed = event && parseSessionChangedEvent(event.payload);
-  if (event && (!parsed || isTranscriptOnlyUpdate(event.event, parsed))) {
+  const eventScope = event ? readSessionChangedEvent(event.payload) : undefined;
+  if (event && (!eventScope || isTranscriptOnlyUpdate(event, eventScope))) {
     return [];
   }
-  const eventScope = parsed?.[0];
   const scopes = new Map(
     listStoredChatOutboxes(host).map((outbox) => [storedChatOutboxScopeKey(outbox), outbox]),
   );

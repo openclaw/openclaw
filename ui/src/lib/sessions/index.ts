@@ -35,7 +35,7 @@ import { createSessionPermissionProjection } from "./session-permission-projecti
 import { createSessionReconciliation } from "./session-reconciliation.ts";
 import { sessionRetryDelayMs } from "./session-retry.ts";
 import { createSessionRosterRefresh } from "./session-roster-refresh.ts";
-import { sanitizeSessionRow } from "./session-row-reconcile.ts";
+import { isTranscriptOnlyUpdate, sanitizeSessionRow } from "./session-row-reconcile.ts";
 import type { SessionRunTerminal } from "./session-run-terminal.ts";
 import { createSessionScopedOperations } from "./session-scoped-operations.ts";
 import { createSessionThinkingClaims } from "./session-thinking-claims.ts";
@@ -155,14 +155,20 @@ export function createSessionCapability(
   let sessionEventSubscriptionError: string | null = null;
   let publishedErrorSource: "session-observer" | "operation" | "list" | null = null;
 
-  const notifySubscribers = () => {
+  const notifySubscribers = (transcriptOnly = false) => {
     publicationRevision += 1;
+    const current = state;
+    const publication = transcriptOnly ? { ...current, transcriptOnly } : current;
     for (const listener of listeners) {
-      deliverToSessionListener(() => listener(state));
+      deliverToSessionListener(() => listener(current === state ? publication : state));
     }
   };
 
-  const publish = (next: SessionState, errorSource?: "session-observer" | "operation" | "list") => {
+  const publish = (
+    next: SessionState,
+    errorSource?: "session-observer" | "operation" | "list",
+    transcriptOnly = false,
+  ) => {
     if (next.error === null) {
       publishedErrorSource = null;
     } else if (errorSource || next.error !== state.error) {
@@ -182,7 +188,7 @@ export function createSessionCapability(
       }
     }
     githubPublication.observeRows(next.result?.sessions ?? [], next.agentId);
-    notifySubscribers();
+    notifySubscribers(transcriptOnly);
   };
 
   const retirePullRequestSummary = (key: string) => {
@@ -426,10 +432,10 @@ export function createSessionCapability(
       roster,
     });
 
-  const publishReconciledState = (next: SessionState) => {
+  const publishReconciledState = (next: SessionState, transcriptOnly = false) => {
     const source = publishedErrorSource ?? "session-observer";
     const error = source === "session-observer" ? sessionEventSubscriptionError : state.error;
-    publish({ ...next, error }, source);
+    publish({ ...next, error }, source, transcriptOnly);
   };
 
   const reconcileRunTerminal = (terminal: SessionRunTerminal): boolean => {
@@ -606,6 +612,7 @@ export function createSessionCapability(
     const status = eventInfo?.status;
     const runEnded = eventInfo?.hasActiveRun === false || (status != null && status !== "running");
     const isTerminalMessage = event.event === "session.message" && runEnded;
+    const transcriptOnly = isTranscriptOnlyUpdate(event, eventInfo);
     const primarySnapshotApplied = reconciled.applied && canApplySnapshot;
     if (
       claimChanged ||
@@ -617,7 +624,7 @@ export function createSessionCapability(
     ) {
       const result = decorateRows(reconciled.result);
       if (claimChanged || result !== state.result) {
-        publishReconciledState({ ...state, result });
+        publishReconciledState({ ...state, result }, transcriptOnly);
       }
     }
     notifyManaged?.();
@@ -639,6 +646,7 @@ export function createSessionCapability(
         parseAgentSessionKey(eventInfo?.key)?.agentId ??
         (typeof payload?.agentId === "string" ? payload.agentId : undefined),
       primarySnapshotApplied,
+      transcriptOnly,
       affectsPrimary: eventObservation.affectsPrimary,
       affectedLists: eventObservation.lists,
       readAt:

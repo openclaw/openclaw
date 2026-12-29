@@ -1,8 +1,10 @@
+import { normalizeSessionProjectionRunId } from "@openclaw/gateway-client/browser";
 import {
   asNullableRecord as recordOrNull,
   isStringArray,
 } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as stringValue } from "@openclaw/normalization-core/string-coerce";
+import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus } from "../../api/types.ts";
 import { isSessionRunStateActive } from "../session-run-state.ts";
 import { sessionMatchesArchivedFilter, type SessionArchivedFilter } from "./navigation.ts";
@@ -371,6 +373,31 @@ export function hasSessionChangedAncestorCoverage(
           (parent.childSessions?.some(matchesChild) ||
             parent.sidebarMoves?.added.some(matchesChild)))) &&
       !coversParent?.(parent),
+  );
+}
+
+export function isTranscriptOnlyUpdate(
+  event: GatewayEventFrame,
+  scope: SessionChangedEventInfo | null,
+): boolean {
+  const payload = recordOrNull(event.payload);
+  if (!payload || scope?.runId || scope?.clientRunId) {
+    return false;
+  }
+  const transcriptUpdate =
+    event.event === "session.message" ||
+    (event.event === "sessions.changed" && payload.phase === "message");
+  if (!transcriptUpdate) {
+    return false;
+  }
+  if (payload.message === undefined) {
+    return payload.messageRole !== "user" && payload.messageHasRun !== true;
+  }
+  const message = recordOrNull(payload.message);
+  const metadata = recordOrNull(message?.["__openclaw"]);
+  return (
+    stringValue(message?.role)?.toLowerCase() !== "user" &&
+    !normalizeSessionProjectionRunId(metadata?.runId)
   );
 }
 
