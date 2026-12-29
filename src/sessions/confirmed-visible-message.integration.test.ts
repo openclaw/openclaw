@@ -357,6 +357,31 @@ describe("confirmed visible message ownership", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps the results a channel reported when the send returns only the message ID (message adapter: %s)",
+    async (usesMessageAdapter) => {
+      const sendMedia: ChannelOutboundAdapter["sendMedia"] = async (ctx) => {
+        const messageId = path.basename(ctx.mediaUrl ?? "");
+        const reported = sentAs(messageId === "second.gif" ? "media" : refusing(0));
+        reported.receipt!.parts[0]!.platformMessageId = messageId;
+        await ctx.onDeliveryResult?.({ ...reported, messageId });
+        return { channel: "telegram", messageId };
+      };
+      expect(
+        await historyAfterSendingLargeGifs(
+          { sendMedia },
+          (mediaUrls) => ({ text: "Screen recordings", mediaUrls }),
+          usesMessageAdapter,
+        ),
+      ).toEqual([
+        { type: "text", text: "Screen recordings" },
+        refused("first.gif"),
+        refused("third.gif"),
+        sentWithoutPreview,
+      ]);
+    },
+  );
+
   it("reads each file's result from one send of several files", async () => {
     const historyFor = (
       support: Pick<ChannelOutboundAdapter, "sendPayload" | "sendPayloadGroupsMedia">,

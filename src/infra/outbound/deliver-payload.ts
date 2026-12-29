@@ -3,7 +3,7 @@ import {
   type ReplyMediaDeliveryOutcome,
 } from "../../auto-reply/reply-payload.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
-import type { MessageReceipt } from "../../channels/message/types.js";
+import type { MessageReceipt, MessageReceiptPart } from "../../channels/message/types.js";
 import type { ChannelOutboundTargetRef } from "../../channels/plugins/types.adapters.js";
 import type { ReplyPayloadDeliveryPin } from "../../interactive/payload.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -48,13 +48,14 @@ export function recordMediaDeliveryOutcomes(
   handler: Pick<ChannelHandler, "supportsMediaPayload">,
 ): void {
   const sources = mediaUrls.map((url) => url.trim());
-  const parts = [
-    ...new Map(
-      results.flatMap(({ receipt }) =>
-        (receipt?.parts ?? []).map((part) => [part.platformMessageId, part] as const),
-      ),
-    ).values(),
-  ];
+  const partsById = new Map<string, Pick<MessageReceiptPart, "kind" | "media">>();
+  for (const part of results.flatMap(({ receipt }) => receipt?.parts ?? [])) {
+    const known = partsById.get(part.platformMessageId);
+    if (!known || part.media?.length || (!part.media && !known.media?.length)) {
+      partsById.set(part.platformMessageId, part);
+    }
+  }
+  const parts = [...partsById.values()];
   const listed = parts.flatMap(({ media }) => media ?? []);
   const unlistedSlots = new Map(sources.entries());
   for (const { index, ...outcome } of listed) {

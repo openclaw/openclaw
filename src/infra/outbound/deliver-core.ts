@@ -80,6 +80,7 @@ export async function deliverOutboundPayloadsCore(
   const abortSignal = params.abortSignal;
   const results: OutboundDeliveryResult[] = [];
   const reportedResults = new Map<number, string>();
+  let resultsBeforeReconciling: OutboundDeliveryResult[] = [];
   let payloadEvidence: {
     placement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>;
     suppressionReason?: "adapter_returned_no_send" | "adapter_returned_no_identity";
@@ -205,6 +206,7 @@ export async function deliverOutboundPayloadsCore(
     }
     const resultIndex = results.length;
     results.push(delivery);
+    resultsBeforeReconciling.push(delivery);
     reportedResults.set(resultIndex, resultIdentityKey(delivery));
     await params.onDeliveryResult?.(delivery);
   };
@@ -458,6 +460,7 @@ export async function deliverOutboundPayloadsCore(
       const deliveryTarget = () =>
         deliveryHandler.buildTargetRef({ threadId: preparedTarget.threadId });
       const beforeCount = results.length;
+      resultsBeforeReconciling = [];
       let deliveredPayload: ReplyPayload = effectivePayload;
       let deliveredSummary = payloadSummary;
       const mediaDeliveryOutcomes = new Map<string, ReplyMediaDeliveryOutcome>();
@@ -485,7 +488,7 @@ export async function deliverOutboundPayloadsCore(
         recordMediaDeliveryOutcomes(
           mediaDeliveryOutcomes,
           payloadSummary.mediaUrls,
-          results.slice(beforeCount),
+          [...resultsBeforeReconciling, ...results.slice(beforeCount)],
           deliveryHandler,
         );
       } else if (payloadSummary.mediaUrls.length === 0) {
@@ -530,6 +533,7 @@ export async function deliverOutboundPayloadsCore(
         for (const unit of mediaUnits) {
           throwIfAborted(abortSignal);
           const resultIndex = results.length;
+          resultsBeforeReconciling = [];
           const delivery = await sendMedia(
             unit.caption ?? "",
             unit.mediaUrl,
@@ -540,7 +544,7 @@ export async function deliverOutboundPayloadsCore(
           recordMediaDeliveryOutcomes(
             mediaDeliveryOutcomes,
             [unit.mediaUrl],
-            results.slice(resultIndex),
+            [...resultsBeforeReconciling, ...results.slice(resultIndex)],
             deliveryHandler,
           );
           if (recorded) {
