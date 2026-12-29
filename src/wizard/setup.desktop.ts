@@ -19,6 +19,7 @@ import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.
 const provider = "cua-computer";
 
 export type DesktopSetupScope = {
+  onTest?: (target: OpenClawConfig, path: string, result: DesktopTestResult) => void;
   canOffer?: () => boolean;
   signal: AbortSignal;
   assertCurrent: () => void;
@@ -305,7 +306,6 @@ export async function setupGatewayDesktop(params: {
   resolveAgentId?: (current: OpenClawConfig) => Promise<string | null | undefined>;
   manage?: boolean;
   action?: DesktopAction;
-  onTest?: (target: OpenClawConfig, result: DesktopTestResult) => void;
   scope?: DesktopSetupScope;
 }): Promise<OpenClawConfig> {
   const { config, prompter, manage, scope } = params;
@@ -451,6 +451,8 @@ export async function setupGatewayDesktop(params: {
     return config;
   }
   const { current, effects, save } = target;
+  const recordTest = (result: Omit<DesktopTestResult, "atMs">, tested = current) =>
+    scope?.onTest?.(tested, params.configPath, { ...result, atMs: Date.now() });
   if (off) {
     const saved = await save(current, null, retryOff);
     if (manual) {
@@ -535,12 +537,18 @@ export async function setupGatewayDesktop(params: {
     ]) ||
     !(await gatewayAllowsComputer(current))
   ) {
-    params.onTest?.(current, { outcome: "failed", step: "policy", atMs: Date.now() });
+    recordTest({
+      outcome: "failed",
+      step: "policy",
+    });
     await prompter.note(policyDenied, title);
     return config;
   }
   if (modelIssue) {
-    params.onTest?.(current, { outcome: "failed", step: "model", atMs: Date.now() });
+    recordTest({
+      outcome: "failed",
+      step: "model",
+    });
     if (params.action) {
       await prompter.note(
         "Choose a permitted model with vision and tool support in Model Setup, then retry. No desktop settings changed.",
@@ -571,12 +579,18 @@ export async function setupGatewayDesktop(params: {
       approved = read ? await read(effects.signal) : false;
     } catch (error) {
       effects.assertCurrent();
-      params.onTest?.(current, { outcome: "failed", step: "identity", atMs: Date.now() });
+      recordTest({
+        outcome: "failed",
+        step: "identity",
+      });
       throw error;
     }
     if (!approved) {
       effects.assertCurrent();
-      params.onTest?.(current, { outcome: "failed", step: "approval", atMs: Date.now() });
+      recordTest({
+        outcome: "failed",
+        step: "approval",
+      });
       throw new Error("Desktop approval required");
     }
     effects.assertCurrent();
@@ -643,10 +657,9 @@ export async function setupGatewayDesktop(params: {
         reason === "accessibility" || reason === "screenRecording" || reason === "eventPosting"
           ? reason
           : undefined;
-      params.onTest?.(current, {
+      recordTest({
         outcome: effects.signal.aborted || step === "cancelled" ? "cancelled" : "failed",
         step: permission ?? (step && checkGuidance.has(step) ? step : "provider"),
-        atMs: Date.now(),
       });
       effects.assertCurrent();
       if (reason === "cached") {
@@ -679,7 +692,10 @@ export async function setupGatewayDesktop(params: {
     effects.assertCurrent();
     if (!failure && binding && checked) {
       if (!(await gatewayAllowsComputer(current, checked))) {
-        params.onTest?.(current, { outcome: "failed", step: "policy", atMs: Date.now() });
+        recordTest({
+          outcome: "failed",
+          step: "policy",
+        });
         await prompter.note(
           params.action
             ? "No permitted action can start desktop control. Review the Gateway tool policy. No new approval was saved."
@@ -704,7 +720,7 @@ export async function setupGatewayDesktop(params: {
         throw error;
       };
       const saved = confirmed ? current : await save(plugin.config, binding).catch(reportSaved);
-      params.onTest?.(saved, { outcome: "passed", atMs: Date.now() });
+      recordTest({ outcome: "passed" }, saved);
       const message = [
         `Desktop test passed on ${host}.`,
         process.platform === "linux"

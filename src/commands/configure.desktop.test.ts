@@ -1040,11 +1040,11 @@ it("reports a failed desktop test when the verified provider cannot start a perm
       configPath: resolveConfigPath(),
       manage: true,
       action: "setup",
-      onTest,
+      scope: { signal: new AbortController().signal, assertCurrent: vi.fn(), onTest },
       prompter: createWizardPrompter({}, { selectValues: ["allow"] }),
     });
     expect(check).toHaveBeenCalledOnce();
-    expect(onTest).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+    expect(onTest).toHaveBeenCalledExactlyOnceWith(expect.anything(), resolveConfigPath(), {
       outcome: "failed",
       step: "policy",
       atMs: expect.any(Number),
@@ -1069,10 +1069,10 @@ it("returns only the failed permission and safe guidance to a desktop wizard", a
       configPath: resolveConfigPath(),
       manage: true,
       action: "setup",
-      onTest,
+      scope: { signal: new AbortController().signal, assertCurrent: vi.fn(), onTest },
       prompter,
     });
-    expect(onTest).toHaveBeenCalledWith(config, {
+    expect(onTest).toHaveBeenCalledWith(config, resolveConfigPath(), {
       outcome: "failed",
       step: "screenRecording",
       atMs: expect.any(Number),

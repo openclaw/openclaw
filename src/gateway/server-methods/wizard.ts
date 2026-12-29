@@ -181,6 +181,7 @@ export const wizardHandlers: GatewayRequestHandlers = {
           const canOffer = () => local && hasOnlyLocalDesktopReaders(wizardSession);
           const desktopSetupScope: NonNullable<OnboardOptions["desktopSetupScope"]> = {
             canOffer,
+            onTest: (target, path, result) => service?.desktopTests.record(target, path, result),
             onDesktopCommit: (result, enabled, recovery) =>
               wizardSession.trackDesktopCommit(result, enabled, recovery),
             signal: authority ? AbortSignal.any([signal, authority]) : signal,
@@ -199,7 +200,7 @@ export const wizardHandlers: GatewayRequestHandlers = {
             }
             wizardSession.beginDesktopSetup();
             const { runGatewayDesktopWizard } = await import("../desktop/computer-setup-wizard.js");
-            return runGatewayDesktopWizard(action, service, prompter, desktopSetupScope);
+            return runGatewayDesktopWizard(action, prompter, desktopSetupScope);
           }
           return context.wizardRunner(
             {

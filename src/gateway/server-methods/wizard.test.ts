@@ -117,8 +117,12 @@ async function callWizard(
   hasCurrentClientAuthority?: () => boolean,
   client?: ReturnType<typeof authorizationClient>,
 ) {
+  const handlers =
+    method === "computer.status"
+      ? (await import("./computer.js")).computerHandlers
+      : wizardHandlers;
   await expectDefined(
-    wizardHandlers[method],
+    handlers[method],
     method,
   )({ params, respond, context, hasCurrentClientAuthority, client } as never);
   return respond;
@@ -180,6 +184,7 @@ async function withHostedDesktop(
   run: (
     fixture: ReturnType<typeof desktopRpc> & {
       file: string;
+      passiveStatus: () => Promise<unknown>;
       service: import("../desktop/computer-service.js").GatewayComputerService;
       check: ReturnType<
         typeof vi.fn<typeof import("../desktop/computer-process.js").checkNativeGatewayDesktop>
@@ -226,7 +231,9 @@ async function withHostedDesktop(
           ]),
         );
       const registry = createEmptyPluginRegistry();
+      let accepted: import("../config-reload-status.types.js").AcceptedGatewaySource | undefined;
       const service = createGatewayComputerService({
+        getAcceptedSource: () => accepted,
         getConfig: () => cfg,
         getPluginRegistry: () => registry,
       });
@@ -242,7 +249,30 @@ async function withHostedDesktop(
         () => true,
       );
       try {
-        await run({ ...desktopRpc(context, client, authority.isCurrent), file, check, service });
+        const passiveStatus = async () => {
+          accepted = {
+            path: file,
+            hash: null,
+            config: JSON.parse(await fs.readFile(file, "utf8")),
+          };
+          const respond = await callWizard(
+            "computer.status",
+            { probe: false, includeDesktop: true },
+            context,
+            vi.fn(),
+            authority.isCurrent,
+            client,
+          );
+          expect(respond).toHaveBeenCalledExactlyOnceWith(true, expect.anything());
+          return respond.mock.calls[0]?.[1];
+        };
+        await run({
+          ...desktopRpc(context, client, authority.isCurrent),
+          file,
+          check,
+          service,
+          passiveStatus,
+        });
         if (!manual) {
           expect(identity).toHaveBeenCalled();
         }
@@ -268,8 +298,11 @@ function desktopRpc(
   let caller = client;
   const rpc = async (method: string, params: Record<string, unknown>) =>
     readSuccessfulResponse(await callWizard(method, params, context, vi.fn(), isCurrent, caller));
-  const start = async (desktopAction: string) => {
-    const initial = await rpc("wizard.start", { flow: "desktop", desktopAction });
+  const start = async (desktopAction?: string) => {
+    const initial = await rpc(
+      "wizard.start",
+      desktopAction ? { flow: "desktop", desktopAction } : { flow: "setup", mode: "local" },
+    );
     const sessionId = initial.sessionId;
     let result = initial;
     const next = async (value?: string) => {
@@ -280,7 +313,9 @@ function desktopRpc(
       return result;
     };
     expect(initial.step?.type).toBe("note");
-    expect(initial.step?.message).not.toContain("configure --section");
+    if (desktopAction) {
+      expect(initial.step?.message).not.toContain("configure --section");
+    }
     expect((await next()).step?.initialValue).toBe("skip");
     return { next, sessionId };
   };
@@ -294,6 +329,62 @@ function desktopRpc(
     },
   };
 }
+it.each(["setup", "desktop"])(
+  "reports hosted %s readiness through passive computer status",
+  async (flow) => {
+    await withHostedDesktop(async ({ context, start, file, check, passiveStatus, service }) => {
+      const { hasStoredComputerConsent } = await import("../desktop/computer-consent.js");
+      const { desktopPrompter } = await import("../../wizard/desktop-prompter.js");
+      const { setupGatewayDesktop } = await import("../../wizard/setup.desktop.js");
+      if (flow === "setup") {
+        context.wizardRunner = async (opts, _runtime, prompter) => {
+          await setupGatewayDesktop({
+            config: JSON.parse(await fs.readFile(file, "utf8")),
+            configPath: file,
+            agentId: "main",
+            prompter: desktopPrompter(prompter, opts.desktopSetupScope?.signal),
+            scope: opts.desktopSetupScope,
+          });
+        };
+      }
+      const action = flow === "desktop" ? "setup" : undefined;
+      const skip = await start(action);
+      expect((await skip.next("skip")).done).toBe(true);
+      expect(check).not.toHaveBeenCalled();
+      expect(await hasStoredComputerConsent(file)).toBe(false);
+      expect(await passiveStatus()).toMatchObject({ desktop: { lastTest: null } });
+      check.mockRejectedValueOnce(new Error("DESKTOP_CHECK_FAILED:capture"));
+      const setup = await start(action);
+      let result = await setup.next("allow");
+      while (result.step?.type === "progress") {
+        result = await setup.next();
+      }
+      expect(result.step?.type).toBe("note");
+      expect(await passiveStatus()).toMatchObject({
+        desktop: { selection: "unset", lastTest: { outcome: "failed", step: "capture" } },
+      });
+      expect(await hasStoredComputerConsent(file)).toBe(false);
+      expect((await setup.next()).step?.initialValue).toBe("skip");
+      result = await setup.next("retry");
+      while (result.step?.type === "progress") {
+        result = await setup.next();
+      }
+      expect(result.step?.initialValue).toBe("continue");
+      expect((await setup.next("continue")).done).toBe(true);
+      expect(await passiveStatus()).toMatchObject({
+        desktop: {
+          selection: "on",
+          approval: "valid",
+          lastTest: { outcome: "passed", atMs: expect.any(Number) },
+        },
+      });
+      const saved = JSON.parse(await fs.readFile(file, "utf8"));
+      expect(service.desktopTests.read(saved, file + ".other")).toBeNull();
+      expect(check).toHaveBeenCalledTimes(2);
+    });
+  },
+);
+
 it.each([
   { remoteOff: false, permission: "accessibility", pane: "Accessibility" },
   { remoteOff: true, permission: "screenRecording", pane: "Screen & System Audio Recording" },

@@ -8,11 +8,9 @@ import { desktopPrompter } from "../../wizard/desktop-prompter.js";
 import { WizardCancelledError, type WizardPrompter } from "../../wizard/prompts.js";
 import { setupGatewayDesktop, type DesktopSetupScope } from "../../wizard/setup.desktop.js";
 import { readSetupConfigAuthority } from "../../wizard/setup.shared.js";
-import type { GatewayComputerService } from "./computer-service.js";
 
 export async function runGatewayDesktopWizard(
   action: DesktopAction,
-  service: GatewayComputerService,
   prompter: WizardPrompter,
   scope: DesktopSetupScope,
 ) {
@@ -55,7 +53,6 @@ export async function runGatewayDesktopWizard(
         });
         return ids.find((id) => choice === `agent:${id}`) ?? null;
       },
-      onTest: (target, test) => service.desktopTests.record(target, snapshot.path, test),
     });
   } catch (error) {
     if (error instanceof WizardCancelledError) {
