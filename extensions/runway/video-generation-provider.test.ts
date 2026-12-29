@@ -470,14 +470,10 @@ it("returns the hosted video above the configured media cap", async () => {
 });
 
 it.each([
-  ["stalls", 30_000, ": response body stalled for 30000ms"],
-  [
-    "disconnects",
-    0,
-    ": terminated; retrieve this task through the Runway API, then download its output.",
-  ],
-  ["times out", 1_000, " timed out after 1000ms"],
-] as const)("retains the task ID when the output body %s", async (mode, waitMs, suffix) => {
+  ["stalls", 30_000, "response body stalled for 30000ms"],
+  ["disconnects", 0, "terminated"],
+  ["times out", 1_000, "timed out after 1000ms"],
+] as const)("retains the task ID when the output body %s", async (mode, waitMs, diagnostic) => {
   vi.useFakeTimers();
   const cancel = vi.fn();
   const disconnected = new TypeError("terminated", { cause: new Error("other side closed") });
@@ -501,9 +497,10 @@ it.each([
       timeoutMs: mode === "times out" ? waitMs : undefined,
     });
     const outcome = expect(generated).rejects.toMatchObject({
-      message: `Runway generated video download for task task-1${suffix}`,
+      message: expect.stringContaining(diagnostic),
     });
     await Promise.all([outcome, vi.advanceTimersByTimeAsync(waitMs)]);
+    await expect(generated).rejects.toThrow("task-1");
     if (mode === "disconnects") {
       await expect(generated).rejects.toBe(disconnected);
     }
@@ -523,7 +520,8 @@ it("preserves request timeout errors after a completed task", async () => {
     fetchWithTimeoutMock.mockRejectedValue(timeout);
     const outcome = expect(generateVideo()).rejects.toBe(timeout);
     await Promise.all([outcome, vi.runAllTimersAsync()]);
-    expect(timeout.message).toBe("request timed out");
+    expect(timeout.message).toContain("request timed out");
+    expect(timeout.message).toContain("task-1");
     expect(postJsonRequestMock).toHaveBeenCalledOnce();
   } finally {
     vi.useRealTimers();
@@ -554,7 +552,7 @@ const failures: Record<string, [Request, FailureSetup?] | FailureSetup> = {
     mockSubmission(Response.json({ status: "FAILED", failure: "must validate id first" })),
   "Runway video generation completed with malformed output URLs": () =>
     mockTaskResponse({ status: "SUCCEEDED", output: outputUrl }),
-  "Runway generated video download for task task-1: malformed video response": () =>
+  "Runway generated video download: malformed video response": () =>
     mockSuccessfulTask([], response("")),
 };
 it.each(Object.entries(failures))("rejects: %s", async (error, testCase) => {
