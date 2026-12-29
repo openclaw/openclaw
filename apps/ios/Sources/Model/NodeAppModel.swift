@@ -3869,10 +3869,7 @@ extension NodeAppModel {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
         let focusChanged = self.focusChatSession(sessionKey)
-        if self.completionLaunch != nil {
-            self.pendingCompletion = nil
-            self.completionLaunch = nil
-        }
+        self.cancelCompletionLaunch()
         if let current = self.chatPresentation.viewModel,
            focusChanged || current.sessionKey != self.chatSessionKey,
            self.chatSessionRoutingContract != nil
@@ -3934,6 +3931,7 @@ extension NodeAppModel {
     }
 
     func requestNewChat() {
+        self.cancelCompletionLaunch()
         self.newChatRequestID &+= 1
     }
 
@@ -8554,19 +8552,17 @@ extension NodeAppModel {
         case unavailable
     }
 
-    var completionLaunchResult: CompletionLaunchResult? {
-        guard let completionLaunch else { return nil }
-        switch completionLaunch {
+    func completionLaunchResult(for launch: CompletionLaunch) -> CompletionLaunchResult? {
+        switch launch {
         case .deferred: return nil
         case .offline: return .offline
         case .resolving:
             if self.pendingCompletion == nil { return .unavailable }
         case let .opening(key):
             guard self.chatSessionKey == key else { return .unavailable }
-            if let chat = self.chatPresentation.viewModel, chat.sessionKey == key,
-               chat.hasAppliedLiveHistory || !chat.isLoading
-            {
-                return .ready
+            if let chat = self.chatPresentation.viewModel, chat.sessionKey == key {
+                if chat.hasAppliedLiveHistory { return .ready }
+                if !chat.isLoading, self.isSceneActive { return .unavailable }
             }
         }
         switch GatewayStatusBuilder.buildChat(appModel: self) {
@@ -8581,6 +8577,11 @@ extension NodeAppModel {
             self.completionLaunch = .deferred
             return
         }
+        self.cancelCompletionLaunch()
+    }
+
+    private func cancelCompletionLaunch() {
+        guard self.completionLaunch != nil else { return }
         self.pendingCompletion = nil
         self.completionLaunch = nil
     }
