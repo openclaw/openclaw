@@ -423,6 +423,11 @@ async function readWikiIngestBatch(listPath: string) {
   }
 }
 
+function describeSharedPages(results: IngestMemoryWikiSourcesResult["results"]): string {
+  const pages = new Set(results.map((result) => result.pagePath)).size;
+  return pages < results.length ? ` into ${pages} page${pages === 1 ? "" : "s"}` : "";
+}
+
 function describeIngestBatchFailure(
   batch: IngestMemoryWikiSourcesResult,
   total: number,
@@ -449,12 +454,15 @@ function describeIngestBatchFailure(
   if (saved === 0) {
     lines.push("No source was saved.");
   } else if (!compileSkipped && staleIndexError === undefined) {
-    lines.push(`Saved and indexed ${saved} of ${total} listed sources, in list order.`);
+    lines.push(
+      `Saved ${saved} of ${total} listed sources${describeSharedPages(results)}, in list order, and recompiled the vault.`,
+    );
   } else {
+    const written = `Saved ${saved} of ${total} listed sources${describeSharedPages(results)}`;
     lines.push(
       staleIndexError === undefined
-        ? `Saved ${saved} of ${total} listed sources, but the vault was not recompiled.`
-        : `Saved ${saved} of ${total} listed sources, but the vault compile did not finish: ${reason(staleIndexError)}`,
+        ? `${written}, but the vault was not recompiled.`
+        : `${written}, but the vault compile did not finish: ${reason(staleIndexError)}`,
       `After fixing the error, run \`${compileCommand}\`.`,
     );
   }
@@ -698,7 +706,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
               report,
               opts.json,
               (value) =>
-                `Ingested ${value.count} source${value.count === 1 ? "" : "s"} with one compile. Refreshed ${value.indexUpdatedFiles.length} index file${value.indexUpdatedFiles.length === 1 ? "" : "s"}.`,
+                `Ingested ${value.count} source${value.count === 1 ? "" : "s"}${describeSharedPages(value.results)} with one compile. Refreshed ${value.indexUpdatedFiles.length} index file${value.indexUpdatedFiles.length === 1 ? "" : "s"}.`,
             ),
           );
           return;

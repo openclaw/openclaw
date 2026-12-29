@@ -97,7 +97,8 @@ Files are saved in list order. The batch stops at the first file that fails, or 
 `sources/` would hold more than the 20,000 entries that `wiki compile` reads. Files
 saved before that stay saved and are compiled. If the compile fails, the command says
 so and names the `wiki compile` command to run. A batch that stops or cannot compile
-exits non-zero, and with `--json` it lists the saved files under `results`. A batch
+exits non-zero, and with `--json` it lists each write under `results`, so a page two
+files share appears twice. A batch
 that has held the vault for 30 seconds releases it between two files, so that other
 writers can take a turn.
 

@@ -439,7 +439,9 @@ describe("wiki ingest --batch", () => {
     const rootDir = await createTempDir("memory-wiki-ingest-batch-cli-");
     const { config } = await createVault({ rootDir: path.join(rootDir, "vault") });
     for (const name of names.filter((entry) => entry !== "missing")) {
-      await fs.writeFile(path.join(rootDir, `${name}.txt`), `body of ${name}\n`, "utf8");
+      const file = path.join(rootDir, `${name}.txt`);
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, `body of ${name}\n`, "utf8");
     }
     const list = path.join(rootDir, "list.tsv");
     await fs.writeFile(list, names.map((name) => path.join(rootDir, `${name}.txt`)).join("\n"));
@@ -467,7 +469,7 @@ describe("wiki ingest --batch", () => {
     expect(report).toMatchObject({ ok: false, count: 1, results: [{ pageId: "source.good" }] });
     expect(report.error.message).toContain("missing.txt");
     expect(report.error.message).toContain(
-      "Saved and indexed 1 of 2 listed sources, in list order.",
+      "Saved 1 of 2 listed sources, in list order, and recompiled the vault.",
     );
     expect(process.exitCode).toBe(1);
   });
@@ -495,7 +497,23 @@ describe("wiki ingest --batch", () => {
     failLockRelease();
 
     await expect(runWikiIngest(config, ["--batch", list])).rejects.toThrow(
-      /^The vault lock could not be released: unlock failed\nSaved and indexed 2 of 2 listed sources, in list order\.$/,
+      /^The vault lock could not be released: unlock failed\nSaved 2 of 2 listed sources, in list order, and recompiled the vault\.$/,
+    );
+  });
+
+  it("counts the pages apart from the sources when two listed files share one", async () => {
+    const { config, list } = await setUp(["a/notes", "b/notes"]);
+
+    await expect(runWikiIngest(config, ["--batch", list])).resolves.toMatch(
+      /^Ingested 2 sources into 1 page with one compile\./,
+    );
+  });
+
+  it("counts the pages apart from the sources in a partial report too", async () => {
+    const { config, list } = await setUp(["a/notes", "b/notes", "missing"]);
+
+    await expect(runWikiIngest(config, ["--batch", list])).rejects.toThrow(
+      /Saved 2 of 3 listed sources into 1 page, in list order, and recompiled the vault\./,
     );
   });
 
