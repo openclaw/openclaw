@@ -19,10 +19,7 @@ import type { Model } from "openclaw/plugin-sdk/llm";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
-import {
-  runSessionReadWithCapacityWait,
-  SESSION_READ_CAPACITY_WAIT_MS,
-} from "../../infra/worker-task-capacity-wait.js";
+import { runSessionReadWithCapacityWait } from "../../infra/worker-task-capacity-wait.js";
 import {
   isWorkerTaskError,
   WorkerTaskError,
@@ -86,23 +83,10 @@ type ThinkingRetry = { level: ThinkLevel; rejected: Map<string, Error> };
 
 const thinkingAttempt = Symbol.for("openclaw.thinkingAttempt");
 
-// The first-event watchdog starts before provider payload encoding. Never spend
-// the entire remaining response window on an optional worker admission wait;
-// leave enough time for inline preparation and a fast provider dispatch.
+// Only recovered retries need an execution cap; ordinary first admission uses
+// the caller's own deadline. Whether optional capacity waiting is allowed at
+// all is decided by the owner of the request deadline.
 const PROVIDER_DISPATCH_RESERVE_MS = 250;
-const PROMPT_RESPONSE_HEADROOM_MS = 3_500;
-
-function optionalCapacityWaitMs(remainingBudgetMs: number): number {
-  // A checkpoint summary has its own watchdog in agent-session-compaction.ts,
-  // which reaches this wrapper only as an abort signal while the observer sees
-  // the parent turn deadline. Skip optional waiting on both summary paths.
-  if (checkpointSummaryRequest.getStore() === true) {
-    return 0;
-  }
-  return remainingBudgetMs >= SESSION_READ_CAPACITY_WAIT_MS + PROMPT_RESPONSE_HEADROOM_MS
-    ? SESSION_READ_CAPACITY_WAIT_MS
-    : 0;
-}
 
 export type ProviderPromptState = {
   [thinkingAttempt]?: {
@@ -120,6 +104,7 @@ export const checkpointSummaryRequest = new AsyncLocalStorage<true>();
 
 export const activeFirstEventWatchdog = new AsyncLocalStorage<{
   get deadlineAtMs(): number | undefined;
+  capacityWaitMs: number;
 }>();
 
 const PROVIDER_PROMPT_STATES_KEY = Symbol.for("openclaw.providerPromptStates");
@@ -372,27 +357,21 @@ async function recordProviderPrompt(params: {
   const inputBytes = providerPromptWorkerBytes(params.payload);
   const task = { payload: params.payload, encode: params.encode === true };
   const preparationBudgetMs = () => {
-    if (params.firstEventTimeoutMs === undefined && params.getTurnDeadlineAtMs === undefined) {
+    const watchdog = activeFirstEventWatchdog.getStore();
+    if (watchdog === undefined || checkpointSummaryRequest.getStore() === true) {
       return 0;
     }
-    const watchdog = activeFirstEventWatchdog.getStore();
     const firstEventBudget =
-      watchdog === undefined
-        ? params.firstEventTimeoutMs === undefined
-          ? Number.POSITIVE_INFINITY
-          : params.firstEventTimeoutMs -
-            (performance.now() - params.requestStartedAt) -
-            PROVIDER_DISPATCH_RESERVE_MS
-        : watchdog.deadlineAtMs === undefined
-          ? Number.POSITIVE_INFINITY
-          : watchdog.deadlineAtMs - Date.now() - PROVIDER_DISPATCH_RESERVE_MS;
+      watchdog.deadlineAtMs === undefined
+        ? Number.POSITIVE_INFINITY
+        : watchdog.deadlineAtMs - Date.now() - PROVIDER_DISPATCH_RESERVE_MS;
     const turnBudget =
       params.getTurnDeadlineAtMs === undefined
         ? Number.POSITIVE_INFINITY
         : (params.getTurnDeadlineAtMs() ?? Number.POSITIVE_INFINITY) -
           Date.now() -
           PROVIDER_DISPATCH_RESERVE_MS;
-    return optionalCapacityWaitMs(Math.min(firstEventBudget, turnBudget));
+    return Math.max(0, Math.min(watchdog.capacityWaitMs, firstEventBudget, turnBudget));
   };
   let payload;
   if (inputBytes === undefined) {
@@ -785,7 +764,7 @@ export async function preparePromptCacheHistory(
   messages: readonly Message[],
   signal?: AbortSignal,
   preparePressure = false,
-  turnDeadlineAtMs?: number,
+  capacityWaitBudgetMs = 0,
 ): Promise<void> {
   signal?.throwIfAborted();
   const missing: Message[] = [];
@@ -801,11 +780,12 @@ export async function preparePromptCacheHistory(
     }
   }
   const batchCount = Math.max(missing.length, standaloneTexts.length);
-  const remainingTurnBudget =
-    turnDeadlineAtMs === undefined
-      ? Number.POSITIVE_INFINITY
-      : turnDeadlineAtMs - Date.now() - PROVIDER_DISPATCH_RESERVE_MS;
-  const capacityWaitDeadline = performance.now() + optionalCapacityWaitMs(remainingTurnBudget);
+  // The request owner decides whether spare turn time is available for an
+  // optional wait; without an explicit allowance, ordinary admission still
+  // runs and a refusal falls back inline without delaying the response.
+  const capacityWaitDeadline =
+    performance.now() +
+    (checkpointSummaryRequest.getStore() === true ? 0 : Math.max(0, capacityWaitBudgetMs));
   // Preserve the sealed-history contract from #173913: ordinary admission
   // still prepares off-thread, cancellation aborts without local fallback,
   // and non-capacity worker failures warn and keep requests available. Only

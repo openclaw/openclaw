@@ -15,6 +15,7 @@ import {
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { areDiagnosticsEnabledForProcess } from "../../../infra/diagnostic-events.js";
 import { toErrorObject } from "../../../infra/errors.js";
+import { SESSION_READ_CAPACITY_WAIT_MS } from "../../../infra/worker-task-capacity-wait.js";
 import type { AssistantMessageEvent } from "../../../llm/types.js";
 import { markDiagnosticRunProgress } from "../../../logging/diagnostic-run-activity.js";
 import { SESSION_WATCHDOG_WARNING_MS } from "../../../sessions/session-controller.watchdog-state.js";
@@ -168,6 +169,10 @@ export function streamWithIdleTimeout(
     const trackCleanup = captureAsyncWorkTracker();
     const streamAbortController = new AbortController();
     const firstEventTimeoutMs = clampTimeoutMs(getFirstStreamEventTimeoutMs(options) ?? timeoutMs);
+    // The watchdog owner decides whether spare time outside the response window
+    // can fund an optional capacity wait. Short configured response windows
+    // keep their full budget for inline preparation and provider I/O.
+    const capacityWaitMs = firstEventTimeoutMs >= 20_000 ? SESSION_READ_CAPACITY_WAIT_MS : 0;
     let watchdogDeadlineAtMs: number | undefined = Date.now() + firstEventTimeoutMs;
     const endWatchdogRequest = opts?.watchdogAttempt?.beginRequest({
       get deadlineAtMs() {
@@ -281,6 +286,7 @@ export function streamWithIdleTimeout(
           get deadlineAtMs() {
             return watchdogDeadlineAtMs;
           },
+          capacityWaitMs,
         },
         () =>
           baseFn(

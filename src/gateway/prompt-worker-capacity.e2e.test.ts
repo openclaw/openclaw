@@ -13,6 +13,7 @@ import {
 } from "../agents/embedded-agent-runner/provider-prompt-state.js";
 import { streamWithIdleTimeout } from "../agents/embedded-agent-runner/run/llm-idle-timeout.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../agents/sessions/compaction/checkpoint.js";
+import { checkpointText } from "../agents/sessions/compaction/checkpoint.test-support.js";
 import { createZeroUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -103,6 +104,8 @@ let activeScenario: string | undefined;
 let scenarioStartedAt = 0;
 let providerResponseDelayMs = 0;
 let summaryStartedAt = 0;
+let activeSummaryRunId: string | undefined;
+let compactionWatchdogStartedAt = 0;
 let lastProviderRefusalAt = 0;
 const summaryDispatchGapsMs: number[] = [];
 const summaryReplyDurationsMs: number[] = [];
@@ -460,24 +463,35 @@ describe("gateway prompt worker capacity behavior", () => {
     fixture = createChatFixture("prompt-worker-capacity", {
       onEvent: ({ payload }) => {
         if (
-          payload &&
-          typeof payload === "object" &&
-          "stream" in payload &&
-          payload.stream === "compaction" &&
-          "data" in payload &&
-          payload.data &&
-          typeof payload.data === "object" &&
-          "phase" in payload.data &&
-          payload.data.phase === "end"
+          !payload ||
+          typeof payload !== "object" ||
+          !("runId" in payload) ||
+          payload.runId !== activeSummaryRunId ||
+          !("stream" in payload) ||
+          payload.stream !== "compaction" ||
+          !("data" in payload) ||
+          !payload.data ||
+          typeof payload.data !== "object" ||
+          !("phase" in payload.data)
         ) {
-          if (summaryStartedAt > 0) {
-            const durationMs = roundedMs(performance.now() - summaryStartedAt);
+          return;
+        }
+        if (payload.data.phase === "start") {
+          compactionWatchdogStartedAt = performance.now();
+          traceEvent("compaction_watchdog_start");
+        } else if (
+          payload.data.phase === "end" &&
+          "completed" in payload.data &&
+          payload.data.completed === true
+        ) {
+          if (compactionWatchdogStartedAt > 0) {
+            const durationMs = roundedMs(performance.now() - compactionWatchdogStartedAt);
             checkpointCompletionDurationsMs.push(durationMs);
-            traceEvent("checkpoint_completed", {
+            traceEvent("checkpoint_committed", {
               durationMs,
               watchdogMs: 1_000,
             });
-            summaryStartedAt = 0;
+            compactionWatchdogStartedAt = 0;
           }
         }
       },
@@ -501,6 +515,14 @@ describe("gateway prompt worker capacity behavior", () => {
           });
           return "Watchdog budget loopback reply.";
         }
+        if (body.includes("seven-second-loopback")) {
+          traceEvent("slow_provider_request", { replyDelayMs: 7_000 });
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 7_000);
+          });
+          traceEvent("slow_provider_reply", { replyDelayMs: 7_000 });
+          return "Seven second loopback reply.";
+        }
         if (body.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
           counters.summaryRequests++;
           summaryStartedAt = performance.now();
@@ -520,7 +542,10 @@ describe("gateway prompt worker capacity behavior", () => {
             count: counters.summaryRequests,
             replyMs,
           });
-          return "Compacted session checkpoint summary.";
+          return checkpointText({
+            Goal: "Answer after maintenance.",
+            Done: "Seeded history was compacted.",
+          });
         }
         traceEvent("provider_request", {
           count: counters.providerRequests,
@@ -1211,11 +1236,16 @@ describe("gateway prompt worker capacity behavior", () => {
               timeoutSeconds: 60,
               remainingMs: 60_000,
             });
-            const pending = sendChatAndWait(
-              fixture.client,
-              "agent:main:main",
-              "Answer after maintenance.",
-              120_000,
+            const accepted = await fixture.client.request<{ runId: string }>("chat.send", {
+              sessionKey: "agent:main:main",
+              message: "Answer after maintenance.",
+              idempotencyKey: randomUUID(),
+            });
+            activeSummaryRunId = accepted.runId;
+            const pending = fixture.client.request<{ status: string }>(
+              "agent.wait",
+              { runId: accepted.runId, timeoutMs: 120_000 },
+              { timeoutMs: 125_000 },
             );
             await waitForWorkerTask((event) => event.outcome === "failed");
             const refusedAt = performance.now();
@@ -1227,9 +1257,11 @@ describe("gateway prompt worker capacity behavior", () => {
                 tMs: entry.tMs,
               })),
             });
-            await pending;
+            const completed = await pending;
+            expect(completed.status).toBe("ok");
             traceEvent("chat_settled", {
               elapsedMs: roundedMs(performance.now() - startedAt),
+              status: completed.status,
               providerRequests: counters.providerRequests,
               summaryRequests: counters.summaryRequests,
               inlineHistory: counters.inlineHistory,
@@ -1253,8 +1285,8 @@ describe("gateway prompt worker capacity behavior", () => {
             for (const replyMs of summaryReplyDurationsMs) {
               expect(replyMs).toBeLessThan(1_000);
             }
-            // The checkpoint completion event proves the runner accepted the
-            // summary before the one-second compaction watchdog discarded it.
+            // The completed checkpoint event for this run proves the runner
+            // committed the summary before the one-second watchdog discarded it.
             expect(checkpointCompletionDurationsMs.length).toBeGreaterThanOrEqual(1);
             for (const durationMs of checkpointCompletionDurationsMs) {
               expect(durationMs).toBeLessThan(1_000);
@@ -1268,10 +1300,66 @@ describe("gateway prompt worker capacity behavior", () => {
             blocker.release();
           }
         } finally {
+          activeSummaryRunId = undefined;
+          compactionWatchdogStartedAt = 0;
           await patchCompactionConfig(undefined);
           await patchAgentTimeoutSeconds(30);
         }
       }, 120_000);
+
+      it("K: configured eight-second provider watchdog preserves a seven-second loopback reply under saturation", async () => {
+        const sessionKey = `agent:main:capacity-k-${randomUUID()}`;
+        await sendChatAndWait(
+          fixture.client,
+          sessionKey,
+          `Seed session for the configured provider watchdog ${"k".repeat(4_000)}`,
+          60_000,
+        );
+        resetCounters();
+        await patchAgentTimeoutSeconds(8);
+        beginScenario("K", { timeoutSeconds: 8, providerWatchdogSeconds: 8, replyDelayMs: 7_000 });
+        try {
+          const blocker = await startBudgetBlocker();
+          try {
+            const startedAt = performance.now();
+            const pending = sendChatAndWait(
+              fixture.client,
+              sessionKey,
+              "seven-second-loopback reply please",
+              30_000,
+            );
+            await waitForWorkerTask((event) => event.outcome === "failed");
+            const refusedAt = performance.now();
+            await pending;
+            const elapsed = performance.now() - startedAt;
+            traceEvent("chat_settled", {
+              elapsedMs: roundedMs(elapsed),
+              refusedAtMs: roundedMs(refusedAt - startedAt),
+              providerRequests: counters.providerRequests,
+              inlineProvider: counters.inlineProvider,
+              workerFailed: counters.workerFailed,
+              submissions: promptSubmissions.map((entry) => ({
+                kind: entry.kind,
+                timeoutMs: entry.timeoutMs,
+                tMs: entry.tMs,
+              })),
+            });
+            expect(elapsed).toBeLessThan(8_000);
+            expect(counters.providerRequests).toBe(1);
+            expect(counters.inlineProvider).toBeGreaterThanOrEqual(1);
+            expect(counters.workerFailed).toBeGreaterThanOrEqual(1);
+            const providerSubmissions = promptSubmissions.filter(
+              (entry) => entry.kind === "provider",
+            );
+            expect(providerSubmissions).toHaveLength(1);
+            expect(providerSubmissions[0]!.timeoutMs).toBeUndefined();
+          } finally {
+            blocker.release();
+          }
+        } finally {
+          await patchAgentTimeoutSeconds(30);
+        }
+      }, 90_000);
     });
   }
 });

@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
+import { SESSION_READ_CAPACITY_WAIT_MS } from "../../infra/worker-task-capacity-wait.js";
 import {
   DEFAULT_WORKER_PENDING_BYTES,
   getWorkerComputeCapacity,
@@ -26,13 +27,14 @@ import { log } from "./logger.js";
 import { fingerprintMessage, messageFingerprints } from "./prompt-cache-history.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
+  activeFirstEventWatchdog,
   beginThinkingAttempt,
   checkpointSummaryRequest,
   clearProviderPromptState,
   getProviderPromptState,
   markLastProviderPromptContextRejected,
   markRejectedThinkingRequest,
-  preparePromptCacheHistory,
+  preparePromptCacheHistory as preparePromptCacheHistoryCore,
   readSessionForkContext,
   readSettledTurnRequest,
   type PromptPreparationResult,
@@ -85,6 +87,24 @@ function observe(
     effectiveContextTokenBudget,
     ...(getRunAbortDeadlineAtMs ? { getRunAbortDeadlineAtMs } : {}),
   });
+}
+
+// Emulates the turn-deadline owner's optional capacity wait grant in tests.
+function preparePromptCacheHistory(
+  messages: readonly Message[],
+  signal?: AbortSignal,
+  preparePressure = false,
+  turnDeadlineAtMs?: number,
+  grantedCapacityWaitMs?: number,
+) {
+  const capacityWaitBudgetMs =
+    checkpointSummaryRequest.getStore() === true
+      ? 0
+      : (grantedCapacityWaitMs ??
+        (turnDeadlineAtMs === undefined || turnDeadlineAtMs - Date.now() >= 20_000
+          ? SESSION_READ_CAPACITY_WAIT_MS
+          : 0));
+  return preparePromptCacheHistoryCore(messages, signal, preparePressure, capacityWaitBudgetMs);
 }
 
 function endResultStream(
@@ -792,6 +812,7 @@ describe("provider prompt worker capacity handling", () => {
       signal?: AbortSignal;
       firstEventTimeoutMs?: number;
       getRunAbortDeadlineAtMs?: () => number | undefined;
+      capacityWaitMs?: number;
     },
   ) {
     const wrapped = observe(
@@ -804,12 +825,32 @@ describe("provider prompt worker capacity handling", () => {
       undefined,
       opts?.getRunAbortDeadlineAtMs,
     );
-    return wrapped(model, context, {
-      ...(opts?.signal ? { signal: opts.signal } : {}),
-      ...(opts?.firstEventTimeoutMs !== undefined
-        ? { firstEventTimeoutMs: opts.firstEventTimeoutMs }
-        : {}),
-    } as Parameters<StreamFn>[2]);
+    const turnDeadlineAtMs = opts?.getRunAbortDeadlineAtMs?.();
+    const capacityWaitMs =
+      opts?.capacityWaitMs ??
+      (checkpointSummaryRequest.getStore() === true
+        ? 0
+        : (opts?.firstEventTimeoutMs === undefined || opts.firstEventTimeoutMs >= 20_000) &&
+            (turnDeadlineAtMs === undefined || turnDeadlineAtMs - Date.now() >= 20_000)
+          ? SESSION_READ_CAPACITY_WAIT_MS
+          : 0);
+    const firstEventDeadlineAtMs =
+      opts?.firstEventTimeoutMs === undefined ? undefined : Date.now() + opts.firstEventTimeoutMs;
+    return activeFirstEventWatchdog.run(
+      {
+        get deadlineAtMs() {
+          return firstEventDeadlineAtMs;
+        },
+        capacityWaitMs,
+      },
+      () =>
+        wrapped(model, context, {
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+          ...(opts?.firstEventTimeoutMs !== undefined
+            ? { firstEventTimeoutMs: opts.firstEventTimeoutMs }
+            : {}),
+        } as Parameters<StreamFn>[2]),
+    );
   }
 
   function overloadedError(
@@ -1078,7 +1119,7 @@ describe("provider prompt worker capacity handling", () => {
     try {
       const startedAt = performance.now();
       let done = false;
-      const pending = submitProviderPrompt(payload).then(() => {
+      const pending = submitProviderPrompt(payload, { capacityWaitMs: 0 }).then(() => {
         done = true;
       });
       const settled = Promise.allSettled([pending]);
@@ -1219,6 +1260,47 @@ describe("provider prompt worker capacity handling", () => {
     }
   });
 
+  it("preserves a 7000ms provider reply inside an eight-second first-event watchdog", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const payload = { input: "eight second watchdog provider", model: model.id };
+    const capacity = createDeferred();
+    const controller = new AbortController();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+
+    try {
+      const startedAt = performance.now();
+      setTimeout(() => controller.abort(new Error("LLM idle timeout (8s)")), 8_000);
+      const pending = submitProviderPrompt(payload, {
+        signal: controller.signal,
+        firstEventTimeoutMs: 8_000,
+      }).then(
+        (result) =>
+          new Promise<typeof result>((resolve) => {
+            setTimeout(() => resolve(result), 7_000);
+          }),
+      );
+      const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(7_000);
+      await pending;
+      await settled;
+
+      expect(performance.now() - startedAt).toBe(7_000);
+      expect(controller.signal.aborted).toBe(false);
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the full provider capacity wait when the remaining turn budget absorbs it", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
     const payload = { input: "affordable turn deadline provider", model: model.id };
@@ -1229,7 +1311,7 @@ describe("provider prompt worker capacity handling", () => {
 
     try {
       const startedAt = performance.now();
-      const turnDeadlineAtMs = Date.now() + 6_250;
+      const turnDeadlineAtMs = Date.now() + 25_000;
       const pending = submitProviderPrompt(payload, {
         firstEventTimeoutMs: 30_000,
         getRunAbortDeadlineAtMs: () => turnDeadlineAtMs,
@@ -1243,7 +1325,7 @@ describe("provider prompt worker capacity handling", () => {
       await pending;
 
       expect(performance.now() - startedAt).toBe(2_000);
-      expect(Date.now()).toBe(turnDeadlineAtMs - 4_250);
+      expect(Date.now()).toBe(turnDeadlineAtMs - 23_000);
       expect(worker).toHaveBeenCalledTimes(1);
       expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
       await settled;
@@ -2007,7 +2089,7 @@ describe("history prompt worker capacity handling", () => {
 
     try {
       const startedAt = performance.now();
-      const turnDeadlineAtMs = Date.now() + 6_250;
+      const turnDeadlineAtMs = Date.now() + 25_000;
       let done = false;
       const pending = preparePromptCacheHistory(messages, undefined, false, turnDeadlineAtMs).then(
         () => {
@@ -2025,7 +2107,7 @@ describe("history prompt worker capacity handling", () => {
 
       expect(done).toBe(true);
       expect(performance.now() - startedAt).toBe(2_000);
-      expect(Date.now()).toBe(turnDeadlineAtMs - 4_250);
+      expect(Date.now()).toBe(turnDeadlineAtMs - 23_000);
       expect(worker).toHaveBeenCalledTimes(1);
       expect(vi.mocked(fingerprintMessage)).toHaveBeenCalledTimes(3);
       expect(warn).toHaveBeenCalledTimes(1);
@@ -2215,13 +2297,24 @@ describe("shared worker pool saturation integration", () => {
         return createResultStream("stop");
       });
       let done = false;
-      const pending = wrapped(model, context, {
-        signal: controller.signal,
-        firstEventTimeoutMs: 30_000,
-      } as Parameters<StreamFn>[2]).then((value) => {
-        done = true;
-        return value;
-      });
+      const pending = activeFirstEventWatchdog
+        .run(
+          {
+            get deadlineAtMs() {
+              return undefined;
+            },
+            capacityWaitMs: SESSION_READ_CAPACITY_WAIT_MS,
+          },
+          () =>
+            wrapped(model, context, {
+              signal: controller.signal,
+              firstEventTimeoutMs: 30_000,
+            } as Parameters<StreamFn>[2]),
+        )
+        .then((value) => {
+          done = true;
+          return value;
+        });
       const settled = Promise.allSettled([pending]);
       await vi.waitFor(() => expect(workerRun).toHaveBeenCalledTimes(1));
 
