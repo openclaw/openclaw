@@ -305,6 +305,51 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
     expectHidden(events, "SECRET");
   });
 
+  it.each(
+    ["thinking_delta", "toolcall_delta"].flatMap((type) =>
+      [false, true].map((observed) => ({ type, observed })),
+    ),
+  )(
+    "coalesces 257 $type fragments without rescanning the queue, timing=$observed",
+    async ({ type, observed }) => {
+      const fragments = Array.from({ length: 257 }, (_, i) => ({
+        type,
+        contentIndex: 1,
+        delta: i === 256 ? "visible" : "\t",
+        partial: { marker: i },
+      }));
+      const projectEventTiming = vi.fn();
+      const trim = vi.spyOn(String.prototype, "trim");
+      let events;
+      let scans;
+      try {
+        events = await collect([textEvent(xmlParameter + "pending"), ...fragments], {
+          ...streamOptions,
+          projectEventTiming,
+          queueToolTiming: observed ? vi.fn() : undefined,
+        });
+        scans = trim.mock.contexts.filter(
+          (value) => String(value).startsWith("\t") && (!observed || String(value).length > 1),
+        ).length;
+      } finally {
+        trim.mockRestore();
+      }
+      const deltas = events.filter((event) => event.type === type);
+      expect(deltas).toMatchObject([
+        { delta: "\t".repeat(256) + "visible", partial: { marker: 256 } },
+      ]);
+      if (observed) {
+        expect(projectEventTiming).toHaveBeenCalledWith(
+          fragments[256],
+          deltas[0],
+          false,
+          expect.objectContaining({ last: fragments[256] }),
+        );
+      }
+      expect(scans).toBe(0);
+    },
+  );
+
   it("snapshots only retained events while coalescing buffered deltas", async () => {
     let snapshots = 0;
     const first = { ...queuedReasoning, delta: "first", partial: { marker: 1 } };

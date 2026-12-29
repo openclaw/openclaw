@@ -159,12 +159,9 @@ function pendingEntryBytes(entries: readonly Record<string, unknown>[] = []): nu
   );
 }
 
-function queuePendingEvent(
-  pending: PendingState,
-  record: Record<string, unknown>,
-): Record<string, unknown> | undefined {
+function queuePendingEvent(pending: PendingState, record: Record<string, unknown>): void {
   if (!pending.entries) {
-    return undefined;
+    return;
   }
   pending.entryBytes = Math.min(
     MAX_PAYLOAD_BYTES + 1,
@@ -177,22 +174,17 @@ function queuePendingEvent(
     previous.type === record.type &&
     eventContentIndex(previous) === eventContentIndex(record)
   ) {
-    const firstVisible =
-      (record.type === "toolcall_delta" || record.type === "thinking_delta") &&
-      !previous.delta.trim() &&
-      record.delta.trim();
     previous.delta += record.delta;
     if (Object.hasOwn(record, "partial")) {
       previous.partial = record.partial;
     }
-    return firstVisible ? previous : undefined;
+    return;
   }
   const event = { ...record };
   pending.entries.push(event);
   if (pending.kind === "candidate") {
     pending.entryOffsets.set(event, pending.buffer.length);
   }
-  return event;
 }
 
 function appendPendingText(
@@ -497,7 +489,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
     return projected ? { ...projected, partial: projection.message } : undefined;
   };
   const auxiliarySources = options.projectEventTiming
-    ? new WeakMap<object, { first: object; last: object; observed: boolean }>()
+    ? new WeakMap<object, { first: object; last: object; observed: boolean; visible?: boolean }>()
     : undefined;
   const projectPendingAuxEvent = (
     event: Record<string, unknown>,
@@ -1175,7 +1167,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
       }
       continue;
     }
-    const queued = queuePendingEvent(pending, record);
+    queuePendingEvent(pending, record);
     if (auxiliarySources && projectionSource) {
       const tail = pending.entries.at(-1);
       if (tail) {
@@ -1188,10 +1180,17 @@ export async function* normalizePlainTextToolCallStreamEvents(
           };
           auxiliarySources.set(tail, timing);
         } else {
-          if (queued) {
-            timing.first = projectionSource;
-          }
           timing.last = projectionSource;
+        }
+        if (
+          timing.observed &&
+          !timing.visible &&
+          (record.type === "toolcall_delta" || record.type === "thinking_delta") &&
+          typeof record.delta === "string" &&
+          record.delta.trim()
+        ) {
+          timing.first = projectionSource;
+          timing.visible = true;
         }
         if (
           record.type === "toolcall_delta" &&
