@@ -251,30 +251,79 @@ describe("maybeCompactCodexAppServerSession", () => {
     });
 
     const retirementOutcome = observeRetirement();
-    const pendingResult = maybeCompactCodexAppServerSession(compactionParams(sessionFile), {
+    const result = await maybeCompactCodexAppServerSession(compactionParams(sessionFile), {
       clientFactory: async () => fake.client,
       pluginConfig,
       nativeCompletionTimeoutMs: 10,
       nativeInterruptGraceMs: 10,
     });
 
-    try {
-      const outcome = await Promise.race([
-        pendingResult.then(() => "settled" as const),
-        retirementOutcome.promise,
-      ]);
-      expect(outcome).toBe("retained");
-      expect(fake.closeAndWait).toHaveBeenCalledOnce();
-      await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
-        threadId: "thread-stuck-supervision",
-        connectionScope: "supervision",
-      });
-    } finally {
-      fake.emit(turnEvent("thread-stuck-supervision", "supervised-terminal", "inProgress"));
-      fake.emit(turnEvent("thread-stuck-supervision", "supervised-terminal", "interrupted"));
-      await pendingResult.finally(() => fake.client.close());
-    }
-    await expect(pendingResult).resolves.toMatchObject({ ok: false, compacted: false });
+    expect(await retirementOutcome.promise).toBe("retained");
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    expect(fake.closeAndWait).toHaveBeenCalledOnce();
+    await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
+      threadId: "thread-stuck-supervision",
+      connectionScope: "supervision",
+    });
+  });
+
+  it("ends a supervised compaction whose connection was closed without an answer", async () => {
+    const harness = await createRetainedHarness("thread/read");
+    const pluginConfig = {
+      supervision: { enabled: true },
+      appServer: { transport: "websocket" as const, url: "ws://127.0.0.1:45001" },
+    };
+    const sessionFile = await writeSupervisedTestBinding(tempDir, {
+      appServerRuntimeFingerprint: buildCodexAppServerConnectionFingerprint(
+        resolveCodexSupervisionAppServerRuntimeOptions({ pluginConfig }),
+      ),
+    });
+    const retirementOutcome = observeRetirement();
+    const pending = maybeCompactCodexAppServerSession(compactionParams(sessionFile), {
+      clientFactory: async () => harness.client,
+      pluginConfig,
+      nativeCompletionTimeoutMs: 50,
+      nativeInterruptGraceMs: 50,
+    });
+    harness.send({
+      id: await harness.written.promise,
+      result: { thread: threadStartResult("thread-1", tempDir).thread },
+    });
+    await harness.compactWritten.promise;
+    const compactRequest = harness.writes
+      .map((line) => JSON.parse(line) as { id: number; method: string })
+      .find((request) => request.method === "thread/compact/start");
+    harness.send({ id: compactRequest?.id, result: {} });
+    harness.send(turnEvent("thread-1", "supervised-turn", "inProgress"));
+
+    expect(await retirementOutcome.promise).toBe("retained");
+    expect(harness.client.getCloseError()).toBeDefined();
+    await expect(pending).resolves.toMatchObject({ ok: false, compacted: false });
+    await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
+      threadId: "thread-1",
+    });
+    const nextMessage = vi.fn(async () => {});
+    await withCodexAppServerThreadMutation("thread-1", nextMessage);
+    expect(nextMessage).toHaveBeenCalledOnce();
+  });
+
+  it("ends a compaction whose Codex process does not exit", async () => {
+    const fake = createFakeCodexCompactionClient(tempDir, { autoCompleteCompaction: false });
+    fake.closeAndWait.mockResolvedValueOnce({ exited: false, cleanup: "uncertain" });
+    const sessionFile = await writeCompactionTestBinding(tempDir);
+    const retirementOutcome = observeRetirement();
+
+    const result = await maybeCompactCodexAppServerSession(compactionParams(sessionFile), {
+      clientFactory: async () => fake.client,
+      nativeCompletionTimeoutMs: 10,
+      nativeInterruptGraceMs: 10,
+    });
+
+    expect(await retirementOutcome.promise).toBe("retained");
+    expect(result).toMatchObject({ ok: false, compacted: false });
+    await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
+      threadId: "thread-1",
+    });
   });
 
   it("cancels compaction while reading a retained supervision thread", async () => {

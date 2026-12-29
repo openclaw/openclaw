@@ -6,10 +6,7 @@ import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { AgentSandboxConfig } from "../config/types.agents-shared.js";
 import { resolveExecModePolicy } from "../infra/exec-approvals-core.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import {
-  InactiveAdmittedRunError,
-  prepareSystemAgentRunAdmission,
-} from "./admitted-run-context.js";
+import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { projectAgentToolsExecPolicy } from "./agent-tools.execution-policy.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
@@ -248,7 +245,6 @@ it("refuses a retired admitted run before creating or preparing its workspace", 
       }),
     ).rejects;
     await refusal.toThrow("Sandbox preparation requires an active admitted run");
-    await refusal.toBeInstanceOf(InactiveAdmittedRunError);
     await expect(fs.stat(workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

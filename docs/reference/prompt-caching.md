@@ -45,7 +45,7 @@ New sessions on the same agent, OpenAI route, and credential can reuse the syste
 
 ## Warm compaction requests
 
-Automatic compaction sends its summary request as the session's next normal request, so it reads the cached history. On routes without caching it costs ordinary input. Manual `/compact` and overflow recovery send a separate request. See [Compaction](/concepts/compaction#when-compaction-runs).
+Automatic compaction sends its summary request as the session's next normal request, so it reads the cached history. On routes without caching it costs ordinary input. Manual `/compact` and overflow recovery use a background summary when there is one that fits the current settings. Without one, `/compact` can read the cached history while the cache is warm, if the last prompt was at least 50,000 tokens and the route supports [keep-warm](#idle-keep-warm). In all other cases, and for `/compact` with focus text, OpenClaw sends the history in a separate request. See [Compaction](/concepts/compaction#when-compaction-runs).
 
 ## Idle keep-warm
 
@@ -92,7 +92,7 @@ Automations and subagents get this view too when they can use `sessions_history`
 
 ### Summary before the limit
 
-When a reply leaves a session within 60,000 tokens of its [compaction limit](/concepts/compaction#when-compaction-runs) (15% of the window if that is smaller), OpenClaw writes the summary in the background. The same routes and minimum prompt size as keep-warm apply, and the same settings turn it off.
+When a turn leaves a session within 60,000 tokens of its [compaction limit](/concepts/compaction#when-compaction-runs) (15% of the window if that is smaller), OpenClaw writes the summary in the background. This includes turns that wait for helpers and turns without a visible reply. The same routes and minimum prompt size as keep-warm apply, and the same settings turn it off.
 
 - **Below the limit:** requests keep sending the full history, so the cache stays useful.
 - **At the limit:** OpenClaw compacts with that summary and keeps the messages sent after it. If the summary is still being written, the request waits for it. If it failed, OpenClaw compacts as usual.

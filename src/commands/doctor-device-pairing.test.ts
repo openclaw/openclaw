@@ -356,6 +356,36 @@ describe("collectDevicePairingHealthFindings", () => {
     });
   });
 
+  it.each(["local", "local:0123abcd", "wss://other.example"])(
+    "skips Gateway-scoped device auth owned by %s and still checks plain roles",
+    async (gateway) => {
+      await withApprovedOperatorPairing(async ({ identity: { deviceId } }) => {
+        for (const role of ["operator", "node"]) {
+          await seedDeviceAuthToken({
+            deviceId,
+            role: `v2.${Buffer.from(gateway).toString("base64url")}.${Buffer.from(role).toString("base64url")}`,
+            token: `scoped-${role}-token`,
+            scopes: [],
+          });
+        }
+        expect(await collect("local")).toEqual([]);
+
+        await seedDeviceAuthToken({
+          deviceId,
+          role: "operator",
+          token: "plain-operator-token",
+          scopes: ["operator.write"],
+        });
+        expect(await collect("local")).toEqual([
+          expect.objectContaining({
+            requirement: "local-scopes-mismatch",
+            target: `${deviceId}:operator`,
+          }),
+        ]);
+      });
+    },
+  );
+
   it.each([
     { cached: ["operator.read"], gateway: ["operator.admin"], findings: ["local-scopes-mismatch"] },
     { cached: ["operator.admin"], gateway: ["operator.read"], findings: ["local-scopes-mismatch"] },
