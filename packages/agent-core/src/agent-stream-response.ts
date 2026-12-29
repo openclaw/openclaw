@@ -30,7 +30,7 @@ import { createStreamSteering } from "./stream-steering.js";
 import { hasTerminalToolOutput, mergeToolExecutionFailure } from "./tool-batch-completion.js";
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
 import { resolveAgentAssistantTurnId } from "./tool-execution-context.js";
-import { TOOL_REPEAT_STOP_AT, type ToolRepeatVerdict } from "./tool-repeat-guard.js";
+import type { ToolRepeatVerdict } from "./tool-repeat-guard.js";
 import { createFailureMessage } from "./turn-interruption.js";
 import { withToolResultContentSource } from "./turn-taint.js";
 import type {
@@ -148,6 +148,21 @@ export async function emitToolResultMessage(
   const event = { type: "message_end" as const, message };
   await emit(event);
   return event.message;
+}
+
+export async function settleFailedAnswer(
+  commit: ((answer: AssistantMessage) => Promise<AssistantMessage>) | undefined,
+  message: AssistantMessage,
+  error: unknown,
+): Promise<void> {
+  if (!commit) {
+    return;
+  }
+  try {
+    await commit({ ...message, content: [], stopReason: "error", endTurn: false });
+  } catch (commitError) {
+    throw mergeToolExecutionFailure({ error }, commitError).error;
+  }
 }
 
 export async function streamAgentResponse(
@@ -271,11 +286,6 @@ export async function streamAgentResponse(
   };
   const recoveryEnabled =
     Boolean(config.toolRepeatRecoveryAttempts) && config.toolRepeatGuard !== false;
-  const repeat = config.toolRepeatState;
-  const callsUntilPossibleDenial =
-    repeat && !repeat.recovery
-      ? TOOL_REPEAT_STOP_AT - Math.max(repeat.count, repeat.exactCount)
-      : 1;
   let responseHasDenial = false;
   let repeatDecision: Promise<void> | undefined;
   const enqueueTools = (
@@ -300,17 +310,12 @@ export async function streamAgentResponse(
     }
     const previousExecutions = executions;
     const previousAdmission = admissions;
-    const decision =
-      recoveryEnabled && !commitAssistant && executedIds.size >= callsUntilPossibleDenial
-        ? Promise.withResolvers<void>()
-        : undefined;
+    const previousDecision = repeatDecision ?? previousAdmission;
+    const decision = recoveryEnabled ? Promise.withResolvers<void>() : undefined;
     repeatDecision = decision?.promise;
-    // SAFETY: Promise construction assigns the admission release synchronously.
-    let releaseAdmission!: () => void;
-    admissions = new Promise<void>((resolve) => {
-      releaseAdmission = resolve;
-    });
-    const execution = previousAdmission
+    const admission = Promise.withResolvers<void>();
+    admissions = admission.promise;
+    const execution = previousDecision
       .then(async () => {
         let batchSignal = executionSignal;
         if (toolRepeatStopped) {
@@ -318,15 +323,18 @@ export async function streamAgentResponse(
           await previousExecutions;
         }
         const batch = await executeAsyncTools(message, calls, batchSignal, emitToolEvent, {
-          onRepeatDecision: recoveryEnabled
-            ? (blocked) => {
+          onRepeatDecision: decision
+            ? async (blocked) => {
                 responseHasDenial ||= blocked;
-                decision?.resolve();
-                return commitAssistant?.(responseHasDenial);
+                decision.resolve();
+                if (commitAssistant) {
+                  await commitAssistant(responseHasDenial);
+                }
+                await previousAdmission;
               }
             : undefined,
           waitForPrevious: () => previousExecutions,
-          onParallelStarted: releaseAdmission,
+          onParallelStarted: admission.resolve,
           onTerminalLoop,
           hasUnobservedAsyncToolResults,
         });
@@ -341,7 +349,7 @@ export async function streamAgentResponse(
       })
       .finally(() => {
         decision?.resolve();
-        releaseAdmission();
+        admission.resolve();
       });
     executions = Promise.all([previousExecutions, execution]).then(() => {});
   };
@@ -613,10 +621,7 @@ export async function streamAgentResponse(
             ),
           );
           let commitAnswer: ((answer: AssistantMessage) => Promise<AssistantMessage>) | undefined;
-          const canFinish =
-            recoveryEnabled &&
-            executedIds.size + finalMessage.content.length >= callsUntilPossibleDenial &&
-            hasFinalAnswerAfterToolCalls(finalMessage);
+          const canFinish = recoveryEnabled && hasFinalAnswerAfterToolCalls(finalMessage);
           if (
             canFinish &&
             finalMessage.content.some(
@@ -668,20 +673,16 @@ export async function streamAgentResponse(
             }
             await executions;
           }
-          const failure = executionFailure ?? batches.find((batch) => batch.fatal)?.fatal;
-          if (failure && commitAnswer) {
-            finalMessage = await commitAnswer({
-              ...finalMessage,
-              content: [],
-              stopReason: "error",
-              endTurn: false,
-            });
-            commitAnswer = undefined;
+          let continuationRequired: boolean;
+          try {
+            if (executionFailure) {
+              throw executionFailure.error;
+            }
+            continuationRequired = await steering.finish();
+          } catch (error) {
+            await settleFailedAnswer(commitAnswer, finalMessage, error);
+            throw error;
           }
-          if (executionFailure) {
-            throw executionFailure.error;
-          }
-          const continuationRequired = await steering.finish();
           return {
             message: finalMessage,
             executedIds,

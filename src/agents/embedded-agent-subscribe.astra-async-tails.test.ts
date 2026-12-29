@@ -271,7 +271,7 @@ it.each(
   },
 );
 
-it.each(["resolution", "attachment"])(
+it.each(["resolution", "attachment", "completion"])(
   "retains completed request usage without publishing the answer after fatal tool %s",
   async (stage) => {
     const { emit, subscription } = createSubscribedSessionHarness({ runId: "failed-settlement" });
@@ -302,6 +302,12 @@ it.each(["resolution", "attachment"])(
           resolveDeferredTool: () => {
             throw failure;
           },
+          completesToolTurn: () => {
+            if (stage === "completion" && count === 2) {
+              throw failure;
+            }
+            return false;
+          },
           toolRepeatRecoveryAttempts: 1,
           convertToLlm: (history) =>
             history.filter(
@@ -313,7 +319,8 @@ it.each(["resolution", "attachment"])(
           if (
             event.type === "message_end" &&
             event.message.role === "toolResult" &&
-            event.message.toolName === "lookup"
+            event.message.toolName === "lookup" &&
+            stage === "attachment"
           ) {
             throw failure;
           }

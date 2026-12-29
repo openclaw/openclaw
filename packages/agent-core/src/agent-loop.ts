@@ -22,6 +22,7 @@ import {
   emitToolResultMessage,
   emitToolExecutionStart,
   emitToolExecutionEnd,
+  settleFailedAnswer,
   streamAgentResponse,
   type AgentEventSink,
   type AsyncToolBatchScheduling,
@@ -363,9 +364,18 @@ async function runLoop(
             )
           : undefined;
       const batches = [...streamed.batches, ...(terminalToolBatch ? [terminalToolBatch] : [])];
-      const executedToolBatch = batches.length
-        ? combineExecutedToolBatches(config, message, batches)
-        : undefined;
+      let executedToolBatch: ExecutedToolCallBatch | undefined;
+      try {
+        executedToolBatch = batches.length
+          ? combineExecutedToolBatches(config, message, batches)
+          : undefined;
+        if (streamed.commitAnswer && executedToolBatch?.fatal) {
+          throw executedToolBatch.fatal.error;
+        }
+      } catch (error) {
+        await settleFailedAnswer(streamed.commitAnswer, message, error);
+        throw error;
+      }
       if (streamed.commitAnswer) {
         message = await streamed.commitAnswer(
           executedToolBatch?.terminate && !streamed.continuationRequired

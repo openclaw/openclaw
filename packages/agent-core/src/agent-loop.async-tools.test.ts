@@ -255,18 +255,34 @@ it("admits parallel work past a blocked repeat before the first result settles",
 
 it.each(
   (["parallel", "sequential"] as const).flatMap((toolExecution) =>
-    [1, 2].map((count) => ({ toolExecution, count })),
+    [1, 2].flatMap((count) =>
+      [false, true].map((recovered) => ({ toolExecution, count, recovered })),
+    ),
   ),
 )(
-  "keeps an independent answer visible while $count $toolExecution async tools run with recovery enabled",
-  async ({ toolExecution, count }) => {
+  "keeps an independent answer visible while $count $toolExecution async tools run (recovered=$recovered)",
+  async ({ toolExecution, count, recovered }) => {
     const release = createDeferred();
     const visible = createDeferred();
     const calls = [call("first"), call("second")].slice(0, count);
     const second = vi.fn(async () => ({ content: [], details: {}, terminate: true }));
-    const { response, run, persisted } = runFixture({
+    const response = createAssistantMessageEventStream();
+    let step = 0;
+    const { run, persisted } = runFixture({
       config: { toolRepeatRecoveryAttempts: 1, toolExecution },
+      streamFn: () => {
+        if (recovered && step++ === 0) {
+          return fixtures.reply(
+            assistant(
+              Array.from({ length: 20 }, (_, i) => ({ ...call("read", false), id: "read-" + i })),
+              "toolUse",
+            ),
+          );
+        }
+        return response;
+      },
       tools: [
+        fixtures.makeTool("read"),
         tool("first", async () => {
           await release.promise;
           return { content: [], details: {}, terminate: true };
@@ -293,7 +309,12 @@ it.each(
     }
     release.resolve();
     await run;
-    expect(results(persisted)).toHaveLength(count);
+    expect(results(persisted)).toHaveLength(count + (recovered ? 20 : 0));
+    if (recovered) {
+      expect(resultFor(persisted, "read-19")).toMatchObject({
+        details: { deniedReason: "tool_repeat_limit" },
+      });
+    }
     expect(second).toHaveBeenCalledTimes(count - 1);
   },
 );
