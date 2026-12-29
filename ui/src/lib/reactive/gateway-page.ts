@@ -38,6 +38,7 @@ export function useGatewayPage(options: GatewayPageBindingOptions) {
       revision();
       return binding.epoch;
     },
+    readGateway: () => binding.gateway,
     readEpoch: () => binding.epoch,
     capture: () => binding.capture(),
     isCurrent: (scope: Parameters<GatewayPageBinding["isCurrent"]>[0]) => binding.isCurrent(scope),

@@ -89,7 +89,7 @@ export class ConnectionDraft {
   }
 
   private get isActive() {
-    return this.gateway.gateway === this.context.gateway;
+    return this.gateway.readGateway() === this.context.gateway;
   }
 
   dispose() {
@@ -192,7 +192,7 @@ export class ConnectionDraft {
   }
 
   private async loadDiagnostic(kind: "ping" | "system-info") {
-    const gatewaySource = this.gateway.gateway;
+    const gatewaySource = this.gateway.readGateway();
     const scope = this.gateway.capture();
     const isPing = kind === "ping";
     const requestKey = isPing ? "pingRequest" : "systemInfoRequest";
