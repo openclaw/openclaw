@@ -1,5 +1,8 @@
 import os from "node:os";
-import { parsePermissiveBooleanToken } from "./arg-utils.mts";
+import { isCiLikeEnv } from "./vitest-child-env.mts";
+
+export { isCiLikeEnv };
+
 export type VitestHostInfo = {
   cpuCount?: number;
   loadAverage1m?: number;
@@ -39,14 +42,6 @@ function isSystemThrottleDisabled(env: Record<string, string | undefined>) {
 }
 
 /** @internal Shared repository-script contract. */
-export function isCiLikeEnv(env: Record<string, string | undefined> = process.env) {
-  return (
-    parsePermissiveBooleanToken(env.CI) === true ||
-    parsePermissiveBooleanToken(env.GITHUB_ACTIONS) === true
-  );
-}
-
-/** @internal Shared repository-script contract. */
 export function shouldContinueVitestFailures(
   env: Record<string, string | undefined> = process.env,
 ) {
@@ -66,15 +61,6 @@ export function resolveLocalVitestEnv(
     ...env,
     OPENCLAW_LOCAL_CHECK: "1",
   };
-}
-
-/** @internal Shared repository-script contract. */
-export function createVitestChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const childEnv = { ...env };
-  if (process.platform === "linux") {
-    childEnv.MIMALLOC_ALLOW_THP ??= "0";
-  }
-  return childEnv;
 }
 
 /** @internal Directly tested script implementation detail. */

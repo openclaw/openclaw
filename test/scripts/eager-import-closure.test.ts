@@ -112,6 +112,13 @@ it("keeps packaged scripts closed over runtime imports", () => {
   ).toEqual([]);
 });
 
+it("keeps local host scheduling out of Vitest compiler startup", () => {
+  const files = collectRuntimeImportClosure(process.cwd(), ["scripts/lib/vitest-worker-run.mts"], {
+    includeDynamicImports: false,
+  });
+  expect(files).not.toContain("scripts/lib/vitest-local-scheduling.mts");
+});
+
 it("keeps update lease payload schemas out of Gateway ownership checks", () => {
   const files = collectRuntimeImportClosure(process.cwd(), [
     "src/infra/gateway-state-owner-heartbeat.runtime.ts",

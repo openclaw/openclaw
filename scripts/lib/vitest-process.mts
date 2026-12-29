@@ -23,7 +23,7 @@ import {
 import { writeFailedTrailer } from "./failed-trailer.mts";
 import { signalExitCode } from "./managed-child-process.mts";
 import { resolveRepoRoot } from "./repo-root.mjs";
-import { createVitestChildEnv } from "./vitest-local-scheduling.mts";
+import { createVitestChildEnv } from "./vitest-child-env.mts";
 import { VitestUsageError, vitestInfrastructureExitCode } from "./vitest-outcome.mts";
 import {
   createVitestResourceOwner,

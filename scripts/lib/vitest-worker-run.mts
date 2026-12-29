@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { isObservationDependencyPath, isObservationPath } from "./ci-test-observation-paths.mts";
 import { runManagedCommand } from "./managed-child-process.mts";
 import { acquireManagedCleanup } from "./managed-cleanup-handoff.mts";
-import { createVitestChildEnv } from "./vitest-local-scheduling.mts";
+import { createVitestChildEnv } from "./vitest-child-env.mts";
 import { createVitestResourceOwner } from "./vitest-resource-ownership.mts";
 import { batchVitestWork, observeVitestWork } from "./vitest-work-progress.mts";
 import {
