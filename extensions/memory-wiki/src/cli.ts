@@ -484,6 +484,16 @@ function formatChatGptRollbackSummary(result: ChatGptRollbackResult): string {
   return terminalText`Rolled back ChatGPT import run ${result.runId} (${result.removedCount} removed, ${result.restoredCount} restored).${preservedNote} Refreshed ${result.indexUpdatedFiles.length} index file${result.indexUpdatedFiles.length === 1 ? "" : "s"}.`;
 }
 
+function isWikiAgentSelector(value: string, appConfig: OpenClawConfig | undefined): boolean {
+  const asciiLowercase = (text: string) => text.replace(/[A-Z]/g, (char) => char.toLowerCase());
+  const selector = asciiLowercase(value);
+  const normalized = normalizeAgentIdStrict(value);
+  return (
+    (normalized.ok && normalized.value === selector) ||
+    Object.keys(appConfig?.agents?.entries ?? {}).some((key) => asciiLowercase(key) === selector)
+  );
+}
+
 export function registerWikiCli(program: Command, registration: MemoryWikiCliRegistration) {
   const resolveConfig: MemoryWikiConfigResolver =
     registration.resolveConfig ??
@@ -494,7 +504,12 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
         ...(agentId ? { agentId } : {}),
       }));
   let commandContext:
-    | { agentId?: string; appConfig?: OpenClawConfig; config: ResolvedMemoryWikiConfig }
+    | {
+        agentId?: string;
+        agentSelectorError?: Error;
+        appConfig?: OpenClawConfig;
+        config: ResolvedMemoryWikiConfig;
+      }
     | undefined;
   const requireCommandContext = () => {
     if (!commandContext) {
@@ -502,6 +517,17 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
     }
     return commandContext;
   };
+  const requireAgentCommandContext = (
+    usesAgent: (config: ResolvedMemoryWikiConfig) => boolean = () => true,
+  ) => {
+    const context = requireCommandContext();
+    if (context.agentSelectorError && usesAgent(context.config)) {
+      throw context.agentSelectorError;
+    }
+    return context;
+  };
+  const usesOwnerBridgeReads = (config: ResolvedMemoryWikiConfig) =>
+    config.bridge.ownership === "owner";
   const wiki = program
     .command("wiki")
     .description("Inspect and initialize the memory wiki vault")
@@ -512,14 +538,16 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
       actionCommand.opts<WikiCommandOptions>().agent?.trim() ||
       wiki.opts<WikiCommandOptions>().agent?.trim() ||
       undefined;
-    if (requestedAgentId) {
-      const selected = normalizeAgentIdStrict(requestedAgentId);
-      const asciiLowercase = requestedAgentId.replace(/[A-Z]/g, (char) => char.toLowerCase());
-      if (!selected.ok || selected.value !== asciiLowercase) {
-        throw new Error(`Unknown memory-wiki agentId: ${requestedAgentId}.`);
-      }
-    }
     const currentAppConfig = registration.getAppConfig?.();
+    const agentSelectorError =
+      requestedAgentId && !isWikiAgentSelector(requestedAgentId, currentAppConfig)
+        ? new Error(
+            `Invalid --agent id "${sanitizeTerminalText(requestedAgentId)}". Use \`openclaw agents list\` to see configured agents.`,
+          )
+        : undefined;
+    if (agentSelectorError && needsAgent && registration.config.vault.scope === "agent") {
+      throw agentSelectorError;
+    }
     let agentId = requestedAgentId;
     if (
       needsAgent &&
@@ -540,6 +568,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
       config,
       ...(currentAppConfig ? { appConfig: currentAppConfig } : {}),
       ...(agentId ? { agentId } : {}),
+      ...(agentSelectorError ? { agentSelectorError } : {}),
     };
   });
 
@@ -639,7 +668,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
   )
     .option("--json", "Print JSON")
     .action(async (query: string, opts: WikiSearchCommandOptions) => {
-      const { agentId, appConfig, config } = requireCommandContext();
+      const { agentId, appConfig, config } = requireAgentCommandContext(usesOwnerBridgeReads);
       if (opts.mode && !(WIKI_SEARCH_MODES as readonly string[]).includes(opts.mode)) {
         throw new Error(`wiki search --mode must be one of: ${WIKI_SEARCH_MODES.join(", ")}.`);
       }
@@ -673,7 +702,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
   )
     .option("--json", "Print JSON")
     .action(async (lookup: string, opts: WikiGetCommandOptions) => {
-      const { agentId, appConfig, config } = requireCommandContext();
+      const { agentId, appConfig, config } = requireAgentCommandContext(usesOwnerBridgeReads);
       await syncMemoryWikiImportedSources({ config, appConfig });
       const result = await getMemoryWikiPage({
         config,
@@ -758,7 +787,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
   vaultCommand(bridge, "import", "Sync bridge-backed memory artifacts into wiki source pages")
     .option("--json", "Print JSON")
     .action(async (opts: WikiJsonOptions) => {
-      const { agentId, appConfig, config } = requireCommandContext();
+      const { agentId, appConfig, config } = requireAgentCommandContext();
       await runWikiBridgeImport({ config, appConfig, agentId, json: opts.json });
     });
 
