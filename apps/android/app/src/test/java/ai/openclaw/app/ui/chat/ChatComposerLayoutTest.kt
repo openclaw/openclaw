@@ -1140,19 +1140,19 @@ class ChatComposerLayoutTest {
       inFlightRunId = run.takeUnless { rekey },
       sendReply = acknowledgement,
       historyReply = { history ->
-        if (toolStart) {
-          JsonObject(history + ("defaults" to Json.parseToJsonElement("""{"modelProvider":"anthropic","model":"test","agentRuntime":{"id":"claude-cli"}}""")))
-        } else if (!finished.get()) {
-          history
-        } else {
+        if (finished.get()) {
           releaseHistory.await()
           val messages =
             buildJsonArray {
               history.getValue("messages").jsonArray.forEach { add(it) }
-              add(message(run, preview))
+              add(message(run, if (toolStart) reply else preview))
               if (newerReply.isNotEmpty()) add(message("later-run", newerReply.joinToString("\n\n")))
             }
           JsonObject(history - "inFlightRun" + ("messages" to messages))
+        } else if (toolStart) {
+          JsonObject(history + ("defaults" to Json.parseToJsonElement("""{"modelProvider":"anthropic","model":"test","agentRuntime":{"id":"claude-cli"}}""")))
+        } else {
+          history
         }
       },
     ) { model ->
@@ -1216,8 +1216,28 @@ class ChatComposerLayoutTest {
           assertEquals(run, note.runId)
           assertEquals(reply, note.content.single().text)
           assertEquals(if (overlap) "Another reply." else "", stream.text)
-          composeRule.onAllNodesWithText(marker, useUnmergedTree = true).assertCountEquals(1)
-          assertEquals("Keep the same passage in the note", reading.top.value, passage().top.value, 1f / composeRule.density.density)
+
+          fun checkNotePosition() {
+            composeRule.waitForIdle()
+            composeRule.onAllNodesWithText(marker, useUnmergedTree = true).assertCountEquals(1)
+            assertEquals("Keep the same passage in the note", reading.top.value, passage().top.value, 1f / composeRule.density.density)
+          }
+          checkNotePosition()
+          composeRule.runOnIdle {
+            finished.set(true)
+            if (overlap) {
+              controller.handleGatewayEvent(
+                "sessions.changed",
+                """{"runId":"$run","phase":"end","session":{"key":"$session","agentId":"main","hasActiveRun":true,"activeRunIds":["$secondRun"]}}""",
+              )
+            } else {
+              controller.handleGatewayEvent("seqGap", null)
+            }
+          }
+          checkNotePosition()
+          releaseHistory.complete(Unit)
+          composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatMessages.value.any { it.id == note.id } } }
+          checkNotePosition()
           return@withReaderHistory
         }
         if (otherRun != null) {

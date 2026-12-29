@@ -93,6 +93,11 @@ class ChatControllerStreamReplayTest {
         .single()
         .notes
 
+    fun visibleRows(): List<ChatMessage> {
+      val notes = visibleNarration(controller.streamingAssistant.value, controller.refreshingReplies.value, owner)
+      return withStreamingNotes(controller.messages.value, notes)
+    }
+
     fun emit(
       id: String,
       text: String,
@@ -141,12 +146,13 @@ class ChatControllerStreamReplayTest {
     fun terminal(
       id: String,
       kind: String,
+      otherRun: String? = null,
     ) {
       if (kind.startsWith("chat-")) {
         controller.handleGatewayEvent("chat", chatTerminalPayload(owner.sessionKey, id, 2, state = kind.removePrefix("chat-")))
         return
       }
-      val event = if (kind == "session-end") "sessions.changed" else "agent"
+      val event = if (kind.startsWith("session-")) "sessions.changed" else "agent"
       controller.handleGatewayEvent(
         event,
         buildJsonObject {
@@ -154,15 +160,15 @@ class ChatControllerStreamReplayTest {
           put("agentId", JsonPrimitive(owner.agentId))
           put("runId", JsonPrimitive(id))
           put("seq", JsonPrimitive(2))
-          if (kind == "session-end") {
-            put("phase", JsonPrimitive("end"))
+          if (event == "sessions.changed") {
+            put("phase", JsonPrimitive(kind.removePrefix("session-")))
             put(
               "session",
               buildJsonObject {
                 put("key", JsonPrimitive(owner.sessionKey))
                 put("agentId", JsonPrimitive(owner.agentId))
-                put("hasActiveRun", JsonPrimitive(true))
-                put("activeRunIds", JsonArray(listOf(JsonPrimitive(if (id == "z-original") "a-followup" else "z-original"))))
+                put("hasActiveRun", JsonPrimitive(otherRun != null))
+                put("activeRunIds", JsonArray(listOfNotNull(otherRun?.let { JsonPrimitive(it) })))
               },
             )
           } else {
@@ -216,7 +222,7 @@ class ChatControllerStreamReplayTest {
 
         fun visible(includeTools: Boolean = false): List<String> {
           val live = controller.streamingAssistant.value
-          return prepareChatHistory(withStreamingNotes(controller.messages.value, live?.visibleNotes.orEmpty()), owner.sessionKey, owner.sessionKey)
+          return prepareChatHistory(visibleRows(), owner.sessionKey, owner.sessionKey)
             .buildTimeline(controller.pendingRunCount.value, controller.toolActivities.value, live?.text)
             .items
             .asReversed()
@@ -372,7 +378,7 @@ class ChatControllerStreamReplayTest {
   @OptIn(ExperimentalCoroutinesApi::class)
   fun completionKeepsEarlierTextAboveTheFollowupAndEditBelowIt() =
     runTest {
-      for (end in listOf("offline", "chat-aborted", "lifecycle-end")) {
+      for (end in listOf("offline", "chat-aborted", "lifecycle-end", "session-end", "session-error", "stream-error")) {
         withPendingRunReplay("claude-cli") {
           assertTrue(send("a"))
           emit("a", "Starting.")
@@ -381,19 +387,39 @@ class ChatControllerStreamReplayTest {
           text("b")
           val users = """{"role":"user","content":"a","idempotencyKey":"a:user"},{"role":"user","content":"b","idempotencyKey":"b:user"}"""
           val saved = """,{"role":"assistant","runId":"a","content":[{"type":"text","text":"Starting."},{"type":"toolCall","id":"one","name":"edit","arguments":{}}]}"""
+          val history = CompletableDeferred<Unit>()
           var available = end == "lifecycle-end"
           gateway.respond("chat.history") {
+            history.await()
             """{"sessionId":"session-concurrent","inFlightRun":{"runId":"b","text":"Original output"},"messages":[$users${if (available) saved else ""}]}"""
           }
           val id = noteId
+
+          fun checkPending() {
+            val rows = visibleRows()
+            assertEquals(end, listOf("a", "Starting.", "b"), rows.map { it.content.first().text })
+            assertEquals(end, id, rows[1].id)
+            assertEquals(end, "Original output", live.text)
+          }
           if (end == "offline") {
             controller.onDisconnected("offline")
             controller.onGatewayConnected()
           } else {
-            terminal("a", end)
+            terminal("a", end, otherRun = "b")
+            runCurrent()
+            checkPending()
+            if (end.startsWith("session-")) {
+              val state = if (end == "session-end") "final" else "error"
+              controller.handleGatewayEvent("chat", chatTerminalPayload(owner.sessionKey, "a", 3, state, assistantText = "Done.".takeIf { state == "final" }))
+              runCurrent()
+              checkPending()
+              assertEquals(id, pendingNotes.single().message.id)
+            }
           }
+          history.complete(Unit)
           runCurrent()
           if (!available) {
+            checkPending()
             assertEquals(id, pendingNotes.single().message.id)
             available = true
             controller.refresh()
@@ -401,7 +427,7 @@ class ChatControllerStreamReplayTest {
           }
           assertTrue(controller.refreshingReplies.value.isEmpty())
           assertEquals("Original output", live.text)
-          val rows = withStreamingNotes(controller.messages.value, live.visibleNotes)
+          val rows = visibleRows()
           assertEquals(id, rows[1].id)
           assertEquals(listOf("a", "Starting.", "b", "one"), rows.map { it.content.first().let { part -> part.text ?: part.toolActivity?.toolCallId } })
         }
@@ -421,8 +447,7 @@ class ChatControllerStreamReplayTest {
         runCurrent()
         emit("b", "Editing.")
         tool("b", "two")
-        val notes = visibleNarration(live, controller.refreshingReplies.value, owner)
-        val rows = withStreamingNotes(controller.messages.value, notes)
+        val rows = visibleRows()
         assertEquals(pendingNotes.single().message.id, live.visibleNotes.single().afterId)
         assertEquals(listOf("a", "b", "Checking.", "Editing."), rows.map { it.content.first().text })
       }
@@ -438,26 +463,30 @@ class ChatControllerStreamReplayTest {
         tool("a", "first")
         val id = noteId
         assertTrue(send("b"))
+        emit("a", "Starting.\n\nUnconfirmed.")
         val gate = CompletableDeferred<Unit>()
         gateway.respond("chat.history") {
           gate.await()
           historyResponse("session-concurrent", emptyList(), inFlightRun = "a" to "Starting.")
         }
-        controller.handleGatewayEvent("seqGap", null)
-        runCurrent()
-        emit("a", "Starting.\n\nHalfway.")
-        tool("a", "second")
 
-        fun checkRows() {
-          val rows = withStreamingNotes(controller.messages.value, live.visibleNotes)
-          assertEquals(listOf("a", "Starting.", "b", "Halfway."), rows.map { it.content.first().text })
+        fun checkRows(expected: List<String>) {
+          val rows = visibleRows()
+          assertEquals(expected, rows.map { it.content.first().text })
           assertEquals(id, rows[1].id)
           assertEquals("", live.text)
         }
-        checkRows()
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+        val before = listOf("a", "Starting.", "b")
+        checkRows(before)
+        assertTrue(controller.pendingToolCalls.value.isEmpty())
+        emit("a", "Starting.\n\nHalfway.")
+        tool("a", "second")
+        checkRows(before + "Halfway.")
         gate.complete(Unit)
         runCurrent()
-        checkRows()
+        checkRows(before + "Halfway.")
       }
     }
 
@@ -474,16 +503,19 @@ class ChatControllerStreamReplayTest {
         val notes = live.visibleNotes
         assertTrue(send("c"))
         val users = controller.messages.value
+        val expected = listOf("a", "b", "Note a", "Note b", "c")
         val (first, second) = notes.map { it.message.copy(id = "saved-${it.toolCallId}", idempotencyKey = "cli-assistant:${it.message.runId}:narration:0") }
         for (saved in listOf(emptyList(), listOf(first), listOf(second), listOf(first, second), listOf(second, first))) {
           val partial = withStreamingNotes(users + saved, notes, includePending = false)
           val remaining = notes.filterNot { note -> partial.any { it.id == note.message.id } }
           val visible = withStreamingNotes(partial, remaining)
-          assertEquals(listOf("a", "b", "Note a", "Note b", "c"), visible.map { it.content.first().text })
+          assertEquals(expected, visible.map { it.content.first().text })
         }
         controller.handleGatewayEvent("seqGap", null)
         runCurrent()
+        assertEquals(expected, visibleRows().map { it.content.first().text })
         emit("a", "Note a\n\nMore.")
+        assertEquals(expected, visibleRows().map { it.content.first().text })
         gateway.respondWith("chat.history", historyResponse("session-concurrent", emptyList(), inFlightRun = "a" to "Note a", activeRunIds = listOf("a", "b")))
         controller.handleGatewayEvent("seqGap", null)
         runCurrent()
@@ -575,13 +607,16 @@ class ChatControllerStreamReplayTest {
         assertEquals(listOf(ids[1], "tool"), withStreamingNotes(listOf(second, tool), notes, includePending = false).map { it.id })
         terminal("a", "lifecycle-end")
         runCurrent()
-        assertEquals(
-          notes,
-          pendingNotes,
-        )
+        assertEquals(notes, pendingNotes)
+        emit("b", "Editing.")
+        tool("b", "three")
+        controller.handleGatewayEvent("seqGap", null)
+        runCurrent()
+        assertEquals(listOf("a", "Checking.", "b", "Checking.", "Editing."), visibleRows().map { it.content.first().text })
         controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"${owner.sessionKey}","agentId":"main","reason":"reset"}""")
         runCurrent()
         assertTrue(controller.refreshingReplies.value.isEmpty())
+        assertEquals(users, visibleRows())
       }
     }
 
@@ -795,7 +830,7 @@ class ChatControllerStreamReplayTest {
           tool("a-followup", "tool-followup")
           assertEquals("Original output", controller.streamingAssistant.value?.text)
           assertEquals(2, controller.pendingToolCalls.value.size)
-          terminal("a-followup", kind)
+          terminal("a-followup", kind, otherRun = "z-original")
           assertEquals(kind, 1, controller.pendingRunCount.value)
           assertEquals(kind, "Original output", controller.streamingAssistant.value?.text)
           assertEquals(kind, originalTools, controller.pendingToolCalls.value)
@@ -815,7 +850,7 @@ class ChatControllerStreamReplayTest {
           val remainingTools = controller.pendingToolCalls.value
           text("z-original")
           tool("z-original", "tool-original")
-          terminal("z-original", kind)
+          terminal("z-original", kind, otherRun = "a-followup")
           assertEquals(kind, 1, controller.pendingRunCount.value)
           assertNull(kind, controller.streamingAssistant.value?.text)
           assertEquals(kind, remainingTools, controller.pendingToolCalls.value)

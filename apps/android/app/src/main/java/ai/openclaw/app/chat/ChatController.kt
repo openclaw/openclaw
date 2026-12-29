@@ -1120,7 +1120,7 @@ class ChatController internal constructor(
       clearSessionWindowWake()
       // A reconnect can reach a restarted Gateway with another clock; the next roster page samples it again.
       gatewayClockSample = null
-      rememberInterruptedStreams()
+      interruptCliStreams()
       historyLoadGeneration.incrementAndGet()
       clearHistoryWindow()
       _messages.value = _messages.value.map { it.retiringPrivateCommandDisplay() }
@@ -4197,10 +4197,7 @@ class ChatController internal constructor(
         if (isSwarmEnabled()) refreshSwarmSessions()
         invalidateIncompleteRunTelemetry()
         publishRunPresentation()
-        synchronized(gatewayScopeApplyLock) {
-          rememberInterruptedStreams()
-          clearLiveRunUi()
-        }
+        clearLiveRunUi(keepSealedNotes = true)
         refreshQuestions()
         refreshProgressCard()
         refreshHistoryForRecovery()
@@ -7205,20 +7202,7 @@ class ChatController internal constructor(
           if (state == "error" && (isPending || ownsDiagnostic)) {
             updateLocalizedErrorText(payload["errorMessage"].asStringOrNull()?.let(::verbatimText) ?: nativeText("Chat failed"))
           }
-          val finalReply =
-            if (runId != null) {
-              liveRunOwner(runId)?.let { run ->
-                val notes =
-                  cliStreams[run]
-                    ?.notes
-                    ?.values
-                    .orEmpty()
-                    .toList()
-                if (terminalHasAssistantMessage || notes.isNotEmpty()) ReplyRefresh(run, localRunKey(runId), notes, _sessionId.value) else null
-              }
-            } else {
-              null
-            }
+          val finalReply = if (runId != null && !finishing) replyRefresh(runId, terminalHasAssistantMessage) else null
           if (runId != null && !isPending) {
             clearLiveRunUi(runId)
             if (resolvesWithoutReply) terminalWithoutReplyRunIds.add(runId)
@@ -7423,6 +7407,8 @@ class ChatController internal constructor(
       synchronized(gatewayScopeApplyLock) {
         interruptedStreams = emptyMap()
         refreshingRepliesState.value = emptyList()
+        cliStreams.clear()
+        publishStream(streamingAssistantState.value?.takeUnless { it.cli })
         val history = historyWindow?.takeIf { it.owner == currentHistoryOwner() }?.history
         if (history != null && (history.deltaCursor != null || history.olderCursor != null || history.newerCursor != null)) {
           refreshHistoryForRecovery(reopenWindow = true)
@@ -7522,7 +7508,7 @@ class ChatController internal constructor(
     val settledRunId = terminalRunId
     if (!entry.hasActiveRunMetadata) retireRunTelemetry(settledRunId)
     if (terminalWasLocal) {
-      clearPendingRun(settledRunId)
+      finishPendingRun(settledRunId)
     } else {
       publishRunPresentation()
     }
@@ -7596,12 +7582,7 @@ class ChatController internal constructor(
             }
           if (!accepted) return
           if (isLocallyOwnedRun(lifecycleRunId)) {
-            val run = liveRunOwner(lifecycleRunId)
-            val notes = cliStreams[run]?.notes?.values
-            if (run != null && !notes.isNullOrEmpty()) {
-              refreshCurrentHistoryBestEffort(finalReply = ReplyRefresh(run, localRunKey(lifecycleRunId), notes.toList(), _sessionId.value))
-            }
-            clearPendingRun(lifecycleRunId)
+            finishPendingRun(lifecycleRunId)
           } else {
             publishRunPresentation()
           }
@@ -7719,7 +7700,7 @@ class ChatController internal constructor(
           clearPendingRuns()
           clearLiveRunUi()
         } else {
-          clearPendingRun(runId)
+          finishPendingRun(runId)
         }
       }
     }
@@ -7892,6 +7873,23 @@ class ChatController internal constructor(
 
   private fun visibleNotes() = visibleNarration(streamingAssistantState.value, refreshingRepliesState.value, currentChatComposerRoutingOwner())
 
+  private fun replyRefresh(
+    runId: String,
+    hasAssistantMessage: Boolean = false,
+  ): ReplyRefresh? {
+    val run = liveRunOwner(runId) ?: return null
+    val notes = cliStreams[run]?.notes?.values.orEmpty()
+    if (notes.isEmpty() && !hasAssistantMessage) return null
+    return ReplyRefresh(run, localRunKey(runId), notes.toList(), _sessionId.value)
+  }
+
+  private fun finishPendingRun(runId: String) {
+    synchronized(gatewayScopeApplyLock) {
+      replyRefresh(runId)?.let { refreshCurrentHistoryBestEffort(finalReply = it) }
+      clearPendingRun(runId)
+    }
+  }
+
   private fun recoverInterruptedStreams(history: ChatHistory) {
     if (interruptedStreams.isEmpty()) return
     val active = history.sessionInfo?.activeRunIds.orEmpty() + listOfNotNull(history.inFlightRun?.runId)
@@ -7915,27 +7913,33 @@ class ChatController internal constructor(
     publishStream(if (resuming) cliStreams[foreground?.owner] else foreground)
   }
 
-  private fun rememberInterruptedStreams() {
-    val transcript = _sessionId.value ?: return
+  private fun interruptCliStreams() {
     if (cliStreams.isEmpty()) return
+    cliStreams.values.removeAll { it.notes.isEmpty() }
+    cliStreams.replaceAll { _, stream -> stream.copy(text = "") }
+    val transcript = _sessionId.value ?: return
     val retained = interruptedStreams.filterKeys { it.first == transcript }
-    interruptedStreams = retained + cliStreams.filterValues { it.notes.isNotEmpty() }.mapKeys { transcript to it.key }.mapValues { it.value.copy(text = "") }
+    interruptedStreams = retained + cliStreams.mapKeys { transcript to it.key }
   }
 
   private fun clearLiveRunUi(
     runId: String? = null,
     owner: ChatComposerOwner? = currentChatComposerRoutingOwner(),
+    keepSealedNotes: Boolean = false,
   ) {
     synchronized(gatewayScopeApplyLock) {
       val retiringOwner = if (runId != null && owner != null) ChatRunOwner(owner, runId) else null
       if (runId != null && retiringOwner == null) return
-      if (runId == null) cliStreams.clear() else cliStreams.remove(retiringOwner)
-      publishStream(streamingAssistantState.value?.takeUnless { runId == null || it.owner == retiringOwner })
-      if (runId == null) {
-        turnToolCallsById.clear()
-      } else {
+      if (retiringOwner != null) {
+        cliStreams.remove(retiringOwner)
+        val transcript = _sessionId.value
+        if (transcript != null && interruptedStreams.isNotEmpty()) interruptedStreams -= transcript to retiringOwner
         turnToolCallsById.keys.removeAll { it.first == retiringOwner }
+      } else {
+        if (keepSealedNotes) interruptCliStreams() else cliStreams.clear()
+        turnToolCallsById.clear()
       }
+      publishStream(streamingAssistantState.value?.takeUnless { runId == null || it.owner == retiringOwner })
       publishPendingToolCalls()
     }
   }
