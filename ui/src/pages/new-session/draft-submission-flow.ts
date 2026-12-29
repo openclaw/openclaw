@@ -60,6 +60,11 @@ import { submitDraftInTerminal } from "./terminal-start.ts";
 
 registerNewSessionSetupEnglish();
 
+async function loadPlacementCompletion() {
+  const { completeDraftSessionPlacement } = await import("./draft-session-placement-completion.ts");
+  return completeDraftSessionPlacement;
+}
+
 export class DraftSubmissionFlow {
   private visibilityValue: NewSessionVisibility = "normal";
   private messageText = "";
@@ -482,9 +487,7 @@ export class DraftSubmissionFlow {
         this.creationComposer.incognito = true;
       }
       const placementTarget = startup ? null : resolveDraftSessionPlacement(pending, this.place);
-      const placementCompletion = placementTarget
-        ? await import("./draft-session-placement-completion.ts")
-        : undefined;
+      const completePlacement = placementTarget ? await loadPlacementCompletion() : undefined;
       if (requestSignal.aborted || this.gateway.client !== input.client) {
         return;
       }
@@ -604,8 +607,8 @@ export class DraftSubmissionFlow {
         }
         return;
       }
-      if (placementCompletion && submissionPlacementRecovery) {
-        await placementCompletion.completeDraftSessionPlacement({
+      if (completePlacement && submissionPlacementRecovery) {
+        await completePlacement({
           context,
           client: input.client,
           agentId: input.agentId,

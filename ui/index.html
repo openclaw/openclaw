@@ -1761,10 +1761,12 @@
             ? value
             : fallbackMs;
         }
+        var probeDelay = deadlineFor("ui.document.mount-probe", fallbackMs);
+        var mountDelay = deadlineFor("ui.document.mount", fallbackMs);
         var maxRecoveryNavigations = 3;
         var timer;
         var recoveryTimer;
-        var recoveryAttempt = 0;
+        var retryDelay = 1000;
         var recoveryNavigation = 0;
         var bootSettled = false;
         // Set once the app import fails, with the file's address if the page doesn't name it.
@@ -1815,20 +1817,6 @@
           recoveryController = undefined;
         }
 
-        function scheduleRecovery() {
-          window.clearTimeout(recoveryTimer);
-          if (bootSettled) return;
-          var retryDelay = Math.min(15000, 1000 * Math.pow(2, Math.min(recoveryAttempt - 1, 4)));
-          recoveryTimer = window.setTimeout(retryCurrentDocument, retryDelay);
-        }
-
-        function finishRecoveryAttempt() {
-          recoveryController = undefined;
-          if (bootSettled) return;
-          setSummary("Couldn’t reach OpenClaw to reload this page. Trying again automatically.");
-          scheduleRecovery();
-        }
-
         function recoveryUrl() {
           var url = new URL(window.location.href);
           url.searchParams.set("openclaw_mount_recovery", recoveryNavigation + 1);
@@ -1859,15 +1847,12 @@
             window.location.replace(recoveryUrl());
           }
           // Files of a replaced build never arrive, so a new page is still due if OpenClaw answers.
-          recoveryTimer = window.setTimeout(
-            function () {
-              if (last) return navigate();
-              cancelRecovery();
-              refreshFailed = true;
-              retryCurrentDocument();
-            },
-            deadlineFor("ui.document.mount-probe", fallbackMs),
-          );
+          recoveryTimer = window.setTimeout(function () {
+            if (last) return navigate();
+            cancelRecovery();
+            refreshFailed = true;
+            retryCurrentDocument();
+          }, probeDelay);
           Promise.all(
             [...files].map((file) =>
               fetch(file, { cache: "reload", signal: controller.signal }).then((response) =>
@@ -1877,7 +1862,7 @@
           ).then(navigate, last ? navigate : () => {});
         }
 
-        function retryCurrentDocument() {
+        async function retryCurrentDocument() {
           if (bootSettled || recoveryController) return;
           if (typeof window.fetch !== "function") {
             setManualRecovery(true);
@@ -1890,32 +1875,28 @@
             return;
           }
           setManualRecovery(false);
-          recoveryAttempt += 1;
-          var controller = new AbortController();
-          recoveryController = controller;
-          var requestTimer = window.setTimeout(
-            function () {
-              controller.abort();
-            },
-            deadlineFor("ui.document.mount-probe", fallbackMs),
-          );
-          window
-            .fetch(recoveryUrl(), {
+          var delay = retryDelay;
+          retryDelay = Math.min(15000, retryDelay * 2);
+          var controller = (recoveryController = new AbortController());
+          recoveryTimer = window.setTimeout(() => controller.abort(), probeDelay);
+          try {
+            var response = await window.fetch(recoveryUrl(), {
               cache: "no-store",
               credentials: "same-origin",
               signal: controller.signal,
-            })
-            .then(function (response) {
-              if (!response.ok) throw new Error("gateway unavailable");
-              if (!bootSettled && recoveryController === controller) reloadFresh(refreshFailed);
-            })
-            .catch(function () {
-              if (recoveryController !== controller) return;
-              finishRecoveryAttempt();
-            })
-            .finally(function () {
-              window.clearTimeout(requestTimer);
             });
+            if (response.ok) {
+              if (recoveryController === controller) {
+                window.clearTimeout(recoveryTimer);
+                reloadFresh(refreshFailed);
+              }
+              return;
+            }
+          } catch {}
+          if (recoveryController !== controller) return;
+          cancelRecovery();
+          setSummary("Couldn’t reach OpenClaw to reload this page. Trying again automatically.");
+          recoveryTimer = window.setTimeout(retryCurrentDocument, delay);
         }
 
         function showFallback() {
@@ -1939,7 +1920,7 @@
 
         function armFallbackTimer() {
           window.clearTimeout(timer);
-          timer = window.setTimeout(showFallback, deadlineFor("ui.document.mount", fallbackMs));
+          timer = window.setTimeout(showFallback, mountDelay);
         }
 
         armFallbackTimer();

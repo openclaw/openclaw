@@ -21,6 +21,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
@@ -1018,24 +1019,33 @@ class WearRealtimeChannelTimeoutTest {
         target: WearRealtimeChannelRegistry,
         expectedMs: Long,
       ) {
-        val handoff = UnconfinedTestDispatcher()
         val attemptId = "retire-$expectedMs"
         val channel = FakeChannel("watch", "channel", attemptId)
+        val stoppedOwner = CompletableDeferred<WearRealtimeAttemptOwner>()
         val releaseStop = CompletableDeferred<Unit>()
         val releaseClose = transport.holdClose(channel)
         try {
-          target.accept(channel, appendAudio = { _, _ -> }, stopTalk = { releaseStop.await() })
+          target.accept(channel, appendAudio = { _, _ -> }) { owner ->
+            stoppedOwner.complete(owner)
+            releaseStop.await()
+          }
           transport.awaitOpened(channel)
           val owner = checkNotNull(target.claim("watch", attemptId)).owner
-          val closing = async(handoff) { target.close(owner) }
-          handoff.scheduler.advanceUntilIdle()
-          assertTrue(closing.isCompleted)
-          assertEquals(expectedMs * 2, handoff.scheduler.currentTime)
-          assertEquals(0, transport.closeCount(channel))
+          runTest {
+            val closing = async { target.close(owner) }
+            transport.awaitCloseStarted(channel)
+            assertEquals(expectedMs, testScheduler.currentTime)
+            assertFalse(closing.isCompleted)
+            closing.await()
+            assertEquals(expectedMs * 2, testScheduler.currentTime)
+            assertEquals(0, transport.closeCount(channel))
+            assertEquals(owner, stoppedOwner.await())
+          }
         } finally {
           releaseStop.complete(Unit)
           releaseClose.complete(Unit)
           withTimeout(1_000L) { transport.awaitClosed(channel) }
+          assertEquals(1, transport.closeCount(channel))
         }
       }
 

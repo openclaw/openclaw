@@ -609,6 +609,23 @@ describe("Control UI mount fallback", () => {
     },
   );
 
+  it("backs off failed document probes and stops the scheduled retry on first render", async () => {
+    const { win, fetch } = pendingProbe(false);
+    installShell(win);
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs);
+    let attempts = 1;
+    for (const delay of [1_000, 2_000, 4_000, 8_000, 15_000, 15_000]) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(fetch).toHaveBeenCalledTimes(attempts);
+      await vi.advanceTimersByTimeAsync(1);
+      attempts += 1;
+      expect(fetch).toHaveBeenCalledTimes(attempts);
+    }
+    rendered(win);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(fetch).toHaveBeenCalledTimes(attempts);
+  });
+
   it.each([false, true])("keeps retrying beyond six failures (stalled: %s)", async (stalled) => {
     const { win, fetch, signals } = pendingProbe(stalled);
     const unregister = vi.fn().mockResolvedValue(true);

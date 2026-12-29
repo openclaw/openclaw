@@ -112,6 +112,7 @@
   "packages/gateway-client/src/reconnect-policy.ts",
   "packages/gateway-client/src/session-projection-message-identity.ts",
   "packages/gateway-client/src/timeouts.ts",
+  "packages/gateway-client/src/timer-delay.ts",
   "packages/gateway-protocol/src/artifact-download.ts",
   "packages/gateway-protocol/src/chat-app-context.ts",
   "packages/gateway-protocol/src/chat-work-context.ts",
