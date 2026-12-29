@@ -839,6 +839,7 @@ export function createOpenClawIdService(params: {
       if (confirmed === false) {
         status = {
           state: "failed",
+          unlinkPending: true,
           reason:
             "Remote access has ended, but work that it started may still be running. Stop it in its chat, or restart the Gateway to try again.",
         };

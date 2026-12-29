@@ -4089,6 +4089,7 @@ async function checkMemberAndNodeGrants(
         expect(b.isCurrent()).toBe(false);
         expect(service.status()).toMatchObject({
           state: "failed",
+          unlinkPending: true,
           reason: expect.stringMatching(/may still be running/),
         });
         await service.stop();

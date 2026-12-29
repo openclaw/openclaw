@@ -47,13 +47,8 @@ export type OpenClawIdStatusResult = {
     };
     key?: "endpoint" | "gateway";
     hostname?: string;
-    reason?:
-      | "keys_missing"
-      | "key_mismatch"
-      | "held_elsewhere"
-      | "stale"
-      | "unreachable"
-      | "checking";
+    reason?: string;
+    unlinkPending?: true;
   };
   link: {
     version?: 2;
