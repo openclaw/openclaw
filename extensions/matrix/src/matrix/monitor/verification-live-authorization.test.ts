@@ -1,5 +1,6 @@
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as matrixTargets from "../../resolve-targets.js";
 import type { CoreConfig } from "../../types.js";
 import type { MatrixResolvedAllowlistEntry } from "./config.js";
 import { createMatrixVerificationLiveAuthorizationResolver } from "./verification-live-authorization.js";
@@ -19,6 +20,19 @@ function resolveWith(params: {
 }
 
 describe("createMatrixVerificationLiveAuthorizationResolver", () => {
+  it("skips unresolved names when the current account allows everyone", async () => {
+    const search = vi.spyOn(matrixTargets, "resolveMatrixTargets").mockResolvedValue([]);
+    try {
+      const dm = { allowFrom: ["Old Display Name", "*"] };
+      const matrix = { dangerouslyAllowNameMatching: true, dm };
+      await expect(
+        resolveWith({ cfg: { channels: { matrix } } as CoreConfig }),
+      ).resolves.toMatchObject({ allowFrom: ["*"] });
+      expect(search).not.toHaveBeenCalled();
+    } finally {
+      search.mockRestore();
+    }
+  });
   it("keeps an opted-in name entry resolved through its startup id", async () => {
     const cfg = {
       channels: {

@@ -19,15 +19,19 @@ export function createMatrixVerificationLiveAuthorizationResolver(params: {
 }): () => Promise<{ cfg: CoreConfig; allowFrom: string[] }> {
   return async () => {
     const cfg = params.getConfig();
+    const { dmAllowFrom } = resolveMatrixAccountAllowlistConfig({
+      cfg,
+      accountId: params.accountId,
+    });
+    if (dmAllowFrom?.some((entry) => String(entry).trim() === "*")) {
+      return { cfg, allowFrom: ["*"] };
+    }
     return {
       cfg,
       allowFrom: await resolveMatrixMonitorLiveUserAllowlist({
         cfg,
         accountId: params.accountId,
-        entries: resolveMatrixAccountAllowlistConfig({
-          cfg,
-          accountId: params.accountId,
-        }).dmAllowFrom,
+        entries: dmAllowFrom,
         startupResolvedEntries: params.allowFromResolvedEntries,
         runtime: params.runtime,
       }),
