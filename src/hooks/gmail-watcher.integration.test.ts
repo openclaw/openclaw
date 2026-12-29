@@ -125,6 +125,7 @@ describePosix("gmail-watcher process-tree shutdown (integration)", () => {
     { name: "without the optional native reaper", env: { PROC_SAFE_NATIVE: "off" } },
   ])(
     "removes gog and its helper when the Gateway is killed $name",
+    { timeout: 30_000 },
     async ({ env }, { signal }) => {
       const { config, pids, ready, tmpDir } = await openGogFixture();
       const prelude = await serviceChildHostTransportPrelude(tmpDir);
@@ -161,6 +162,5 @@ describePosix("gmail-watcher process-tree shutdown (integration)", () => {
         await exited;
       }
     },
-    30_000,
   );
 });
