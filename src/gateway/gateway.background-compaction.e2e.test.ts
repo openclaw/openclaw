@@ -26,6 +26,7 @@ import { getBackgroundWorkSnapshot } from "../process/background-work.js";
 import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 
+const QUESTION_DETAILS = "detail ".repeat(1_200);
 const WINDOW = 200_000;
 const BELOW_EARLY_MARK = 120_000;
 const ABOVE_EARLY_MARK = 150_000;
@@ -53,6 +54,14 @@ let countsOutput = false;
 const refused: RequestKind[] = [];
 let cached = true;
 let notes: "write" | "hold" | "fail" = "write";
+
+const refuse = (response: ServerResponse, message: string) => {
+  response.writeHead(400, { "content-type": "application/json" });
+  response.end(
+    JSON.stringify({ type: "error", error: { type: "invalid_request_error", message } }),
+  );
+  return undefined;
+};
 
 const write = (response: ServerResponse, text: string, promptTokens: number) => {
   const send = (type: string, data: object = {}) =>
@@ -145,36 +154,19 @@ const chat = createChatFixture("background-compaction", {
       if (input + requested > contextWindow) {
         requests.push(kind);
         refused.push(kind);
-        response.writeHead(400, { "content-type": "application/json" });
-        response.end(
-          JSON.stringify({
-            type: "error",
-            error: {
-              type: "invalid_request_error",
-              message: `input length and \`max_tokens\` exceed context limit: ${input} + ${requested} > ${contextWindow}`,
-            },
-          }),
+        return refuse(
+          response,
+          `input length and \`max_tokens\` exceed context limit: ${input} + ${requested} > ${contextWindow}`,
         );
-        return undefined;
       }
     }
     if (body.includes(SUMMARY_REQUEST)) {
       requests.push("summary");
       if (summaries === "fail" || summaries === "too long") {
-        response.writeHead(400, { "content-type": "application/json" });
-        response.end(
-          JSON.stringify({
-            type: "error",
-            error: {
-              type: "invalid_request_error",
-              message:
-                summaries === "fail"
-                  ? "summary refused"
-                  : "prompt is too long: 201000 tokens > 200000",
-            },
-          }),
+        return refuse(
+          response,
+          summaries === "fail" ? "summary refused" : "prompt is too long: 201000 tokens > 200000",
         );
-        return undefined;
       }
       const size = measured;
       const finish = () =>
@@ -190,13 +182,7 @@ const chat = createChatFixture("background-compaction", {
       requests.push("notes");
       const finish = () => write(response, "NO_REPLY", 1_000);
       if (notes === "fail") {
-        response.writeHead(400, { "content-type": "application/json" });
-        response.end(
-          JSON.stringify({
-            type: "error",
-            error: { type: "invalid_request_error", message: "notes refused" },
-          }),
-        );
+        return refuse(response, "notes refused");
       } else if (notes === "hold") {
         held.push(finish);
       } else {
@@ -225,7 +211,7 @@ const send = (sessionKey: string, text: string, size: number) => {
   return sendChatAndWait(
     chat.client,
     sessionKey,
-    `${text} ${"detail ".repeat(1_200)}`,
+    `${text} ${QUESTION_DETAILS}`,
     AbortSignal.timeout(120_000),
   );
 };
@@ -237,6 +223,27 @@ const fill = async (sessionKey: string, size: number) => {
 };
 const until = (check: () => void) => vi.waitFor(check, { timeout: 20_000, interval: 20 });
 const settled = () => until(() => expect(promptCacheKeepWarmState.early.size).toBe(0));
+
+const waitForHeldRequest = () => until(() => expect(held).toHaveLength(1));
+const waitForStoredSummary = (key: string) =>
+  until(() => expect(stored(key)?.idleSummary).toBeDefined());
+const waitForFlushFailure = (key: string, failureCount: number) =>
+  until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount }));
+
+const fillUntilHeld = async (key: string, size: number) => {
+  await fill(key, size);
+  await waitForHeldRequest();
+};
+
+const sendAtTriggerWithFreshLog = (key: string) => {
+  requests.length = 0;
+  return send(key, "Asked at the trigger", 5_000);
+};
+
+const restartWithoutHeldSummaries = async () => {
+  await chat.restart();
+  promptCacheKeepWarmState.held.clear();
+};
 
 beforeEach(async () => {
   promptCacheKeepWarmState.candidates.clear();
@@ -307,15 +314,14 @@ const start = async (selected?: typeof plugins) => {
 it("answers during the summary and applies it when the chat reaches the trigger", async () => {
   await start();
   const key = "agent:main:continues";
-  await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld(key, ABOVE_EARLY_MARK);
 
   await send(key, "Asked during the summary", ABOVE_EARLY_MARK);
   expect(requests).toEqual(["answer", "summary", "answer"]);
   expect(answers.at(-1)).toContain("First question");
 
   held.shift()?.();
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await waitForStoredSummary(key);
   await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
   expect(answers.at(-1)).not.toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(0);
@@ -428,9 +434,9 @@ it("keeps the provider available when messages arrive while the summary starts",
     await send(key, "Sent right away", ABOVE_EARLY_MARK);
     await send(key, "Sent right after that", ABOVE_EARLY_MARK);
     expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
-    await until(() => expect(held).toHaveLength(1));
+    await waitForHeldRequest();
     held.shift()?.();
-    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+    await waitForStoredSummary(key);
   }
 }, 300_000);
 
@@ -461,7 +467,7 @@ it.each(["before it was sent", "by a local request policy"])(
     expect(requests).toEqual(["answer"]);
     expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
     await send(key, "Next question", ABOVE_EARLY_MARK);
-    await until(() => expect(held).toHaveLength(1));
+    await waitForHeldRequest();
   },
   180_000,
 );
@@ -486,8 +492,7 @@ it("uses the smaller window that the chat selected", async () => {
 it("waits for the running summary instead of writing a second one", async () => {
   await start();
   const key = "agent:main:waits";
-  await fill(key, ABOVE_TRIGGER);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld(key, ABOVE_TRIGGER);
   const next = send(key, "Asked at the trigger", 5_000);
   await until(() => expect(compactionPhases).toEqual(["start"]));
   expect(requests).toEqual(["answer", "summary"]);
@@ -507,8 +512,7 @@ it("summarizes in front of the request when the early summary failed", async () 
   await until(() => expect(requests).toContain("summary"));
   await settled();
   summaries = "write";
-  requests.length = 0;
-  await send(key, "Asked at the trigger", 5_000);
+  await sendAtTriggerWithFreshLog(key);
   expect(requests).toEqual(["summary", "answer"]);
   expect(compactions(key)).toBe(1);
 }, 180_000);
@@ -524,7 +528,7 @@ it("keeps other chats going when the provider refuses one early summary as too l
   summaries = "write";
   const other = "agent:main:other";
   await fill(other, ABOVE_EARLY_MARK);
-  await until(() => expect(stored(other)?.idleSummary).toBeDefined());
+  await waitForStoredSummary(other);
   requests.length = 0;
   await send(key, "Next question", ABOVE_TRIGGER);
   await send(key, "Asked at the trigger", 5_000);
@@ -615,7 +619,7 @@ it("summarizes a chat that was reset after an unusable summary", async () => {
   await chat.client.request("sessions.reset", { key });
   summaries = "write";
   await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await waitForStoredSummary(key);
 }, 180_000);
 
 it("applies a summary that was ready before a restart", async () => {
@@ -623,9 +627,8 @@ it("applies a summary that was ready before a restart", async () => {
   const key = "agent:main:restarted";
   summaries = "write";
   await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-  await chat.restart();
-  promptCacheKeepWarmState.held.clear();
+  await waitForStoredSummary(key);
+  await restartWithoutHeldSummaries();
   requests.length = 0;
   await send(key, "Asked after the restart", ABOVE_TRIGGER);
   await send(key, "Asked at the trigger", 5_000);
@@ -638,15 +641,13 @@ it("writes the summary while the host is short of memory", async () => {
   vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
   await start();
   const key = "agent:main:pressure";
-  await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld(key, ABOVE_EARLY_MARK);
 }, 180_000);
 
 it("counts the reply itself when it checks for an early summary", async () => {
   await start();
   outputTokens = 4_000;
-  await fill("agent:main:long-reply", BELOW_EARLY_MARK + 18_000);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld("agent:main:long-reply", BELOW_EARLY_MARK + 18_000);
 }, 180_000);
 
 it("writes no summary while the chat is far from the trigger", async () => {
@@ -663,7 +664,7 @@ it("drops the summary when the chat starts over", async () => {
   const key = "agent:main:reset";
   summaries = "write";
   await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await waitForStoredSummary(key);
   await chat.client.request("sessions.reset", { key });
   await send(key, "A new start", ABOVE_TRIGGER);
   expect(answers.at(-1)).not.toContain("carried-by-checkpoint");
@@ -677,10 +678,9 @@ it("saves notes after the reply so the request at the trigger waits for nothing"
   await fill(key, ABOVE_EARLY_MARK);
   await until(() => expect(requests.toSorted()).toEqual(["answer", "notes", "summary"]));
   await settled();
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await waitForStoredSummary(key);
   await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
-  requests.length = 0;
-  await send(key, "Asked at the trigger", 5_000);
+  await sendAtTriggerWithFreshLog(key);
   expect(requests).toEqual(["answer"]);
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);
@@ -691,8 +691,7 @@ it("keeps a summary over a restart only after its notes are saved", async () => 
   const key = "agent:main:notes-before-restart";
   summaries = "write";
   notes = "hold";
-  await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld(key, ABOVE_EARLY_MARK);
   await settled();
   expect(requests).toEqual(["answer", "summary", "notes"]);
   expect(stored(key)?.idleSummary).toBeUndefined();
@@ -700,14 +699,12 @@ it("keeps a summary over a restart only after its notes are saved", async () => 
   held.shift()?.();
   await waitForSessionMaintenance(key);
   expect(stored(key)?.idleSummary).toBeDefined();
-  await chat.restart();
-  promptCacheKeepWarmState.held.clear();
+  await restartWithoutHeldSummaries();
   requests.length = 0;
   await send(key, "Asked after the restart", ABOVE_TRIGGER);
   await until(() => expect(requests).toEqual(["answer", "notes"]));
   await waitForSessionMaintenance(key);
-  requests.length = 0;
-  await send(key, "Asked at the trigger", 5_000);
+  await sendAtTriggerWithFreshLog(key);
   expect(requests).toEqual(["answer"]);
   expect(compactions(key)).toBe(1);
 }, 180_000);
@@ -717,12 +714,10 @@ it("saves notes that a restart stopped before it replaces the history", async ()
   const key = "agent:main:notes-stopped";
   summaries = "write";
   notes = "hold";
-  await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld(key, ABOVE_EARLY_MARK);
   await settled();
   notes = "write";
-  await chat.restart();
-  promptCacheKeepWarmState.held.clear();
+  await restartWithoutHeldSummaries();
   expect(stored(key)?.idleSummary).toBeUndefined();
   requests.length = 0;
   await send(key, "Asked after the restart", ABOVE_EARLY_MARK);
@@ -741,13 +736,12 @@ it("tries the notes once for a summary that several replies waited beside", asyn
   await start("memory");
   const key = "agent:main:notes-tried-once";
   notes = "fail";
-  await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld(key, ABOVE_EARLY_MARK);
   await send(key, "Asked during the summary", ABOVE_EARLY_MARK);
   await send(key, "Asked again during the summary", ABOVE_EARLY_MARK);
   held.shift()?.();
   await settled();
-  await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+  await waitForFlushFailure(key, 1);
   await waitForSessionMaintenance(key);
   await sleep(1_000);
   await waitForSessionMaintenance(key);
@@ -759,8 +753,8 @@ it("tries due notes once for a reply that also starts a summary", async () => {
   const key = "agent:main:due-notes-tried-once";
   notes = "fail";
   await fill(key, ABOVE_TRIGGER);
-  await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
-  await until(() => expect(held).toHaveLength(1));
+  await waitForFlushFailure(key, 1);
+  await waitForHeldRequest();
   held.shift()?.();
   await settled();
   await sleep(1_000);
@@ -775,11 +769,11 @@ it("saves notes only once after an earlier failure", async () => {
   summaries = "write";
   notes = "fail";
   await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+  await waitForFlushFailure(key, 1);
   await waitForSessionMaintenance(key);
   notes = "write";
   await send(key, "Next question", ABOVE_EARLY_MARK);
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await waitForStoredSummary(key);
   expect(stored(key)?.memoryFlush).toBeUndefined();
   requests.length = 0;
   await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
@@ -796,19 +790,17 @@ it("stores the summary once failed notes are given up for this compaction", asyn
   notes = "fail";
   await fill(key, ABOVE_EARLY_MARK);
   for (const failureCount of [1, 2]) {
-    await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount }));
+    await waitForFlushFailure(key, failureCount);
     await waitForSessionMaintenance(key);
     expect(stored(key)?.idleSummary).toBeUndefined();
     await send(key, "Next question", ABOVE_EARLY_MARK);
   }
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await waitForStoredSummary(key);
   expect(stored(key)?.memoryFlush).toEqual({ kind: "succeeded", compactionCount: 0 });
-  await chat.restart();
-  promptCacheKeepWarmState.held.clear();
+  await restartWithoutHeldSummaries();
   notes = "write";
   await send(key, "Asked after the restart", ABOVE_TRIGGER);
-  requests.length = 0;
-  await send(key, "Asked at the trigger", 5_000);
+  await sendAtTriggerWithFreshLog(key);
   expect(requests).toEqual(["answer"]);
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);
@@ -831,7 +823,7 @@ it("applies the summary when the chat returns after the cache expired", async ()
   const lookups = vi.spyOn(promptCacheKeepWarmState.held, "get");
   summaries = "write";
   await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await waitForStoredSummary(key);
   await settled();
   const idle = lookups.mock.results.findLast(({ value }) => value)?.value as
     | PromptCacheIdleCompaction
@@ -859,26 +851,23 @@ it("summarizes in front of the request when the early summary is still queued", 
   await start();
   const slow = "agent:main:slow";
   const key = "agent:main:queued";
-  await fill(slow, ABOVE_EARLY_MARK);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld(slow, ABOVE_EARLY_MARK);
   await fill(key, ABOVE_TRIGGER);
   await until(() => expect(promptCacheKeepWarmState.early.size).toBe(2));
   summaries = "write";
-  requests.length = 0;
-  await send(key, "Asked at the trigger", 5_000);
+  await sendAtTriggerWithFreshLog(key);
   expect(requests).toEqual(["summary", "answer"]);
   expect(answers.at(-1)).toContain("carried-by-checkpoint");
   expect(compactions(key)).toBe(1);
   held.shift()?.();
-  await until(() => expect(stored(slow)?.idleSummary).toBeDefined());
+  await waitForStoredSummary(slow);
 }, 180_000);
 
 it("summarizes in front of the request when a second attempt is queued", async () => {
   await start();
   const other = "agent:main:second-in-line";
   const key = "agent:main:second-attempt";
-  await fill(key, ABOVE_TRIGGER);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld(key, ABOVE_TRIGGER);
   await fill(other, ABOVE_EARLY_MARK);
   await until(() => expect(getBackgroundWorkSnapshot().queuedCount).toBe(1));
   summaries = "unusable";
@@ -889,8 +878,7 @@ it("summarizes in front of the request when a second attempt is queued", async (
     expect(getBackgroundWorkSnapshot().queuedCount).toBe(1);
   });
   summaries = "write";
-  requests.length = 0;
-  await send(key, "Asked at the trigger", 5_000);
+  await sendAtTriggerWithFreshLog(key);
   expect(requests).toEqual(["summary", "answer"]);
   expect(compactions(key)).toBe(1);
 }, 180_000);
@@ -899,8 +887,7 @@ it("summarizes in front of a waiting request when the rewrite queues behind anot
   await start();
   const other = "agent:main:rewrite-first";
   const key = "agent:main:rewrite-queued";
-  await fill(key, ABOVE_TRIGGER);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld(key, ABOVE_TRIGGER);
   await fill(other, ABOVE_EARLY_MARK);
   await until(() => expect(getBackgroundWorkSnapshot().queuedCount).toBe(1));
   requests.length = 0;
@@ -962,7 +949,7 @@ const runIdleSummary = async (key: string) => {
 const overlapIdleSummary = async (key: string) => {
   await fill(key, 250_000);
   const { idle } = await runIdleSummary(key);
-  await until(() => expect(held).toHaveLength(1));
+  await waitForHeldRequest();
   await send(key, "Asked during the idle summary", 300_000);
   await until(() => expect(promptCacheKeepWarmState.early.size).toBe(1));
   return { idle };
@@ -987,8 +974,7 @@ it("uses an idle summary that a new message arrived beside", async () => {
     }),
   );
   await send(key, "Asked with the summary ready", 345_000);
-  requests.length = 0;
-  await send(key, "Asked at the trigger", 5_000);
+  await sendAtTriggerWithFreshLog(key);
   expect(requests).toEqual(["answer"]);
   expect(answers.at(-1)).toContain("Asked during the idle summary");
   expect(compactions(key)).toBe(1);
@@ -1011,20 +997,18 @@ it("gives up a silent summary for its own chat only", async () => {
   timeoutSeconds = 2;
   await start();
   const key = "agent:main:silent";
-  await fill(key, ABOVE_TRIGGER);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld(key, ABOVE_TRIGGER);
   await settled();
   expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
   expect(promptCacheKeepWarmState.earlyPausedUntil.size).toBe(1);
   summaries = "write";
-  requests.length = 0;
-  await send(key, "Asked at the trigger", 5_000);
+  await sendAtTriggerWithFreshLog(key);
   expect(requests).toEqual(["summary", "answer"]);
   expect(compactions(key)).toBe(1);
 }, 180_000);
 
 const summaryReady = async (key: string) => {
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await waitForStoredSummary(key);
   await settled();
   await waitForSessionMaintenance(key);
 };
@@ -1061,8 +1045,7 @@ it.each(["is stale", "is stale after a restart"])(
     } else {
       lastHeld(lookups).result.firstKeptEntryId = "not-in-this-history";
     }
-    requests.length = 0;
-    await send(key, "Asked at the trigger", 5_000);
+    await sendAtTriggerWithFreshLog(key);
     expect(requests).toEqual(["notes", "summary", "answer"]);
     expect(compactions(key)).toBe(1);
   },
@@ -1078,14 +1061,13 @@ it("saves the notes that failed beside an idle summary before it applies it", as
   await fill(key, 250_000);
   const { idle } = await runIdleSummary(key);
   await idle;
-  await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+  await waitForFlushFailure(key, 1);
   await waitForSessionMaintenance(key);
   await send(key, "Asked with the summary ready", 345_000);
-  await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 2 }));
+  await waitForFlushFailure(key, 2);
   await waitForSessionMaintenance(key);
   notes = "write";
-  requests.length = 0;
-  await send(key, "Asked at the trigger", 5_000);
+  await sendAtTriggerWithFreshLog(key);
   expect(requests).toEqual(["notes", "answer"]);
   expect(compactions(key)).toBe(1);
 }, 180_000);
@@ -1099,20 +1081,18 @@ it("saves notes that a restart stopped beside an idle summary before it replaces
   await fill(key, 250_000);
   const { idle } = await runIdleSummary(key);
   await idle;
-  await until(() => expect(held).toHaveLength(1));
+  await waitForHeldRequest();
   expect(stored(key)?.idleSummary).toBeUndefined();
   notes = "write";
   vi.useRealTimers();
   markGatewayRestartDraining();
-  await chat.restart();
-  promptCacheKeepWarmState.held.clear();
+  await restartWithoutHeldSummaries();
   requests.length = 0;
   await send(key, "Asked after the restart", 330_000);
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await waitForStoredSummary(key);
   expect(requests).toEqual(["answer", "summary", "notes"]);
   await send(key, "Asked with the summary ready", 345_000);
-  requests.length = 0;
-  await send(key, "Asked at the trigger", 5_000);
+  await sendAtTriggerWithFreshLog(key);
   expect(requests).toEqual(["answer"]);
   expect(compactions(key)).toBe(1);
 }, 180_000);
@@ -1164,8 +1144,7 @@ it("saves notes again with a second early summary", async () => {
   await until(() => expect(requests).toEqual(["answer", "summary", "notes"]));
   await summaryReady(key);
   await send(key, "Asked with the new summary ready", ABOVE_TRIGGER);
-  requests.length = 0;
-  await send(key, "Asked at the trigger", 5_000);
+  await sendAtTriggerWithFreshLog(key);
   expect(requests).toEqual(["answer"]);
   expect(compactions(key)).toBe(1);
 }, 180_000);
@@ -1177,7 +1156,7 @@ it("does not retry given-up notes when the ready summary no longer matches the h
   summaries = "write";
   notes = "fail";
   await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
+  await waitForFlushFailure(key, 1);
   for (const failures of [2, 3]) {
     await waitForSessionMaintenance(key);
     await send(key, `Question after ${failures} failures`, ABOVE_EARLY_MARK);
@@ -1188,8 +1167,7 @@ it("does not retry given-up notes when the ready summary no longer matches the h
   await sleep(2_000);
   await settled();
   lastHeld(lookups).result.firstKeptEntryId = "not-in-this-history";
-  requests.length = 0;
-  await send(key, "Asked at the trigger", 5_000);
+  await sendAtTriggerWithFreshLog(key);
   expect(requests).toEqual(["summary", "answer"]);
   expect(compactions(key)).toBe(1);
 }, 180_000);
@@ -1197,12 +1175,11 @@ it("does not retry given-up notes when the ready summary no longer matches the h
 it("sends no more pings after a summary that missed the cache", async () => {
   await start();
   const key = "agent:main:cache-miss";
-  await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld(key, ABOVE_EARLY_MARK);
   expect(promptCacheKeepWarmState.candidates.has(`main\0${key}`)).toBe(true);
   cached = false;
   held.shift()?.();
-  await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+  await waitForStoredSummary(key);
   await settled();
   expect(promptCacheKeepWarmState.candidates.has(`main\0${key}`)).toBe(false);
 }, 180_000);
@@ -1210,8 +1187,7 @@ it("sends no more pings after a summary that missed the cache", async () => {
 it("saves no early notes for a chat that started over during the summary", async () => {
   await start("memory");
   const key = "agent:main:restarted-chat";
-  await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld(key, ABOVE_EARLY_MARK);
   await chat.client.request("sessions.reset", { key });
   await settled();
   expect(held).toHaveLength(1);
@@ -1238,13 +1214,12 @@ it("saves notes that are already due while the summary is still being written", 
   await start("memory");
   await fill("agent:main:due-notes", ABOVE_TRIGGER);
   await until(() => expect(requests).toContain("notes"));
-  await until(() => expect(held).toHaveLength(1));
+  await waitForHeldRequest();
 }, 180_000);
 
 it("sends no queued summary while its provider is paused", async () => {
   await start();
-  await fill("agent:main:paused-first", ABOVE_EARLY_MARK);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld("agent:main:paused-first", ABOVE_EARLY_MARK);
   await fill("agent:main:paused-second", ABOVE_EARLY_MARK);
   await until(() => expect(promptCacheKeepWarmState.early.size).toBe(2));
   requests.length = 0;
@@ -1259,8 +1234,7 @@ it("sends no queued summary while its provider is paused", async () => {
 
 it("sends no queued summary after background summaries are turned off", async () => {
   await start();
-  await fill("agent:main:first-in-line", ABOVE_EARLY_MARK);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld("agent:main:first-in-line", ABOVE_EARLY_MARK);
   await fill("agent:main:second-in-line", ABOVE_EARLY_MARK);
   await until(() => expect(promptCacheKeepWarmState.early.size).toBe(2));
   requests.length = 0;
@@ -1282,8 +1256,7 @@ it("sends no queued summary after background summaries are turned off", async ()
 it("saves notes once when the chat reaches the trigger during the summary", async () => {
   await start("memory");
   const key = "agent:main:notes-once";
-  await fill(key, ABOVE_EARLY_MARK);
-  await until(() => expect(held).toHaveLength(1));
+  await fillUntilHeld(key, ABOVE_EARLY_MARK);
   measured = 5_000;
   const next = sendChatAndWait(
     chat.client,
