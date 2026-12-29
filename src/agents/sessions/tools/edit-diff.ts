@@ -415,6 +415,10 @@ function getUnsafeFuzzyBoundaryError(path: string, editIndex: number, totalEdits
   );
 }
 
+function isHorizontalWhitespace(value: string): boolean {
+  return value === " " || value === "\t";
+}
+
 function matchFuzzyLength(content: string, at: number, trimmed: string, untrimmed?: string) {
   const end = at + trimmed.length;
   if (!untrimmed || end === content.length || content[end] === "\n") {
@@ -424,7 +428,11 @@ function matchFuzzyLength(content: string, at: number, trimmed: string, untrimme
     return untrimmed.length;
   }
   const requestedTrailing = untrimmed.slice(trimmed.length);
-  return requestedTrailing.length === 1 && /\s/.test(content[end]!) ? trimmed.length : 0;
+  return requestedTrailing.length === 1 &&
+    isHorizontalWhitespace(requestedTrailing) &&
+    isHorizontalWhitespace(content[end]!)
+    ? trimmed.length
+    : 0;
 }
 
 function consumeMatchingTrailingWhitespace(
@@ -439,12 +447,15 @@ function consumeMatchingTrailingWhitespace(
   for (const segment of fuzzyGraphemeSegmenter.segment(sourceTrailing)) {
     const folded = foldFuzzyCharacters(segment.segment.normalize("NFKC"));
     if (!requestedTrailing.startsWith(folded, offset)) {
+      const rest = sourceTrailing.slice(segment.index + segment.segment.length);
       if (
         replacementEndsWithWhitespace &&
         requestedTrailing.length === 1 &&
+        isHorizontalWhitespace(requestedTrailing) &&
         offset === 0 &&
         folded.length === 1 &&
-        /\s/.test(folded)
+        isHorizontalWhitespace(folded) &&
+        /^[ \t]*\S/.test(rest)
       ) {
         return end + segment.index + segment.segment.length;
       }
@@ -536,7 +547,7 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
               normalizedContent,
               rawEnd,
               untrimmedText.slice(searchText.length),
-              /\s$/.test(edit.newText),
+              /[ \t]$/.test(edit.newText),
             )
           : rawEnd;
       matchIndex = start;
