@@ -22,7 +22,7 @@ struct DesktopOnboardingTimeouts: Sendable {
         self.reconnect = milliseconds("desktop.mac-onboarding-reconnect", 5000)
         self.start = milliseconds("desktop.mac-onboarding-start", 1_200_000)
         self.next = milliseconds("desktop.mac-onboarding-next", 1_200_000)
-        self.cancel = milliseconds("desktop.mac-onboarding-cancel", 10_000)
+        self.cancel = milliseconds("desktop.mac-onboarding-cancel", 10000)
         self.cancelReconnect = milliseconds("desktop.mac-onboarding-cancel-reconnect", 5000)
     }
 }
