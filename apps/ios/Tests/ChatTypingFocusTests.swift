@@ -443,6 +443,59 @@ final class ChatTypingFocusTests: XCTestCase {
         try await self.checkCommandDesktopReplacement(reconnect: true)
     }
 
+    private static func desktopQuestion(source: String) throws -> QuestionRecord {
+        try JSONDecoder().decode(QuestionRecord.self, from: Data(#"""
+        {
+          "id":"\#(source)-request","sessionKey":"agent:main:desktop-b","runId":"\#(source)-run",
+          "createdAtMs":1000000,"expiresAtMs":4000000000000,"status":"pending",
+          "questions":[{"questionId":"required_action","header":"Manual step","question":"Confirm the desktop.",
+            "desktop":{"source":{"kind":"environment","environmentId":"\#(source)"}},
+            "options":[{"label":"Ready to recheck"},{"label":"Stop this task"}],"isOther":false}]
+        }
+        """#.utf8))
+    }
+
+    func testBackKeepsEachQuestionDesktopDismissedDuringSubmission() throws {
+        let app = NodeAppModel()
+        app.enterScreenshotFixtureMode()
+        app.focusChatSession("agent:main:desktop-b")
+        let owner = app.chatPresentation
+        owner.sync(appModel: app)
+        let model = try XCTUnwrap(owner.viewModel)
+        defer { model.detachTransport() }
+        let first = try Self.desktopQuestion(source: "desktop-a")
+        let second = try Self.desktopQuestion(source: "desktop-b")
+        model.upsertQuestion(first)
+        model.upsertQuestion(second)
+        let cards = model.visibleQuestionCards
+        let firstCard = try XCTUnwrap(cards.first { $0.id == first.id })
+        var presentations = ChatDesktopPresentations()
+        let automatic = try XCTUnwrap(presentations.automatic(model.pendingDesktopHandoffs))
+        XCTAssertEqual(automatic.requestID, first.id)
+        presentations.record(automatic, cards: cards)
+        XCTAssertNil(presentations.automatic(model.pendingDesktopHandoffs))
+
+        // Open the second card manually and return. Submitting the first card
+        // changes the pending order without removing either active handoff.
+        let manual = try XCTUnwrap(model.pendingDesktopHandoffs.first { $0.requestID == second.id })
+        presentations.record(manual, cards: cards)
+        XCTAssertTrue(firstCard.beginSkip())
+        XCTAssertEqual(model.activeDesktopHandoffs, [automatic, manual])
+        XCTAssertEqual(model.pendingDesktopHandoffs, [manual])
+        XCTAssertNil(presentations.automatic(model.pendingDesktopHandoffs))
+        firstCard.failSubmission("Try again")
+        XCTAssertNil(presentations.automatic(model.pendingDesktopHandoffs))
+
+        model.suspendDesktopHandoffs()
+        model.upsertQuestion(second)
+        XCTAssertEqual(model.pendingDesktopHandoffs, [manual])
+        XCTAssertNil(presentations.automatic(model.pendingDesktopHandoffs))
+        presentations.interrupt(manual)
+        XCTAssertEqual(presentations.automatic(model.pendingDesktopHandoffs), manual)
+        model.upsertQuestion(first)
+        XCTAssertNil(presentations.automatic(model.pendingDesktopHandoffs))
+    }
+
     func testFirstConnectionNotifiesTheRetainedChatOwner() throws {
         let app = NodeAppModel()
         app.enterScreenshotFixtureMode()
@@ -550,15 +603,7 @@ final class ChatTypingFocusTests: XCTestCase {
         let originalDesktop = try XCTUnwrap(Self.desktopWebView(in: controller.view))
         XCTAssertFalse(originalDesktop === commandDesktop)
 
-        let record = try JSONDecoder().decode(QuestionRecord.self, from: Data(#"""
-        {
-          "id":"desktop-b-request","sessionKey":"agent:main:desktop-b","runId":"desktop-b-run",
-          "createdAtMs":1000000,"expiresAtMs":4000000000000,"status":"pending",
-          "questions":[{"questionId":"required_action","header":"Manual step","question":"Confirm B.",
-            "desktop":{"source":{"kind":"environment","environmentId":"desktop-b"}},
-            "options":[{"label":"Ready to recheck"},{"label":"Stop this task"}],"isOther":false}]
-        }
-        """#.utf8))
+        let record = try Self.desktopQuestion(source: "desktop-b")
         if reconnect {
             model.upsertQuestion(record)
             XCTAssertEqual(model.pendingDesktopHandoffs.first?.sourceID, "desktop-b")
