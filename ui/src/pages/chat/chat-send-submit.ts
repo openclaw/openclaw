@@ -71,7 +71,7 @@ import {
   reconnectSafeQueuedSendState,
   waitForPendingChatSettings,
 } from "./chat-send-eligibility.ts";
-import { canJoinSessionTurn } from "./chat-send-queue-state.ts";
+import { canJoinSessionTurn, canSteerSessionTurn } from "./chat-send-queue-state.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   acceptsChatAmbientContext,
@@ -743,7 +743,7 @@ async function submitChat(
       pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey);
     }
     const allowActiveRunSend = intent
-      ? isChatBusy(host) || hasDirectSessionRun(host)
+      ? isChatBusy(host) || canSteerSessionTurn(host)
       : allowFollowUpDuringRun;
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     const recovery = {

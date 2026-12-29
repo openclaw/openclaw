@@ -163,13 +163,13 @@ export async function confirmChatGoalReplacement(
   if (error) {
     return rejectGoalOperation(host, error);
   }
+  const runId = readRunId();
   if (status === "complete") {
-    if (readRunId() !== confirmedRunId) {
+    if (runId && runId !== confirmedRunId) {
       return rejectGoalOperation(host, t("chat.goals.sessionChanged"));
     }
     return { id: goalId, updatedAt };
   }
-  const runId = readRunId();
   return await mutateChatGoal(
     host,
     runId
