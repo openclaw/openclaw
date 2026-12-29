@@ -112,6 +112,8 @@ export async function confirmChatGoalReplacement(
 ): Promise<boolean | { id: string; updatedAt: number }> {
   const { goal, scopeIsCurrent, sessionKey, agentId } = capture;
   const { id: goalId, objective: previousObjective, status, updatedAt } = goal;
+  const readRunId = () => host.chatRunId ?? currentChatGoalSession(host)?.activeRunIds?.[0];
+  const confirmedRunId = readRunId();
   const { showConfirmDialog } = await retryControlUiImport(
     () => import("../../components/confirm-dialog.ts"),
   );
@@ -162,10 +164,13 @@ export async function confirmChatGoalReplacement(
   if (error) {
     return rejectGoalOperation(host, error);
   }
+  const runId = readRunId();
   if (status === "complete") {
+    if (runId && runId !== confirmedRunId) {
+      return rejectGoalOperation(host, t("chat.goals.sessionChanged"));
+    }
     return { id: goalId, updatedAt };
   }
-  const runId = host.chatRunId ?? currentChatGoalSession(host)?.activeRunIds?.[0];
   return await mutateChatGoal(
     host,
     runId

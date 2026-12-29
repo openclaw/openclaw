@@ -139,6 +139,9 @@ Compared to the managed `openclaw` profile:
 | Dialogs         | No timeout overrides and no `dialogId`.                                                                                                                                                                                 |
 | Not available   | PDF export, download interception, `responsebody`, and the agent actions `requests`, `errors`, `text`, and `emulate`. Use `snapshot` to inspect a page.                                                                 |
 
+Cookies, web storage, offline mode, extra headers, HTTP credentials, and geolocation
+are not available on existing-session profiles.
+
 If a custom server returns ambiguous iframe refs, OpenClaw discards the snapshot.
 Update the server, or use a managed profile.
 

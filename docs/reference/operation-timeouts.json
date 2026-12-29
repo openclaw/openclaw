@@ -333,7 +333,7 @@
     {"surface":"config","key":"tools.exec.reviewer.timeoutMs","unit":"ms","fallback":"no default declared in schema","locations":["src/config/zod-schema.ts"]},
     {"surface":"config","key":"tools.exec.reviewer.timeoutMs","unit":"ms","fallback":"set by caller or enclosing policy","locations":["src/config/schema.help.runtime.ts:123","src/config/schema.labels.ts:218"]},
     {"surface":"config","key":"tools.exec.timeoutSeconds","unit":"s","fallback":"no default declared in schema","locations":["src/config/zod-schema.ts"]},
-    {"surface":"config","key":"tools.exec.timeoutSeconds","unit":"s","fallback":"set by caller or enclosing policy","locations":["src/auto-reply/reply/bash-command.ts:254","src/auto-reply/reply/commands-diagnostics.ts:169","src/auto-reply/reply/commands-export-trajectory.ts:93","src/config/schema.labels.ts:512"]},
+    {"surface":"config","key":"tools.exec.timeoutSeconds","unit":"s","fallback":"set by caller or enclosing policy","locations":["src/auto-reply/reply/bash-command.ts:273","src/auto-reply/reply/commands-diagnostics.ts:169","src/auto-reply/reply/commands-export-trajectory.ts:93","src/config/schema.labels.ts:512"]},
     {"surface":"config","key":"tools.links.models.*.timeoutSeconds","unit":"s","fallback":"no default declared in schema","locations":["src/config/zod-schema.ts"]},
     {"surface":"config","key":"tools.links.timeoutSeconds","unit":"s","fallback":"no default declared in schema","locations":["src/config/zod-schema.ts"]},
     {"surface":"config","key":"tools.links.timeoutSeconds","unit":"s","fallback":"set by caller or enclosing policy","locations":["src/config/schema.help.runtime.ts:541","src/config/schema.labels.ts:183"]},
