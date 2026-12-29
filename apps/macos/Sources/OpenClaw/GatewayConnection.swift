@@ -476,6 +476,25 @@ actor GatewayConnection: Observable {
         retryRejectedConnection: Bool = false,
         preflightRoute: Route? = nil) async throws -> Data
     {
+        try await self.request(
+            method: method,
+            params: params,
+            timeoutMs: timeoutMs,
+            retryTransportFailures: retryTransportFailures,
+            retryRejectedConnection: retryRejectedConnection,
+            preflightRoute: preflightRoute,
+            recoveredRoute: nil)
+    }
+
+    private func request(
+        method: String,
+        params: [String: AnyCodable]?,
+        timeoutMs: Double?,
+        retryTransportFailures: Bool,
+        retryRejectedConnection: Bool,
+        preflightRoute: Route?,
+        recoveredRoute: ((Route) -> Void)?) async throws -> Data
+    {
         let shutdownGeneration = shutdownGeneration
         let endpoint = try await currentEndpoint()
         if let preflightRoute {
@@ -509,7 +528,19 @@ actor GatewayConnection: Observable {
             {
                 // The typed handshake failure precedes dispatch. Retry it once;
                 // never recursively discover a different endpoint or repair again.
-                return try await replacement.request(method: method, params: params, timeoutMs: timeoutMs)
+                let data = try await replacement.request(method: method, params: params, timeoutMs: timeoutMs)
+                if let recoveredRoute {
+                    try self.requireCurrentShutdownGeneration(shutdownGeneration)
+                    let recoveredEndpoint = try await self.currentEndpoint()
+                    guard self.configuredClient(
+                        endpoint: recoveredEndpoint, shutdownGeneration: shutdownGeneration) === replacement
+                    else { throw OpenClawChatTransportSendError.notDispatched }
+                    recoveredRoute(Route(
+                        endpoint: recoveredEndpoint,
+                        generation: self.routeGeneration,
+                        activationBindingKey: self.configuredConnection?.activationBindingKey))
+                }
+                return data
             }
             if !retryTransportFailures || error is GatewayResponseError || error is GatewayDecodingError {
                 throw error
@@ -890,8 +921,10 @@ extension GatewayConnection {
     }
 
     private func leaseAcquisitionFailure(
-        client: GatewayChannelActor, endpoint: EndpointSnapshot,
-        routeGeneration: UInt64, shutdownGeneration: UInt64) async -> Error
+        client: GatewayChannelActor,
+        endpoint: EndpointSnapshot,
+        routeGeneration: UInt64,
+        shutdownGeneration: UInt64) async -> Error
     {
         let failure = await client.disconnectionError()
         guard !Task.isCancelled,
@@ -913,7 +946,7 @@ extension GatewayConnection {
         preflightRoute: Route? = nil) async throws -> ServerLease
     {
         let shutdownGeneration = self.shutdownGeneration
-        let expectedRoute: Route = if let preflightRoute {
+        var expectedRoute: Route = if let preflightRoute {
             preflightRoute
         } else {
             try await self.captureRequiredRoute()
@@ -924,7 +957,8 @@ extension GatewayConnection {
             timeoutMs: timeoutMs,
             retryTransportFailures: retryTransportFailures,
             retryRejectedConnection: retryRejectedConnection,
-            preflightRoute: expectedRoute)
+            preflightRoute: expectedRoute,
+            recoveredRoute: { expectedRoute = $0 })
         try self.requireCurrentShutdownGeneration(shutdownGeneration)
         let endpoint = try await currentEndpoint()
         guard self.routeMatchesCurrentState(expectedRoute, endpoint: endpoint),
