@@ -1,5 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecoverableOAuthRefreshFailure } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { resolveGoogleMeetConfig, type GoogleMeetConfig } from "./config.js";
@@ -25,7 +26,7 @@ function lineageOf(oauth: OAuthConfig): string {
     oauth.accessToken,
     oauth.expiresAt,
   ]);
-  return createHash("sha256").update(grant).digest("hex");
+  return sha256Hex(grant);
 }
 
 export async function resolveManagedGoogleMeetAccessToken(
