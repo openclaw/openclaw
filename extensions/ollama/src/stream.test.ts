@@ -820,6 +820,7 @@ describe("native Ollama reasoning", () => {
 it.each([
   [STREAM_MODEL.baseUrl, true],
   [STREAM_MODEL.baseUrl, false],
+  ["http://127.0.0.1:11435", true],
   ["http://127.0.0.1:11435", false],
 ] as const)("vision auth at %s (explicit=%s)", async (baseUrl, authorization) => {
   const model = {

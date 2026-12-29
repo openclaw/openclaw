@@ -210,7 +210,9 @@ it.each(imageAuthScopes)("uses %s credentials", async (scope) =>
     const requestedModels =
       scope === "model"
         ? [undefined, "vision", "vision:latest"]
-        : [imageDefault ? undefined : "vision"];
+        : scope === "key"
+          ? ["vision"]
+          : [undefined, "vision"];
     for (const requested of requestedModels) {
       const override = requested ? ["--model", `ollama/${requested}`] : [];
       await runLocalCapability(["image", "describe", "--file", file, ...override]);
