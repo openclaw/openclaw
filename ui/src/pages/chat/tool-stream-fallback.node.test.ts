@@ -153,7 +153,7 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     emitEvent(host, "run-2", 1, "lifecycle", { phase: "end", aborted: true });
     emitEvent(host, "run-1", 2, "lifecycle", { phase: "end" });
     expect(host.chatContextHandoff).toMatchObject({ runId: "run-1" });
-    const owner = {
+    const owner: Parameters<typeof reduceChatSessionProjection>[0] = {
       sessionKey: host.sessionKey,
       chatMessages: [],
       chatContextHandoff: host.chatContextHandoff,

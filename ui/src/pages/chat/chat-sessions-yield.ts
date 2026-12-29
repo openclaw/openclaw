@@ -17,7 +17,6 @@ import {
 } from "../../lib/chat/message-normalizer.ts";
 import { readPreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
-import type { ChatThreadDisplayProps } from "./chat-thread-display.ts";
 import {
   buildMessageItems,
   hasRenderableNormalizedMessage,
@@ -31,6 +30,7 @@ import {
   projectedContinuationBoundary,
   readProjectedContinuation,
 } from "./chat-turn-boundary.ts";
+import type { ChatRunContinuation } from "./tool-stream-contract.ts";
 
 function readYieldReceipt(card: ToolCard): Record<string, unknown> | null {
   const details = asRecord(card.details);
@@ -382,7 +382,7 @@ function keepsRowWithToolsHidden(item: ChatItem): boolean {
   );
 }
 
-type LiveWake = Pick<ChatThreadDisplayProps, "liveContinuation" | "soleActiveRunId">;
+type LiveWake = { liveContinuation?: ChatRunContinuation | null; soleActiveRunId?: string };
 
 function projectContinuations(items: ChatItem[], live: LiveWake = {}): ChatItem[] {
   let continued: string | undefined | null = null;
