@@ -547,6 +547,12 @@ final class ChatTypingFocusTests: XCTestCase {
     }
 
     private func checkCommandDesktopReplacement(reconnect: Bool, delayOwner: Bool = false) async throws {
+        try await withUserDefaults(["node.displayName": "Desktop Test Node"]) {
+            try await self.runCommandDesktopReplacement(reconnect: reconnect, delayOwner: delayOwner)
+        }
+    }
+
+    private func runCommandDesktopReplacement(reconnect: Bool, delayOwner: Bool) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
