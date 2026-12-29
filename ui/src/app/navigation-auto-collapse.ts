@@ -4,7 +4,6 @@ const CENTER_COLUMN_GUTTERS = 40;
 const CENTER_COLUMN_MIN_WIDTH = COMPOSER_FULL_TOOLBAR_MIN_WIDTH + CENTER_COLUMN_GUTTERS;
 const REOPEN_MARGIN = 32;
 
-/** Beside a panel the chat may get narrower than the full toolbar, but not too narrow to read. */
 export const CHAT_BESIDE_PANEL_MIN_WIDTH = 400;
 
 export type NavigationAutoCollapse = {
@@ -26,12 +25,23 @@ export function nextNavigationAutoCollapse(
   state: NavigationAutoCollapse,
   centerWidth: number | null,
   preferenceCollapsed: boolean,
-  minWidth = CENTER_COLUMN_MIN_WIDTH,
+  chatWidth?: number | null,
 ): NavigationAutoCollapse {
-  if (centerWidth === null || preferenceCollapsed || centerWidth >= minWidth + REOPEN_MARGIN) {
+  if (centerWidth === null || preferenceCollapsed) {
     return NAVIGATION_AUTO_COLLAPSE_IDLE;
   }
-  if (centerWidth < minWidth && !state.userOpened) {
+  const besideChat = typeof chatWidth === "number";
+  if (
+    centerWidth >= CENTER_COLUMN_MIN_WIDTH + REOPEN_MARGIN &&
+    (!besideChat || chatWidth >= CHAT_BESIDE_PANEL_MIN_WIDTH + REOPEN_MARGIN)
+  ) {
+    return NAVIGATION_AUTO_COLLAPSE_IDLE;
+  }
+  if (
+    !state.userOpened &&
+    (centerWidth < CENTER_COLUMN_MIN_WIDTH ||
+      (besideChat && chatWidth < CHAT_BESIDE_PANEL_MIN_WIDTH))
+  ) {
     return { collapsed: true, userOpened: false };
   }
   return state;

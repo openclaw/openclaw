@@ -112,24 +112,41 @@ export function hasSessionRightDock() {
   );
 }
 
-// A panel inside a chat takes its width from the page, so the page's own width
-// does not show it to the shell. Each open chat reports it here instead.
-const chatPanels = new Map<Element, number>();
+type ChatPanelFootprint = { width: number; fraction: number };
+
+const chatPanels = new Map<Element, ChatPanelFootprint>();
 const chatPanelListeners = new Set<() => void>();
 
-// Split chats can be stacked, so adding their panels up would count the same width twice.
 export function chatPanelWidth() {
-  return Math.max(0, ...chatPanels.values());
+  return Math.max(0, ...[...chatPanels.values()].map(({ width }) => width));
+}
+
+export function chatPanelAvailableWidth(centerWidth: number) {
+  let available = centerWidth;
+  for (const { width, fraction } of chatPanels.values()) {
+    available = Math.min(available, centerWidth * fraction - width);
+  }
+  return available;
 }
 
 export function reserveChatPanel(chat: Element, width: number) {
-  if ((chatPanels.get(chat) ?? 0) === width) {
-    return;
-  }
-  if (width > 0) {
-    chatPanels.set(chat, width);
-  } else {
+  const previous = chatPanels.get(chat);
+  if (width <= 0) {
+    if (!previous) {
+      return;
+    }
     chatPanels.delete(chat);
+  } else {
+    const region = chat.closest(".sidebar-region");
+    const split = chat.closest(".chat-split-view");
+    const fraction =
+      region && split && split.clientWidth > 0
+        ? Math.min(1, region.clientWidth / split.clientWidth)
+        : 1;
+    if (previous?.width === width && previous.fraction === fraction) {
+      return;
+    }
+    chatPanels.set(chat, { width, fraction });
   }
   chatPanelListeners.forEach((listener) => listener());
 }

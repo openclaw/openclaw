@@ -1,5 +1,15 @@
 import { Portal } from "@solidjs/web";
-import { Errored, For, Loading, Show, createMemo, lazy, onSettled, type Element } from "solid-js";
+import {
+  Errored,
+  For,
+  Loading,
+  Show,
+  createEffect,
+  createMemo,
+  lazy,
+  onSettled,
+  type Element,
+} from "solid-js";
 import { isNativeMacWebChromeHost } from "../../app/native-web-chrome.ts";
 import {
   isStaleChunkImportError,
@@ -78,14 +88,37 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
   let region!: HTMLDivElement;
   let header!: HTMLDivElement;
   let primary!: HTMLDivElement;
-  // The measured width covers every layout: a panel below the chat takes none of it.
-  onSettled(() => {
-    const stop = observeResize([region, primary], () =>
-      reserveChatPanel(
-        primary,
-        primary.offsetWidth && Math.max(0, region.clientWidth - primary.offsetWidth),
-      ),
+  const measurePanel = () => {
+    if (!region || !primary) {
+      return;
+    }
+    const sideBySide =
+      props.presentation !== "mobile" &&
+      props.layout.open === true &&
+      props.layout.expanded !== true &&
+      sidebarDock(props.layout) !== "bottom" &&
+      !props.narrow &&
+      !(props.availableWidth > 0 && props.availableWidth < SIDEBAR_NARROW_BREAKPOINT_PX);
+    const width = primary.offsetWidth;
+    reserveChatPanel(
+      primary,
+      sideBySide && width > 0 ? Math.max(0, region.clientWidth - width) : 0,
     );
+  };
+  createEffect(
+    () =>
+      [
+        props.presentation,
+        props.layout.open,
+        props.layout.expanded,
+        props.layout.dock,
+        props.narrow,
+        props.availableWidth,
+      ] as const,
+    measurePanel,
+  );
+  onSettled(() => {
+    const stop = observeResize([region, primary], measurePanel);
     return () => {
       stop();
       reserveChatPanel(primary, 0);

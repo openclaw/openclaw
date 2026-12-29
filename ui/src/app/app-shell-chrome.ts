@@ -32,7 +32,7 @@ import {
   resolveNewSessionShortcut,
 } from "../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { chatPanelWidth } from "../lib/right-dock-width.ts";
+import { chatPanelAvailableWidth, chatPanelWidth } from "../lib/right-dock-width.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
 import {
   CHAT_HISTORY_RECOVERY_CHANGED_EVENT,
@@ -77,7 +77,6 @@ import {
 } from "./native-web-chrome.ts";
 import { NavDrawerSwipeLoader } from "./nav-drawer-swipe-loader.ts";
 import {
-  CHAT_BESIDE_PANEL_MIN_WIDTH,
   NAVIGATION_AUTO_COLLAPSE_IDLE,
   NAVIGATION_OPENED_BY_USER,
   nextNavigationAutoCollapse,
@@ -398,18 +397,16 @@ export class ShellChromeOwner {
   };
 
   private nextAutoCollapse(state: NavigationAutoCollapse, preferenceCollapsed: boolean) {
-    return nextNavigationAutoCollapse(
-      state,
-      this.centerColumnWidth(),
-      preferenceCollapsed,
-      chatPanelWidth() > 0 ? CHAT_BESIDE_PANEL_MIN_WIDTH : undefined,
-    );
+    const panelWidth = chatPanelWidth();
+    const centerWidth = this.centerColumnWidth(panelWidth);
+    const chatWidth =
+      centerWidth !== null && panelWidth > 0 ? chatPanelAvailableWidth(centerWidth) : null;
+    return nextNavigationAutoCollapse(state, centerWidth, preferenceCollapsed, chatWidth);
   }
 
-  private centerColumnWidth(): number | null {
+  private centerColumnWidth(panelWidth = 0): number | null {
     const host = this.host;
     const context = host.context;
-    const panelWidth = chatPanelWidth();
     const rightDockWidth =
       (host.shellElement?.clientWidth ?? 0) - (this.contentWidth ?? 0) + panelWidth;
     if (
@@ -425,7 +422,7 @@ export class ShellChromeOwner {
     const railWidth = host.shellElement?.classList.contains("shell--navigation-rail")
       ? NAVIGATION_RAIL_WIDTH
       : 0;
-    return this.contentWidth - panelWidth - railWidth - context.navigation.snapshot.navWidth;
+    return this.contentWidth - railWidth - context.navigation.snapshot.navWidth;
   }
 
   readonly handleNativeToggleSearch = (event: Event): void => {
