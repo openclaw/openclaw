@@ -611,7 +611,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
                     },
                   );
                   if (!current) {
-                    throw new Error("The conversation changed before the reply started");
+                    throw new Error("Media completion source is no longer current");
                   }
                   refusal = undefined;
                   const reply = await requester.runWithRequester(run, handle.requesterAgentId);
