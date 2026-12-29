@@ -63,7 +63,9 @@ function legacyKeys(line: string) {
 }
 
 function legacySkipKey(line: string) {
-  const [, key, status] = /^\s*[-*+]\s+(agent:\S+)\s+[—–-]\s+(.+)$/u.exec(line) ?? [];
+  const [, wrapped, bare, status] =
+    /^\s*[-*+]\s+(?:`(agent:[^`]+)`|(agent:\S+))\s+[—–-]\s+(.+)$/u.exec(line) ?? [];
+  const key = wrapped ?? bare;
   return key && status && skipStatus.test(status.trim()) ? key : undefined;
 }
 
@@ -167,7 +169,6 @@ function tabCursor(line: string, receipts: Receipts) {
         meta.length === Number(Boolean(scope)) + Number(Boolean(truncation))
       : !next) &&
     !remarks.some(Boolean);
-  // Keep the source of suffix-stripped matches, including decorated legacy rows.
   const suffixAliases =
     owned !== undefined
       ? []
@@ -330,16 +331,15 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
   const firstLegacy = legacyTabs[0]?.through;
   let candidates = legacyTabs;
   if (legacyTabs.some((entry) => entry.through !== firstLegacy)) {
-    const verified = [...entries, ...legacyTabs].filter(
-      (entry) =>
+    const verifiedThrough = [...entries, ...legacyTabs].reduce(
+      (latest, entry) =>
         entry.requestId &&
-        entry.requestId === receipts.windowId(key, entry.through, entry.coveredFrom),
+        entry.requestId === receipts.windowId(key, entry.through, entry.coveredFrom)
+          ? Math.max(latest, entry.through)
+          : latest,
+      -Infinity,
     );
-    const verifiedThrough = verified[0]?.through;
-    if (
-      verifiedThrough === undefined ||
-      verified.some((entry) => entry.through !== verifiedThrough)
-    ) {
+    if (verifiedThrough === -Infinity) {
       throw ambiguous(key);
     }
     const ahead = legacyTabs.filter((entry) => entry.through > verifiedThrough);
@@ -457,11 +457,16 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
       const partial = partialCursor(line);
       const tab = partial ? undefined : tabCursor(line, receipts);
       const exact = partial?.key ?? (tab ? undefined : exactLegacySkipKey(line));
-      const keys = new Set(exact !== undefined ? [exact] : (tab?.names ?? legacyKeys(line)));
+      const keys = new Set(
+        exact !== undefined ? [exact] : (tab?.names ?? tokens(line).filter(Boolean)),
+      );
       if (tab?.owner !== undefined) {
         owned.add(tab.owner);
       }
-      const aliases = new Set(tab?.suffixAliases);
+      const aliases = new Set(
+        tab?.suffixAliases ??
+          (exact === undefined ? legacyKeys(line).filter((key) => !keys.has(key)) : []),
+      );
       for (const alias of aliases) {
         keys.add(alias);
       }

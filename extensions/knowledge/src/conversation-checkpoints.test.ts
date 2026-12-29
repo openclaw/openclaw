@@ -375,11 +375,18 @@ it.each(["Last learned", "Last read at", "Last message time"])(
   },
 );
 
-it("does not use a detached date as progress for an explicit skip", () => {
-  const row = `- ${key} — skipped\n\n${iso}\n`;
-  const resolve = conversationCheckpoints(new Map([[1, note(1, row)]]), receipts);
-  expect(resolve(key).cursor).toBeUndefined();
-});
+it.each([key, `\`${key}\``])(
+  "ignores a detached date but keeps qualified skip progress for %s",
+  (label) => {
+    const resolve = (progress: string) =>
+      conversationCheckpoints(
+        new Map([[1, note(1, `- ${label} — skipped\n\n${progress}\n`)]]),
+        receipts,
+      )(key);
+    expect(resolve(iso).cursor).toBeUndefined();
+    expect(() => resolve(`Last learned: ${iso}`)).toThrow("is ambiguous");
+  },
+);
 
 it("does not credit a skipped activity just because the next column is a UUID", () => {
   const page = note(1, [key, iso, "skipped", unrelated].join("\t"));
@@ -549,6 +556,22 @@ it.each([1, 2])("keeps a Markdown-wrapped punctuation neighbor separate in part 
   expect(reopened(punctuated).cursor?.through).toBe(later);
 });
 
+it("keeps a later Markdown skip on a punctuation-ending neighbor separate", () => {
+  const punctuated = key + ".";
+  const later = new Date(through + 10_000).toISOString();
+  const skip = `- \`${punctuated}\` — skipped\n\nthrough: ${later}\n`;
+  const pages = new Map([
+    [1, note(1, `${key}\t${iso}\n`)],
+    [2, note(2, skip)],
+  ]);
+  const resolve = conversationCheckpoints(pages, receipts);
+  expect(resolve(key).cursor?.through).toBe(through);
+  expect(() => resolve(punctuated)).toThrow("is ambiguous");
+  expect(() => conversationCheckpoints(new Map([[2, note(2, skip)]]), receipts)(key)).toThrow(
+    "is ambiguous",
+  );
+});
+
 it("retains a decorated suffix alias when it has no exact owner", () => {
   const row = `\`${key}.\`\t${iso}`;
   expect(conversationCheckpoints(new Map([[1, note(1, row)]]), receipts)(key).cursor?.through).toBe(
@@ -561,6 +584,24 @@ it("owns a receiptless main tab row independently of its annotation", () => {
   const resolve = conversationCheckpoints(new Map([[1, note(1, row + "\n")]]), receipts);
   expect(resolve("main").cursor?.through).toBe(through);
   expect(resolve(key).cursor).toBeUndefined();
+});
+
+it("reopens a published advance beside two immutable legacy boundaries", () => {
+  const later = through + 10_000;
+  const older = new Date(through - 10_000).toISOString();
+  const saved = `\`${key}\`\t${iso}\t${through + 5}\t${original}`;
+  const unproven = `\`${key}\`\t${older}`;
+  const resolve = (body: string) =>
+    conversationCheckpoints(new Map([[1, note(1, body)]]), {
+      ...receipts,
+      windowId: (name, boundary) =>
+        name === key && boundary === later ? nextReceipt : receipts.windowId(name, boundary),
+    })(key);
+  const initial = resolve(`${saved}\n${unproven}\n`);
+  expect(initial.cursor?.through).toBe(through);
+  const advanced = initial.write(later, later + 1, nextReceipt);
+  expect(advanced.body.split("\n").slice(0, 2)).toEqual([saved, unproven]);
+  expect(resolve(advanced.body).cursor).toMatchObject({ through: later, requestId: nextReceipt });
 });
 
 it("does not use an older receipt to suppress two conflicting newer legacy boundaries", () => {
