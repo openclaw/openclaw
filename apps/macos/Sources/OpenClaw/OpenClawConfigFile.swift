@@ -74,61 +74,25 @@ enum OpenClawConfigFile {
         }
     }
 
-    @MainActor
-    static func restoreMissingConfigFromBackup(
-        accepts: @MainActor (URL) async throws -> Bool) async throws -> Bool
-    {
-        let url = OpenClawPaths.configURL
-        let backup = url.appendingPathExtension("bak")
-        guard !ProcessInfo.processInfo.isNixMode || ProcessInfo.processInfo.isRunningTests,
-              self.fileLock.withLock({ self.readConfig().isMissing }),
-              let data = try? Data(contentsOf: backup),
-              let gatewayMode = self.gatewayMode(self.parseConfigData(data))
-        else { return false }
-        guard let candidate = try? self.stageConfig(data, for: url) else { throw self.preparationError }
-        defer { try? FileManager.default.removeItem(at: candidate) }
-        do {
-            guard try await accepts(candidate) else { return false }
-        } catch let error as GatewayHostingError {
-            throw GatewayHostingError(message: "Could not check the Gateway configuration backup. " +
-                "Retry setup, or move \(backup.path) to another folder to start with new settings. " +
-                error.localizedDescription)
-        }
-        return try self.fileLock.withLock {
-            guard let isPublished = try? self.publishNewConfig(candidate, at: url) else { throw self.preparationError }
-            if isPublished {
-                self.appendConfigWriteAudit(
-                    fields: [
-                        "result": "success",
-                        "configPath": url.path,
-                        "existsBefore": false,
-                        "nextBytes": data.count,
-                        "gatewayModeAfter": gatewayMode,
-                        "restoredFromBackup": true,
-                        "restoredBackupPath": backup.path,
-                    ],
-                    nextAttributes: try? FileManager().attributesOfItem(atPath: url.path))
-            }
-            return isPublished
-        }
-    }
-
-    private static var preparationError: GatewayHostingError {
-        GatewayHostingError(message: "Could not prepare the local Gateway configuration. " +
-            "Check that \(OpenClawPaths.configURL.path) is writable, then retry setup.")
-    }
-
     static func prepareAppHostedGatewayConfig(
         environment: [String: String],
         initializeLocalGatewayMode: Bool) throws
     {
         try self.fileLock.withLock {
+            let url = OpenClawPaths.configURL
             let (root, isMissing) = self.readConfig()
             let files = AppHostedGatewayAuth.trustedDotEnvURLs(environment: environment)
                 .map { $0.map(self.readAuthDotEnv) } ?? [.unreadable]
+            let createsLocalGateway = isMissing && initializeLocalGatewayMode && !self.mayHaveBackup(of: url)
+            if createsLocalGateway, ProcessInfo.processInfo.isNixMode ||
+                AppHostedGatewayAuth.isConfigReadOnly(environment: environment, trustedDotEnvFiles: files)
+            {
+                throw GatewayHostingError(message: "\(url.path) is missing, and OpenClaw can't create it " +
+                    "because the configuration is read-only. Add the file where you manage the configuration, " +
+                    "then retry setup.")
+            }
             let decision = AppHostedGatewayAuth.decision(
                 root: root, environment: environment, trustedDotEnvFiles: files)
-            let createsLocalGateway = isMissing && initializeLocalGatewayMode
             guard decision == .persist || createsLocalGateway else { return }
             var output = root ?? [:]
             if decision == .persist {
@@ -144,8 +108,16 @@ enum OpenClawConfigFile {
                 preserveExistingKeys: true,
                 allowGatewayAuthMutation: decision == .persist,
                 createOnly: isMissing)
-            else { throw self.preparationError }
+            else {
+                throw GatewayHostingError(message: "Could not prepare the local Gateway configuration. " +
+                    "Check that \(url.path) is writable, then retry setup.")
+            }
         }
+    }
+
+    private static func mayHaveBackup(of url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.appendingPathExtension("bak").path, &info) == 0 || errno != ENOENT
     }
 
     private static func readAuthDotEnv(_ url: URL) -> AppHostedGatewayAuth.DotEnvFile {
@@ -272,9 +244,7 @@ enum OpenClawConfigFile {
                     at: url.deletingLastPathComponent(),
                     withIntermediateDirectories: true)
                 if createOnly {
-                    let staged = try self.stageConfig(data, for: url)
-                    defer { try? FileManager.default.removeItem(at: staged) }
-                    guard try self.publishNewConfig(staged, at: url) else { return true }
+                    guard try self.publishNewConfig(data, at: url) else { return true }
                 } else {
                     try data.write(to: url, options: [.atomic])
                 }
@@ -307,21 +277,18 @@ enum OpenClawConfigFile {
         }
     }
 
-    private static func stageConfig(_ data: Data, for url: URL) throws -> URL {
+    static func publishNewConfig(_ data: Data, at url: URL) throws -> Bool {
         let staged = url.deletingLastPathComponent().appendingPathComponent(".openclaw-config-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: staged) }
         guard FileManager.default.createFile(
             atPath: staged.path, contents: data, attributes: [.posixPermissions: 0o600])
         else { throw CocoaError(.fileWriteUnknown) }
-        return staged
-    }
-
-    private static func publishNewConfig(_ staged: URL, at url: URL) throws -> Bool {
         if renamex_np(staged.path, url.path, UInt32(RENAME_EXCL)) == 0 { return true }
         let code = errno
         if code == EEXIST { return false }
         guard code == ENOTSUP else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
         do {
-            try Data(contentsOf: staged).write(to: url, options: [.withoutOverwriting])
+            try data.write(to: url, options: [.withoutOverwriting])
             return true
         } catch CocoaError.fileWriteFileExists {
             return false

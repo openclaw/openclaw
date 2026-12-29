@@ -78,21 +78,38 @@ enum AppHostedGatewayAuth {
         ["true", "1", "yes", "on"].contains(value?.nonEmpty?.lowercased() ?? "")
     }
 
+    static func isConfigReadOnly(environment: [String: String], trustedDotEnvFiles: [DotEnvFile]) -> Bool {
+        ["OPENCLAW_CONFIG_READONLY", "OPENCLAW_NIX_MODE"].contains { key in
+            if let value = environment[key] { return value == "1" }
+            let values = trustedDotEnvFiles.lazy.compactMap { file -> String? in
+                guard case let .contents(contents) = file else { return nil }
+                return self.dotEnvEntries(contents).last { $0.key == key }?.value
+            }
+            return values.first == "1"
+        }
+    }
+
     private static func dotEnvMaySupplyCredential(_ file: DotEnvFile) -> Bool {
         switch file {
-        case .missing: return false
-        case .unreadable: return true
+        case .missing: false
+        case .unreadable: true
         case let .contents(contents):
-            for line in contents.components(separatedBy: .newlines) {
-                var line = line.trimmingCharacters(in: .whitespaces)
-                if line.hasPrefix("export ") || line.hasPrefix("export\t") {
-                    line = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-                }
-                let key = String(line.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") })
-                    .uppercased()
-                if self.credentialSourceKeys.contains(key) || key == "OPENCLAW_LOAD_SHELL_ENV" { return true }
+            self.dotEnvEntries(contents).contains {
+                self.credentialSourceKeys.contains($0.key) || $0.key == "OPENCLAW_LOAD_SHELL_ENV"
             }
-            return false
+        }
+    }
+
+    private static func dotEnvEntries(_ contents: String) -> [(key: String, value: String)] {
+        contents.components(separatedBy: .newlines).map { line in
+            var line = line.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("export ") || line.hasPrefix("export\t") {
+                line = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+            }
+            let key = line.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
+            let value = line.dropFirst(key.count).prefix { $0 != "#" }
+                .trimmingCharacters(in: CharacterSet(charactersIn: " \t=:\"'`"))
+            return (key.uppercased(), value)
         }
     }
 

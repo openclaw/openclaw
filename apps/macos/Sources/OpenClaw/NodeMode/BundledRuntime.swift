@@ -103,30 +103,6 @@ struct BundledRuntime: Sendable {
         return try JSONDecoder().decode(RemoteCredentials.self, from: result.output)
     }
 
-    func gatewayMode(
-        config: URL,
-        environment: [String: String],
-        profile: AppProfile = .current) async throws -> String?
-    {
-        var environment = environment
-        environment["OPENCLAW_CONFIG_PATH"] = config.path
-        let result = await ShellExecutor.runDetailed(
-            command: profile.localCLICommand(
-                prefix: self.cliCommand,
-                arguments: ["config", "get", "gateway.mode", "--json"]),
-            cwd: self.packageRoot.path,
-            env: environment,
-            timeout: GatewayLaunchAgentManager.startupMigrationTolerance)
-        try Task.checkCancellation()
-        let answer = try? JSONSerialization.jsonObject(
-            with: Data(result.stdout.utf8), options: .fragmentsAllowed)
-        if result.success, let mode = answer as? String { return mode }
-        if (answer as? [String: Any])?["ok"] as? Bool == false { return nil }
-        let detail = [result.preflightError, result.stderr, result.errorMessage]
-            .compactMap { $0?.nonEmpty }.first ?? ""
-        throw GatewayHostingError(message: String(detail.suffix(4000)))
-    }
-
     static func resolve(bundle: Bundle) throws -> Self {
         let root = bundle.bundleURL.appendingPathComponent("Contents/Resources/runtime")
         return try self.resolve(root: root, bundle: bundle)

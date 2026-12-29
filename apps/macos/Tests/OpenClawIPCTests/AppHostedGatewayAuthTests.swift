@@ -203,18 +203,7 @@ struct AppHostedGatewayAuthTests {
     @MainActor
     @Test(arguments: ["OPENCLAW_GATEWAY_TOKEN", "OPENCLAW_GATEWAY_PASSWORD"])
     func `local startup creates config without copying environment credentials`(credentialKey: String) async throws {
-        let directory = try makeFirstRunTempDirForTests()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let config = directory.appendingPathComponent("openclaw.json")
-        let environment = [
-            "HOME": directory.path,
-            "OPENCLAW_STATE_DIR": directory.path,
-            credentialKey: "test-environment-credential",
-        ]
-        try await TestIsolation.withEnvValues([
-            "OPENCLAW_CONFIG_PATH": config.path,
-            "OPENCLAW_STATE_DIR": directory.path,
-        ]) {
+        try await self.withMissingConfig(credentialKey: credentialKey) { config, environment in
             try OpenClawConfigFile.prepareAppHostedGatewayConfig(
                 environment: environment, initializeLocalGatewayMode: false)
             #expect(!FileManager.default.fileExists(atPath: config.path))
@@ -235,13 +224,7 @@ struct AppHostedGatewayAuthTests {
 
     @MainActor
     @Test func `a file created after an absent read is left to its writer`() async throws {
-        let directory = try makeFirstRunTempDirForTests()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let config = directory.appendingPathComponent("openclaw.json")
-        try await TestIsolation.withEnvValues([
-            "OPENCLAW_CONFIG_PATH": config.path,
-            "OPENCLAW_STATE_DIR": directory.path,
-        ]) {
+        try await self.withMissingConfig { config, _ in
             let authored = Data(#"{"gateway":{"mode":"local","auth":{"mode":"token","token":"authored"}}}"#.utf8)
             let generated = AppHostedGatewayAuth.persisting(token: "generated", in: [:])
             try authored.write(to: config)
@@ -254,105 +237,93 @@ struct AppHostedGatewayAuthTests {
                 generated, preserveExistingKeys: true, allowGatewayAuthMutation: true, createOnly: true))
             #expect(GatewayEndpointStore.resolveGatewayCredential(
                 .token, isRemote: false, root: OpenClawConfigFile.loadDict(), env: [:]) == "generated")
-            #expect(try self.permissions(of: config) == 0o600)
+            let attributes = try FileManager.default.attributesOfItem(atPath: config.path)
+            #expect(attributes[.posixPermissions] as? Int == 0o600)
+
+            let saved = try Data(contentsOf: config)
+            #expect(try OpenClawConfigFile.publishNewConfig(authored, at: config) == false)
+            #expect(try Data(contentsOf: config) == saved)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: config.deletingLastPathComponent().path)
+                .allSatisfy { !$0.hasPrefix(".openclaw-config-") })
         }
     }
 
     @MainActor
-    @Test func `a usable backup returns before the app selects the port`() async throws {
-        try await self.withMissingConfig(answer: #""local""#) { fixture in
-            let port = try await fixture.selectPort()
-            #expect(port == 24001)
-            #expect(try Data(contentsOf: fixture.config) == fixture.savedConfig)
-            #expect(try self.permissions(of: fixture.config) == 0o600)
-            #expect(try fixture.checkedConfig() == fixture.savedConfig)
-            #expect(try fixture.checkedArguments() == ["config", "get", "gateway.mode", "--json"])
-            #expect(try fixture.files() == ["openclaw.json", "openclaw.json.bak"])
-
+    @Test(arguments: [nil, "OPENCLAW_GATEWAY_TOKEN"], [#"{"gateway":{"mode":"local","port":24001}}"#, "invalid JSON"])
+    func `a config backup leaves the mode to the Gateway`(credentialKey: String?, contents: String) async throws {
+        try await self.withMissingConfig(credentialKey: credentialKey) { config, environment in
+            let backup = config.appendingPathExtension("bak")
+            let saved = Data(contents.utf8)
+            try saved.write(to: backup)
             try OpenClawConfigFile.prepareAppHostedGatewayConfig(
-                environment: ["HOME": fixture.state.path, "OPENCLAW_GATEWAY_TOKEN": "test-environment-token"],
-                initializeLocalGatewayMode: true)
-            #expect(try Data(contentsOf: fixture.config) == fixture.savedConfig)
-            _ = try await fixture.selectPort()
-            #expect(try fixture.checkCount() == 1)
+                environment: environment, initializeLocalGatewayMode: true)
+            #expect(FileManager.default.fileExists(atPath: config.path) == (credentialKey == nil))
+            if credentialKey == nil {
+                let root = OpenClawConfigFile.loadDict()
+                #expect((root["gateway"] as? [String: Any])?["mode"] == nil)
+                #expect(GatewayEndpointStore.resolveGatewayCredential(
+                    .token, isRemote: false, root: root, env: [:])?.count == 48)
+            }
+            #expect(try Data(contentsOf: backup) == saved)
+        }
+    }
+
+    @MainActor
+    @Test func `a backup path that cannot be inspected counts as a backup`() async throws {
+        let name = String(repeating: "a", count: 250) + ".json"
+        try await self.withMissingConfig(name: name, credentialKey: "OPENCLAW_GATEWAY_TOKEN") { config, environment in
+            try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                environment: environment, initializeLocalGatewayMode: true)
+            #expect(!FileManager.default.fileExists(atPath: config.path))
         }
     }
 
     @MainActor
     @Test(arguments: [
-        (answer: #""remote""#, exitCode: 0, isLocalPrimary: true),
-        (answer: #"{"ok":false,"error":{"type":"cli_error","message":"invalid"}}"#, exitCode: 1, isLocalPrimary: true),
-        (answer: #"{"ok":false,"error":{"type":"cli_error","message":"invalid"}}"#, exitCode: 1, isLocalPrimary: false),
-    ])
-    func `a rejected backup leaves room for a complete new config`(
-        answer: String, exitCode: Int, isLocalPrimary: Bool) async throws
+        (variable: "OPENCLAW_CONFIG_READONLY", dotEnv: nil),
+        (variable: "OPENCLAW_NIX_MODE", dotEnv: nil),
+        (variable: nil, dotEnv: "export OPENCLAW_CONFIG_READONLY=1"),
+        (variable: nil, dotEnv: "OPENCLAW_NIX_MODE=0\nOPENCLAW_NIX_MODE = \"1\" # managed"),
+    ] as [(variable: String?, dotEnv: String?)], [nil, "OPENCLAW_GATEWAY_PASSWORD"])
+    func `a missing read-only config is reported and not created`(
+        policy: (variable: String?, dotEnv: String?), credentialKey: String?) async throws
     {
-        try await self.withMissingConfig(answer: answer, exitCode: exitCode) { fixture in
-            let port = try await fixture.selectPort(isLocalPrimary: isLocalPrimary)
-            #expect(port != 24001)
-            #expect(try fixture.files() == ["openclaw.json.bak"])
-            #expect(fixture.manager.log.contains("openclaw.json.bak is not usable"))
-
-            try OpenClawConfigFile.prepareAppHostedGatewayConfig(
-                environment: ["HOME": fixture.state.path, "OPENCLAW_GATEWAY_TOKEN": "test-environment-token"],
-                initializeLocalGatewayMode: true)
-            let gateway = try #require(OpenClawConfigFile.loadDict()["gateway"] as? [String: Any])
-            #expect(gateway["mode"] as? String == "local")
-            #expect(try Data(contentsOf: fixture.backup) == fixture.savedConfig)
-        }
-    }
-
-    @MainActor
-    @Test func `a remote primary restores the saved remote mode`() async throws {
-        try await self.withMissingConfig(answer: #""remote""#) { fixture in
-            let port = try await fixture.selectPort(isLocalPrimary: false)
-            #expect(port == 24001)
-            #expect(try Data(contentsOf: fixture.config) == fixture.savedConfig)
-        }
-    }
-
-    @MainActor
-    @Test func `a check that cannot finish changes nothing`() async throws {
-        try await self.withMissingConfig(answer: "", exitCode: 134) { fixture in
-            let error = await #expect(throws: GatewayHostingError.self) { try await fixture.selectPort() }
-            #expect(error?.message.contains("move \(fixture.backup.path) to another folder") == true)
-            let files = try fixture.files()
-            #expect(files == ["openclaw.json.bak"])
-        }
-        try await self.withMissingConfig(answer: #""local""#) { fixture in
-            await #expect(throws: CancellationError.self) {
-                try await fixture.manager.appHostedGatewayPort(
-                    runtime: fixture.runtime,
-                    isLocalPrimary: true,
-                    startGeneration: fixture.manager.gatewayStartGeneration &+ 1)
+        try await self.withMissingConfig(credentialKey: credentialKey) { config, environment in
+            var environment = environment
+            if let variable = policy.variable { environment[variable] = "1" }
+            if let dotEnv = policy.dotEnv {
+                try Data(dotEnv.utf8).write(to: config.deletingLastPathComponent().appendingPathComponent(".env"))
             }
-            let files = try fixture.files()
-            #expect(files == ["openclaw.json.bak"])
+            let error = #expect(throws: GatewayHostingError.self) {
+                try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                    environment: environment, initializeLocalGatewayMode: true)
+            }
+            #expect(error?.message.hasPrefix("\(config.path) is missing") == true)
+            #expect(!FileManager.default.fileExists(atPath: config.path))
+
+            if credentialKey != nil {
+                try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                    environment: environment, initializeLocalGatewayMode: false)
+                #expect(!FileManager.default.fileExists(atPath: config.path))
+            }
+            if policy.dotEnv != nil {
+                environment["OPENCLAW_CONFIG_READONLY"] = "0"
+                environment["OPENCLAW_NIX_MODE"] = "0"
+                try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                    environment: environment, initializeLocalGatewayMode: true)
+                #expect((OpenClawConfigFile.loadDict()["gateway"] as? [String: Any])?["mode"] as? String == "local")
+            }
         }
     }
 
     @MainActor
-    @Test func `a config that appears during the check is kept`() async throws {
-        try await self.withMissingConfig(answer: #""local""#) { fixture in
-            let authored = Data(#"{"gateway":{"mode":"local","port":24002}}"#.utf8)
-            try fixture.writeDuringCheck(authored)
-            let port = try await fixture.selectPort()
-            #expect(port == 24002)
-            #expect(try Data(contentsOf: fixture.config) == authored)
-            #expect(try fixture.files() == ["openclaw.json", "openclaw.json.bak"])
-        }
-    }
-
-    @MainActor
-    @Test(arguments: [#"{"gateway":{"port":24001}}"#, "invalid JSON", nil] as [String?])
-    func `a missing config without a saved mode is not checked`(backup: String?) async throws {
-        try await self.withMissingConfig(answer: #""local""#) { fixture in
-            try FileManager.default.removeItem(at: fixture.backup)
-            if let backup { try Data(backup.utf8).write(to: fixture.backup) }
-            let port = try await fixture.selectPort()
-            #expect(port != 24001)
-            #expect(try fixture.checkCount() == 0)
-            #expect(!FileManager.default.fileExists(atPath: fixture.config.path))
+    @Test func `a dotenv file that does not turn on read-only mode allows the config`() async throws {
+        try await self.withMissingConfig { config, environment in
+            try Data("OPENCLAW_CONFIG_READONLY=0\nOPENCLAW_NIX_MODE=true".utf8)
+                .write(to: config.deletingLastPathComponent().appendingPathComponent(".env"))
+            try OpenClawConfigFile.prepareAppHostedGatewayConfig(
+                environment: environment, initializeLocalGatewayMode: true)
+            #expect((OpenClawConfigFile.loadDict()["gateway"] as? [String: Any])?["mode"] as? String == "local")
         }
     }
 
@@ -403,101 +374,23 @@ struct AppHostedGatewayAuthTests {
         }
     }
 
-    private func permissions(of url: URL) throws -> Int? {
-        try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
-    }
-
     @MainActor
     private func withMissingConfig(
-        answer: String,
-        exitCode: Int = 0,
-        _ body: @MainActor (MissingConfigFixture) async throws -> Void) async throws
+        name: String = "openclaw.json",
+        credentialKey: String? = nil,
+        _ body: @MainActor (URL, [String: String]) throws -> Void) async throws
     {
-        let fixture = try MissingConfigFixture(answer: answer, exitCode: exitCode)
-        defer { fixture.remove() }
+        let directory = try makeFirstRunTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = directory.appendingPathComponent(name)
+        var environment = ["HOME": directory.path, "OPENCLAW_STATE_DIR": directory.path]
+        if let credentialKey { environment[credentialKey] = "test-environment-credential" }
         try await TestIsolation.withEnvValues([
-            "OPENCLAW_CONFIG_PATH": fixture.config.path,
-            "OPENCLAW_STATE_DIR": fixture.state.path,
-            "OPENCLAW_GATEWAY_PORT": nil,
+            "OPENCLAW_CONFIG_PATH": config.path,
+            "OPENCLAW_STATE_DIR": directory.path,
         ]) {
-            fixture.manager._testBeginGatewayStartGeneration()
-            try await body(fixture)
+            try body(config, environment)
         }
-    }
-}
-
-@MainActor
-private struct MissingConfigFixture {
-    let savedConfig = Data(
-        #"{"gateway":{"mode":"local","port":24001},"agents":{"defaults":{"timeoutSeconds":321}}}"#.utf8)
-    let manager = GatewayProcessManager()
-    let root: URL
-    let state: URL
-    let runtime: BundledRuntime
-    var config: URL { self.state.appendingPathComponent("openclaw.json") }
-    var backup: URL { self.state.appendingPathComponent("openclaw.json.bak") }
-    private var checks: URL { self.root.appendingPathComponent("checks") }
-
-    init(answer: String, exitCode: Int) throws {
-        self.root = try makeFirstRunTempDirForTests()
-        self.state = self.root.appendingPathComponent("state")
-        self.runtime = BundledRuntime(root: self.root.appendingPathComponent("runtime"))
-        for directory in [
-            self.state, self.checks, self.runtime.bun.deletingLastPathComponent(), self.runtime.packageRoot,
-        ] {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        }
-        try self.savedConfig.write(to: self.backup)
-        try Data(answer.utf8).write(to: self.root.appendingPathComponent("answer"))
-        try """
-        #!/bin/sh
-        shift
-        cd '\(self.checks.path)' || exit 99
-        printf '%s\\n' "$@" > arguments
-        cat "$OPENCLAW_CONFIG_PATH" > config
-        printf x >> count
-        [ ! -f ../authored ] || cat ../authored > '\(self.config.path)'
-        cat ../answer
-        exit \(exitCode)
-        """.write(to: self.runtime.bun, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o755], ofItemAtPath: self.runtime.bun.path)
-    }
-
-    func selectPort(isLocalPrimary: Bool = true) async throws -> Int {
-        try await self.manager.appHostedGatewayPort(
-            runtime: self.runtime,
-            isLocalPrimary: isLocalPrimary,
-            startGeneration: self.manager.gatewayStartGeneration)
-    }
-
-    func writeDuringCheck(_ data: Data) throws {
-        try data.write(to: self.root.appendingPathComponent("authored"))
-    }
-
-    func checkedConfig() throws -> Data {
-        try Data(contentsOf: self.checks.appendingPathComponent("config"))
-    }
-
-    func checkedArguments() throws -> [String] {
-        try String(contentsOf: self.checks.appendingPathComponent("arguments"), encoding: .utf8)
-            .split(separator: "\n").map(String.init)
-    }
-
-    func checkCount() throws -> Int {
-        let count = self.checks.appendingPathComponent("count")
-        guard FileManager.default.fileExists(atPath: count.path) else { return 0 }
-        return try Data(contentsOf: count).count
-    }
-
-    func files() throws -> [String] {
-        try FileManager.default.contentsOfDirectory(atPath: self.state.path)
-            .filter { $0.contains("openclaw") }.sorted()
-    }
-
-    func remove() {
-        self.manager._testResetGatewayStartTask()
-        try? FileManager.default.removeItem(at: self.root)
     }
 }
 
