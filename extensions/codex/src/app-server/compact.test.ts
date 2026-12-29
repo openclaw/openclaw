@@ -903,6 +903,7 @@ describe("maybeCompactCodexAppServerSession", () => {
       emitTurn(fake, "compact-turn-retired", "inProgress", binding.threadId);
       queued = withCodexAppServerThreadMutation(binding.threadId, nextMutation);
       await patchSessionEntry({ ...scope, update: () => ({ sessionId: next.sessionId }) });
+      expect(nextMutation).not.toHaveBeenCalled();
       closeGate.resolve();
 
       const outcome = await retirementOutcome.promise;
