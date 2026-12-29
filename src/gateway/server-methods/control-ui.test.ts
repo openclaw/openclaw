@@ -267,6 +267,23 @@ describe("controlUi.githubPreview", () => {
         expect(prepare).not.toHaveBeenCalled();
       }
     }
+
+    fetchMock.mockClear().mockImplementation(async () => new Response("{}", { status: 403 }));
+    const denied = fixture("githubPreview");
+    await denied.send(
+      { ...githubTarget(91982), agentId: mode === "managed" ? "alternate" : "main", refresh: true },
+      runtime(() => cfg),
+    );
+    const attempts = fetchMock.mock.calls.map(([, init]) =>
+      new Headers(init?.headers).has("authorization"),
+    );
+    expect(attempts).toEqual(mode === "service" ? [true, false] : [mode === "managed"]);
+    expectError(denied.respond, {
+      code: "UNAVAILABLE",
+      message: expect.stringContaining("HTTP 403"),
+      retryable: false,
+      ...(mode === "managed" ? { details: { reason: "github-identity" } } : {}),
+    });
   });
 
   it("logs where a slow detail read waited", async () => {
@@ -540,21 +557,36 @@ describe("controlUi.githubPreview", () => {
     }
   });
 
-  it.each([401, 403, 404])("only marks fixable preview errors for HTTP %i", async (status) => {
-    const error = new gitHubPublicApi.ControlUiGitHubError(status, "unavailable");
-    vi.spyOn(gitHubPublicApi, "loadControlUiGitHubPreview").mockRejectedValue(error);
-    vi.spyOn(gitHubPublicApi, "loadGitHubDetail").mockRejectedValue(error);
-    for (const method of ["githubPreview", "githubDetail"]) {
-      const { respond, send } = fixture(method);
-      await send(githubTarget(99816));
-      const marked = method === "githubPreview" && status !== 404;
-      expectError(respond, {
-        code: "UNAVAILABLE",
-        message: expect.stringContaining(`HTTP ${status}`),
-        retryable: false,
-        ...(marked ? { details: { reason: "github-identity" } } : {}),
-      });
-    }
+  it("keeps ambiguous GitHub App verification failures quiet", async () => {
+    vi.spyOn(githubIdentity, "prepareGitHubReadIdentity").mockRejectedValue(
+      new githubIdentity.GitHubIdentityError("unverified"),
+    );
+    const { respond, send } = fixture("githubPreview");
+    await send(
+      githubTarget(91999),
+      runtime(() => ({
+        tools: {
+          github: {
+            kind: "app-installation",
+            profileId: `ghp_${"b".repeat(32)}`,
+            app: {
+              appId: 10,
+              installationId: 20,
+              accountId: 30,
+              repositories: [{ id: 40, fullName: "example/repository" }],
+              permissions: { contents: "read" },
+              privateKey: "synthetic",
+              keyVersion: "synthetic-v1",
+            },
+          },
+        },
+      })),
+    );
+    expectError(respond, {
+      code: "UNAVAILABLE",
+      message: new githubIdentity.GitHubIdentityError("unverified").message,
+      retryable: false,
+    });
   });
 
   it.each([

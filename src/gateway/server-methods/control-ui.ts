@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveGitHubToolIdentity } from "../../agents/github-tool-identity-config.js";
 import { GitHubIdentityError } from "../../agents/github-tool-identity.js";
 import {
   getSubagentSessionListReadSnapshotIdentity,
@@ -104,10 +105,11 @@ function createGitHubReadHandler<
       respondError(respond, ErrorCodes.INVALID_REQUEST, `invalid ${method} params`);
       return;
     }
+    const config = context.getRuntimeConfig();
     const resolved = resolveAgentIdOrRespondError({
       rawAgentId: params.agentId,
       respond,
-      cfg: context.getRuntimeConfig(),
+      cfg: config,
     });
     if (!resolved) {
       return;
@@ -117,6 +119,7 @@ function createGitHubReadHandler<
     let oauthCheckMs = 0;
     let tokenReadMs = 0;
     const sessionRead = params.sessionKey !== undefined || params.githubHost !== undefined;
+    let requiresIdentity = sessionRead;
     try {
       if (sessionRead) {
         await withControlUiSessionGitHubRead(
@@ -130,6 +133,7 @@ function createGitHubReadHandler<
       }
       const prepared = await prepareControlUiGitHubIdentity(options, resolved.agentId);
       const { identity, assertSelected } = prepared;
+      requiresIdentity = Boolean(identity?.token && !identity.optionalAuth);
       oauthCheckMs = prepared.oauthCheckMs;
       assertSelected();
       preparedAt = performance.now();
@@ -154,13 +158,23 @@ function createGitHubReadHandler<
           : error instanceof GitHubIdentityError
             ? { message: error.message, retryable: false }
             : gitHubPublicApi.formatControlUiGitHubPreviewError(error);
-      const identityFix =
-        method === "controlUi.githubPreview" &&
-        ((error instanceof GitHubIdentityError &&
-          ["unavailable", "changed", "unverified"].includes(error.reason)) ||
-          isTrustedSecretSurfaceUnavailableError(error) ||
-          (error instanceof gitHubPublicApi.ControlUiGitHubError &&
-            (error.statusCode === 401 || error.statusCode === 403)));
+      let identityFix = false;
+      if (method === "controlUi.githubPreview") {
+        if (error instanceof GitHubIdentityError) {
+          identityFix = error.reason === "unavailable" || error.reason === "changed";
+          if (error.reason === "unverified" && !sessionRead) {
+            const selected = resolveGitHubToolIdentity({ config, agentId: resolved.agentId });
+            identityFix =
+              selected.source !== "system-detected" && selected.config.kind !== "app-installation";
+          }
+        } else {
+          identityFix =
+            isTrustedSecretSurfaceUnavailableError(error) ||
+            (requiresIdentity &&
+              error instanceof gitHubPublicApi.ControlUiGitHubError &&
+              (error.statusCode === 401 || error.statusCode === 403));
+        }
+      }
       respond(
         false,
         undefined,
