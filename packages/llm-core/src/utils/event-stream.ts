@@ -80,7 +80,6 @@ export type AssistantTextSlice = {
   owner: number;
   requiredFrom?: number;
   available?: number[];
-  offset?: number;
 };
 type TextArrival = {
   pendingOutput?: "text" | "tool" | { confirmed?: boolean };
@@ -301,10 +300,6 @@ function markBuffered(event: object): void {
   });
 }
 
-function hasConfirmedSnapshot(part: TextArrival) {
-  return part.snapshotAt !== undefined && !part.provisional && !part.unverifiedText;
-}
-
 function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
   if (times.deferredText) {
     const raw = { ...times, deferredText: undefined };
@@ -318,8 +313,6 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
     arrivals.push(part);
   }
   let textAppends: TextAppend | undefined;
-  let trackTextAppends =
-    times.trackTextAppends === true || (!times.textAppends && hasConfirmedSnapshot(times));
   for (const part of arrivals.toReversed()) {
     const project = part.project;
     textAppends = {
@@ -342,7 +335,6 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
       replayGroup,
       previous: textAppends,
     };
-    trackTextAppends ||= hasConfirmedSnapshot(textAppends);
   }
   return {
     ...textArrival(times, true),
@@ -350,7 +342,7 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
     last: first,
     order,
     replayGroup,
-    trackTextAppends,
+    trackTextAppends: times.trackTextAppends,
     ...(textAppends ? { textAppends, firstTextLength: times.firstTextLength } : {}),
   };
 }

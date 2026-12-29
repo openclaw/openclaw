@@ -189,13 +189,7 @@ function replacementWidth(
       if (span[1] > span[0]) {
         if (projectCopy) {
           projectThrough(span[0]);
-          projectCopy(
-            span[0],
-            span[1],
-            output + retained,
-            undefined,
-            span[1] <= end ? end : undefined,
-          );
+          projectCopy(span[0], span[1], output + retained, undefined, end);
           literalStart = Math.max(start, Math.min(end, span[1]));
         }
         if (span[0] >= start && span[1] <= end) {
@@ -288,9 +282,11 @@ function rewrittenPrefixLength(
   return retained + length - cursor;
 }
 
+type ProjectedSlice = AssistantTextSlice & { offset?: number; generated?: number[] };
 type SourceRange = {
   sourceStart?: number;
-  slices?: AssistantTextSlice[];
+  slices?: ProjectedSlice[];
+  step?: number;
 };
 
 type QueuedPrefix = SourceRange & {
@@ -302,20 +298,22 @@ type QueuedPrefix = SourceRange & {
 };
 
 function projectSlices(
-  input: AssistantTextSlice[],
+  input: ProjectedSlice[],
   text: string,
   from: string | RegExp,
   to: string,
   side: 0 | 1,
+  step = 0,
 ) {
-  const slices: AssistantTextSlice[] = [];
+  const slices: ProjectedSlice[] = [];
   let matchStart = 0;
   const append = (
-    source: AssistantTextSlice,
+    source: ProjectedSlice,
     end: number,
     completion?: AssistantTextSlice,
     offset?: number,
     matchOwner?: number,
+    generated = source.generated,
   ) => {
     const { owner } = source;
     const requiredFrom = Math.min(source.requiredFrom ?? owner, matchOwner ?? owner);
@@ -344,7 +342,7 @@ function projectSlices(
     ) {
       previous.end = end;
     } else {
-      slices.push({ owner, end, available, offset, requiredFrom });
+      slices.push({ owner, end, available, offset, requiredFrom, generated });
     }
   };
   const sliceAt = (position: number) => {
@@ -370,14 +368,21 @@ function projectSlices(
           low--;
         }
       }
-      const source = input[low] ?? input.at(-1);
+      const index = Math.min(low, input.length - 1);
+      const source = input[index];
       if (source) {
-        const last = end > start ? end - 1 : Math.max(0, start - 1);
-        const index = sliceAt(last);
-        const anchor = input[index]?.offset;
-        const offset =
-          anchor === undefined ? undefined : anchor + last - (input[index - 1]?.end ?? 0);
-        append(source, output + literalLength, undefined, offset);
+        let first = Math.min(index, sliceAt(start));
+        while (first < index && input[first]?.owner !== source.owner) {
+          first++;
+        }
+        const origin = input[first] ?? source;
+        const left = input[first - 1]?.end ?? 0;
+        const anchor =
+          origin.offset === undefined ? undefined : origin.offset + Math.max(0, start - left);
+        const generated =
+          anchor === undefined ? undefined : [...(origin.generated ?? []), step, anchor];
+        const offset = generated ? output - matchStart - shift : undefined;
+        append(source, output + literalLength, undefined, offset, undefined, generated);
       }
       return;
     }
@@ -440,7 +445,8 @@ function mapSourceRange(
     { end: start, owner: 0, offset: 0 },
     { end: text.length, owner: 1, offset: start },
   ];
-  range.slices = projectSlices(input, text, from, to, side);
+  range.step = (range.step ?? 0) + 1;
+  range.slices = projectSlices(input, text, from, to, side, range.step);
   range.sourceStart = range.slices[0]?.owner === 0 ? range.slices[0].end : 0;
 }
 
@@ -601,7 +607,9 @@ function sharedSourceEnd(prefix: QueuedPrefix, start: number) {
     if (
       left.offset !== undefined &&
       right.offset !== undefined &&
-      left.offset - (full[a - 1]?.end ?? 0) !== right.offset - (early[b - 1]?.end ?? 0)
+      (left.offset - (full[a - 1]?.end ?? 0) !== right.offset - (early[b - 1]?.end ?? 0) ||
+        left.generated?.length !== right.generated?.length ||
+        left.generated?.some((value, index) => value !== right.generated?.[index]))
     ) {
       return position;
     }
