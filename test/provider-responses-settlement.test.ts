@@ -4992,8 +4992,7 @@ it.each(
     }
     expect(received).toEqual([[expected, mode !== "pending" && !remove]]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-    const bound =
-      replay && !tracked ? 40 : remove || mode === "pending" ? undefined : replay ? 15 : 20;
+    const bound = remove || mode === "pending" ? undefined : replay ? 15 : 20;
     expect(await exportedTiming()).toEqual({
       first: bound === undefined ? 40 : undefined,
       generation: bound === undefined ? 60 : undefined,
@@ -5531,6 +5530,98 @@ it.each(
         generation: live ? 60 : undefined,
       });
     }
+  },
+);
+
+it.each(
+  [false, true].flatMap((replay) =>
+    [false, true].flatMap((late) => [false, true].map((split) => ({ replay, late, split }))),
+  ),
+)(
+  "verified forwarded prefix: replay=$replay late=$late split=$split",
+  async ({ replay, late, split }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const original = createAssistantMessageEventStream();
+    const source = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    const model = makeCompletionsModel();
+    const head = replay ? "tag" : "XH";
+    const select = replay
+      ? [{ from: /^tag;?/u, to: "" }]
+      : [
+          { from: /^X(H):/u, to: "$1" },
+          { from: /^XH;?$/u, to: "" },
+        ];
+    const inner = wrapStreamFnTextTransforms({
+      streamFn: () => source,
+      output: [{ from: late ? /;(?=!)/u : /;/u, to: ":" }],
+    });
+    const outer = wrapStreamFnTextTransforms({
+      streamFn: split ? () => queue : inner,
+      output: select,
+    });
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(outer, {
+      runId: "verified",
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "verified",
+    })(model, { messages: [] });
+    for (const [ms, delta] of [
+      [20, head],
+      [40, ";"],
+    ] as const) {
+      clock.mockReturnValue(start + ms);
+      (replay ? original : source).push(
+        { type: "text_delta", contentIndex: 0, delta },
+        { trackTextAppends: true },
+      );
+    }
+    if (replay) {
+      const chunk = await original[Symbol.asyncIterator]().next();
+      if (chunk.done || chunk.value.type !== "text_delta") {
+        throw new Error("missing source");
+      }
+      const copy = { ...chunk.value };
+      copyAssistantEventTimes(chunk.value, copy, true);
+      source.push(copy);
+    }
+    const fresh = replay ? 80 : 60;
+    clock.mockReturnValue(start + fresh);
+    source.push({ type: "text_delta", contentIndex: 0, delta: "!" }, { trackTextAppends: true });
+    if (split) {
+      const transformed = await inner(model, { messages: [] });
+      const part = await transformed[Symbol.asyncIterator]().next();
+      if (part.done || part.value.type !== "text_delta") {
+        throw new Error("missing transformed prefix");
+      }
+      expect(part.value.delta).toBe(head + ":!");
+      queue.push(part.value);
+    }
+    clock.mockReturnValue(start + 100);
+    const message = createAssistantOutput(model);
+    message.content = [{ type: "text", text: head + (split ? ":!" : ";!") }];
+    finalizeTransportStream({
+      stream: split ? queue : source,
+      output: message,
+      terminalAt: start + 100,
+    });
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        seen.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    const expected = replay ? ":!" : "H!";
+    expect(seen).toEqual([[expected, replay]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+    expect(await exportedTiming()).toEqual(
+      late || replay
+        ? { first: undefined, bound: late ? fresh : 40, generation: undefined }
+        : { first: 40, bound: undefined, generation: 60 },
+    );
   },
 );
 

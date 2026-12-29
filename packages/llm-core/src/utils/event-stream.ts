@@ -168,6 +168,10 @@ function markBuffered(event: object): void {
   });
 }
 
+function hasConfirmedSnapshot(part: TextArrival) {
+  return part.snapshotAt !== undefined && !part.provisional && !part.unverifiedText;
+}
+
 function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
   const replayGroup = {};
   const first = times.last;
@@ -177,8 +181,26 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
     arrivals.push(part);
   }
   let textAppends: TextAppend | undefined;
+  let trackTextAppends =
+    times.trackTextAppends || (!times.textAppends && hasConfirmedSnapshot(times));
   for (const part of arrivals.toReversed()) {
-    textAppends = { ...part, first, order, buffered: true, replayGroup, previous: textAppends };
+    const snapshotAt =
+      part.snapshotAt !== undefined &&
+      part.project &&
+      part.project().end <= (part.previous?.end ?? times.firstTextLength ?? 0)
+        ? undefined
+        : part.snapshotAt;
+    textAppends = {
+      ...part,
+      first,
+      order,
+      snapshotAt,
+      project: undefined,
+      buffered: true,
+      replayGroup,
+      previous: textAppends,
+    };
+    trackTextAppends ||= hasConfirmedSnapshot(textAppends);
   }
   return {
     ...textArrival(times, true),
@@ -186,11 +208,7 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
     last: first,
     order,
     replayGroup,
-    trackTextAppends:
-      times.trackTextAppends ||
-      arrivals.some(
-        (part) => part.snapshotAt !== undefined && !part.provisional && !part.unverifiedText,
-      ),
+    trackTextAppends,
     ...(textAppends ? { textAppends, firstTextLength: times.firstTextLength } : {}),
   };
 }
@@ -367,26 +385,25 @@ export function updateAssistantTextPrefix(
         continue;
       }
       const sourceStart = part.previous?.end ?? times.firstTextLength;
-      const sourceEnd = part.releaseEnd ?? part.end;
-      const previous = part.project;
-      const project = projectPrefix
-        ? () => {
-            const prior = previous?.();
+      const projectThrough = projectPrefix
+        ? (candidate: TextAppend) => {
+            const prior = candidate.project?.();
             return projectPrefix(
-              prior?.end ?? sourceEnd,
+              prior?.end ?? candidate.releaseEnd ?? candidate.end,
               start,
               sourceStart,
               prior?.text,
-              part.reconstructed,
+              candidate.reconstructed,
             );
           }
         : undefined;
+      const project = projectThrough ? () => projectThrough(part) : undefined;
       let proof = !first || (!foundLive && !part.pendingOutput) ? project?.() : undefined;
       let arrival = textArrival(part);
-      if (projectPrefix && proof && proof.end <= start && available !== undefined) {
+      if (projectThrough && proof && proof.end <= start && available !== undefined) {
         const completed = originals[originals.length - 1 - available];
         if (completed && completed.first >= part.first && !completed.pendingOutput) {
-          const candidate = projectPrefix(completed.end, start, sourceStart);
+          const candidate = projectThrough(completed);
           if (candidate.end > start) {
             proof = candidate;
             arrival = {
@@ -405,14 +422,14 @@ export function updateAssistantTextPrefix(
       if (unproven && typeof event.delta === "string") {
         arrival = unverifiedArrival(times, part.buffered);
         proof = { text: event.delta, end: event.delta.length };
-        if (part.replayGroup && projectPrefix && part.first < times.last) {
+        if (part.replayGroup && projectThrough && part.first < times.last) {
           let last = inputIndex;
           while (last > 0 && originals[last - 1]?.replayGroup === part.replayGroup) {
             last--;
           }
           const boundary = originals[last];
-          if (boundary) {
-            const group = projectPrefix(boundary.end, start, sourceStart);
+          if (boundary && boundary !== part) {
+            const group = projectThrough(boundary);
             if (group.end > start) {
               proof = group;
               arrival = { ...arrival, first: part.first, order: part.order };
