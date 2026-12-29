@@ -78,9 +78,14 @@ describe("ModelSetupPage first-run inference", () => {
         desktop: {
           hostName: "Studio",
           selection: "unset",
-          target: "interactive",
-          availability: "unknown",
-          permissions: [],
+          platform: "linux",
+          target: "none",
+          approval: "missing",
+          availability: "unavailable",
+          permissions: ["accessibility", "screenRecording", "eventPosting"].map((id) => ({
+            id,
+            state: "notApplicable",
+          })),
           actions: ["setup"],
           lastTest: null,
         },
@@ -107,6 +112,7 @@ describe("ModelSetupPage first-run inference", () => {
     await click("Continue setup");
     await waitForText(page, "Gateway computer: Studio");
     expect(context.navigate).not.toHaveBeenCalled();
+    await waitForText(page, "Settings → Gateway → Computer Control");
     await reconnectGateway(page, snapshot, publishGatewaySnapshot);
     await waitForText(page, "Gateway computer: Studio");
     await click("Skip for now");

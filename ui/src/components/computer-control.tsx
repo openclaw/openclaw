@@ -59,6 +59,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
   });
   const admin = () => Boolean(current() && canManage);
   const desktop = () => current()?.desktop;
+  const loaded = () => current() && (desktop() || !current()?.reading);
   const running = () => current()?.running;
   const message = () => current()?.message;
   const saved = () => message() === "saved";
@@ -79,24 +80,32 @@ export function ComputerControl(props: { onContinue?: () => void }) {
       <Show when={desktop()}>
         {(status) => (
           <>
-            <strong>{t("connection.computer.host", { host: status().hostName })}</strong>
-            <Show when={!props.onContinue || saved() || status().lastTest}>
+            <Show when={!current()?.step?.title}>
+              <strong>{t("connection.computer.host", { host: status().hostName })}</strong>
+            </Show>
+            <Show when={!running() && (!props.onContinue || saved() || status().lastTest)}>
               <p>
-                {t(`connection.computer.selection.${status().selection}`)} ·{" "}
-                {t(`connection.computer.availability.${status().availability}`)}
+                {status().selection === "on" && status().approval !== "valid"
+                  ? t(
+                      status().approval === "missing"
+                        ? "connection.computer.approvalMissing"
+                        : "connection.computer.approvalUnknown",
+                    )
+                  : t(`connection.computer.selection.${status().selection}`)}
+                <Show
+                  when={
+                    status().target !== "none" &&
+                    (status().selection !== "on" || status().approval === "valid")
+                  }
+                >
+                  {" · "}
+                  {t(`connection.computer.availability.${status().availability}`)}
+                </Show>
               </p>
-              <Show when={status().target !== "interactive"}>
+              <Show when={status().target === "managed" || status().target === "manual"}>
                 <p>{t(`connection.computer.${status().target}`)}</p>
               </Show>
-              <Show when={status().selection === "on" && status().approval !== "valid"}>
-                <p>
-                  {t(
-                    status().approval === "missing"
-                      ? "connection.computer.approvalMissing"
-                      : "connection.computer.approvalUnknown",
-                  )}
-                </p>
-              </Show>
+
               <Show when={status().lastTest} fallback={<p>{t("connection.computer.untested")}</p>}>
                 {(test) => (
                   <p>
@@ -122,9 +131,12 @@ export function ComputerControl(props: { onContinue?: () => void }) {
                 </p>
               )}
             </Show>
-            <Show when={!running() && status().target === "interactive" && !saved()}>
+            <Show when={!running() && status().actions.includes("setup") && !saved() && admin()}>
               <p>{t("connection.computer.disclosure", { host: status().hostName })}</p>
-              <Show when={props.onContinue && admin() && status().actions.includes("setup")}>
+              <Show when={status().platform === "linux"}>
+                <p>{t("connection.computer.linux")}</p>
+              </Show>
+              <Show when={props.onContinue}>
                 <p>{t("connection.computer.instructions", { host: status().hostName })}</p>
               </Show>
             </Show>
@@ -243,7 +255,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
     <Show
       when={props.onContinue}
       fallback={
-        <Show when={current()}>
+        <Show when={loaded()}>
           <SettingsSection title={t("connection.computer.title")}>
             {controls()}
             <div class="computer-control__actions">{buttons()}</div>
@@ -251,26 +263,28 @@ export function ComputerControl(props: { onContinue?: () => void }) {
         </Show>
       }
     >
-      <openclaw-modal-dialog
-        label={t("connection.computer.title")}
-        prop:initialFocus={() => skip ?? null}
-        onModal-cancel={(event: Event) => {
-          event.preventDefault();
-          if (running()) {
-            void current()?.cancel();
-          } else {
-            props.onContinue?.();
-          }
-        }}
-      >
-        <section class="oc-dialog">
-          <div class="oc-dialog__header">
-            <h2 class="oc-dialog__title">{t("connection.computer.title")}</h2>
-          </div>
-          <div class="oc-dialog__body">{controls()}</div>
-          <openclaw-modal-actions class="oc-dialog__footer">{buttons()}</openclaw-modal-actions>
-        </section>
-      </openclaw-modal-dialog>
+      <Show when={loaded()}>
+        <openclaw-modal-dialog
+          label={t("connection.computer.title")}
+          prop:initialFocus={() => skip ?? null}
+          onModal-cancel={(event: Event) => {
+            event.preventDefault();
+            if (running()) {
+              void current()?.cancel();
+            } else {
+              props.onContinue?.();
+            }
+          }}
+        >
+          <section class="oc-dialog">
+            <div class="oc-dialog__header">
+              <h2 class="oc-dialog__title">{t("connection.computer.title")}</h2>
+            </div>
+            <div class="oc-dialog__body">{controls()}</div>
+            <openclaw-modal-actions class="oc-dialog__footer">{buttons()}</openclaw-modal-actions>
+          </section>
+        </openclaw-modal-dialog>
+      </Show>
     </Show>
   );
 }

@@ -955,7 +955,7 @@ const enSettings = {
       disclosure:
         "Agents with the computer tool can see private content, open apps, click and type on {host}, even from a chat on another device.",
       instructions:
-        "Stay at {host} to approve system permissions and watch a test in a temporary window. You can change this later in Settings → Connection → Computer Control.",
+        "Stay at {host} to approve system permissions and watch a test in a temporary window. You can change this later in Settings → Gateway → Computer Control.",
       setup: "Enable",
       test: "Test again",
       repair: "Repair",
@@ -970,10 +970,11 @@ const enSettings = {
         unknown: "Availability unknown",
       },
       approvalMissing: "This computer needs approval.",
-      approvalUnknown: "Approval unknown.",
+      approvalUnknown: "Approval not verified.",
       managed: "This desktop is managed separately.",
       manual: "This desktop is configured manually.",
-      none: "No compatible interactive desktop is available.",
+      linux:
+        "On Linux, sign in to an X11 (Xorg) desktop, unlock the screen and keep the test window visible. Wayland isn’t supported.",
       missing: "Approve {permissions} on {host}.",
       screenRecording: "Screen Recording",
       accessibility: "Accessibility",
@@ -985,7 +986,8 @@ const enSettings = {
       cancelled: "Cancelled",
       capture: "Keep the test window visible on the primary display when you retry.",
       readonly: "Read only. A Gateway administrator can manage access.",
-      unavailable: "No actions are available for this computer.",
+      unavailable:
+        "To set up or test access, open Settings → Gateway → Computer Control on the Gateway computer.",
       refresh: "Refresh Computer Control",
       working: "Waiting for the Gateway…",
       result: {

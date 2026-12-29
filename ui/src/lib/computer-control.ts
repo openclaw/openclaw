@@ -1,3 +1,7 @@
+import type {
+  DesktopAction as Action,
+  GatewayDesktopStatus as Desktop,
+} from "../../../packages/gateway-protocol/src/schema/computer.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { WizardNextResult, WizardStep } from "../api/types.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../app/context.ts";
@@ -6,19 +10,7 @@ import { isSetupAdmissionBusyError, isWizardNotFoundError } from "./gateway-erro
 import { isLoopbackHostname } from "./gateway-locality.ts";
 import { canCallGatewayMethod, isGatewayCapabilityAdvertised } from "./gateway-methods.ts";
 
-type Action = "setup" | "test" | "repair" | "off";
-type Outcome = "unchanged" | "saved" | "off" | "unknown";
-type Result = WizardNextResult & { desktopOutcome?: Outcome };
-type Desktop = {
-  hostName: string;
-  target: "interactive" | "managed" | "manual" | "none";
-  selection: "unset" | "on" | "off";
-  approval: "valid" | "missing" | "unknown";
-  availability: "available" | "unavailable" | "unknown";
-  permissions: { id: string; state: "missing" | "granted" | "unknown" | "notApplicable" }[];
-  lastTest: { outcome: "passed" | "failed" | "cancelled"; step?: string; atMs: number } | null;
-  actions: Action[];
-};
+type Outcome = NonNullable<WizardNextResult["desktopOutcome"]>;
 
 export function supportsComputerControl(snapshot: ApplicationGatewaySnapshot) {
   return (
@@ -101,17 +93,17 @@ export class ComputerControlSession {
   get canCancel() {
     return this.running && !this.cancelling;
   }
-  start(action: Action) {
+  async start(action: Action) {
     if (this.retired || this.running || this.reading || !this.desktop?.actions.includes(action)) {
       return;
     }
-    return this.advance(action);
+    await this.advance(action);
   }
-  answer(step: WizardStep, value: unknown) {
+  async answer(step: WizardStep, value: unknown) {
     if (this.retired || this.busy || step !== this.step || !this.sessionId) {
       return;
     }
-    return this.advance(undefined, { stepId: step.id, value });
+    await this.advance(undefined, { stepId: step.id, value });
   }
   private async advance(action?: Action, answer?: { stepId: string; value: unknown }) {
     const generation = ++this.generation;
@@ -119,12 +111,15 @@ export class ComputerControlSession {
     this.busy = true;
     this.changed();
     try {
-      let result: Result;
+      let result: WizardNextResult;
       if (action) {
-        const start = await this.client.request<Result & { sessionId: string }>("wizard.start", {
-          flow: "desktop",
-          desktopAction: action,
-        });
+        const start = await this.client.request<WizardNextResult & { sessionId: string }>(
+          "wizard.start",
+          {
+            flow: "desktop",
+            desktopAction: action,
+          },
+        );
         if (generation !== this.generation) {
           if (!start.done) {
             await this.stop(start.sessionId);
@@ -144,7 +139,7 @@ export class ComputerControlSession {
         result = start;
       } else {
         this.waiter = new AbortController();
-        result = await this.client.request<Result>(
+        result = await this.client.request<WizardNextResult>(
           "wizard.next",
           { sessionId: this.sessionId, answer },
           { signal: this.waiter.signal, timeoutMs: null },
@@ -163,7 +158,7 @@ export class ComputerControlSession {
         }
         this.changed();
         this.waiter = new AbortController();
-        result = await this.client.request<Result>(
+        result = await this.client.request<WizardNextResult>(
           "wizard.next",
           { sessionId: this.sessionId },
           { signal: this.waiter.signal, timeoutMs: null },

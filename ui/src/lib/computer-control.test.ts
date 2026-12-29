@@ -14,7 +14,7 @@ const start = { sessionId: "fixture", done: false, step };
 it.each(["saved", "unchanged"])(
   "cancels a retained progress waiter and reconciles %s without replay",
   async (desktopOutcome) => {
-    const waiting = createDeferred<void>();
+    const waiting = createDeferred();
     const request = vi.fn(
       async (method: string, params: unknown, options?: { signal?: AbortSignal }) => {
         switch (method) {
@@ -50,7 +50,7 @@ it.each(["saved", "unchanged"])(
       throw new Error("Missing consent");
     }
     const pending = session.answer(consent, "allow");
-    session.answer(consent, "allow");
+    await session.answer(consent, "allow");
     await waiting.promise;
     await session.cancel();
     await pending;

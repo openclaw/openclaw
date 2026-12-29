@@ -163,9 +163,14 @@ it("retires Computer Control consent when admin access is revoked on the same co
         desktop: {
           hostName: "Studio",
           selection: "unset",
-          target: "interactive",
-          availability: "unknown",
-          permissions: [],
+          platform: "linux",
+          target: "none",
+          approval: "missing",
+          availability: "unavailable",
+          permissions: ["accessibility", "screenRecording", "eventPosting"].map((id) => ({
+            id,
+            state: "notApplicable",
+          })),
           actions: ["setup"],
           lastTest: null,
         },
@@ -194,6 +199,8 @@ it("retires Computer Control consent when admin access is revoked on the same co
   publish(current, { hello: hello("operator.admin") });
   const { page } = await mount(current.gateway);
   await waitForPage(() => expect(findButton(page, "Enable")).toBeDefined());
+  expect(page.textContent).toContain("Agents with the computer tool");
+  expect(page.textContent).not.toContain("No compatible interactive desktop");
   findButton(page, "Enable")!.click();
   await waitForPage(() => expect(page.textContent).toContain("Allow control of Studio?"));
   publish(current, { hello: hello("operator.read") });

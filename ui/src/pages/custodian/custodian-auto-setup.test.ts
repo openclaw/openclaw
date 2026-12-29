@@ -143,9 +143,14 @@ it("offers Computer Control once after local activation, before the greeting", a
       desktop: {
         hostName: "Studio",
         selection: "unset",
-        target: "interactive",
-        availability: "unknown",
-        permissions: [],
+        platform: "linux",
+        target: "none",
+        approval: "missing",
+        availability: "unavailable",
+        permissions: ["accessibility", "screenRecording", "eventPosting"].map((id) => ({
+          id,
+          state: "notApplicable",
+        })),
         actions: ["setup"],
         lastTest: null,
       },
@@ -159,6 +164,8 @@ it("offers Computer Control once after local activation, before the greeting", a
   window["__OPENCLAW_NATIVE_SETUP__"] = { currentGateway: { kind: "local", name: "Studio" } };
   const { page } = await mountPage(context);
   await waitForSolid(() => text(page).toContain("Gateway computer: Studio"));
+  await waitForSolid(() => text(page).toContain("X11 (Xorg)"));
+  text(page).toContain("Agents with the computer tool");
   expect(request.mock.calls.map(([method]) => method)).toEqual([
     "openclaw.setup.auto",
     "computer.status",

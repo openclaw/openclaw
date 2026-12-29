@@ -133,7 +133,7 @@ export function CustodianSetupCard(props: {
       <Show when={setup().computerOffer}>
         <ComputerControl onContinue={() => setup().finishComputerOffer()} />
       </Show>
-      <Show when={setup().supported && !setup().dismissed}>
+      <Show when={setup().supported && !setup().dismissed && !setup().computerOffer}>
         <section class="custodian-setup" aria-label={t("custodian.autoSetup.title")}>
           <div class="custodian-setup__heading">
             <h2>{title()}</h2>
