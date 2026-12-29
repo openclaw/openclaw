@@ -71,6 +71,9 @@ it.each([
     expect(card.textContent).toContain("7 cloud workspace conflicts");
     expect(card.querySelectorAll(".chat-workspace-conflict-paths li")).toHaveLength(6);
     expect(card.textContent).toContain("+2 more paths");
+    expect(card.textContent).toContain(
+      "A saved folder holds only the files the cloud device changed, so move them into your folder instead of replacing it.",
+    );
     expect(card.textContent).toContain(stagedResultRef);
     expect(card.querySelector(".chat-text")).toBeNull();
     expect(elementText(".chat-sender-name")).toBe("Cloud workspace");
