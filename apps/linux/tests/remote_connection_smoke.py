@@ -183,14 +183,10 @@ def verify_reconnect(launch, payload, connected):
         code = "SAVED_CONFIG_CHANGED"
     else:
         code = "PASS"
-    passed = code == "PASS"
-    heading = f"PASS: {launch.phase} reconnect" if passed else f"FAIL: {code}"
     return {
         "phase": launch.phase,
-        "page": launch.page_number,
-        "passed": passed,
+        "passed": code == "PASS",
         "code": code,
-        "heading": f"{heading} (page {launch.page_number})",
         "checks": {**checks, **(saved or {})},
     }
 
@@ -268,6 +264,23 @@ class ReconnectLaunch:
                 self.result = None
             return self.page.replace(b"__PAGE__", str(self.page_number).encode())
 
+    def verify_page(self, payload, connected):
+        # A reload must earn its own pass, but cannot clear a failed launch.
+        outcome = self.result
+        if outcome is None or outcome["passed"]:
+            outcome = verify_reconnect(self, payload, connected)
+        if (
+            self.result and self.result["page"] == self.page_number
+            and self.result["code"] == outcome["code"]
+        ):
+            return self.result
+        label = f"PASS: {self.phase} reconnect" if outcome["passed"] else f"FAIL: {outcome['code']}"
+        self.result = {
+            **outcome, "page": self.page_number,
+            "heading": f"{label} (page {self.page_number})",
+        }
+        return self.result
+
     def config_checks(self):
         return config_checks(self.config_path, self.original, self.credential, self.values)
 
@@ -316,10 +329,7 @@ def fixture_handler():
             result = None
             with launch.lock:
                 if launch is self.server.launch and payload.get("page") == launch.page_number:
-                    result = verify_reconnect(launch, payload, connected)
-                    if launch.result is None or (launch.result["passed"] and not result["passed"]):
-                        launch.result = result
-                    result = launch.result
+                    result = launch.verify_page(payload, connected)
             if result is None:
                 self.reply(410)
                 return
@@ -356,7 +366,10 @@ def wait_heading(app, launch, Atspi, GLib, deadline):
                         if states.contains(Atspi.StateType.VISIBLE) and states.contains(Atspi.StateType.SHOWING):
                             if name == f"FAIL: fixture verification unavailable (page {page})":
                                 raise SmokeFailure("Dashboard verification request failed")
-                            if result and result is launch.result and name == result["heading"]:
+                            if (
+                                result and result["page"] == page
+                                and result is launch.result and name == result["heading"]
+                            ):
                                 return result
                     pending.extend(
                         node.get_child_at_index(child)
