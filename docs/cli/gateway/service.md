@@ -202,17 +202,22 @@ openclaw gateway restart
 ```
 
 You can also set `OPENCLAW_WRAPPER` when you run `gateway install`. Later
-reinstalls, updates, and repairs keep the wrapper. Before a forced reinstall,
-check the installed port after `--port` in
-`openclaw gateway status --no-probe`. Pass that port if it is saved only in the
-service command. To remove the wrapper from a service on port `19001`:
+reinstalls, updates, and repairs keep the wrapper. Before installing one, run
+`openclaw gateway status --no-probe`. Record the original runtime, any pinned
+executable, the command and the port after `--port`. Pass the port on every
+forced reinstall if it is saved only in the service command.
+
+To remove a wrapper from an unpinned Node service on port `19001`, run
 
 ```bash
-OPENCLAW_WRAPPER= openclaw gateway install --port 19001 --force
+OPENCLAW_WRAPPER= openclaw gateway install --runtime node --port 19001 --force
 openclaw gateway restart
 ```
 
-Replace `19001` with your installed port.
+Use your recorded port. For Bun or standalone, replace `--runtime node` with
+`--runtime bun` or `--runtime standalone`. For a pinned Node or Bun executable,
+keep the matching `--runtime` and add `--runtime-path` with the original
+absolute path. For example, use `--runtime bun --runtime-path /absolute/path/to/bun`.
 
 #### Set the macOS LaunchAgent umask
 
@@ -221,34 +226,45 @@ and its child processes inherit it. Files they create in a shared directory can
 then be inaccessible to another account. OpenClaw can replace manual plist edits
 when it reinstalls or repairs the service.
 
-To widen it, add `umask 007` before the final `exec` in your wrapper and restart
-the Gateway. Without a wrapper, create a dedicated one from the account that owns
-the Gateway. This example is for a Node-based service. First run
-`openclaw gateway status --no-probe` and copy the installed `Command:` prefix
-before `gateway`, including its Node path, CLI path, and any runtime options.
-Use that prefix in the wrapper instead of paths from your interactive shell. For
-a Bun or standalone service, use its installed launcher and runtime in the same
-way. Replace the example paths and port below with those from the installed
-service command before running the install.
+If you already use a wrapper, add `umask 007` before its final `exec` and restart
+the Gateway. Keep any existing environment or secrets setup.
+
+The following example is only for a packaged Node installation without a
+wrapper or custom working directory. A source checkout can depend on its
+working directory to resolve `--import tsx`. Do not use this recipe for it.
+
+From the account and profile that own the Gateway, record the service settings
+as described above. Replace the sample paths with the installed Node and CLI
+paths from `Command:`, keep any runtime options before the CLI path, and use
+the recorded port. Putting the same Node directory first on `PATH` also
+preserves the runtime for child commands that use `/usr/bin/env node`.
+The example creates a new wrapper and prints its path. Save it for later.
 
 ```bash
+(
+set -e
 mkdir -p "$HOME/.local/bin"
-cat > "$HOME/.local/bin/openclaw-shared" <<'EOF'
+wrapper=$(mktemp "$HOME/.local/bin/openclaw-shared.XXXXXXXX")
+printf '%s\n' "$wrapper"
+cat > "$wrapper" <<'EOF_WRAPPER'
 #!/bin/sh
+node_bin="/absolute/path/to/node"
+export PATH="${node_bin%/*}:$PATH"
 umask 007
-exec /absolute/path/to/node /absolute/path/to/openclaw/dist/index.js "$@"
-EOF
-chmod +x "$HOME/.local/bin/openclaw-shared"
-openclaw gateway install --port 19001 --wrapper "$HOME/.local/bin/openclaw-shared" --force
+exec "$node_bin" "/absolute/path/to/openclaw/dist/index.js" "$@"
+EOF_WRAPPER
+chmod 700 "$wrapper"
+openclaw gateway install --port 19001 --wrapper "$wrapper" --force
 openclaw gateway restart
+)
 ```
 
-Keep the same port when you remove this wrapper.
-
-The owning account and its group can then access new files, subject to each
-program's file mode and directory permissions. The wider umask also applies to
-new Gateway state files, so keep `077` on a single-user host. To restore it,
-remove the `umask` line, or remove a dedicated wrapper as shown above.
+The wider umask also applies to new Gateway state files. Use it only with a
+trusted group. File modes and directory permissions still limit access.
+To restore the private default, remove the `umask 007` line from the wrapper
+and run `openclaw gateway restart`. This keeps the same launcher and port.
+If you also want to remove a dedicated wrapper, follow the removal steps above
+with your recorded runtime and port.
 
 ### Inside distrobox or Toolbx
 
