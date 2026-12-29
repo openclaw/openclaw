@@ -271,6 +271,7 @@ export async function resolveReplyDirectives(params: {
     startsWithSlash
       ? parseInlineSessionDirectives(text, {
           modelAliases: configuredAliases,
+          modelAliasIndex: params.aliasIndex,
           isKnownInlineModel,
           allowStatusDirective: canInterpretMessageDirectives,
           command: routingCommand,

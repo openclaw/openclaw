@@ -363,6 +363,8 @@ describe("reply directive resolution", () => {
     'Explain /model "sample /queue collect" --runtime',
     'Explain /model "sample `word` /verbose on name" --runtime',
     'Explain /model "sample /think low /verbose on" --runtime',
+    'Explain /model openrouter/@preset/fast@"demo /verbose on example" --runtime',
+    'Explain /model openrouter/@preset/a/b@"demo /status /verbose on" --runtime',
     'Explain /model fable@"sample /verbose on name" --runtime',
     "Explain /model zz-no-such-model-99 --runtime",
   ])("protects the quoted example while applying actual sibling directives: %s", async (task) => {

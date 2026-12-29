@@ -251,6 +251,53 @@ describe("extractModelDirective", () => {
     },
   );
 
+  it("uses the selected provider's longest available alias before task punctuation", () => {
+    const short = { alias: "math", ref: { provider: "openai", model: "short" } };
+    const long = { alias: "math!", ref: { provider: "other", model: "long" } };
+    const modelAliasIndex = {
+      byAlias: new Map([
+        ["math", short],
+        ["math!", long],
+      ]),
+      byProviderAlias: new Map([
+        ["openai/math", short],
+        ["other/math!", long],
+      ]),
+      byKey: new Map(),
+    };
+    for (const modelAliases of [
+      ["math", "math!"],
+      ["math!", "math"],
+    ]) {
+      for (const [input, rawModelDirective, cleaned] of [
+        ["openai/math!，continue", "openai/math", "!，continue"],
+        ["OPENAI/MATH!, next", "OPENAI/MATH", "!, next"],
+        ["other/math!，continue", "other/math!", "，continue"],
+        ["math!，continue", "math!", "，continue"],
+      ]) {
+        expect(
+          parseInlineSessionDirectives("/model " + input, { modelAliases, modelAliasIndex }),
+        ).toMatchObject({ rawModelDirective, cleaned });
+      }
+    }
+  });
+
+  it.each(['openai/gpt-5.4@"openai:work"', "openai/gpt-5.4@openai:work", '@"openai:work"'])(
+    "recognizes task punctuation only after the runtime value for %s",
+    (ref) => {
+      for (const option of ["--runtime default", "-s runtime=default", "harness=default"]) {
+        for (const task of [", summarize this", "，继续"]) {
+          expect(extractModelDirective("/model " + ref + " " + option + task)).toMatchObject({
+            rawProfile: "openai:work",
+            rawRuntime: "default",
+            cleaned: task,
+          });
+        }
+      }
+      expect(extractModelDirective("/model " + ref + ", next").rawProfile).not.toBe("openai:work");
+    },
+  );
+
   it.each(["--runtime default", "runtime=default", "harness=default"])(
     "keeps the task separator after %s without accepting part of an invalid ID",
     (option) => {

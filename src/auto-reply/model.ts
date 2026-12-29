@@ -1,6 +1,10 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import {
+  findIndexedModelAlias,
+  type ModelAliasIndex,
+} from "../agents/model-selection-alias-scope.js";
 import type { ModelSelectionScope } from "../config/types.agent-defaults.js";
 import { escapeRegExp } from "../shared/regexp.js";
 import { findCodeRegions, isInsideCode } from "../shared/text/code-ranges.js";
@@ -27,15 +31,35 @@ const MODEL_OPTION_PATTERN = String.raw`(?:(?:${MODEL_SCOPE_OPTION_PATTERN}|--ru
 const MODEL_RUNTIME_OPTION_PATTERN = String.raw`(?:--runtime(?=\s)|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN})(?=$|\s|${TASK_PUNCTUATION})`;
 const MODEL_DIRECTIVE_PATTERN = /(?<!\S)\/model(?=$|\s|:)(?:\s*:)?/gi;
 const EXAMPLE_ATOM = String.raw`"(?:[^"\\\r\n]|\\.)*"?`;
-const QUOTED_MODEL_EXAMPLE = new RegExp(
-  String.raw`(${MODEL_DIRECTIVE_PATTERN.source}\s*(?:[^\s"\\@]*@)?)(${EXAMPLE_ATOM}(?:@${EXAMPLE_ATOM})?)`,
-  "gi",
+// Incomplete examples still need a safe span even if they cannot be executed.
+const INCOMPLETE_EXAMPLE = new RegExp(
+  String.raw`^\s*(?:[^\s"\\]*@)?(${EXAMPLE_ATOM}(?:@${EXAMPLE_ATOM})?)`,
 );
+
 function maskModelArguments(text: string) {
-  return text.replace(
-    QUOTED_MODEL_EXAMPLE,
-    (_match, prefix: string, quoted: string) => prefix + quoted.replaceAll("/", " "),
-  );
+  let start = 0;
+  let result = "";
+  for (const match of text.matchAll(MODEL_DIRECTIVE_PATTERN)) {
+    if (match.index < start) {
+      continue;
+    }
+    const offset = match.index + match[0].length;
+    const rest = text.slice(offset);
+    const reference = matchModelReference(rest, []);
+    const raw = reference?.[1];
+    const span =
+      raw?.includes('"') && !rest.slice(reference?.[0].length).startsWith('@"')
+        ? reference?.[0]
+        : INCOMPLETE_EXAMPLE.exec(rest)?.[0];
+    if (!span) {
+      continue;
+    }
+    const firstQuote = offset + span.indexOf('"');
+    const end = offset + span.length;
+    result += text.slice(start, firstQuote) + text.slice(firstQuote, end).replaceAll("/", " ");
+    start = end;
+  }
+  return result + text.slice(start);
 }
 
 export function maskQuotedModelCommands(body: string) {
@@ -129,7 +153,7 @@ function findDirective(
 
 // An alias can itself contain punctuation. Only split at a task separator
 // after the longest configured name, never inside a provider, word or symbol.
-function aliasEnd(token: string, aliases: string[]) {
+function aliasEnd(token: string, aliases: string[], index?: ModelAliasIndex) {
   let end = 0;
   const nameStart = token.indexOf("/") + 1;
   for (const alias of aliases) {
@@ -142,21 +166,24 @@ function aliasEnd(token: string, aliases: string[]) {
         continue;
       }
       if (token.slice(start, next).toLowerCase() === alias.toLowerCase()) {
-        end = next;
+        const candidate = token.slice(0, next);
+        if (!index || findIndexedModelAlias(index, candidate, candidate)) {
+          end = next;
+        }
       }
     }
   }
   return end;
 }
 
-function matchModelReference(rest: string, aliases: string[]) {
+function matchModelReference(rest: string, aliases: string[], index?: ModelAliasIndex) {
   if (MODEL_OPTION_START.test(rest) || INCOMPLETE_RUNTIME_OPTION.test(rest)) {
     return null;
   }
   const configured = aliases.length ? ALIAS_REFERENCE.exec(rest) : null;
   if (configured?.[2]) {
     const token = configured[2];
-    const end = aliasEnd(token, aliases);
+    const end = aliasEnd(token, aliases, index);
     if (end === token.length) {
       return configured;
     }
@@ -168,24 +195,31 @@ function matchModelReference(rest: string, aliases: string[]) {
   return MODEL_REFERENCE.exec(rest);
 }
 
-function readModelArguments(body: string, match: RegExpExecArray, aliases: string[]) {
+function readModelArguments(
+  body: string,
+  match: RegExpExecArray,
+  aliases: string[],
+  index?: ModelAliasIndex,
+) {
   let end = match.index + match[0].length;
-  const reference = match[1] ? null : matchModelReference(body.slice(end), aliases);
+  const reference = match[1] ? null : matchModelReference(body.slice(end), aliases, index);
   end += reference?.[0].length ?? 0;
   const tail = body.slice(end);
   const flags = (!reference && !match[1]) || /^\s/.test(tail) ? MODEL_OPTIONS.exec(tail) : null;
   end += flags?.[0].length ?? 0;
+  const rawRuntime = flags?.[1] ?? flags?.[4];
   return {
     end,
     raw: match[1] ?? reference?.[1],
-    rawRuntime: flags?.[1] ?? flags?.[4],
+    rawRuntime,
+    runtimeTaskBoundary: Boolean(rawRuntime && TASK_SEPARATOR.test(body.charAt(end))),
     scope: MODEL_SCOPE_OPTIONS.get((flags?.[2] ?? flags?.[3])?.trim().toLowerCase() ?? ""),
   };
 }
 
-export function scanModelDirective(body: string, aliases: string[] = []) {
+export function scanModelDirective(body: string, aliases: string[] = [], index?: ModelAliasIndex) {
   const match = findDirective(body, MODEL_DIRECTIVE_PATTERN);
-  const args = match && readModelArguments(body, match, aliases);
+  const args = match && readModelArguments(body, match, aliases, index);
   return {
     cleaned: match && args ? removeDirectiveSpan(body, match.index, args.end) : body,
     hasDirective: Boolean(match),
@@ -198,6 +232,7 @@ export function extractModelDirective(
   body = "",
   options?: {
     aliases?: string[];
+    modelAliasIndex?: ModelAliasIndex;
     isKnownInlineModel?: (raw: string) => boolean;
     onRemove?: DirectiveRemoval;
   },
@@ -216,7 +251,7 @@ export function extractModelDirective(
   source?: "alias" | "model";
 } {
   const aliases = normalizeStringEntries(options?.aliases);
-  const scanned = scanModelDirective(body, aliases);
+  const scanned = scanModelDirective(body, aliases, options?.modelAliasIndex);
   const modelMatch = scanned.match;
   const modelReference = scanned.args?.raw;
   const quotedModel = modelReference?.startsWith('"')
@@ -255,12 +290,15 @@ export function extractModelDirective(
     (quotedModel !== undefined && !decodedModel) ||
     modelReference?.endsWith("@") ||
     (quotedModel && tail.startsWith("@")) ||
-    (profileSelection && (/^\S/.test(tail) || INCOMPLETE_RUNTIME_OPTION.test(tail)));
+    (profileSelection &&
+      ((!scanned.args?.runtimeTaskBoundary && /^\S/.test(tail)) ||
+        INCOMPLETE_RUNTIME_OPTION.test(tail)));
   const match = modelMatch ?? (aliasPattern && findDirective(body, aliasPattern));
   if (!match) {
     return { cleaned: body, scopeConflict: false, hasDirective: false };
   }
-  const { raw, rawRuntime, scope, end } = scanned.args ?? readModelArguments(body, match, aliases);
+  const { raw, rawRuntime, scope, end } =
+    scanned.args ?? readModelArguments(body, match, aliases, options?.modelAliasIndex);
   const remaining = body.slice(end);
   const unexpectedOption = UNCONSUMED_MODEL_OPTION.exec(remaining)?.[1];
   if (
@@ -277,13 +315,17 @@ export function extractModelDirective(
     findDirective(body, MODEL_DIRECTIVE_PATTERN, {
       start: modelEnd,
       accept: (candidate) =>
-        Boolean(profileSelectionKind(readModelArguments(body, candidate, aliases).raw)),
+        Boolean(
+          profileSelectionKind(
+            readModelArguments(body, candidate, aliases, options?.modelAliasIndex).raw,
+          ),
+        ),
     });
   const competingSelection = profileSelection
     ? findDirective(body, MODEL_DIRECTIVE_PATTERN, {
         start: modelEnd,
         accept: (candidate) => {
-          const other = readModelArguments(body, candidate, aliases);
+          const other = readModelArguments(body, candidate, aliases, options?.modelAliasIndex);
           if (
             other.rawRuntime ||
             other.scope ||

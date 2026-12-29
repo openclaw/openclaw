@@ -1,3 +1,4 @@
+import type { ModelAliasIndex } from "../../agents/model-selection-alias-scope.js";
 import { extractModelDirective, maskQuotedModelCommands, scanModelDirective } from "../model.js";
 import { isSessionDefaultDirectiveValue } from "../thinking.shared.js";
 import type { DirectiveRemoval } from "./directive-parsing.js";
@@ -52,6 +53,7 @@ export function isModelIndependentDirectiveCommand(
 
 type SessionDirectiveOptions = {
   modelAliases?: string[];
+  modelAliasIndex?: ModelAliasIndex;
   isKnownInlineModel?: (raw: string) => boolean;
   allowStatusDirective?: boolean;
   onRemove?: DirectiveRemoval;
@@ -182,6 +184,7 @@ export function parseInlineSessionDirectives(body: string, options?: SessionDire
   } = scanSessionDirectives(body, options, (value) =>
     extractModelDirective(value, {
       aliases: options?.modelAliases,
+      modelAliasIndex: options?.modelAliasIndex,
       isKnownInlineModel: options?.isKnownInlineModel,
       onRemove: options?.onRemove,
     }),
