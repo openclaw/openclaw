@@ -454,12 +454,13 @@ export async function removeCompletionRegistrations(
         .map((line) => escapeRegExp(utf16 ? line : Buffer.from(line).toString("latin1")))
         .join("|");
       const start = utf16 ? "^" : "(?:^|(?<=^\\xEF\\xBB\\xBF))";
-      const sourceIndent = shell === "bash" ? "" : "[\\t ]*";
       const registration = new RegExp(
-        `${start}(?:[\\t ]*# OpenClaw Completion[\\t ]*\\r?\\n)?${sourceIndent}(?:${pattern})[\\t ]*(?:\\r?\\n|$)`,
+        `${start}(?:[\\t ]*# OpenClaw Completion[\\t ]*\\r?\\n)?([\\t ]*)(?:${pattern})[\\t ]*(\\r?\\n|$)`,
         "gm",
       );
-      const next = content.replace(registration, "");
+      const next = content.replace(registration, (_match, indent: string, lineEnd: string) =>
+        indent && shell !== "powershell" ? `${indent}true${lineEnd}` : "",
+      );
       if (next === content) {
         continue;
       }
@@ -657,6 +658,29 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
     const filtered: string[] = [];
     let hadExisting = false;
     let existingCoversCurrent = false;
+    const nestedIndent = (line: string) =>
+      shell === "bash" ? /^[\t ]+/u.exec(line)?.[0] : undefined;
+    const isMarkedHook = (line: string, index: number) =>
+      lines[index - 1]?.trim() === "# OpenClaw Completion" &&
+      isPreviousCompletionSourceLine(line, cachePath, shell);
+    const hasTopLevelHook = lines.some(
+      (line, index) =>
+        !nestedIndent(line) &&
+        (isCompletionProfileLine(line, binName, cachePath) ||
+          isPortableCompletionSourceLine(line, shell, cachePath, homeDir) ||
+          isMarkedHook(line, index)),
+    );
+    const replaceNestedHook = (indent: string) => {
+      if (hasTopLevelHook) {
+        filtered.push(`${indent}true`);
+        return;
+      }
+      filtered.push(
+        `${indent}# OpenClaw Completion`,
+        `${indent}${formatCompletionSourceLine(shell, cachePath)}`,
+      );
+      existingCoversCurrent = true;
+    };
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i] ?? "";
@@ -669,18 +693,21 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
         hadExisting = true;
         if (
           isCompletionProfileLine(following, binName, cachePath) ||
-          isPreviousCompletionSourceLine(following, cachePath, shell)
+          isMarkedHook(following, i + 1)
         ) {
+          const indent = nestedIndent(following);
+          if (indent) {
+            replaceNestedHook(indent);
+          }
           i += 1;
         }
         continue;
       }
       if (isCompletionProfileLine(line, binName, cachePath)) {
         hadExisting = true;
-        const nestedIndent = shell === "bash" ? /^[\t ]+/u.exec(line)?.[0] : undefined;
-        if (nestedIndent) {
-          filtered.push(`${nestedIndent}${formatCompletionSourceLine(shell, cachePath)}`);
-          existingCoversCurrent = true;
+        const indent = nestedIndent(line);
+        if (indent) {
+          replaceNestedHook(indent);
         }
         continue;
       }
