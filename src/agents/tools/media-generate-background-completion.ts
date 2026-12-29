@@ -600,19 +600,9 @@ async function wakeMediaGenerationTaskCompletionOnce(
             filesSent: boolean,
           ) => {
             let failure: unknown;
-            let readFailure: unknown;
             try {
               const result = await retryAsync(
                 async () => {
-                  const current = await readCurrentMediaGenerationRequester(handle).catch(
-                    (error: unknown) => {
-                      readFailure = isSourceCurrent() ? error : undefined;
-                      throw error;
-                    },
-                  );
-                  if (!current) {
-                    throw new Error("Media completion source is no longer current");
-                  }
                   refusal = undefined;
                   const reply = await requester.runWithRequester(run, handle.requesterAgentId);
                   if (!accepted && !reply.delivered && isOperatorAuthorityUnavailable(refusal)) {
@@ -624,8 +614,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
                   attempts: 12,
                   minDelayMs: 250,
                   maxDelayMs: 10_000,
-                  shouldRetry: (error) =>
-                    error === readFailure || isOperatorAuthorityUnavailable(error),
+                  shouldRetry: isOperatorAuthorityUnavailable,
                 },
               );
               if (!filesSent || result.delivered || result.path === "queued") {

@@ -264,40 +264,47 @@ it.for([
   },
 );
 
-it("starts no reply when the conversation is reset while access cannot be read", async ({
-  signal,
-}) => {
-  await withInvitedGuestGateway(
-    signal,
-    async (gateway) => {
-      const { generate } = await prepareImages(gateway, signal);
-      const reset = await generate(gateway.sender, "Reset image");
-      const requestsBefore = gateway.providerRequests.length;
-      const read = operatorAdmission.captureGatewayOperatorContinuation;
-      let refused = false;
-      const admission = vi
-        .spyOn(operatorAdmission, "captureGatewayOperatorContinuation")
-        .mockImplementation(async (...args) => {
-          if (refused) {
-            return await read(...args);
-          }
-          refused = true;
-          await gateway.sender.request(
-            "sessions.reset",
-            { key: reset.target.sessionKey },
-            { signal },
-          );
-          throw new GatewayOperatorAccessUnavailableError();
-        });
-      try {
-        reset.finish();
-        await expect.poll(() => getActiveMediaGenerationRunCount(), { timeout: 60_000 }).toBe(0);
-        expect(refused).toBe(true);
-        expect(gateway.providerRequests).toHaveLength(requestsBefore);
-      } finally {
-        admission.mockRestore();
-      }
-    },
-    imageGateway,
-  );
-});
+it.for([
+  { access: "can be read", readable: true },
+  { access: "cannot be read", readable: false },
+])(
+  "starts no reply when the conversation is reset while access $access",
+  async ({ readable }, { signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (gateway) => {
+        const { generate } = await prepareImages(gateway, signal);
+        const image = await generate(gateway.sender, "Reset image");
+        const requestsBefore = gateway.providerRequests.length;
+        const read = operatorAdmission.captureGatewayOperatorContinuation;
+        let reset = false;
+        const admission = vi
+          .spyOn(operatorAdmission, "captureGatewayOperatorContinuation")
+          .mockImplementation(async (...args) => {
+            if (reset) {
+              return await read(...args);
+            }
+            reset = true;
+            await gateway.sender.request(
+              "sessions.reset",
+              { key: image.target.sessionKey },
+              { signal },
+            );
+            if (readable) {
+              return await read(...args);
+            }
+            throw new GatewayOperatorAccessUnavailableError();
+          });
+        try {
+          image.finish();
+          await expect.poll(() => getActiveMediaGenerationRunCount(), { timeout: 60_000 }).toBe(0);
+          expect(reset).toBe(true);
+          expect(gateway.providerRequests).toHaveLength(requestsBefore);
+        } finally {
+          admission.mockRestore();
+        }
+      },
+      imageGateway,
+    );
+  },
+);

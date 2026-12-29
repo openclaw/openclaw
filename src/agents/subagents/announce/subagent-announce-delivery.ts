@@ -6,10 +6,7 @@ import {
   enqueueClaimedSessionDelivery,
   releaseSessionDeliveryClaim,
 } from "../../../infra/session-delivery-queue-storage.js";
-import {
-  SessionDeliveryDeadLetteredError,
-  type SessionDeliveryRequesterBinding,
-} from "../../../infra/session-delivery-queue.records.js";
+import { SessionDeliveryDeadLetteredError } from "../../../infra/session-delivery-queue.records.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { defaultRuntime } from "../../../runtime.js";
 import {
@@ -85,7 +82,6 @@ function collectExpectedMediaFromInternalEvents(events: AgentInternalEvent[] | u
 export async function deliverSubagentAnnouncement(
   params: Omit<SubagentAnnounceDirectParams, "createUserTurnTranscriptRecorder"> & {
     sourceRunId?: string;
-    preparedRequester?: { binding: SessionDeliveryRequesterBinding; entry: SessionEntry };
     runTurn?: (
       run: () => Promise<SubagentAnnounceDeliveryResult>,
       filesSent: boolean,
