@@ -1,7 +1,6 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
-import { desktopActions } from "./computer.js";
 import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
 import {
   SetupInferenceActivationRecoverySchema,
@@ -15,6 +14,7 @@ const WizardRunStatusSchema = Type.Union([
   Type.Literal("error"),
 ]);
 
+export const desktopActions = ["setup", "test", "repair", "off"] as const;
 const desktopOutcome = Type.Optional(Type.Enum(["unchanged", "saved", "off", "unknown"]));
 export const WizardStartParamsSchema = Type.Object(
   {

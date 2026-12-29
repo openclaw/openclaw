@@ -1,8 +1,8 @@
 import { Type, type Static } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
+import type { desktopActions } from "./wizard.js";
 
-export const desktopActions = ["setup", "test", "repair", "off"] as const;
 export type DesktopAction = (typeof desktopActions)[number];
 export type DesktopPermissionId = "screenRecording" | "accessibility" | "eventPosting";
 export type DesktopTestResult = {

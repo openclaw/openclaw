@@ -226,6 +226,7 @@ export {
   SystemAgentSetupAuthStartResultSchema,
   SystemAgentSetupRuntimeStartParamsSchema,
   SystemAgentSetupRuntimeStartResultSchema,
+  desktopActions,
   WizardStartParamsSchema,
   McpAuthLoginParamsSchema,
   McpAuthLoginResultSchema,
