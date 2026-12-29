@@ -50,6 +50,7 @@ import {
   hasPosixShellStartupEnvironment,
   isAmbiguousShellScriptPath,
   isLookupPreservingAssignment,
+  resolvePosixShellOperand,
 } from "./system-run-shell-file-operand.js";
 import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
@@ -502,39 +503,50 @@ async function prepareMutableFileBindingsForArgv(params: {
       operands.push({ kind: "mutable", argv: [...argv], snapshot: prepared.snapshot });
     } else if (shellCommand === null && hasPosixShellStartupBeforeInlineCommand(argv)) {
       const text = extractShellWrapperInlineCommand(argv) ?? "";
-      const zsh = resolveMutableShellStep(argv).executable === "zsh";
+      const shell = resolveMutableShellStep(argv);
+      const zsh = shell.executable === "zsh";
       const expansions = new Set<number>();
       const expanded = (index: number) => {
         expansions.add(index);
       };
       const redirects = /[<>]/u.test(text);
+      const operand = redirects ? resolvePosixShellOperand(shell.argv, shell.executable) : null;
+      const raw = operand?.inline ? shell.argv[operand.index] : undefined;
       let redirectedLogin = false;
-      let payloadArgv = splitShellArgs(text, {
-        rejectShellSyntax: true,
-        allowLiteralTilde: redirects,
-        fileRedirects: redirects
-          ? {
-              zsh,
-              onRedirect: () => {
-                redirectedLogin = true;
-              },
+      const splitPayload = (source: string) =>
+        splitShellArgs(source, {
+          rejectShellSyntax: true,
+          allowLiteralTilde: redirects,
+          fileRedirects: redirects
+            ? {
+                zsh,
+                onRedirect: () => {
+                  redirectedLogin = true;
+                },
+              }
+            : undefined,
+          onUnquotedTilde: (index, prefix) => {
+            if (
+              !redirects ||
+              !prefix ||
+              (zsh ? prefix.includes("=") : isEnvAssignmentToken(prefix))
+            ) {
+              expanded(index);
             }
-          : undefined,
-        onUnquotedTilde: (index, prefix) => {
-          if (
-            !redirects ||
-            !prefix ||
-            (zsh ? prefix.includes("=") : isEnvAssignmentToken(prefix))
-          ) {
-            expanded(index);
-          }
-        },
-        onUnquotedZshExpansion: zsh ? expanded : undefined,
-        onUnquotedGlob: expanded,
-      });
+          },
+          onUnquotedZshExpansion: zsh ? expanded : undefined,
+          onUnquotedGlob: expanded,
+        });
+      const source = raw?.trim() === text ? raw : text;
+      let payloadArgv = splitPayload(source);
+      if (source !== text && !redirectedLogin) {
+        expansions.clear();
+        payloadArgv = splitPayload(text);
+      }
       if (redirectedLogin && payloadArgv) {
         payloadArgv =
-          expansions.size || (text.includes("#") && hasUnquotedShellExpansionSource(text, zsh))
+          expansions.size ||
+          (/#|[^\S \t\n]/u.test(text) && hasUnquotedShellExpansionSource(text, zsh))
             ? null
             : redirectedLoginCommand(payloadArgv);
       }

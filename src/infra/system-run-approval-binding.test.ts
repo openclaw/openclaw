@@ -1235,6 +1235,16 @@ describe("mutable file operand binding", () => {
           ["bash", "sh 1\\\n>report.log rep\\\nort.sh", "report.sh"],
           ["zsh", "sh 1\\\n>report.log report.sh", "1"],
           ["bash", 'sh "cost$.sh" >report.log', "cost$.sh"],
+          ["bash", "sh daily\u00a0report.sh >report.log", "daily\u00a0report.sh"],
+          ["zsh", "sh report.sh daily\u2009label >report.log", "report.sh"],
+          ["bash", "sh report.sh >daily\u3000report.log", "report.sh"],
+          ["zsh", "sh >report.log daily\u00a0", "daily\u00a0"],
+          ["bash", "sh >report.log daily\\ ", "daily "],
+          ["zsh", "sh daily\rreport.sh >report.log", "daily\rreport.sh"],
+          ["bash", "sh daily}report.sh >report.log", "daily}report.sh"],
+          ["bash", "sh report.sh >report.log; # daily\u2028label", "report.sh"],
+          ["zsh", "sh report.sh >report.log; \\\n", "report.sh"],
+          ["bash", 'sh report.sh ">"\u00a0', "report.sh"],
         ] as const) {
           const script = path.join(cwd, file);
           fs.writeFileSync(script, "true");

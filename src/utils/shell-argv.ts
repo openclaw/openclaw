@@ -144,12 +144,16 @@ function splitQuotedArgs(
       continue;
     }
     if (rejectShellSyntax && quote !== "'" && ch === "\\" && /[\r\n]/u.test(raw[i + 1] ?? "")) {
-      if (redirect && raw[i + 1] === "\n") {
-        requiresRedirect = true;
-        i += 1;
-        continue;
+      if (!redirect) {
+        return null;
       }
-      return null;
+      requiresRedirect = true;
+      if (raw[i + 1] === "\r") {
+        buf += quote ? "\\\r" : "\r";
+        wordStarted = true;
+      }
+      i += 1;
+      continue;
     }
     if (rejectShellSyntax && quote !== "'" && ch === "$") {
       const next = raw.charAt(i + 1);
@@ -206,12 +210,7 @@ function splitQuotedArgs(
       if (ch === "\n" && !tokens.length && !wordStarted && !redirectTarget) {
         continue;
       }
-      if (
-        !raw
-          .slice(i + 1)
-          .split("\n")
-          .every((line) => /^[ \t]*(?:#.*)?$/u.test(line))
-      ) {
+      if (!/^(?:[ \t\n]|\\\n|#[^\n]*(?:\n|$))*$/u.test(raw.slice(i + 1))) {
         return null;
       }
       break;
@@ -254,15 +253,18 @@ function splitQuotedArgs(
         return null;
       }
       options.onUnquotedTilde(tokens.length, buf);
-    } else if (rejectShellSyntax && /[;&|<>`\r\n(){}]/u.test(ch)) {
+    } else if (rejectShellSyntax && /[;&|<>`\n(){]/u.test(ch)) {
       return null;
     }
-    if (/\s/.test(ch)) {
-      if (rejectShellSyntax && ch !== " " && ch !== "\t") {
-        return null;
-      }
+    if (ch === " " || ch === "\t" || (!rejectShellSyntax && /\s/u.test(ch))) {
       pushToken();
       continue;
+    }
+    if (rejectShellSyntax && /[}\s]/u.test(ch)) {
+      if (!redirect) {
+        return null;
+      }
+      requiresRedirect = true;
     }
     buf += ch;
     wordStarted = true;
