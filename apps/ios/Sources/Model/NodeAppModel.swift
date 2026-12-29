@@ -629,7 +629,7 @@ final class NodeAppModel {
     }
 
     var isVerifyingChatRoster: Bool {
-        self.agentRosterState == .ready && !self.hasCurrentAgentRoster && !self.gatewayAgents.isEmpty
+        !self.hasCurrentAgentRoster && self.agentRosterState != .failed
     }
 
     var hasEmptyGatewayAgentRoster: Bool {
@@ -1171,7 +1171,7 @@ final class NodeAppModel {
     }
 
     var canStartNewChat: Bool {
-        self.operatorConnected ? self.agentRosterState == .ready && !self.displayAgents.isEmpty :
+        self.operatorConnected ? !self.displayAgents.isEmpty :
             self.hasVerifiedChatOfflineRoutingIdentity
     }
 
@@ -4014,7 +4014,7 @@ extension NodeAppModel {
         selecting agentID: String? = nil,
         focusComposer: Bool = false) -> Bool
     {
-        guard self.canStartNewChat, self.chatPresentation.viewModel === chat,
+        guard !chat.isAttachmentOwnerPinned, self.canStartNewChat, self.chatPresentation.viewModel === chat,
               self.chatPresentation.isCurrent(appModel: self), chat.sessionKey == self.chatSessionKey
         else { return false }
         let target = agentID ?? (self.operatorConnected ? self.activeAgentID : nil)

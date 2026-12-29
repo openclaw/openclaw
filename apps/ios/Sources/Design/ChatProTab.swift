@@ -795,7 +795,8 @@ struct ChatProTab: View {
             let allowsSubmission = self.appModel.allowsChatSubmission(in: viewModel)
             let allowsComposer = (self.gatewayConnected || self.canQueueOffline) && allowsSubmission
             let awaitingAgent = self.gatewayConnected && owner.isCurrent(appModel: self.appModel) &&
-                !viewModel.isNewChatDraft && self.appModel.isVerifyingChatRoster
+                !viewModel.isQuestionAuthorityRetired && !viewModel.isNewChatDraft &&
+                self.appModel.isVerifyingChatRoster
             let rosterStatus = allowsSubmission ? nil : self.agentRosterStatus
             OpenClawChatView(
                 viewModel: viewModel,
@@ -951,7 +952,8 @@ struct ChatProTab: View {
                         get: { selectedAgent?.id },
                         set: { agentID in
                             guard let agentID, agentID != self.currentAgentID else { return }
-                            self.appModel.startNewChatDraft(in: viewModel, selecting: agentID)
+                            IOSChatViewModelOwner.startNewChat(
+                                in: viewModel, appModel: self.appModel, selecting: agentID)
                         })) {
                             ForEach(agents, id: \.id) { agent in
                                 AgentMenuLabel(agent: agent)
@@ -1290,6 +1292,14 @@ struct ChatProTab: View {
 
     private var agentRosterStatus: OpenClawChatStatus? {
         guard self.gatewayConnected else { return nil }
+        if self.appModel.isVerifyingChatRoster {
+            return OpenClawChatStatus(
+                id: "agent-roster",
+                priority: OpenClawChatStatusPriority.preparingSession,
+                text: String(localized: "Loading agents…"),
+                tone: .progress,
+                scope: .app)
+        }
         let failed = self.appModel.showsGatewayAgentRosterRetry
         guard failed || self.appModel.hasEmptyGatewayAgentRoster else { return nil }
         return OpenClawChatStatus(

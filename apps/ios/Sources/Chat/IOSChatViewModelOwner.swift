@@ -100,19 +100,21 @@ final class IOSChatViewModelOwner {
     static func startNewChat(
         in chat: OpenClawChatViewModel?,
         appModel: NodeAppModel?,
+        selecting agentID: String? = nil,
         focusComposer: Bool = false) -> Bool
     {
         guard let appModel else { return false }
         if let chat, appModel.startNewChatDraft(
             in: chat,
-            focusComposer: focusComposer || UIDevice.current.userInterfaceIdiom == .phone)
+            selecting: agentID,
+            focusComposer: focusComposer || (agentID == nil && UIDevice.current.userInterfaceIdiom == .phone))
         {
             return true
         }
         let message = if chat?.isAttachmentOwnerPinned == true {
             String(
                 localized: "Remove attachments or wait for delivery to resolve before starting a new chat.")
-        } else if appModel.showsGatewayAgentRosterRetry {
+        } else if !appModel.canStartNewChat, appModel.showsGatewayAgentRosterRetry {
             String(localized: "Couldn’t load agents. Open the sidebar and retry.")
         } else if appModel.hasEmptyGatewayAgentRoster {
             String(localized: "No agents available. Ask your administrator for access.")

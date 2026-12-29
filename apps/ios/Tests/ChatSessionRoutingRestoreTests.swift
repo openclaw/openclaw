@@ -288,9 +288,8 @@ struct ChatSessionRoutingRestoreTests {
         let sidebar = RootSidebarModel()
         let refresh = Task { await sidebar.setSessionObserverVisibility(appModel: app, visible: true) }
         await gate.waitUntilRead()
-        #expect(!app.canStartNewChat)
+        #expect(app.canStartNewChat)
         #expect(app.allowsChatSubmission(in: home))
-        #expect(!app.startNewChatDraft(in: home))
         #expect(home.input == "Reply to Bravo")
         if dismissDrawer {
             refresh.cancel()
@@ -316,18 +315,23 @@ struct ChatSessionRoutingRestoreTests {
         gate.release()
         await refresh.value
         #expect(!app.canStartNewChat)
+        #expect(app.isVerifyingChatRoster)
         #expect(!app.allowsChatSubmission(in: home))
         #expect(!app.showsGatewayAgentRosterRetry)
         await app.operatorSession.disconnect()
     }
 
-    @Test @MainActor func `a delayed then failed sidebar refresh keeps the current picker and draft`() async throws {
+    @Test(arguments: [false, true])
+    @MainActor func `sidebar and draft picker use the verified roster during and after a failed refresh`(
+        afterFailure: Bool) async throws
+    {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
         let owner = app.chatPresentation
         let gate = RoutingRestoreGate()
         defer {
             gate.release()
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: fixture.gatewayID, agentId: nil)
             owner.viewModel?.detachTransport()
             GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: fixture.gatewayID, sessionKey: nil)
             fixture.close()
@@ -339,35 +343,47 @@ struct ChatSessionRoutingRestoreTests {
         await app.refreshSidebarAgentRoster()
         owner.sync(appModel: app, restoring: [])
         let home = try #require(owner.viewModel)
-        try #require(app.startNewChatDraft(in: home))
-        owner.sync(appModel: app)
-        let draft = try #require(owner.viewModel)
-        let target = draft.currentSessionTarget
-        draft.input = "Still typing"
         let sidebar = RootSidebarModel()
         let refresh = Task { await sidebar.setSessionObserverVisibility(appModel: app, visible: true) }
         await gate.waitUntilRead()
+        if afterFailure {
+            gate.release()
+            await refresh.value
+            #expect(app.showsGatewayAgentRosterRetry)
+        }
         #expect(app.displayAgents.map(\.id) == ["bravo", "charlie"])
-        #expect(app.allowsChatSubmission(in: draft))
-        #expect(!app.startNewChatDraft(in: draft))
-        refresh.cancel()
-        gate.release()
-        await refresh.value
+        try #require(IOSChatViewModelOwner.startNewChat(in: home, appModel: app))
+        owner.sync(appModel: app)
+        let draft = try #require(owner.viewModel)
+        #expect(draft.isNewChatDraft)
+        #expect(app.chatDeliveryAgentId == "bravo")
+        draft.input = "Still typing"
+        try #require(IOSChatViewModelOwner.startNewChat(in: draft, appModel: app, selecting: "charlie"))
+        owner.sync(appModel: app)
+        let chosen = try #require(owner.viewModel)
+        #expect(app.chatDeliveryAgentId == "charlie")
+        #expect(app.allowsChatSubmission(in: chosen))
+        if !afterFailure {
+            refresh.cancel()
+            gate.release()
+            await refresh.value
+        }
         await sidebar.setSessionObserverVisibility(appModel: app, visible: false)
         #expect(app.showsGatewayAgentRosterRetry)
-        #expect(app.displayAgents.map(\.id) == ["bravo", "charlie"])
-        #expect(app.allowsChatSubmission(in: draft))
-        #expect(!app.canStartNewChat)
-        draft.input += " after failure"
-        await app.refreshSidebarAgentRoster()
         #expect(app.canStartNewChat)
-        #expect(owner.viewModel === draft)
-        #expect(draft.currentSessionTarget == target)
-        #expect(draft.input == "Still typing after failure")
-        #expect(app.chatDeliveryAgentId == "bravo")
-        app.gatewayAgents = [AgentSummary(id: "charlie")]
-        #expect(app.displayAgents.map(\.id) == ["charlie"])
-        #expect(!app.allowsChatSubmission(in: draft))
+        chosen.input += " after failure"
+        let target = chosen.currentSessionTarget
+        await app.refreshSidebarAgentRoster()
+        #expect(!app.showsGatewayAgentRosterRetry)
+        #expect(owner.viewModel === chosen)
+        #expect(chosen.currentSessionTarget == target)
+        #expect(chosen.input == "Still typing after failure")
+        #expect(app.chatDeliveryAgentId == "charlie")
+        app.gatewayAgents = [AgentSummary(id: "bravo")]
+        #expect(!app.allowsChatSubmission(in: chosen))
+        app.gatewayAgents = []
+        #expect(!app.canStartNewChat)
+        #expect(!app.startNewChatDraft(in: chosen))
         await app.operatorSession.disconnect()
     }
 
@@ -399,7 +415,7 @@ struct ChatSessionRoutingRestoreTests {
         await app.refreshSidebarAgentRoster()
         #expect(app.showsGatewayAgentRosterRetry)
         #expect(app.allowsChatSubmission(in: chat))
-        #expect(!app.startNewChatDraft(in: chat))
+        #expect(app.canStartNewChat)
         #expect(chat.input == "Keep this reply")
         app.gatewayAgents = []
         #expect(!app.showsGatewayAgentRosterRetry)
@@ -452,12 +468,15 @@ struct ChatSessionRoutingRestoreTests {
         let preparation = chat.runAttachmentPreparation([tile]) {
             await chat.addProcessedCameraImage(Data([1, 2, 3]), fileName: "photo.jpg", for: session, preparation: tile)
         }
+        #expect(!IOSChatViewModelOwner.startNewChat(in: chat, appModel: app))
+        #expect(chat.errorText == nil)
         app.selectSidebarAgent("charlie")
         owner.sync(appModel: app)
         #expect(app.selectedAgentId == "charlie")
         #expect(owner.viewModel === chat)
         #expect(app.allowsChatSubmission(in: chat))
         await preparation.value
+        #expect(chat.errorText == nil)
         await chat.persistComposerDraft()
         owner.sync(appModel: app)
         #expect(owner.viewModel === chat)
