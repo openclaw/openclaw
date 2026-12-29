@@ -38,7 +38,6 @@ export function prepareSessionPortalToolAccess(input: {
   isTurnTainted?: () => boolean;
   sandboxed: boolean;
   runId?: string;
-  operationalRunInstance?: OperationalRunInstanceRef;
   cronSelfRemoveOnlyJobId?: string;
 }) {
   const cronCreatorAuthorityResolver = bindActiveCronCreatorAuthorityResolver(input.runId);
