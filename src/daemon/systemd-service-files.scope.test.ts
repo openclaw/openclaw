@@ -136,6 +136,7 @@ afterEach(() => vi.restoreAllMocks());
 describe("system-scope effective command", () => {
   it("limits account discovery to the remaining service time", async () => {
     state.serviceUser = "other";
+    vi.spyOn(performance, "now").mockReturnValue(0);
     const run = vi.spyOn(native, "execFileUtf8").mockResolvedValue(nativeExit("", "not found", 1));
     await readSystemdServiceExecStart(env, { systemdReadTarget: target, checkDeadline: () => 30 });
     expect(run).toHaveBeenCalledWith("/usr/bin/getent", ["passwd", "other"], { timeout: 30 });
@@ -239,6 +240,15 @@ describe("system-scope effective command", () => {
       expectNoLoad();
     },
   );
+
+  it("rules out a masked Gateway location only when the unit is inactive", async () => {
+    state.loadState = "masked";
+    const locate = () => readSystemdServiceCommandLocation(env, target, undefined, false);
+    await expect(locate()).rejects.toMatchObject({ refusal: { reason: "masked" } });
+    state.activeState = "inactive";
+    await expect(locate()).resolves.toEqual({ kind: "not-loaded" });
+    await expect(readLoaded()).rejects.toMatchObject({ refusal: { reason: "masked" } });
+  });
 
   it("lets root inspect an explicitly selected nonroot account with effective environment files", async () => {
     vi.spyOn(process, "geteuid").mockReturnValue(0);

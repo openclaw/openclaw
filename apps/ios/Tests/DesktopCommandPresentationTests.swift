@@ -8,6 +8,8 @@ import UIKit
 struct DesktopCommandPresentationTests {
     @Test
     func `desktop events match the canonical main owner without accepting another session`() async throws {
+        let registryIsolation = await GatewayRegistryTestIsolation()
+        defer { registryIsolation.restore() }
         let appModel = NodeAppModel()
         appModel.chatPresentation.sync(appModel: appModel)
         let model = try #require(appModel.chatPresentation.viewModel)

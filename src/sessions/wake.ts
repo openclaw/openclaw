@@ -64,7 +64,7 @@ export type OwedWake = {
    * Results that pass the same function share one check.
    */
   admit: (share: ShareAdmission) => Promise<Admission>;
-  options?: Pick<SessionEventOptions, "deliveryContext">;
+  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId">;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
 };
@@ -378,7 +378,9 @@ const turnKey = ({ owed, options }: Waiting) =>
   JSON.stringify([
     owed.kind,
     owed.originFacts?.sourceRunId,
+    options?.resumesRunId,
     owed.originFacts?.mcpTask,
+    owed.originFacts?.execDelivery,
     channelRouteDedupeKey(options?.deliveryContext),
   ]);
 
@@ -408,6 +410,7 @@ async function runTurn(item: Waiting, target: SessionEventTarget): Promise<Sessi
             sourceRunId: owed.originFacts?.sourceRunId,
             mcpTask: owed.originFacts?.mcpTask,
             execResultStored: true,
+            execDelivery: owed.originFacts?.execDelivery,
             contextKey: owed.id,
             sourceTurnId: owed.id,
             expectedTarget: target,
@@ -433,7 +436,7 @@ function withdraw(waiting: Waiting[], part: Part): boolean {
   }
   part.withdrawn = true;
   // A shared turn still has the other results to report.
-  if (!item.parts.every((other) => other.withdrawn)) {
+  if (!isWithdrawn(item)) {
     return false;
   }
   if (item.taken) {
@@ -448,9 +451,10 @@ function withdraw(waiting: Waiting[], part: Part): boolean {
 const ownersOf = ({ standIn, options }: Waiting): readonly ExecRequestOwner[] =>
   standIn ? [standIn] : (readExecRequestOwners(options ?? {}) ?? []);
 
+const isWithdrawn = (item: Waiting) => item.parts.every((part) => part.withdrawn);
+
 const isStopped = (item: Waiting) =>
-  item.parts.every((part) => part.withdrawn) ||
-  ownersOf(item).some((owner) => owner.signal.aborted);
+  isWithdrawn(item) || ownersOf(item).some((owner) => owner.signal.aborted);
 
 const stopCause = (owners: readonly ExecRequestOwner[]) =>
   resolveStoppedResultEndCause(owners.find((owner) => owner.signal.aborted)?.signal.reason) ??
@@ -462,7 +466,14 @@ async function end(
   cause: SessionPendingInputEndCause,
   disposition?: "interrupted",
 ) {
-  await withhold(item.owed, cause, disposition);
+  try {
+    await withhold(item.owed, cause, disposition);
+  } catch (error) {
+    if (!item.taken || cause !== "user-stop" || !isWithdrawn(item)) {
+      throw error;
+    }
+    await withhold(item.owed, cause, disposition);
+  }
   if (cause === "user-stop") {
     log.info(`result ${item.owed.id} was withheld (${cause})`);
   } else {

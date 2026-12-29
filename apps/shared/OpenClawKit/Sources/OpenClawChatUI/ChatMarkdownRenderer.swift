@@ -222,25 +222,29 @@ struct ChatMarkdownRenderer: View {
         let fileLabels = self.fileLabels(for: snapshot)
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(snapshot.blocks.enumerated()), id: \.offset) { entry in
-                self.blockView(
-                    entry.element,
-                    index: entry.offset,
-                    isLast: entry.offset == snapshot.blocks.count - 1,
-                    fileLabels: fileLabels)
-                    #if os(iOS)
-                        .background {
-                            if let owner = self.readingPosition,
-                               let run = self.readingAnswerRun,
-                               let key = Self.readerBlockKey(entry.element, index: entry.offset)
-                            {
-                                ChatReadingRowMarker(key: .answerBlock(run: run, block: key), owner: owner)
+                ChatEdgeAlignedLayout {
+                    self.blockView(
+                        entry.element,
+                        index: entry.offset,
+                        codeOffset: entry.element.codeCount == 0
+                            ? 0 : snapshot.blocks.prefix(entry.offset).reduce(0) { $0 + $1.codeCount },
+                        isLast: entry.offset == snapshot.blocks.count - 1,
+                        fileLabels: fileLabels)
+                        #if os(iOS)
+                            .background {
+                                if let owner = self.readingPosition,
+                                   let run = self.readingAnswerRun,
+                                   let key = Self.readerBlockKey(entry.element, index: entry.offset)
+                                {
+                                    ChatReadingRowMarker(key: .answerBlock(run: run, block: key), owner: owner)
+                                }
                             }
-                        }
-                    #endif
-                    // Outside the reading marker, which tracks the block's own frame.
-                        .padding(.top, self.gap(
-                        above: entry.element,
-                        below: entry.offset > 0 ? snapshot.blocks[entry.offset - 1] : nil))
+                        #endif
+                        // Outside the reading marker, which tracks the block's own frame.
+                            .padding(.top, self.gap(
+                            above: entry.element,
+                            below: entry.offset > 0 ? snapshot.blocks[entry.offset - 1] : nil))
+                }
             }
 
             if !snapshot.images.isEmpty {
@@ -312,6 +316,7 @@ struct ChatMarkdownRenderer: View {
     private func blockView(
         _ block: ChatMarkdownRenderedBlock,
         index: Int,
+        codeOffset: Int,
         isLast: Bool,
         fileLabels: [String: String]?) -> some View
     {
@@ -347,6 +352,7 @@ struct ChatMarkdownRenderer: View {
             #endif
         case let .code(code):
             ChatCodeBlockView(block: code, context: self.context, typography: self.typography)
+                .chatCodeOffset(codeOffset)
         case let .math(math):
             ChatMathBlockView(block: math, textColor: self.textColor, bodyScale: self.typography.bodyScale)
         case let .table(table):
@@ -357,6 +363,7 @@ struct ChatMarkdownRenderer: View {
             #endif
         case let .list(list):
             self.listView(list)
+                .chatCodeOffset(codeOffset)
         case let .disclosure(disclosure):
             ChatMarkdownDisclosureView(
                 disclosure: disclosure,
@@ -364,6 +371,7 @@ struct ChatMarkdownRenderer: View {
                 variant: self.variant,
                 typography: self.typography,
                 textColor: self.textColor)
+                .chatCodeOffset(codeOffset)
         case let .quote(blocks):
             // A nested quote repeats the outer rule and ink instead of fading further.
             let ink = self.quoteInk ?? self.textColor.opacity(0.78)
@@ -374,6 +382,7 @@ struct ChatMarkdownRenderer: View {
                 typography: self.typography,
                 textColor: ink)
                 .environment(\.openClawChatMarkdownQuoteInk, ink)
+                .chatCodeOffset(codeOffset)
                 .padding(EdgeInsets(top: 2, leading: self.quoteIndent, bottom: 2, trailing: 10))
                 .overlay(alignment: .leading) {
                     Capsule()
@@ -836,6 +845,16 @@ enum ChatMarkdownRenderedBlock {
     case disclosure(ChatMarkdownRenderedDisclosure)
     case quote([ChatMarkdownRenderedBlock])
     case thematicBreak
+
+    var codeCount: Int {
+        switch self {
+        case let .code(code): code.isFenced ? 1 : 0
+        case let .list(list): list.codeCount
+        case let .quote(blocks): blocks.reduce(0) { $0 + $1.codeCount }
+        case let .disclosure(disclosure): disclosure.blocks.reduce(0) { $0 + $1.codeCount }
+        default: 0
+        }
+    }
 }
 
 struct ChatMarkdownRenderedDisclosure {

@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  readPodmanVolatileStorageConfigFile,
+  resolvePodmanUnsyncedRootArgs,
+} from "../../src/agents/sandbox/podman-unsynced-root.ts";
+import {
   sharedVitestExcludePatterns,
   vitestE2eTestGlob,
 } from "../../test/vitest/vitest.pattern-file.ts";
@@ -417,10 +421,11 @@ export async function runIsolatedVitestContainer(options: {
   command: IsolatedPodmanCommand;
   name: string;
   createArgs: string[];
+  startArgs?: string[];
   verify: (value: Record<string, unknown>) => void;
   onAbsent: () => void;
 }) {
-  const { command, name, createArgs, verify, onAbsent } = options;
+  const { command, name, createArgs, startArgs = [], verify, onAbsent } = options;
   const exists = await command(["container", "exists", name]);
   if (exists.code !== 1) {
     throw new Error("Cannot establish an unused isolated container name.");
@@ -430,7 +435,9 @@ export async function runIsolatedVitestContainer(options: {
   try {
     await checked(command, createArgs);
     verify(inspection(await checked(command, ["container", "inspect", name])));
-    const attached = await command(["start", "--attach", name], { stream: true });
+    const attached = await command([...startArgs, "start", "--attach", name], {
+      stream: true,
+    });
     const state = record(inspection(await checked(command, ["container", "inspect", name])).State);
     if (state.Running !== false) {
       throw new Error("Container did not stop with the attached invocation.");
@@ -613,6 +620,9 @@ export async function runIsolatedVitest(
     verifyIsolatedVitestHost(
       JSON.parse(await checked(command, ["info", "--format", "{{json .Host.Security}}"])),
     );
+    const storageConfigFile = readPodmanVolatileStorageConfigFile(
+      await checked(command, ["info", "--format", "{{json .Store}}"]),
+    );
     const inspectedImage = inspection(await checked(command, ["image", "inspect", image]));
     const imageId = inspectedImage.Id;
     if (typeof imageId !== "string" || !/^(?:sha256:)?[a-f0-9]{64}$/u.test(imageId)) {
@@ -693,6 +703,7 @@ export async function runIsolatedVitest(
       command,
       name,
       createArgs,
+      startArgs: await resolvePodmanUnsyncedRootArgs(storageConfigFile),
       verify: (value) => verifyIsolatedVitestContainer(value, name, expectedMounts, runtime),
       onAbsent: () => {
         safeToRemove = true;

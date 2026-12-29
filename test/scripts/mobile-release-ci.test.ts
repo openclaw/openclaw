@@ -518,6 +518,7 @@ describe("mobile release CI tools", () => {
     const source = readText(".github/workflows/android-emulator-diagnostic.yml");
     type DiagnosticJob = {
       env?: Record<string, string>;
+      if?: string;
       needs?: string;
       permissions: Record<string, string>;
       "runs-on": string;
@@ -525,7 +526,7 @@ describe("mobile release CI tools", () => {
       "timeout-minutes": string | number;
     };
     const workflow = parse(source) as {
-      jobs: { "validate-target": DiagnosticJob; diagnose: DiagnosticJob };
+      jobs: { "validate-target": DiagnosticJob; diagnose: DiagnosticJob; snooze: DiagnosticJob };
       on: { workflow_dispatch: { inputs: { operation: { default: string; options: string[] } } } };
       permissions: Record<string, string>;
     };
@@ -561,7 +562,40 @@ describe("mobile release CI tools", () => {
     expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
     expect(workflow.on.workflow_dispatch.inputs.operation).toMatchObject({
       default: "boot",
-      options: ["boot", "screenshots"],
+      options: ["boot", "screenshots", "snooze"],
+    });
+    const snooze = workflow.jobs.snooze;
+    expect(validationJob.if).toBe("inputs.operation != 'snooze'");
+    expect(job.if).toBe("inputs.operation != 'snooze'");
+    expect(snooze.needs).toBeUndefined();
+    expect(snooze).toMatchObject({
+      if: "inputs.operation == 'snooze'",
+      env: {
+        AFTER_SOURCE: "${{ inputs.target_sha }}",
+        CAPTURE_SOURCE: "${{ github.workflow_sha }}",
+      },
+      permissions: { actions: "read", contents: "read" },
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 40,
+    });
+    expect(snooze.steps[0]?.env).toEqual({ ARTIFACT_ID: "${{ inputs.snooze_apk_artifact }}" });
+    const snoozeInputs = expectDefined(snooze.steps[0]?.run, "snooze input validation");
+    expect(bash(snoozeInputs, { ARTIFACT_ID: "", AFTER_SOURCE: "a".repeat(40) }).stdout).toContain(
+      "4 KiB Android access artifact ID",
+    );
+    expect(bash(snoozeInputs, { ARTIFACT_ID: "123", AFTER_SOURCE: "a".repeat(40) }).status).toBe(0);
+    expect(
+      snooze.steps.find((step) => step.name === "Build the pre-feature APK with the snooze fixture")
+        ?.if,
+    ).toBe("${{ !inputs.snooze_after_only }}");
+    expect(
+      snooze.steps.find((step) => step.name === "Capture selected snooze phases offline")?.env,
+    ).toEqual({
+      AFTER_ONLY: "${{ inputs.snooze_after_only }}",
+    });
+    expect(snooze.steps.at(-1)?.with).toMatchObject({
+      "if-no-files-found": "error",
+      "retention-days": 7,
     });
     expect(workflow.permissions).toEqual({ contents: "read" });
     for (const activeJob of [validationJob, job]) {
@@ -1140,9 +1174,16 @@ describe("mobile release CI tools", () => {
     });
     expect(source).not.toMatch(/\$\{\{\s*secrets\./u);
     expect(source).not.toContain("environment:");
-    expect(source.replace(/^ +gradle-java-version: "21"$/mu, "")).not.toMatch(
-      /\b(?:pnpm|gradle|fastlane)\b/iu,
-    );
+    expect(setup.with?.["gradle-java-version"]).toBe("21");
+    expect(
+      snooze.steps.find((step) => step.name === "Set up trusted screenshot SDK and KVM"),
+    ).toMatchObject({
+      uses: "./snooze-driver/.github/actions/setup-android-toolchain",
+      with: { "gradle-java-version": "21" },
+    });
+    const toolchainPins = /^ +gradle-java-version: "21"$/gmu;
+    expect(source.match(toolchainPins)).toHaveLength(2);
+    expect(source.replace(toolchainPins, "")).not.toMatch(/\b(?:pnpm|gradle|fastlane)\b/iu);
     expect(source).not.toMatch(/apps-signing|MATCH_PASSWORD|GOOGLE_PLAY|upload-and-record/iu);
   });
 

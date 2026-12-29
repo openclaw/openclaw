@@ -186,7 +186,24 @@ type ControlUiNoticeView = {
   }>;
 };
 
+type ControlUiFilePreviewRenderer = {
+  id: string;
+  extensions: readonly string[];
+  mount: (
+    container: HTMLElement,
+    file: {
+      name: string;
+      bytes: Uint8Array;
+      signal: AbortSignal;
+      reportError?: (error: unknown) => void;
+    },
+  ) => ControlUiDisposer;
+};
+
 export type ControlUiPanel = {
+  openReference?: (
+    reference: BoardGetParams & { detail: Readonly<Record<string, string>> },
+  ) => boolean;
   id: string;
   label: string;
   icon?: string;
@@ -371,6 +388,7 @@ export type ControlUiHost = {
     registerWidget: (widget: ControlUiWidget) => ControlUiDisposer;
     registerInlineView: (view: ControlUiInlineView) => ControlUiDisposer;
     registerNoticeView: (view: ControlUiNoticeView) => ControlUiDisposer;
+    registerFilePreviewRenderer?: (renderer: ControlUiFilePreviewRenderer) => ControlUiDisposer;
     registerReplacement: (replacement: ControlUiReplacement) => ControlUiDisposer;
     selectReplacement: (surface: ControlUiSurface, id: string | null) => void;
   };

@@ -17,6 +17,8 @@ import {
   sameSessionTranscriptStorageEnvironment,
 } from "../../config/sessions/transcript-target-binding.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
+import { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   clearAgentRunContext,
   getAgentRunLifecycleGeneration,
@@ -58,7 +60,10 @@ import {
 import { tryResolveSubagentRequesterAgentId } from "../subagents/announce/subagent-announce-delivery.runtime.js";
 import { resolveAnnounceOrigin } from "../subagents/announce/subagent-announce-origin.js";
 import { resolveRequesterStoreKey } from "../subagents/announce/subagent-requester-store-key.js";
-import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
+import {
+  getGatewayToolCallerIdentity,
+  resolveGatewayToolCallerSteerEligible,
+} from "./gateway-caller-context.js";
 import {
   hasMediaGenerationCustodyObligation,
   retainBlockedMediaCompletion,
@@ -205,16 +210,25 @@ async function createMediaGenerationTaskRun(
   }
   const requesterRunSessionKey = params.requesterRunSessionKey?.trim() || sessionKey;
   const runId = `tool:${params.toolName}:${crypto.randomUUID()}`;
+  const caller = getGatewayToolCallerIdentity();
   const gatewayScope = getPluginRuntimeGatewayRequestScope();
   const resolveGatewayContext = captureGatewayContextResolver(
-    getGatewayToolCallerIdentity()?.gatewayContextResolver ??
+    caller?.gatewayContextResolver ??
       gatewayScope?.resolveGatewayContext ??
       gatewayScope?.context?.resolveGatewayContext,
   );
   const assertCurrent = captureMediaGenerationAdmission(params.assertCurrent);
   const env = captureSessionTranscriptStorageEnvironment(process.env);
   assertCurrent();
+  const operatorAuthority = readOperatorToolRunAuthority();
+  const requester = operatorAuthority
+    ? await captureOperatorToolGatewayContinuationContext(undefined, { retainRequester: true })
+    : undefined;
+  if (operatorAuthority && !requester) {
+    throw new Error("Generation did not start: the Gateway is unavailable. Try again.");
+  }
   try {
+    assertCurrent();
     const cfg = getRuntimeConfig();
     const agentId = tryResolveSubagentRequesterAgentId(
       cfg,
@@ -333,6 +347,15 @@ async function createMediaGenerationTaskRun(
       requesterSessionKey: sessionKey,
       requesterAgentId: params.requesterAgentId,
       requesterOrigin,
+      steeringOrigin:
+        params.toolName === "image_generate" &&
+        input?.kind === "external_user" &&
+        caller?.sessionKey === canonicalKey &&
+        caller.agentId === agentId &&
+        caller.requesterOrigin?.sessionKey === canonicalKey &&
+        resolveGatewayToolCallerSteerEligible(caller)
+          ? caller.requesterOrigin
+          : undefined,
       requestedThreadOrigin,
       detach,
       deliveryMode: params.deliveryMode,
@@ -351,11 +374,13 @@ async function createMediaGenerationTaskRun(
             })
           : undefined,
       resolveGatewayContext,
+      requester,
       taskLabel: params.prompt,
     };
     touchMediaGenerationTaskRunContext(handle);
     return handle;
   } catch (error) {
+    requester?.release();
     assertCurrent();
     log.warn("Failed to admit media generation", {
       sessionKey,
@@ -383,6 +408,7 @@ function recordMediaGenerationTaskProgress(params: RecordMediaGenerationTaskProg
 function clearMediaGenerationTaskRunContext(handle: MediaGenerationTaskHandle): void {
   clearGeneratedMediaTaskActivity(handle.runId);
   clearAgentRunContext(handle.runId);
+  handle.requester?.release();
 }
 
 export function createDefaultMediaGenerateBackgroundScheduler(params: {
@@ -420,6 +446,7 @@ export function scheduleMediaGenerationTaskCompletion(params: {
   const runBackgroundWork = async () => {
     let executed: MediaGenerationExecutionResult;
     if (!isMediaGenerationOperationCurrent(params.handle.runId)) {
+      clearMediaGenerationTaskRunContext(params.handle);
       return;
     }
     try {

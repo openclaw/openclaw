@@ -7,6 +7,7 @@ import { TranscriptTestHost, renderReadyRows } from "../test-helpers/chat-transc
 import { createChatTranscript } from "./chat-transcript-controller.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
+import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 
 class EndFollowFixture extends TranscriptTestHost {
   followEnabled = true;
@@ -644,11 +645,13 @@ async function mountWorkingRun() {
   run.append(text, indicator);
   messages.append(run);
   body.replaceChildren(messages);
-  onTestFinished(
-    host.transcript.renderSession("agent:main:end-follow", (session) =>
-      session.messageElements.workingIndicator(indicator),
-    ),
-  );
+  const register = (element: HTMLElement) =>
+    onTestFinished(
+      host.transcript.renderSession("agent:main:end-follow", (session) =>
+        session.messageElements.workingIndicator(element),
+      ),
+    );
+  register(indicator);
   await settleFrames();
   await expect.poll(distance).toBe(0);
   const resized = <T>(read: () => T, target: Element = row) =>
@@ -662,7 +665,7 @@ async function mountWorkingRun() {
     });
   const clip = (element: Element) => getComputedStyle(element).clipPath;
   const top = (element: Element) => element.getBoundingClientRect().top;
-  return { host, thread, row, distance, text, indicator, resized, clip, top };
+  return { host, thread, row, distance, text, indicator, register, resized, clip, top };
 }
 
 it("keeps the working indicator steady while a tool row appears above it", async () => {
@@ -692,6 +695,54 @@ it("keeps the working indicator steady while a tool row appears above it", async
   expect(reveal.textClip).toBe("none");
   expect(row.offsetHeight).toBeGreaterThan(height);
   expect(distance()).toBe(0);
+});
+
+const followOffset = (element: Element) =>
+  Number.parseFloat(getComputedStyle(element).getPropertyValue("--chat-follow-offset"));
+
+it("moves only the column and its working indicators while a reply grows", async () => {
+  const { row, text, indicator, register, resized } = await mountWorkingRun();
+  const column = row.closest(".chat-virtual-sizer")!;
+  const measured = resized(() => ({
+    column: followOffset(column),
+    indicator: followOffset(indicator),
+    text: followOffset(text),
+  }));
+  text.style.height = "120px";
+  const started = await measured;
+  expect(started.column).toBeGreaterThan(0);
+  expect(started.indicator).toBe(started.column);
+  expect(started.text).toBe(0);
+
+  const [growth] = column.getAnimations();
+  await growth!.ready;
+  growth!.currentTime = 40;
+  const replacement = indicator.cloneNode(true) as HTMLElement;
+  indicator.replaceWith(replacement);
+  register(replacement);
+  const moving = { column: followOffset(column), replacement: followOffset(replacement) };
+  expect(moving.column).toBeGreaterThan(0);
+  expect(moving.column).toBeLessThan(started.column);
+  expect(moving.replacement).toBe(moving.column);
+});
+
+it("settles a working indicator that mounts before the column starts moving", async () => {
+  const { row, text, indicator, register, resized } = await mountWorkingRun();
+  const column = row.closest(".chat-virtual-sizer")!;
+  const replacement = indicator.cloneNode(true) as HTMLElement;
+  const mounted = resized(() => {
+    const [growth] = column.getAnimations();
+    const pending = growth!.pending;
+    indicator.replaceWith(replacement);
+    register(replacement);
+    return { growth: growth!, pending, offset: followOffset(replacement) };
+  });
+  text.style.height = "120px";
+  const { growth, pending, offset } = await mounted;
+  expect(pending).toBe(true);
+  expect(offset).toBeGreaterThan(0);
+  await growth.finished;
+  expect(followOffset(replacement)).toBe(0);
 });
 
 it("keeps the working row intact while another active row grows", async () => {
@@ -855,6 +906,48 @@ it("does not expose unmeasured intrinsic overflow as an independent scroll range
   await settleFrames();
   expect(thread.scrollTop).toBe(original);
   expect(distance()).toBe(200);
+});
+
+it("settles a renewed Latest at the grown end and releases the next reader command", async () => {
+  const { host, thread, extent, distance } = await mountEndFollowFixture(0);
+  const session = host.transcript.renderSession("agent:main:end-follow", (current) => current);
+  if (!(session instanceof ChatSessionVirtualizerHost)) {
+    throw new Error("Expected the session virtualizer owner");
+  }
+  await expect.poll(() => host.transcript.isPositionSettled).toBe(true);
+  const issued = thread.scrollHeight - thread.clientHeight;
+  const writes: number[] = [];
+  observeNativeScroll(thread, (options, scroll) => {
+    if (options?.top !== undefined) {
+      writes.push(options.top);
+    }
+    if (options?.behavior === "smooth" && options.top === issued) {
+      // Model the virtualizer expiring its target before the native scroll arrives.
+      // The host still owns Latest while the last row grows.
+      session.virtualizer.cancelScroll();
+      return;
+    }
+    scroll();
+  });
+
+  host.transcript.scrollToEnd({ behavior: "smooth" });
+  await expect.poll(() => writes).toContain(issued);
+  host.lastRowHeight += 28;
+  host.requestRender();
+  await expect.poll(() => extent.offsetHeight).toBe(1328);
+  thread.scrollTop = issued;
+  expect(distance()).toBe(28);
+  await expect.poll(() => writes).toContain(issued + 28);
+  await expect.poll(() => session.initialRange.preparingEnd).toBe(false);
+  await settleFrames();
+  expect(session.offsetState.scrollCommand).toBeNull();
+  expect(distance()).toBe(0);
+
+  await new Promise<void>((resolve) => {
+    host.transcript.scrollToOffset(80, () => resolve());
+  });
+  await settleFrames();
+  expect(thread.scrollTop).toBe(80);
 });
 
 it("keeps a shrinking end target smooth during a native scroll", async () => {

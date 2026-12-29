@@ -69,14 +69,14 @@ export function watchCodexNativeCompactionCompletion(params: {
     }
     retirementStarted = true;
     void runOutsideBindingLease(() => params.retireUnconfirmed())
-      .then(() => fail(reason))
       .catch((error: unknown) => {
         embeddedAgentLog.error("failed to retire unconfirmed codex app-server compaction", {
           threadId: params.threadId,
           turnId: compactionTurnId,
           reason: coerceErrorMessage(error),
         });
-      });
+      })
+      .then(() => fail(reason));
   };
   const requestInterrupt = () => {
     if (settled || !requestStarted || !abortRequested || !compactionTurnId || interruptRequested) {

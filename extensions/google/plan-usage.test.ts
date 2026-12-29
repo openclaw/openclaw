@@ -36,6 +36,35 @@ describe("Google plan allowance", () => {
     expect(sibling.resolveOAuthToken).not.toHaveBeenCalled();
   });
 
+  it.each([401, 503])("reports HTTP %i only for the selected account", async (status) => {
+    assert(provider.fetchUsageSnapshot);
+    const ctx = {
+      provider: "google",
+      token,
+      config: {},
+      env: {},
+      timeoutMs: 1000,
+      fetchFn: async () => new Response("upstream details", { status }),
+    };
+    expect(await provider.fetchUsageSnapshot(ctx)).toEqual({
+      provider: "google",
+      displayName: "Google",
+      windows: [],
+    });
+    expect(
+      await provider.fetchUsageSnapshot({
+        ...ctx,
+        authProfileId: "google:plan",
+        requiredAuthProfileId: "google:plan",
+      }),
+    ).toEqual({
+      provider: "google",
+      displayName: "Google",
+      windows: [],
+      error: `HTTP ${status}`,
+    });
+  });
+
   it.each([
     {
       name: "remaining allowance",

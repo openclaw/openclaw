@@ -143,7 +143,7 @@ struct SessionDashboardScreenTests {
         #expect(config.operatorCredentials == GatewayNodeSessionCredentials())
     }
 
-    @Test func `dashboard URL routes a global session through its roster agent`() throws {
+    @Test func `dashboard URL routes main and global aliases through their roster agent`() throws {
         let config = try GatewayConnectConfig(
             url: #require(URL(string: "wss://gateway.example.com/openclaw")),
             stableID: "manual|gateway.example.com|443",
@@ -161,12 +161,14 @@ struct SessionDashboardScreenTests {
                 clientMode: "node",
                 clientDisplayName: "Phone"))
 
-        let url = SessionDashboardScreen.dashboardURL(
-            config: config,
-            sessionKey: "global",
-            agentId: "work")
+        for key in ["global", "main"] {
+            let url = SessionDashboardScreen.dashboardURL(
+                config: config,
+                sessionKey: key,
+                agentId: "work")
 
-        #expect(url?.absoluteString == "https://gateway.example.com/openclaw/focus/dashboard/work")
+            #expect(url?.absoluteString == "https://gateway.example.com/openclaw/focus/dashboard/work")
+        }
     }
 
     @Test func `dashboard URL mounts under the advertised Control UI base path unless the URL has one`() throws {

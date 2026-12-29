@@ -554,7 +554,7 @@ describe("unit-fast vitest lane", () => {
 
   it("routes light siblings but not stateful owner suites", () => {
     for (const [file, expected] of [
-      ["src/plugin-sdk/text-chunking.ts", "src/plugin-sdk/text-chunking.test.ts"],
+      ["src/plugin-sdk/allow-from.ts", "src/plugin-sdk/allow-from.test.ts"],
       ["src/commands/text-format.ts", "src/commands/text-format.test.ts"],
       ["src/cron/service.restart-session-event.test.ts", null],
     ] as const) {

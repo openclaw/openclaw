@@ -87,8 +87,11 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
       backendResolved: { id: "claude-cli" },
     },
   });
-  const steer = (options: { isInboundUserMessage?: boolean; isInboundUserReply?: boolean }) =>
-    injection.queueMessage("steer", options, () => {}, "run");
+  const steer = (options: {
+    isInboundUserMessage?: boolean;
+    isInboundUserReply?: boolean;
+    steeringTiming?: "after-step";
+  }) => injection.queueMessage("steer", options, () => {}, "run");
 
   const poll = call("poll");
   const sleep = call("sleep");
@@ -159,6 +162,8 @@ it("only a user message ends the current tool waits of a CLI run", async () => {
   write = "succeeds at once";
   const next = call("sleep");
   await expect.poll(() => waits.length).toBe(10);
+  await steer({ isInboundUserMessage: true, steeringTiming: "after-step" });
+  expect(waits.at(-1)?.signal?.aborted).toBe(false);
   await steer({ isInboundUserMessage: true });
   await expect(next).resolves.toMatchObject({
     content: [{ text: WAIT_ENDED }],

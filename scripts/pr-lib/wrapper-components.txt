@@ -167,6 +167,7 @@ packages/normalization-core/src/string-coerce.ts
 packages/normalization-core/src/string-normalization.ts
 packages/normalization-core/src/stringified-error.ts
 packages/normalization-core/src/text-decoding.ts
+packages/normalization-core/src/timeout-defaults.ts
 packages/normalization-core/src/utf16-slice.ts
 packages/openclaw-id-protocol/src/bytes.ts
 packages/openclaw-id-protocol/src/crypto.ts
@@ -522,6 +523,7 @@ src/infra/database-engine/sqlite-vector.ts
 src/infra/database-engine/text-bytes.ts
 src/infra/database-engine/vector-contract.ts
 src/infra/doctor-progress.ts
+src/infra/format-time/format-duration.ts
 src/infra/gateway-shutdown-budget.ts
 src/infra/postgres-sync/bridge-prestart.ts
 src/infra/postgres-sync/connection.ts
@@ -544,6 +546,8 @@ src/config/sessions/session-actor-executor.ts
 src/config/sessions/session-actor-sqlite.ts
 src/config/sessions/session-actor-transaction.ts
 src/infra/sqlite-database-write-receipts.ts
+src/sessions/reply-recipient.ts
+src/sessions/session-controller.watchdog-error.ts
 src/talk/client-voice-session-lifecycle.ts
 src/talk/client-voice-session-source.ts
 src/agents/worktrees/run-lease-owner.ts
@@ -551,6 +555,7 @@ src/agents/worktrees/run-lease-store.kernel.ts
 src/agents/worktrees/run-lease-store.ts
 src/agents/worktrees/run-lease.ts
 src/agents/worktrees/service-preparation.ts
+src/agents/worktrees/source-inspection-failures.ts
 src/agents/worktrees/storage-root.ts
 src/agents/worktrees/snapshot-exact-state.ts
 src/agents/worktrees/snapshot-index-objects.ts
@@ -930,8 +935,10 @@ src/config/shell-env-expected-keys.ts
 src/config/skill-library-tool-split-migration.ts
 src/config/skill-workshop-plugin-migration.ts
 src/config/source-value-projection.ts
+src/config/ssh-machine-credentials.ts
 src/config/state-dir.ts
 src/config/talk.ts
+src/config/timeout-defaults.ts
 src/config/types.models.ts
 src/config/types.secrets.ts
 src/config/types.tools.ts
@@ -1142,6 +1149,7 @@ src/infra/diagnostic-plugin-usage-provenance.ts
 src/infra/diagnostic-semantic-run-progress-provenance.ts
 src/infra/diagnostic-tool-execution-liveness.ts
 src/infra/diagnostic-trace-context.ts
+src/infra/diagnostic-trace-origin.ts
 src/infra/diagnostic-trace-propagation.ts
 src/infra/diagnostic-value-snapshot.ts
 src/infra/diagnostics-timeline.ts
@@ -1328,6 +1336,7 @@ src/infra/process-clock.ts
 src/infra/process-env.ts
 src/infra/process-exit-cleanup.ts
 src/infra/prototype-keys.ts
+src/infra/realpath-or-undefined.ts
 src/infra/request-header-secrets.ts
 src/infra/resolve-system-bin.ts
 src/infra/restart-stale-pids.ts
@@ -2396,6 +2405,7 @@ src/state/openclaw-agent-trajectory-storage-migration.ts
 src/state/openclaw-agent-transcript-fts-schema-source.ts
 src/state/openclaw-agent-transcript-fts-schema.ts
 src/state/openclaw-agent-transcript-payload-migration.ts
+src/state/openclaw-agent-transcript-report-runs-schema.ts
 src/state/openclaw-agent-write-layout-migration.ts
 src/state/openclaw-agent-index-retirement-migration.ts
 src/state/openclaw-agent-vector-decoder-migration.ts
@@ -3133,6 +3143,7 @@ src/shared/provider-rejection-text.ts
 src/shared/provider-run-failure-presentation.ts
 src/shared/provider-run-failure-shape.ts
 src/shared/session-list-visibility.ts
+src/shared/session-search-text.ts
 src/shared/text/assistant-internal-scaffolding.ts
 src/shared/text/assistant-text-transforms.ts
 src/shared/text/assistant-visible-text.ts

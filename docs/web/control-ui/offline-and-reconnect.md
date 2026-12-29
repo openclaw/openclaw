@@ -49,7 +49,9 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 | Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
 
 A missing reply to a presence or viewer update does not disconnect an otherwise
-responsive tab. The browser still checks for a silent connection.
+responsive tab. If a chat history request stalls, the browser checks the
+connection before the deadline. A successful check keeps live replies flowing
+while history recovers.
 
 Hidden tabs do not check the connection. They recover when you return to them or
 when the network comes back.
@@ -169,6 +171,11 @@ Reloading or closing the tab can lose those edits, including entered credentials
 Configuration form edits resume autosave after reconnect, unless the configuration
 changed in the meantime. Then autosave pauses for you to review. Raw
 configuration edits save only when you choose **Save**.
+
+Plugin pages and panels that follow connection changes stay open too. Other
+plugin views, pages a plugin shows in a frame, and **Logbook** load again once the
+connection returns. All of this closes and loads again if the Gateway accepts a
+different account, gives you fewer permissions, or has been replaced.
 
 If a conversation no longer exists after reconnect, for example an Incognito
 conversation after a Gateway restart, the page shows **Session not found**.
