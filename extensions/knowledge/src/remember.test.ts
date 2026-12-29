@@ -98,6 +98,25 @@ async function fixture() {
   };
 }
 
+it("offers untouched chats before interrupted selections including refills", async () => {
+  const { service, owner } = await fixture();
+  let sources = ["a", "b", "c"].map((id, i) => ({
+    sessionKey: `agent:main:${id}`,
+    updatedAt: 100 + i,
+  }));
+  const take = (offset: number) => {
+    owner.tool.toolBindings = {
+      knowledge_adaptive_read: true,
+      knowledge_conversation_inventory: () => ({ sources, batchLimit: 1, offset }),
+    };
+    return service.plan_conversations({ sources: [] }, owner);
+  };
+  expect((await take(0)).pending).toEqual(["agent:main:a"]);
+  expect((await take(1)).pending).toEqual(["agent:main:b"]);
+  sources = [...sources];
+  expect((await take(0)).pending).toEqual(["agent:main:c"]);
+});
+
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
   const f = await fixture();
   const first = "We chose glass because it is legible underwater.";
@@ -867,4 +886,53 @@ it("returns the winning duplicate when another writer accepts a planned insert",
   expect(result.items[0]?.status).toBe("duplicate");
   expect(result).toEqual(winner);
   expect(f.files()).toEqual(originalFiles);
+});
+
+it("records truncation metadata in conversation checkpoints while marking the source covered", async () => {
+  const f = await fixture();
+  const sessionKey = "agent:main:oversized-chat";
+  const through = 1_800_000_000_000;
+  const updatedAt = through + 40;
+  const lesson = {
+    kind: "fact" as const,
+    text: "Normal messages in the same chat still publish.",
+    excerpt: "Normal messages in the same chat still publish.",
+  };
+  f.owner.tool.toolBindings = {
+    knowledge_finish_conversation: () => ({ listedAt: updatedAt, truncatedCount: 1 }),
+  };
+  const saved = await f.service.finish_conversation(
+    { sessionKey, through, lessons: [lesson] },
+    f.owner,
+  );
+  expect(saved.state).toBe("published");
+  const checkpointId = saved.items![0]!.id;
+  expect((await f.record(checkpointId)).record?.body).toContain("truncated=1");
+  expect(
+    await f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }] }, f.owner),
+  ).toEqual({
+    pending: [],
+    covered: [{ sessionKey, updatedAt, through, requestId: saved.requestId }],
+  });
+
+  const refreshedAt = updatedAt + 60;
+  f.owner.tool.toolBindings = {
+    knowledge_finish_conversation: () => refreshedAt,
+  };
+  const refreshed = await f.service.finish_conversation(
+    { sessionKey, through, lessons: [] },
+    f.owner,
+  );
+  expect(refreshed.alreadyPublished).toBe(true);
+  expect(refreshed.checkpointReceipt?.state).toBe("published");
+  expect((await f.record(checkpointId)).record?.body).toContain("truncated=1");
+  expect(
+    await f.service.plan_conversations(
+      { sources: [{ sessionKey, updatedAt: refreshedAt }] },
+      f.owner,
+    ),
+  ).toEqual({
+    pending: [],
+    covered: [{ sessionKey, updatedAt: refreshedAt, through, requestId: saved.requestId }],
+  });
 });

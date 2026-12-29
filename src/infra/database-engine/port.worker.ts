@@ -505,6 +505,10 @@ async function catalogEvidence(
   const facts = readPostgresCatalog(
     (await endpoint.db.query(postgresCatalogQuery(endpoint.namespace, true))).rows[0].catalog,
   ).filter((f) => f.table !== "openclaw_schema_meta");
+  const knownTriggers = [
+    ...(descriptor.triggers ?? []),
+    ...(descriptor.postgresOnlyTriggers ?? []),
+  ];
   if (
     !sourceProjection &&
     facts.some(
@@ -513,7 +517,7 @@ async function catalogEvidence(
           !descriptor.postgresDerivedViews?.includes(fact.table)) ||
         (fact.kind === "triggerDefinition" &&
           !descriptor.postgresDerivedTables?.includes(fact.table) &&
-          !descriptor.triggers?.some(
+          !knownTriggers.some(
             (trigger) =>
               fact.value !== null &&
               typeof fact.value === "object" &&

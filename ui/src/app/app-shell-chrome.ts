@@ -348,7 +348,8 @@ export class ShellChromeOwner {
   };
 
   readonly handleNativeNavigate = (event: Event): void => {
-    const detail = (event as CustomEvent<{ path?: unknown; search?: unknown }>).detail;
+    const detail = (event as CustomEvent<{ path?: unknown; search?: unknown; hash?: unknown }>)
+      .detail;
     const path = detail?.path;
     const schemeCandidate = typeof path === "string" ? path.slice(1) : "";
     if (
@@ -369,6 +370,9 @@ export class ShellChromeOwner {
     const search = detail?.search;
     if (typeof search === "string" && search.startsWith("?") && !search.includes("#")) {
       options.search = search;
+    }
+    if (typeof detail.hash === "string" && detail.hash.startsWith("#")) {
+      options.hash = detail.hash;
     }
     this.host.shellNavigation.navigate(routeId, options);
   };

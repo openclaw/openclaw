@@ -32,7 +32,9 @@ import {
   makeCronSession,
   mockRunCronFallbackPassthrough,
   resetRunCronIsolatedAgentTurnHarness,
+  resolveCronDeliveryPlanMock,
   resolveCronSessionMock,
+  resolveDeliveryTargetMock,
   runEmbeddedAgentMock,
 } from "./run.test-harness.js";
 
@@ -60,7 +62,13 @@ type AccountCase = [
   accountId: string | undefined,
   toolsAllow: string[] | undefined,
   fails: boolean,
-  options?: { manual?: boolean; channel?: string },
+  options?: {
+    manual?: boolean;
+    channel?: string;
+    local?: "routed" | "unrouted" | "ambiguous" | "remembered";
+    controlUi?: "direct" | "group";
+    privateTopic?: "at" | "every";
+  },
 ];
 it.each<AccountCase>([
   ["removed named account", "removed", ["read"], true],
@@ -75,12 +83,41 @@ it.each<AccountCase>([
   ["legacy capless job", undefined, undefined, false],
   ["intentional no-tool job", "work", [], false],
   ["configured DM account without delivery", "work", ["read"], false, { channel: "whatsapp" }],
+  ["local DM account without a chat route", "work", ["read"], true, { local: "unrouted" }],
+  ["local DM account with a chat route", "work", ["read"], false, { local: "routed" }],
+  ["local DM account with ambiguous last channel", "work", ["read"], true, { local: "ambiguous" }],
+  [
+    "local DM account with remembered last channel",
+    "work",
+    ["read"],
+    false,
+    { local: "remembered" },
+  ],
+  ["Control UI named DM account", "work", ["read"], true, { controlUi: "direct" }],
+  ["Control UI default DM account", "default", ["read"], false, { controlUi: "direct" }],
+  ["Control UI named group account", "work", ["read"], false, { controlUi: "group" }],
   ["DM account with malformed creator origin", "work", ["read"], true, { channel: "" }],
   ["DM no-tool job with malformed creator origin", "work", [], true, { channel: "" }],
+  [
+    "private topic missing its creator channel for an account named network",
+    "network",
+    ["read"],
+    true,
+    { privateTopic: "at" },
+  ],
+  [
+    "recurring private topic missing its creator channel",
+    "work",
+    ["read"],
+    true,
+    { privateTopic: "every" },
+  ],
 ])(
   "records %s through scheduler and history",
   async (name, accountId, toolsAllow, fails, options = {}) => {
-    const ownerSessionKey = `agent:main:whatsapp:${options.channel !== undefined ? "direct:sender" : "group:team"}`;
+    const ownerSessionKey = options.privateTopic
+      ? "agent:main:main:thread:report"
+      : `agent:main:whatsapp:${options.channel !== undefined || options.local || options.controlUi === "direct" ? "direct:sender" : "group:team"}`;
     const { storePath } = fixtures.makeStorePath();
     const sessionRoot = join(dirname(storePath), basename(storePath, ".jobs.json"));
     const sessionStorePath = join(sessionRoot, "sessions.json");
@@ -97,6 +134,15 @@ it.each<AccountCase>([
         nextRunAtMs: Date.now(),
       }),
       agentId: "main",
+      ...(options.privateTopic === "every"
+        ? { schedule: { kind: "every" as const, everyMs: 3 * 60 * 60_000 } }
+        : {}),
+      ...(options.privateTopic
+        ? {
+            delivery: { mode: "announce" as const, channel: "whatsapp", to: "team" },
+            failureAlert: { after: 1, channel: "whatsapp", to: "owner" },
+          }
+        : {}),
       owner: {
         agentId: "main",
         sessionKey: ownerSessionKey,
@@ -110,20 +156,51 @@ it.each<AccountCase>([
         ownerAccountId: accountId ?? "removed",
       },
       toolsAllowProvenance:
-        options.channel === undefined
-          ? undefined
-          : {
+        options.channel !== undefined || options.controlUi || options.local
+          ? {
               version: 1,
               source: "final-executable-surface",
-              callerOrigin: { kind: "external", channel: options.channel },
-            },
+              callerOrigin:
+                options.channel !== undefined
+                  ? { kind: "external", channel: options.channel }
+                  : { kind: options.local ? "local" : "control-ui" },
+            }
+          : undefined,
     };
+    const routeError =
+      "Channel is required when multiple channels are configured. Set delivery.channel explicitly.";
+    if (options.local === "ambiguous" || options.local === "remembered") {
+      job.delivery = { mode: "announce", channel: "last" };
+      resolveCronDeliveryPlanMock.mockReturnValue({
+        ...job.delivery,
+        requested: true,
+        source: "delivery",
+      });
+      resolveDeliveryTargetMock.mockResolvedValue(
+        options.local === "ambiguous"
+          ? { ok: false, mode: "implicit", error: new Error(routeError) }
+          : { ok: true, mode: "implicit", channel: "whatsapp", to: "sender", accountId },
+      );
+    } else if (options.local === "routed") {
+      const route = { channel: "whatsapp", to: "sender", accountId };
+      job.delivery = { mode: "none", ...route };
+      resolveCronDeliveryPlanMock.mockReturnValue({
+        ...job.delivery,
+        requested: false,
+        source: "delivery",
+      });
+      resolveDeliveryTargetMock.mockResolvedValue({ ok: true, ...route, mode: "explicit" });
+    }
     await saveCronStore(storePath, { version: 1, jobs: [job] });
     const events: CronEvent[] = [];
+    const alerts: string[] = [];
     const continuePayload = createDeferredCore();
     const state = createCronRegressionState({
       storePath,
       defaultAgentId: "main",
+      sendCronFailureAlert: async ({ payload }) => {
+        alerts.push(payload.text ?? "");
+      },
       onEvent: (event) => events.push(structuredClone(event)),
       runSchedulerOwned: createScheduledGatewayRunner(),
       admitScheduledOccurrence: ({ job: stored }) =>
@@ -173,11 +250,32 @@ it.each<AccountCase>([
       ]);
       if (fails) {
         const reason = persisted?.state.lastError;
-        expect(reason).toContain(`Scheduled account "${accountId}" is unavailable`);
+        if (options.local === "ambiguous") {
+          expect(reason).toBe(routeError);
+          expect(persisted?.state.lastDeliveryStatus).toBe("not-delivered");
+        } else {
+          expect(reason).toContain(`Scheduled account "${accountId}" is unavailable`);
+        }
         expect(history.entries[0]?.error).toBe(reason);
         expect(history.entries[0]?.diagnostics?.summary).toContain(reason);
         expect(persisted?.state.lastDiagnosticSummary).toContain(reason);
         expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+        if (options.privateTopic) {
+          expect(persisted?.state.lastDeliveryStatus).toBe("not-delivered");
+          expect(alerts).toEqual([expect.stringContaining("creator's conversation")]);
+          expect(alerts[0]).toContain('toolsAllowMode to "exact" to exclude default tools');
+          expect(alerts[0]).not.toContain("couldn't confirm");
+          if (options.privateTopic === "at") {
+            expect(persisted?.enabled).toBe(false);
+            expect(persisted?.state.nextRunAtMs).toBeUndefined();
+            expect(alerts[0]).toContain(
+              "enable this one-time automation again for one fresh attempt",
+            );
+          } else {
+            expect(persisted?.enabled).toBe(true);
+            expect(alerts[0]).not.toContain("one-time");
+          }
+        }
       } else {
         expect(persisted?.state.lastError).toBeUndefined();
         expect(runEmbeddedAgentMock.mock.calls[0]?.[0].toolsAllow).toEqual(toolsAllow);

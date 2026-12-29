@@ -105,9 +105,18 @@ export function chatSendPreparationConfig(
       load: cfg.plugins?.load,
       slots: cfg.plugins?.slots,
       entries: Object.fromEntries(
-        Object.entries(cfg.plugins?.entries ?? {}).map(
-          ([id, { enabled, hooks, subagent, llm }]) => [id, { enabled, hooks, subagent, llm }],
-        ),
+        Object.entries(cfg.plugins?.entries ?? {})
+          .filter(
+            ([, { enabled, hooks, subagent, llm }]) =>
+              enabled !== undefined ||
+              hooks !== undefined ||
+              subagent !== undefined ||
+              llm !== undefined,
+          )
+          .map(([id, { enabled, hooks, subagent, llm }]) => [
+            id,
+            { enabled, hooks, subagent, llm },
+          ]),
       ),
     },
     channels: {

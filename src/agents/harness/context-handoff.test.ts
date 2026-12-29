@@ -368,13 +368,22 @@ it("keeps the conversation of a tool-heavy history ahead of older tool output", 
 });
 
 it("includes older tool work only while the entire 1M handoff fits in 64 KB", () => {
-  const toolIds = (turns: number, size: number) => {
-    const history = Array.from({ length: turns }, (_, index) => [
-      userTurn(`ASK ${index}`),
-      reply(A, "checking", `call-${index}`),
-      toolResult(`call-${index}`, "r".repeat(3_500)),
-      reply(A, `DONE ${index} ${"a".repeat(size)}`),
-    ]).flat();
+  const toolIds = (turns: number, size: number, summaryBytes = 0) => {
+    const summary: AgentMessage = {
+      role: "compactionSummary",
+      summary: "s".repeat(summaryBytes),
+      tokensBefore: 90_000,
+      timestamp: clock++,
+    };
+    const history = [
+      ...(summaryBytes ? [summary] : []),
+      ...Array.from({ length: turns }, (_, index) => [
+        userTurn(`ASK ${index}`),
+        reply(A, "checking", `call-${index}`),
+        toolResult(`call-${index}`, "r".repeat(3_500)),
+        reply(A, `DONE ${index} ${"a".repeat(size)}`),
+      ]).flat(),
+    ];
     const view = selectNativeSwitchHistory({
       messages: history,
       route: B,
@@ -391,6 +400,61 @@ it("includes older tool work only while the entire 1M handoff fits in 64 KB", ()
   expect(toolIds(2, 1_000)).toEqual(["call-0", "call-1"]);
   expect(toolIds(3, 25_000)).toEqual(["call-2"]);
   expect(toolIds(3, 18_000)).toEqual(["call-1", "call-2"]);
+  // A compaction summary is part of that size, though it takes no room from the conversation.
+  expect(toolIds(3, 18_000, 30_000)).toEqual(["call-2"]);
+});
+
+it("counts a pinned compaction summary against a limit the operator set", () => {
+  const summary: AgentMessage = {
+    role: "compactionSummary",
+    summary: `SUMMARY ${"s".repeat(30_000)}`,
+    tokensBefore: 90_000,
+    timestamp: clock++,
+  };
+  const messages = [
+    summary,
+    ...Array.from({ length: 40 }, (_, index) => exchange(A, index)).flat(),
+  ];
+  const size = (contextHandoff?: { maxBytes?: number; windowShare?: number }) =>
+    JSON.stringify(
+      selectNativeSwitchHistory({
+        messages,
+        route: B,
+        sessionKey: "agent:main:test",
+        historyTool: true,
+        contextTokens: 150_000,
+        config: { agents: { defaults: { contextHandoff } } },
+      })!.messages,
+    ).length;
+  expect(size()).toBeGreaterThan(60_000);
+  expect(size({ maxBytes: 48_000 })).toBeLessThan(55_000);
+  expect(size({ windowShare: 0.08 })).toBeLessThan(55_000);
+});
+
+// B's turns after a switch: only the first reply records the view, and the later prompts grow by far
+// more tokens than their text holds at the default density.
+const denseTurns = (record: ContextHandoffRecord) =>
+  [40_000, 70_000, 100_000].flatMap((input, index) => {
+    const answer = Object.assign(reply(B, `done ${index}`), { usage: { input } }) as AgentMessage;
+    return [userTurn(`dense ${index}`), index ? answer : withContextHandoff(answer, record)];
+  });
+
+it("keeps a native view's size when later replies measure denser history", () => {
+  const history = Array.from({ length: 40 }, (_, index) => exchange(A, index)).flat();
+  const native = (messages: AgentMessage[], route = B) =>
+    selectNativeSwitchHistory({
+      messages,
+      route,
+      sessionKey: "agent:main:test",
+      historyTool: true,
+      contextTokens: 150_000,
+    })!;
+  const first = native(history);
+  const later = [...history, ...denseTurns(first.record!)];
+  expect(native(later, "openai/other").maxBytes).toBeLessThan(first.maxBytes);
+  const resumed = native(later);
+  expect(resumed.maxBytes).toBe(first.maxBytes);
+  expect(resumed.messages.slice(0, first.messages.length)).toEqual(first.messages);
 });
 
 it("never splits a tool call from its result", () => {
@@ -600,6 +664,9 @@ it("keeps a compaction summary larger than the cap in a switch view", () => {
   const view = viewOf(history, B)!;
   expect(view.omitted).toBeGreaterThan(0);
   expect(view.messages[1]).toBe(summary);
+  // The turns since that summary keep the room they have without one.
+  const recent = viewOf(history.slice(1), B)!.messages.slice(1);
+  expect(view.messages.slice(2)).toEqual(recent);
   // A summary that fits the configured transcript limit alone, but not with the pointer, would be
   // cut with it: recent turns take its place.
   const nearLimit = { ...summary, summary: `SUMMARY ${"s".repeat(19_800)}` };
@@ -630,6 +697,73 @@ it("replays the whole history on a warm return to a model whose run was served i
   clock += 10 * 60_000;
   const cold = [...away, userTurn("question 44")];
   expect(viewOf(cold, B, away.length)?.switched).toBe(true);
+});
+
+it("repeats a model's view on a warm return after denser history measured a smaller cap", () => {
+  const onA = Array.from({ length: 40 }, (_, index) => exchange(A, index)).flat();
+  const caps: number[] = [];
+  const view = (history: AgentMessage[]) =>
+    selectView({
+      messages: [...history, userTurn("next")],
+      pendingStart: history.length,
+      route: B,
+      maxBytes: (bytesPerToken) => {
+        caps.push(bytesPerToken);
+        return 10_000 * bytesPerToken;
+      },
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      entryId: () => undefined,
+      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    })!;
+  const first = view(onA);
+  const onB = denseTurns(first.record!);
+  const returned = view([...onA, ...onB, ...exchange("openai/other", 42, 100)]);
+  // The run that returns measures denser history than the one it resumes.
+  expect(Math.min(...caps)).toBeLessThan(caps[0]!);
+  const opening = first.messages.slice(0, -1);
+  expect(returned.messages.slice(0, opening.length)).toEqual(opening);
+});
+
+it("repeats a returning model's view after later text measured a larger cap", () => {
+  let prompt = 0;
+  // Each turn on B adds 10,000 tokens to its prompt.
+  const onB = (turns: number, size: number) =>
+    Array.from({ length: turns }, (_, index) => {
+      prompt += 10_000;
+      const [asked, answer] = exchange(B, index, size) as [AgentMessage, AgentMessage];
+      return [asked, Object.assign(answer, { usage: { input: prompt } }) as AgentMessage];
+    }).flat();
+  let measured = 0;
+  const view = (history: AgentMessage[]) =>
+    selectView({
+      messages: [...history, userTurn("next")],
+      pendingStart: history.length,
+      route: B,
+      maxBytes: (bytesPerToken) => {
+        measured++;
+        return 16_000 * bytesPerToken;
+      },
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      entryId: () => undefined,
+      pointer: () => ({ sessionKey: "agent:main:switch", historyTool: true }),
+    });
+  // B read everything, then missed 45 KB: more than its cap at this density.
+  const away = [
+    ...onB(6, 20_000),
+    ...Array.from({ length: 15 }, (_, index) => exchange(A, index)).flat(),
+  ];
+  const first = view(away)!;
+  expect(first.record).toBeDefined();
+  const measuredForSwitch = measured;
+  const back = onB(10, 40_000);
+  back[1] = withContextHandoff(back[1]!, first.record!);
+  // The density since would admit those 45 KB, but that return was already decided.
+  const again = view([...away, ...back, ...exchange(A, 99, 100)]);
+  const opening = first.messages.slice(0, -1);
+  expect(again?.messages.slice(0, opening.length)).toEqual(opening);
+  expect(measuredForSwitch).toBe(1);
 });
 
 describe("idle return", () => {
@@ -707,23 +841,22 @@ describe("idle return", () => {
   });
 
   it.each([
-    ["a final reply sent through the message tool", { final: true }, [], false, true],
-    ["a reply sent beside other finished work", { final: true }, ["exec"], false, true],
-    ["a final reaction", { action: "react", emoji: "👍", final: true }, [], false, true],
-    ["a reaction that is not the whole reply", { action: "react" }, [], false, false],
+    ["a final reply sent through the message tool", { final: true }, [], false],
+    ["a reply sent beside other finished work", { final: true }, ["exec"], false],
+    ["a final reaction", { action: "react", emoji: "👍", final: true }, [], false],
+    ["a reaction that is not the whole reply", { action: "react" }, [], false],
     [
       "a reaction cleared by an empty emoji",
       { action: "react", emoji: "", final: true },
       [],
       false,
-      false,
     ],
-    ["a removed reaction", { action: "react", remove: true, final: true }, [], false, false],
-    ["a send that was only a preview", { dryRun: true, final: true }, [], false, false],
-    ["a progress update sent through the message tool", { final: false }, [], false, false],
-    ["a reply that failed to send", { final: true }, [], true, false],
-    ["a reply sent while waiting on subagents", { final: true }, ["sessions_yield"], false, false],
-  ] as const)("reads a cold return after %s", (_name, args, siblings, failed, opens) => {
+    ["a removed reaction", { action: "react", remove: true, final: true }, [], false],
+    ["a send that was only a preview", { dryRun: true, final: true }, [], false],
+    ["a progress update sent through the message tool", { final: false }, [], false],
+    ["a reply that failed to send", { final: true }, [], true],
+    ["a reply sent while waiting on subagents", { final: true }, ["sessions_yield"], false],
+  ] as const)("reads a cold return after %s", (_name, args, siblings, failed) => {
     const history = session().slice(0, -1);
     const sent = large(reply(A, "", "send"));
     Object.assign(sent, {
@@ -753,7 +886,7 @@ describe("idle return", () => {
     );
     const cold = clock + 24 * 60 * MINUTE;
     const view = idleView([...history, userTurn("back")], history.length, cold);
-    expect(view?.idle).toBe(opens ? true : undefined);
+    expect(view?.idle).toBe(true);
   });
 
   it("keeps the full history on a warm return", () => {
@@ -857,12 +990,144 @@ describe("idle return", () => {
     },
   );
 
-  it("keeps the full history when the last turn waits on its tools", () => {
+  it("opens a bounded view when the last turn waits on its tools", () => {
     const history = [...session(), userTurn("spawn the workers")];
     history.push(large(reply(A, "spawning", "call-1")));
     history.push(toolResult("call-1", "spawned"));
     const later = clock + 24 * 60 * MINUTE;
-    expect(idleView([...history, userTurn("done?")], history.length, later)).toBeUndefined();
+    const view = idleView([...history, userTurn("done?")], history.length, later)!;
+    expect(view.idle).toBe(true);
+    expect(view.messages).toEqual(expect.arrayContaining(history.slice(-3)));
+  });
+
+  it("continues the view of a silent turn that follows an unanswered message", () => {
+    const history = [...session(), userTurn("check the deploy"), userTurn("anything new?")];
+    const silent = withContextHandoff(large(reply(A, "NO_REPLY"), 32_000), {
+      omitted: 5,
+      idle: true,
+    });
+    const view = selectView({
+      messages: [...history, userTurn("and now?")],
+      // Replay drops the silent reply, which alone records the view its turn was served.
+      recorded: [...history, silent],
+      pendingStart: history.length,
+      route: A,
+      maxBytes: 20_000,
+      now: clock,
+      cacheLifetimeMs: lifetime,
+      entryId: () => undefined,
+      pointer: () => ({ sessionKey: "agent:main:idle", historyTool: true }),
+    });
+    expect(view?.omitted).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ["a silent reply", [{ type: "text", text: "NO_REPLY" }], "stop"],
+    ["a reply cut off while thinking", [{ type: "thinking", thinking: "Let me see" }], "length"],
+    ["a reply that failed while thinking", [{ type: "thinking", thinking: "Let me" }], "error"],
+    ["a reply stopped while thinking", [{ type: "thinking", thinking: "Let me" }], "aborted"],
+  ] as const)("opens on and records the prompt of %s that replay drops", (_name, content, stop) => {
+    const history = [...session(), userTurn("check the deploy")];
+    large(history.at(-2)!, 100_000);
+    const dropped = large(reply(A, ""));
+    Object.assign(dropped, { content, stopReason: stop });
+    const returning = userTurn("and now?");
+    const view = (rounds: AgentMessage[]) =>
+      selectView({
+        messages: [...history, returning, ...rounds],
+        recorded: [...history, dropped, returning, ...rounds],
+        pendingStart: history.length,
+        route: A,
+        maxBytes: 20_000,
+        now: clock + 24 * 60 * MINUTE,
+        cacheLifetimeMs: lifetime,
+        entryId: () => undefined,
+        pointer: () => ({ sessionKey: "agent:main:idle", historyTool: true }),
+        idleReturn: { minPromptTokens: 150_000 },
+      })!;
+    const first = view([]);
+    expect(first.record).toMatchObject({ idle: true, promptTokensBefore: 160_000 });
+    const round = [
+      withContextHandoff(reply(A, "checking", "call-1"), first.record!),
+      toolResult("call-1", "ok"),
+    ];
+    expect(view(round).record).toEqual(first.record);
+  });
+
+  it("keeps the view when the reply it was served to ends while thinking", () => {
+    const history = session();
+    const returning = userTurn("back");
+    const cold = clock + 24 * 60 * MINUTE;
+    const view = (messages: AgentMessage[], recorded: AgentMessage[], pendingStart: number) =>
+      selectView({
+        messages,
+        recorded,
+        pendingStart,
+        route: A,
+        maxBytes: 20_000,
+        now: cold,
+        cacheLifetimeMs: lifetime,
+        entryId: () => undefined,
+        pointer: () => ({ sessionKey: "agent:main:idle", historyTool: true }),
+        idleReturn: { minPromptTokens: 150_000 },
+      })!;
+    const first = view([...history, returning], [...history, returning], history.length);
+    const died = withContextHandoff(large(reply(A, ""), 32_000), first.record!);
+    Object.assign(died, {
+      content: [{ type: "thinking", thinking: "Let me see" }],
+      stopReason: "error",
+      timestamp: cold,
+    });
+    const next = userTurn("still there?");
+    const later = view(
+      [...history, returning, next],
+      [...history, returning, died, next],
+      history.length + 1,
+    );
+    expect(later.messages.slice(0, first.messages.length)).toEqual(first.messages);
+    expect(later.messages.at(-1)).toBe(next);
+  });
+
+  it("does not count a switch that failed unanswered when the first model continues", () => {
+    const history = session();
+    large(history.at(-1)!, 120_000);
+    const asked = userTurn("try the other model");
+    const view = (route: string, messages: AgentMessage[], recorded: AgentMessage[], end: number) =>
+      selectView({
+        messages,
+        recorded,
+        pendingStart: end,
+        route,
+        maxBytes: 20_000,
+        now: clock + 24 * 60 * MINUTE,
+        cacheLifetimeMs: lifetime,
+        entryId: () => undefined,
+        pointer: () => ({ sessionKey: "agent:main:idle", historyTool: true }),
+      });
+    const onB = view(B, [...history, asked], [...history, asked], history.length)!;
+    const failed = withContextHandoff(reply(B, ""), onB.record!);
+    Object.assign(failed, {
+      content: [{ type: "thinking", thinking: "Let me see" }],
+      stopReason: "error",
+    });
+    const next = userTurn("continue");
+    const messages = [...history, asked, next];
+    const recorded = [...history, asked, failed, next];
+    expect(view(A, messages, recorded, history.length + 1)).toBeUndefined();
+    // The failed model still repeats the view it read.
+    const retried = view(B, messages, recorded, history.length + 1)!;
+    expect(retried.messages.slice(0, onB.messages.length)).toEqual(onB.messages);
+  });
+
+  it("keeps a limit the user stated between the first and last message", () => {
+    const limit = userTurn("Review only; do not publish.");
+    const later = Array.from({ length: 30 }, (_, index) => exchange(A, 100 + index)).flat();
+    const history = [...session(), limit, ...later];
+    large(history.at(-1)!);
+    const cold = clock + 24 * 60 * MINUTE;
+    const view = idleView([...history, userTurn("continue")], history.length, cold)!;
+    expect(view.omitted).toBeGreaterThan(0);
+    expect(view.messages).toContain(limit);
   });
 
   it("repeats the decision on the request's later tool rounds", () => {

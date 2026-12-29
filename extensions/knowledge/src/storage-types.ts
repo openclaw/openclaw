@@ -1,5 +1,5 @@
 import type { SourceIdentity } from "./ingestion-contract.js";
-import type { LoadedRecord, Scope } from "./model.js";
+import type { LoadedRecord } from "./model.js";
 import { CorrectInput, WithdrawInput, type Receipt } from "./mutation-contract.js";
 import type { FileChange } from "./publication-files.js";
 import type { PlannedItem } from "./remember.js";
@@ -12,8 +12,7 @@ export const canonical = (x: unknown): string =>
       ? Object.fromEntries(Object.entries(v).toSorted(([a], [b]) => a.localeCompare(b)))
       : v,
   );
-export const scopeKey = (scope: Scope) =>
-  scope.visibility === "conversation" ? `conversations/${scope.sessionId}` : "private";
+export { scopeKey } from "./model.js";
 export const blocked = () =>
   new Error(
     "Knowledge publication pending or conflicted; inspect mutation history and retry the original request. No partial catalog returned.",

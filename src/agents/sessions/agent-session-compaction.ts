@@ -36,14 +36,18 @@ import { estimateContextTokens, type CompactionResult } from "../runtime/index.j
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import {
+  agentSessionAnnounceCompaction,
+  type AnnouncedCompaction,
   agentSessionRecoverPreparedCompaction,
   agentSessionDeferredToolNames,
   agentSessionRunWarmCompaction,
   type AgentSessionConfig,
+  type AgentSessionEvent,
 } from "./agent-session-types.js";
 import { compactionErrorMessage } from "./agent-session-utils.js";
 import { formatNoModelSelectedMessage } from "./auth-guidance.js";
 import {
+  CheckpointFitError,
   CheckpointSummaryError,
   collectCheckpointMessages,
   createColdCheckpointRequest,
@@ -113,9 +117,12 @@ type CompactionWorkOptions = {
   pendingUserEntryId?: string;
   minimumTail?: true;
   onSummaryReady?: () => void;
+  onCheckpointFits?: () => void;
   warmSummary?: WarmCheckpointSummary;
   transport?: CompactionTransportBudget;
   precomputed?: PromptCacheIdleCompaction;
+  /** Current size when a prepared summary is applied at the trigger, not on an idle return. */
+  tokensBefore?: number;
   summaryTimeoutMs?: number;
   historyGuard?: CompactionRequestConstraints["historyGuard"];
 };
@@ -314,7 +321,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     const budget = this.modelWindowRequestBudget();
     // The committed entry includes the recovery guidance chosen at append time.
     // A later reconciliation may run under a different tool policy.
-    const result = { ...idle.result, summary: entry.summary };
+    const result = { ...idle.result, summary: entry.summary, tokensBefore: entry.tokensBefore };
     const tokensAfter = this.publishCompactionContext(
       result,
       (messages) =>
@@ -336,7 +343,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       outcome,
       hooksHandled ? { hooksHandled: true } : {},
     );
-    return outcome;
+    return { ...outcome, idle: entry["__openclaw"]?.idle === true };
   }
 
   private emitCompletedCompaction(
@@ -510,8 +517,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         systemPrompt,
         tools,
       }).fixedTokens;
-      const servingWindow =
-        checkpointContextWindow(model, requestBudget?.contextWindow) ?? Number.POSITIVE_INFINITY;
+      const knownWindow = checkpointContextWindow(model, requestBudget?.contextWindow);
+      const servingWindow = knownWindow ?? Number.POSITIVE_INFINITY;
       const { messages: sessionMessages } = this.agent.state;
       const { lastUsageIndex, usageTokens } = estimateContextTokens(sessionMessages);
       const measuredResponse =
@@ -533,10 +540,11 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         options.mode === "auto" && requestBudget
           ? requestBudget.reserveTokens
           : options.settings.reserveTokens;
+      const summaryMaxTokens = compactionSummaryMaxTokens(model, reserveTokens);
       const coldOptions: SimpleStreamOptions = {
         apiKey: auth.apiKey,
         headers: auth.headers,
-        maxTokens: compactionSummaryMaxTokens(model, reserveTokens),
+        maxTokens: summaryMaxTokens,
       };
       if (model.reasoning && compactionThinkingLevel) {
         coldOptions.reasoning = resolveAgentReasoningOption(model, compactionThinkingLevel);
@@ -546,32 +554,41 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       let coldRequest: CheckpointRequest | undefined;
       const cold: CheckpointRequest = async (instruction, signal, onProgress) => {
         if (!coldRequest) {
-          const transport = readCompactionOutputLimit(
-            await options.transport?.resolveOutputTokens?.(model, {
-              maxTokens: coldOptions.maxTokens,
-              reasoning: coldOptions.reasoning,
-              hasTools: Boolean(tools?.length),
-            }),
-          );
-          signal.throwIfAborted();
-          const window = Math.min(
-            servingWindow,
-            transport.contextWindow ?? Number.POSITIVE_INFINITY,
-          );
-          const reservedTokens = Math.max(
-            reserveTokens,
-            resolveCompletionTokenReservation(
-              model,
-              coldOptions.maxTokens ?? model.maxTokens,
-              coldOptions.reasoning,
-            ),
-            // A rebuilt request runs the final model hook, but does not inherit
-            // the foreground call's onPayload callback.
-            options.transport?.summaryOutputMutable
-              ? 0
-              : (requiredReplyTokens(window, transport) ?? 0),
-          );
-          const inputTokens = (window - reservedTokens) / Math.max(1, sameRouteMeasuredScale);
+          const resolveRequestLimits = async (maxTokens: number) => {
+            const transport = readCompactionOutputLimit(
+              await options.transport?.resolveOutputTokens?.(model, {
+                maxTokens,
+                reasoning: coldOptions.reasoning,
+                hasTools: Boolean(tools?.length),
+              }),
+            );
+            signal.throwIfAborted();
+            const window = Math.min(
+              servingWindow,
+              transport.contextWindow ?? Number.POSITIVE_INFINITY,
+            );
+            const reservedTokens = Math.max(
+              reserveTokens,
+              resolveCompletionTokenReservation(model, maxTokens, coldOptions.reasoning),
+              // A rebuilt request runs the final model hook, but does not inherit
+              // the foreground call's onPayload callback.
+              options.transport?.summaryOutputMutable
+                ? 0
+                : (requiredReplyTokens(window, transport) ?? 0),
+            );
+            const inputTokenLimit = window - reservedTokens;
+            const requestFixedTokens = fixedTokens + transport.additionalInputTokens;
+            return {
+              inputTokenLimit,
+              fixedTokens: requestFixedTokens,
+              promptTokens: Math.floor(
+                (inputTokenLimit / Math.max(1, sameRouteMeasuredScale) - requestFixedTokens) /
+                  SAFETY_MARGIN,
+              ),
+            };
+          };
+          const requestLimits = await resolveRequestLimits(summaryMaxTokens);
+          const largerMaxTokens = compactionSummaryMaxTokens(model, reserveTokens, knownWindow);
           coldRequest = createColdCheckpointRequest({
             pathEntries,
             model,
@@ -582,9 +599,15 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             options: coldOptions,
             rejectedRequests: this.rejectedCompactionRequests,
             getDeferredToolNames: this[agentSessionDeferredToolNames],
-            promptTokens: Math.floor(
-              (inputTokens - fixedTokens - transport.additionalInputTokens) / SAFETY_MARGIN,
-            ),
+            ...requestLimits,
+            ...(largerMaxTokens > summaryMaxTokens
+              ? {
+                  largerReply: {
+                    maxTokens: largerMaxTokens,
+                    promptTokens: (await resolveRequestLimits(largerMaxTokens)).promptTokens,
+                  },
+                }
+              : {}),
             onResponse: (response) => recordSessionModelUsage(this.sessionManager, response.usage),
           });
         }
@@ -681,11 +704,16 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       throw new Error("Compaction must retain an entry on the current session branch.");
     }
     if (completedCompaction === compactionResult && !fits(completedCompaction)) {
-      throw new Error(
+      throw new CheckpointFitError(
         "The finalized compaction exceeds the foreground request budget. Reduce the request or select a larger context window.",
       );
     }
 
+    options.onCheckpointFits?.();
+    const reported =
+      options.tokensBefore === undefined
+        ? completedCompaction
+        : { ...completedCompaction, tokensBefore: options.tokensBefore };
     const idleTarget = preparedIdle ? this.sessionManager.getSessionTarget() : undefined;
     const idleSource = preparedIdle
       ? await resolveIdleCompactionSource(preparedIdle, this.sessionManager, options.signal)
@@ -707,6 +735,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             idleSource,
             this.sessionManager,
             this.sessionManager[sessionManagerReadTranscriptBranch](),
+            true,
           ))
       ) {
         return undefined;
@@ -737,10 +766,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         this.sessionManager.appendCompactionAsync(
           completedCompaction.summary,
           completedCompaction.firstKeptEntryId,
-          completedCompaction.tokensBefore,
+          reported.tokensBefore,
           completedCompaction.details,
           fromExtension,
-          { itemId: options.itemId, ...(preparedIdle ? { idle: true as const } : {}) },
+          {
+            itemId: options.itemId,
+            ...(preparedIdle && options.tokensBefore === undefined ? { idle: true as const } : {}),
+          },
           tokensAfter,
           preparedIdle || options.historyGuard ? options.itemId : undefined,
         );
@@ -795,7 +827,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         entryId,
         recoveredEntry: recovered?.entry,
         tokensAfter: this.publishCompactionContext(
-          completedCompaction,
+          reported,
           estimateTokensAfter,
           onContextReplaced,
           recovered?.messages,
@@ -812,7 +844,28 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
 
     await this.notifyCompactionExtension(entryId, fromExtension, recoveredEntry);
 
-    return { status: "completed", result: completedCompaction, tokensAfter };
+    return { status: "completed", result: reported, tokensAfter };
+  }
+
+  [agentSessionAnnounceCompaction](hooksHandled: boolean): AnnouncedCompaction {
+    const itemId = generateSessionEntryId();
+    const event = {
+      reason: "threshold",
+      itemId,
+      ...(hooksHandled ? { hooksHandled } : {}),
+    } as const;
+    this.emit({ type: "compaction_start", ...event });
+    const announced: AnnouncedCompaction = {
+      itemId,
+      open: true,
+      [Symbol.dispose]: () => {
+        if (announced.open) {
+          announced.open = false;
+          this.emit({ type: "compaction_end", ...event, outcome: { status: "aborted" } });
+        }
+      },
+    };
+    return announced;
   }
 
   async [agentSessionRunWarmCompaction](
@@ -824,6 +877,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       historyGuardLimits?: { maxBytes: number; maxEvents: number };
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
+      tokensBefore?: number;
+      announced?: AnnouncedCompaction;
       onError?: (error: unknown) => void;
     },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
@@ -833,8 +888,26 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       ? { hooksHandled: true }
       : {};
 
-    const itemId = generateSessionEntryId();
-    this.emit({ type: "compaction_start", reason, itemId, ...hooksHandled });
+    const announced = options.announced?.open ? options.announced : undefined;
+    const itemId = announced?.itemId ?? generateSessionEntryId();
+    let started = false;
+    const start = () => {
+      started = true;
+      if (announced) {
+        announced.open = false;
+        return;
+      }
+      this.emit({ type: "compaction_start", reason, itemId, ...hooksHandled });
+    };
+    const end = (outcome: Extract<AgentSessionEvent, { type: "compaction_end" }>["outcome"]) => {
+      if (started) {
+        this.emit({ type: "compaction_end", reason, itemId, outcome, ...hooksHandled });
+      }
+    };
+    // A prepared summary that does not fit is replaced by an ordinary compaction, which announces itself.
+    if (!options.precomputed) {
+      start();
+    }
     const abortController = new AbortController();
     this.autoCompactionAbortController = abortController;
 
@@ -860,16 +933,13 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,
         ...(summary ? { warmSummary: summary } : {}),
-        ...(options.precomputed ? { precomputed: options.precomputed } : {}),
+        ...(options.precomputed
+          ? { precomputed: options.precomputed, onCheckpointFits: start }
+          : {}),
+        ...(options.tokensBefore === undefined ? {} : { tokensBefore: options.tokensBefore }),
       });
       if (outcome.status !== "completed") {
-        this.emit({
-          type: "compaction_end",
-          reason,
-          itemId,
-          outcome,
-          ...hooksHandled,
-        });
+        end(outcome);
         return undefined;
       }
       this.emitCompletedCompaction(reason, itemId, outcome, hooksHandled);
@@ -879,23 +949,11 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         throw error;
       }
       if (abortController.signal.aborted) {
-        this.emit({
-          type: "compaction_end",
-          reason,
-          itemId,
-          outcome: { status: "aborted" },
-          ...hooksHandled,
-        });
+        end({ status: "aborted" });
         return undefined;
       }
       const errorMessage = compactionErrorMessage(error, "compaction failed");
-      this.emit({
-        type: "compaction_end",
-        reason,
-        itemId,
-        ...hooksHandled,
-        outcome: { status: "failed", reason: `Auto-compaction failed: ${errorMessage}` },
-      });
+      end({ status: "failed", reason: `Auto-compaction failed: ${errorMessage}` });
       if (!(error instanceof CheckpointSummaryError) || error.hasRequestFailure) {
         options.onError?.(error);
       }

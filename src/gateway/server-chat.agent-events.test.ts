@@ -1692,6 +1692,17 @@ describe("agent event handler", () => {
       absent: "errorMessage",
     },
     {
+      name: "stalled agent",
+      sessionKey: "session-stalled-agent",
+      data: {
+        aborted: true,
+        stopReason: "aborted",
+        error: "the agent made no progress, so OpenClaw stopped it",
+      },
+      expected: { state: "aborted", stopReason: "aborted" },
+      absent: "errorMessage",
+    },
+    {
       name: "timeout without error text",
       sessionKey: "session-idle",
       data: { aborted: true, stopReason: "timeout", timeoutPhase: "idle" },
@@ -2981,6 +2992,35 @@ describe("agent event handler", () => {
       observe(fallback);
       expect(changes()).toHaveLength(2);
       expect(changes()[1]).toMatchObject({ session: { activeModel: "fallback" } });
+    });
+
+    it("retries an unchanged incognito model when the first snapshot had no row", () => {
+      const { changes, observe, sessionEventSubscribers } = createModelHarness();
+      const sessionKey = "agent:main:dashboard:incognito-model";
+      sessionEventSubscribers.subscribe("conn-model");
+      loadGatewaySessionLifecycleSnapshotMock.mockReturnValueOnce({ row: null });
+      observe(PRIMARY_MODEL, sessionKey);
+      expect(changes()).toHaveLength(0);
+      observe(PRIMARY_MODEL, sessionKey);
+      observe(PRIMARY_MODEL, sessionKey);
+      expect(changes()).toHaveLength(1);
+      expect(changes()[0]).toMatchObject({ session: { key: sessionKey, activeModel: "primary" } });
+    });
+
+    it("withholds a rowless model change for an alias of a private session", () => {
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        session: { mainKey: "dashboard:incognito-model" },
+      });
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      const { changes, observe, sessionEventSubscribers } = createModelHarness();
+      sessionEventSubscribers.subscribe("conn-model");
+      loadGatewaySessionLifecycleSnapshotMock.mockReturnValueOnce({ row: null });
+      observe(PRIMARY_MODEL, "agent:main:main");
+      expect(changes()).toHaveLength(0);
+      expect(logErrorMock).not.toHaveBeenCalled();
+      observe(PRIMARY_MODEL, "agent:main:main");
+      expect(changes()).toHaveLength(1);
     });
 
     it("retries an unchanged model snapshot after publication fails", async () => {

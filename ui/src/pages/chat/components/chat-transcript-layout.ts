@@ -12,7 +12,6 @@ export type TranscriptContent = GuardedTranscriptItem | JSX.Element;
 export type TranscriptRow<T = unknown> = {
   compactActivity?: true;
   estimatedSize?: number;
-  retainDom?: boolean;
   prewarm?: boolean;
   streaming?: boolean;
 } & (
@@ -25,10 +24,6 @@ export type TranscriptLayoutProps = {
   messageElements: TranscriptMessageElements;
   rows: readonly TranscriptRow[];
   getContent: (index: number) => TranscriptContent;
-  activeRowKeys: ReadonlySet<string>;
-  preparingRowKey?: string;
-  forecastRowKeys?: ReadonlySet<string>;
-  unsettledRowKeys?: ReadonlySet<string>;
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>;
   header: JSX.Element;
   scrollElementRef: (element?: Element) => void;

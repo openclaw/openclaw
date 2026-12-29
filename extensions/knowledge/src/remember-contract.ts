@@ -208,7 +208,7 @@ export const conversationTools = {
   },
   finish_conversation: {
     kind: "action",
-    description: `Publish a fully read window's new excerpt-backed lessons and checkpoint together. Use an empty array if there are no new lessons. ${refreshInstruction} Never call for empty, missing, incomplete or failed history. A recovered receipt (alreadyPublished) adds no lessons. Count a new checkpoint write only when checkpointReceipt is present.`,
+    description: `Publish a read window's excerpt-backed lessons and checkpoint (also after an exhausted limit: 1 retry). Empty array if none. ${refreshInstruction} Never call for empty, missing, unretried incomplete or failed history. Recovered alreadyPublished adds no lessons. Count new checkpoint writes only with checkpointReceipt.`,
     input: FinishConversationInput,
     output: Type.Object(
       {
