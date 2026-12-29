@@ -61,17 +61,22 @@ function tabCursor(line: string) {
   if (!key || !Number.isFinite(through)) {
     return undefined;
   }
-  const first = tokens(key).filter((name) => name.startsWith("agent:"));
-  const third = tokens(activity ?? "").filter(Boolean);
-  const mentions = first.length
-    ? first
-    : third.every((name) => name.startsWith("agent:"))
-      ? third
-      : [];
-  const names = mentions.length ? mentions : /\s/u.test(key) ? [] : [key];
-  const direct = names.length === 1 && names[0] === key;
   const requestId = Check(requestIdSchema, receipt) ? receipt : undefined;
   const refreshId = Check(requestIdSchema, refresh) ? refresh : undefined;
+  const first = tokens(key).filter((name) => name.startsWith("agent:"));
+  const bare = tokens(key)[0] === key;
+  const exact =
+    !/\s/u.test(key) &&
+    (bare ||
+      (key.startsWith("agent:") &&
+        first.length === 1 &&
+        (requestId !== undefined || /^\d{13}$/u.test(activity ?? ""))));
+  const mentions =
+    exact && (first.length > 0 || requestId || /^\d{13}$/u.test(activity ?? ""))
+      ? [key]
+      : tokens(line).filter((name) => name.startsWith("agent:"));
+  const names = mentions.length ? mentions : bare ? [key] : [];
+  const direct = exact && names.length === 1 && names[0] === key;
   const listedAt =
     activity &&
     (/^\d{13}$/u.test(activity) || (direct && requestId && /^\d+$/u.test(activity))) &&
@@ -88,8 +93,10 @@ function tabCursor(line: string) {
   return {
     names: structured ? [key] : names.flatMap(legacyKeys),
     competing: new Set(names).size > 1,
+    direct,
+    label: key,
     writable,
-    entry: { through, listedAt, requestId, refreshId: writable ? refreshId : undefined },
+    entry: { through, listedAt, requestId, refreshId },
   };
 }
 
@@ -134,10 +141,10 @@ function readPage({ lines }: Page, key: string, positions: number[]) {
   for (const index of positions) {
     const line = lines[index]!;
     const tab = tabCursor(line);
-    if (tab) {
-      if (tab.competing) {
-        throw ambiguous(key);
-      }
+    if (tab?.competing) {
+      throw ambiguous(key);
+    }
+    if (tab && (tab.direct || !skipped.test(tab.label.replaceAll(key, "")))) {
       if (tab.writable && tab.names[0] === key) {
         entries.push(tab.entry);
         rows.push(index);
@@ -191,8 +198,6 @@ function readPage({ lines }: Page, key: string, positions: number[]) {
   if (entries.some((entry) => entry.through !== exactThrough)) {
     throw ambiguous(key);
   }
-  // Hand-written tab rows can prove progress without being safe to replace. A
-  // newer boundary wins, but only rows in the canonical format can be edited.
   const newest = legacyTabs.reduce(
     (max, entry) => Math.max(max, entry.through),
     exactThrough ?? -Infinity,
@@ -202,9 +207,10 @@ function readPage({ lines }: Page, key: string, positions: number[]) {
     throw ambiguous(key);
   }
   const current = [...entries, ...legacyTabs].filter((entry) => entry.through === through);
-  const legacy = current.findLast((entry) => entry.requestId) ?? current[0];
+  const ordinary = current.filter((entry) => !entry.refreshId);
+  const fallback = ordinary.findLast((entry) => entry.requestId) ?? ordinary[0];
   const keepsBoundary = legacyTabs.some((entry) => entry.through === through);
-  return { through, entries: current, rows, skippedAt, listedAt: legacy?.listedAt, keepsBoundary };
+  return { through, entries: current, rows, skippedAt, fallback, keepsBoundary };
 }
 
 function resolveCursor(
@@ -221,7 +227,7 @@ function resolveCursor(
     ? receipts.windowId(key, through)
     : undefined;
   const requestId = entries.find((entry) => entry.requestId === expected)?.requestId;
-  if (requestId && entries.some((entry) => entry.listedAt !== listedAt)) {
+  if (requestId) {
     const verified = entries.find(
       (entry) =>
         entry.requestId === requestId &&
@@ -284,7 +290,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     let target: Location | undefined;
     let tail: Location | undefined = last && { page: last, rows: [] };
     let skippedAt = -Infinity;
-    let legacyListedAt: number | undefined;
+    let fallback: Entry | undefined;
     const entries: Entry[] = [];
     for (const [page, positions] of index.get(key) ?? []) {
       const parsed = readPage(page, key, positions);
@@ -302,12 +308,13 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
       }
       if (parsed.through > newest) {
         target = location;
-        legacyListedAt = parsed.listedAt;
+        fallback = undefined;
         entries.length = 0;
       }
+      fallback ??= parsed.fallback;
       entries.push(...parsed.entries);
     }
-    const cursor = resolveCursor(key, entries, legacyListedAt, receipts);
+    const cursor = resolveCursor(key, entries, fallback?.listedAt, receipts);
     if (skippedAt > (cursor?.through ?? -Infinity)) {
       throw ambiguous(key);
     }

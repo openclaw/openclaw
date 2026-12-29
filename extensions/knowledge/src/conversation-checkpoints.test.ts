@@ -63,6 +63,17 @@ it.each(["", ":", ".", " —"])(
   },
 );
 
+it("uses the full canonical key before considering legacy aliases", () => {
+  const full = key + "[blue]";
+  const page = note(1, [full, iso, through + 5, original].join("\t"));
+  const find = conversationCheckpoints(new Map([[1, page]]), {
+    ...receipts,
+    windowId: (name) => (name === full ? original : different),
+  });
+  expect(find(full).cursor).toEqual({ through, listedAt: through + 5, requestId: original });
+  expect(find(key).cursor).toBeUndefined();
+});
+
 it("does not borrow a cursor from a neighboring structured key", () => {
   const neighbor = key + ".";
   const page = note(1, [neighbor, iso, through + 5, receiptId].join("\t"));
@@ -110,9 +121,9 @@ it("uses a verified observation only for its own window and marker, regardless o
   ] as const) {
     const legacy = `${key}\t${iso}\t${through + 20}\t${original}`;
     const observation = [key, iso, through + marker, id, refresh].join("\t");
-    for (const [root, tail, fallback] of [
-      [legacy, observation, marker],
-      [observation, legacy, 20],
+    for (const [root, tail] of [
+      [legacy, observation],
+      [observation, legacy],
     ] as const) {
       const pages = new Map([
         [2, note(2, tail)],
@@ -120,11 +131,17 @@ it("uses a verified observation only for its own window and marker, regardless o
       ]);
       expect(conversationCheckpoints(pages, receipts)(key).cursor).toEqual({
         through,
-        listedAt: through + (confirmed ? 5 : fallback),
+        listedAt: through + (confirmed ? 5 : 20),
         requestId: original,
       });
     }
   }
+});
+
+it("does not treat a timestamp on a legacy tab skip as a saved boundary", () => {
+  const line = `- ${key} — skipped\t${iso}`;
+  const resolve = conversationCheckpoints(new Map([[1, note(1, line)]]), receipts);
+  expect(() => resolve(key)).toThrow("is ambiguous");
 });
 
 it.each([
@@ -169,9 +186,10 @@ it.each([
   ["`KEY`", "2", ""],
   ["`KEY`", "learned", "Green release"],
   ["Chat", "KEY", "2 lessons"],
+  ["Chat", "2 lessons", "KEY"],
   ["`KEY`", "2 lessons", original],
 ])("keeps a cursor with legacy note columns: %s / %s / %s", (label, activity, receipt) => {
-  const row = [label.replace("KEY", key), iso, activity.replace("KEY", key), receipt].join("\t");
+  const row = [label, iso, activity, receipt].map((cell) => cell.replace("KEY", key)).join("\t");
   const saved = conversationCheckpoints(new Map([[1, note(1, row)]]), receipts)(key);
   expect(saved.cursor).toEqual({
     through,
