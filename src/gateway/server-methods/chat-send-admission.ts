@@ -816,6 +816,9 @@ export async function admitChatSend(
         }),
       localInputAdmission,
       commitInitialInput,
+      ...(handler?.resolvedWorktreeBase
+        ? { resolvedWorktreeBase: handler.resolvedWorktreeBase }
+        : {}),
       setDiscardAbandonedPreparedMedia: setDiscardPreparedMedia,
     },
   };
