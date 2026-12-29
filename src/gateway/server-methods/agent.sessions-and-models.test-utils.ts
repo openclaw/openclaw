@@ -778,6 +778,7 @@ describe("gateway agent handler", () => {
         ? createAgentRunDeadlineError()
         : new DOMException("chat run timed out", "TimeoutError");
     const context = makeContext();
+    const respond = vi.fn();
     const runId = "gateway-agent-run-timeout-error";
     mocks.agentCommand.mockImplementationOnce(() => {
       const source = rpcSourceTesting.get(runId);
@@ -789,6 +790,7 @@ describe("gateway agent handler", () => {
 
     await invokeAgent(sessionParams("background cli task", "agent:main:main", runId), {
       context,
+      respond,
       reqId: runId,
     });
 
@@ -802,6 +804,12 @@ describe("gateway agent handler", () => {
       expect(
         context.dedupe.get("agent:gateway-agent-run-timeout-error")?.payload,
       ).not.toHaveProperty("timeoutPhase");
+      expect(respond).toHaveBeenLastCalledWith(
+        true,
+        expect.objectContaining({ runId, status: "timeout" }),
+        undefined,
+        expect.objectContaining({ runId }),
+      );
     });
   });
 
