@@ -404,16 +404,6 @@ export async function executeMessageSend(
     agentId,
   });
 
-  const replyToolContext = settleCrossContextReply({
-    channel,
-    action,
-    args: params,
-    text: sendPayload.message,
-    toolContext: input.toolContext,
-    cfg,
-    agentId,
-  });
-
   const responsePrefix = resolveResponsePrefixTemplate(
     resolveResponsePrefix(cfg, agentId ?? "", {
       channel,
@@ -444,6 +434,18 @@ export async function executeMessageSend(
     };
     applySendPayloadPartsToActionParams(params, sendPayload);
   }
+
+  // Judged on the prefixed text and the ids as requested, before inherited ones are filled in.
+  const replyPolicy = {
+    channel,
+    action,
+    args: { ...params },
+    toolContext: input.toolContext,
+    cfg,
+    agentId,
+  };
+  const judgedMessage = sendPayload.message;
+  const replyToolContext = settleCrossContextReply({ ...replyPolicy, text: judgedMessage });
 
   const initialReply = resolveAndApplyOutboundReplyToId(params, {
     channel,
@@ -552,6 +554,9 @@ export async function executeMessageSend(
   if (ttsPayload !== sendPayload.payload) {
     sendPayload = updateSendPayloadPartsFromReplyPayload(sendPayload, ttsPayload);
     applySendPayloadPartsToActionParams(params, sendPayload);
+    if (sendPayload.message !== judgedMessage) {
+      settleCrossContextReply({ ...replyPolicy, text: sendPayload.message });
+    }
   }
   delete params.voiceText;
   delete params.voiceProvider;

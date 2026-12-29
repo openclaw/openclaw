@@ -128,8 +128,21 @@ describe("confineChatTypes", () => {
       reply: "M9",
       refused: true,
     },
+    {
+      name: "a reply tag that repeated cleanup completes",
+      message: "[[[[[[[[reply_to_current]]reply_to_current]]reply_to_current]]reply_to:M9]] probe",
+      reply: "M9",
+      refused: true,
+    },
+    {
+      name: "a reply tag in the response prefix",
+      message: "probe",
+      responsePrefix: "[[reply_to:M9]]",
+      reply: "M9",
+      refused: true,
+    },
     { name: "an implicit reply", message: "probe", reply: "M1", refused: false },
-  ])("a thread turn's send with $name", async ({ message, reply, refused }) => {
+  ])("a thread turn's send with $name", async ({ message, responsePrefix, reply, refused }) => {
     const run = async (confine: boolean) => {
       const sent: unknown[] = [];
       registerPlugin({
@@ -150,6 +163,7 @@ describe("confineChatTypes", () => {
       const outcome = await runMessageAction({
         cfg: {
           channels: { testchat: { enabled: true } },
+          messages: { responsePrefix },
           tools: { message: { crossContext: confine ? { confineChatTypes: ["group"] } : {} } },
         } as OpenClawConfig,
         action: "send",
@@ -638,7 +652,14 @@ describe("confineChatTypes", () => {
   // It delivers into the thread its target carries ahead of `threadId`.
   const teamsChannel = "conversation:19:abc@thread.tacv2";
   const teamsThread = `${teamsChannel};messageid=1700000000001`;
-  it.each<Request & { replyStyle?: "thread" | "top-level"; boundByTarget?: true }>([
+  it.each<
+    Request & {
+      replyStyle?: "thread" | "top-level";
+      boundByTarget?: true;
+      boundThreadId?: string;
+      topLevelTurn?: true;
+    }
+  >([
     { name: "a send inheriting the thread", params: {}, confined: "allowed" },
     {
       name: "a send inheriting the top-level style",
@@ -690,9 +711,58 @@ describe("confineChatTypes", () => {
       boundByTarget: true,
       confined: "denied",
     },
+    {
+      name: "a send whose binding names the same thread twice",
+      params: {},
+      boundByTarget: true,
+      boundThreadId: "1700000000001",
+      confined: "allowed",
+    },
+    {
+      name: "a send whose binding names two threads",
+      params: {},
+      boundByTarget: true,
+      boundThreadId: "1700000000009",
+      confined: "denied",
+    },
+    // Without a thread Teams posts into the one it last saved for the channel.
+    {
+      name: "a top-level turn's send inheriting the thread it opens",
+      params: {},
+      topLevelTurn: true,
+      confined: "allowed",
+    },
+    {
+      name: "a top-level turn's send that declines its thread with topLevel",
+      params: { topLevel: true },
+      topLevelTurn: true,
+      confined: "denied",
+    },
+    {
+      name: "a top-level turn's poll that declines its thread with a null threadId",
+      action: "poll",
+      params: { threadId: null, pollQuestion: "Lunch?", pollOption: ["yes", "no"] },
+      topLevelTurn: true,
+      confined: "denied",
+    },
+    {
+      name: "a top-level turn's send to the top level under the top-level style",
+      params: { topLevel: true },
+      replyStyle: "top-level",
+      topLevelTurn: true,
+      confined: "allowed",
+    },
   ])(
     "judges a Teams thread turn: $name",
-    async ({ action = "send", replyStyle = "thread", params, boundByTarget, confined }) => {
+    async ({
+      action = "send",
+      replyStyle = "thread",
+      params,
+      boundByTarget,
+      boundThreadId = boundByTarget ? undefined : "1700000000001",
+      topLevelTurn,
+      confined,
+    }) => {
       const { msteamsPlugin } = await loadBundledPluginFacade<{ msteamsPlugin: ChannelPlugin }>({
         pluginId: "msteams",
         artifactBasename: "channel-plugin-api.ts",
@@ -710,11 +780,11 @@ describe("confineChatTypes", () => {
               context: {
                 To: boundByTarget ? teamsThread : teamsChannel,
                 ChatType: "channel",
-                ...(boundByTarget ? {} : { MessageThreadId: "1700000000001" }),
+                ...(boundThreadId ? { MessageThreadId: boundThreadId } : {}),
               },
             }),
             currentChannelProvider: "msteams",
-            currentMessageId: "1700000000002",
+            currentMessageId: topLevelTurn ? "1700000000001" : "1700000000002",
           },
           chatType: "channel",
         }),

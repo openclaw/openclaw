@@ -3,6 +3,8 @@ import {
   normalizeOptionalStringifiedId,
 } from "@openclaw/normalization-core/string-coerce";
 import { readToolStringParam } from "../../agents/tools/common.js";
+import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import { stripLeadingInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
 import { resolveSessionConversation } from "../../channels/plugins/session-conversation.js";
@@ -15,6 +17,7 @@ import type { InternalChannelThreadingToolContext } from "../../channels/threadi
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
+import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citation-control-markers.js";
 import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import { stripTargetProviderPrefix } from "./channel-target-prefix.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
@@ -288,11 +291,12 @@ function resolveNativeChatTargets(params: ConfinedAction, to: string): string[] 
 function describeOutsidePlacement(params: ConfinedAction, to: string): string | undefined {
   const { action, args, channel, toolContext } = params;
   const threading = getChannelPlugin(channel)?.threading;
-  const source = resolveSource(
-    channel,
-    toolContext,
-    resolveCarriedThreadId(params, normalizeOptionalString(toolContext?.currentChannelId)),
+  const boundThreadId = normalizeOptionalString(toolContext?.currentThreadTs);
+  const boundTargetThreadId = resolveCarriedThreadId(
+    params,
+    normalizeOptionalString(toolContext?.currentChannelId),
   );
+  const source = resolveSource(channel, toolContext, boundTargetThreadId);
   const known = new Set([source.message, source.thread]);
   const findOutside = (ids: string[]) => ids.find((id) => !known.has(id));
   const messageAddressed = threading?.threadAddressing === "message";
@@ -300,6 +304,16 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
   const changesMessage = MESSAGE_CHANGE_ACTIONS.has(action);
   if (!changesMessage && resolveChannelMessageActionFacts(action)?.crossContext !== "marker") {
     return undefined;
+  }
+  // `/tools/invoke` headers can name one thread and a target that carries another. Neither is known
+  // to be the turn's own.
+  if (
+    threadsApart &&
+    boundThreadId &&
+    boundTargetThreadId &&
+    boundThreadId !== boundTargetThreadId
+  ) {
+    return `is refused, because this call is bound to both thread="${boundTargetThreadId}" and thread="${boundThreadId}",`;
   }
   // From the top level these channels keep every thread and reply inside the target, judged above.
   if (!source.thread && !threadsApart) {
@@ -356,10 +370,14 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
         ? undefined
         : `thread="${sentThreadId}"`;
     }
-    if (!source.thread) {
-      return undefined;
-    }
     const optsOut = args.topLevel === true || args.threadId === null;
+    if (!source.thread) {
+      // This turn would open a thread, and a send that declines it can land in another one: Teams
+      // then uses the thread it last saved for the channel.
+      const inheriting = { ...args, topLevel: undefined, threadId: undefined };
+      const opened = optsOut && resolveDelivery({ ...params, args: inheriting }, to).threadId;
+      return opened ? "at the top level" : undefined;
+    }
     // A channel that names the thread a send inherits reports none only for a top-level post (a
     // Teams route with the top-level reply style).
     const inherited = resolveDelivery(params, to).threadId;
@@ -480,6 +498,25 @@ export function enforceConversationConfinement(
 }
 
 /**
+ * Core delivery parses the text more than once, and each cleanup can leave a new tag in it. This
+ * reads the text until nothing is left to remove, so it sees every id delivery can.
+ */
+function readReplyTagIds(text: string): string[] {
+  const ids: string[] = [];
+  let remaining = text;
+  let previous: string;
+  do {
+    previous = remaining;
+    const parsed = parseReplyDirectives(stripLeadingInboundMetadata(previous));
+    if (parsed.replyToId) {
+      ids.push(parsed.replyToId);
+    }
+    remaining = stripUnsupportedCitationControlMarkers(parsed.text);
+  } while (remaining !== previous);
+  return ids;
+}
+
+/**
  * Judges the reply ids a send's text names, once they are parsed. Returns the context to thread the
  * send with, which adds no implicit reply where a reply id can take the send out of its thread.
  */
@@ -488,9 +525,7 @@ export function settleConfinedReply(
 ): InternalChannelThreadingToolContext | undefined {
   const { args, channel, text, toolContext } = params;
   enforceConversationConfinement(params);
-  // Core delivery reads the text again, and cleanup can leave a new tag in it.
-  const replyTo = parseInlineDirectives(text).replyToId;
-  if (replyTo) {
+  for (const replyTo of readReplyTagIds(text)) {
     enforceConversationConfinement({ ...params, args: { ...args, replyTo } });
   }
   return replyCanLeaveThread(channel, toolContext)
