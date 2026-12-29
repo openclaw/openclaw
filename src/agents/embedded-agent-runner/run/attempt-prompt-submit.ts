@@ -227,9 +227,10 @@ export async function submitEmbeddedAttemptPrompt(input: {
             : undefined;
           assertRequestCurrent();
           const { compactBeforeRequest, measureRequestBoundaryCompaction } = input;
+          let requestContext = context;
           if (foregroundRequest && compactBeforeRequest) {
             const compact = async () => {
-              await compactBeforeRequest(
+              const fitted = await compactBeforeRequest(
                 async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
                   await input.onModelRequest?.(
                     compactionModel,
@@ -251,6 +252,16 @@ export async function submitEmbeddedAttemptPrompt(input: {
                 assembledView,
               );
               assertRequestCurrent();
+              if (fitted) {
+                requestContext = fitted;
+                await input.onModelRequest?.(
+                  model,
+                  fitted,
+                  options?.signal,
+                  input.prepareRequestTokenPressure?.(fitted, model),
+                );
+                assertRequestCurrent();
+              }
             };
             await (measureRequestBoundaryCompaction
               ? measureRequestBoundaryCompaction(compact)
@@ -295,7 +306,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
               const key = persistedUserTurnKey(recorder);
               return (
                 key &&
-                context.messages.some(
+                requestContext.messages.some(
                   (message) =>
                     message.role === "user" &&
                     "idempotencyKey" in message &&
@@ -324,7 +335,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
             }
           }
           input.startProviderRequestPreparation?.();
-          const stream = await baseStreamFn(model, context, requestOptions);
+          const stream = await baseStreamFn(model, requestContext, requestOptions);
           // Continuation (karmaterminal): the provider accepted the request; its input is consumed.
           if (foregroundRequest) {
             markUserTurnInputDispatched(projectionRecorder);

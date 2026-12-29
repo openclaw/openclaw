@@ -31,6 +31,7 @@ const contentTypes = {
   ".png": "image/png",
   ".svg": "image/svg+xml",
   ".ttf": "font/ttf",
+  ".tgz": "application/x-tar",
   ".txt": "text/plain; charset=utf-8",
   ".wasm": "application/wasm",
   ".wav": "audio/wav",
@@ -72,7 +73,7 @@ async function directoryListing(directory) {
   return `<!doctype html><meta charset="utf-8"><title>Directory listing</title><ul>${links.join("\n")}</ul>`;
 }
 
-export async function createDocsPreviewServer(directory) {
+export async function createStaticDirectoryServer(directory) {
   const root = await realpath(directory);
   async function serve(request, response) {
     if (request.method !== "GET" && request.method !== "HEAD") {
