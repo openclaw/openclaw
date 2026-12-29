@@ -1214,16 +1214,22 @@ describe("runNodeDaemonInstall", () => {
     installed?: string | null;
     source?: "file";
     expected: string | undefined;
-    expectedSource?: "file";
+    expectedSource?: "file" | "inline";
   }>([
-    { name: "keeps the installed system CA setting", expected: "1" },
-    { name: "prefers a system CA setting from the shell", shell: "0", expected: "0" },
+    { name: "keeps the installed system CA setting", expected: "1", expectedSource: "inline" },
+    {
+      name: "prefers a system CA setting from the shell",
+      shell: "0",
+      expected: "0",
+      expectedSource: "inline",
+    },
     {
       name: "keeps the saved system CA choice over dotenv on Linux",
       platform: "linux" as const,
       installed: "0",
       fallback: "1",
       expected: "0",
+      expectedSource: "inline",
     },
     ...(["darwin", "win32"] as const).map((platform) => ({
       name: `keeps dotenv before the saved system CA choice on ${platform}`,
@@ -1236,6 +1242,7 @@ describe("runNodeDaemonInstall", () => {
       name: "ignores process-local system CA placeholders from the shell",
       shell: "oc-sent-v2.synthetic-fixture.end",
       expected: "1",
+      expectedSource: "inline",
     },
     {
       name: "keeps the installed system CA setting in its environment file",
@@ -1257,12 +1264,13 @@ describe("runNodeDaemonInstall", () => {
       shell: "1",
       fallback: "0",
       expected: "1",
+      expectedSource: "inline",
     },
     ...["0", "1"].map((fallback) => ({
-      name: `leaves dotenv-only system CA ${fallback} out of the service`,
+      name: `leaves system CA fallback ${fallback} subject to dotenv filtering`,
       installed: null,
       fallback,
-      expected: undefined,
+      expected: fallback,
     })),
     {
       name: "ignores a multiline system CA fallback when no choice is saved",
@@ -1274,6 +1282,7 @@ describe("runNodeDaemonInstall", () => {
       name: "keeps the saved system CA setting over a malformed fallback",
       fallback: "1\n",
       expected: "1",
+      expectedSource: "inline",
     },
   ])(
     "$name",

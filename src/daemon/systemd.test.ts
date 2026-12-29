@@ -1467,7 +1467,13 @@ describe("stageSystemdService", () => {
     await expectFiles({ [backupPath]: { contents: previous, mode: 0o640 }, [unitPath]: null });
   });
 
-  it.each(["gateway", "node"] as const)("filters %s dotenv values", async (kind) => {
+  it.each([
+    { kind: "gateway", source: "inline", value: "1", dotenv: "1", expected: undefined },
+    { kind: "node", source: "inline", value: "1", dotenv: "1", expected: "1" },
+    { kind: "node", source: undefined, value: "0", dotenv: "0", expected: undefined },
+    { kind: "node", source: undefined, value: "1", dotenv: undefined, expected: "1" },
+  ] as const)("filters $kind CA ($source, $dotenv)", async (testCase) => {
+    const { kind, source, value, dotenv, expected } = testCase;
     const {
       stage,
       stateDir,
@@ -1493,7 +1499,8 @@ describe("stageSystemdService", () => {
 
     await writeUnit(
       path.join(stateDir, ".env"),
-      "LLM_API_KEY=dotenv-key\nOPENCLAW_GATEWAY_TOKEN=stale-token\ntoString=dotenv-string\nNODE_USE_SYSTEM_CA=1\n",
+      "LLM_API_KEY=dotenv-key\nOPENCLAW_GATEWAY_TOKEN=stale-token\ntoString=dotenv-string\n" +
+        (dotenv === undefined ? "" : `NODE_USE_SYSTEM_CA=${dotenv}\n`),
       0o600,
     );
 
@@ -1506,7 +1513,7 @@ describe("stageSystemdService", () => {
         toString: "dotenv-string",
         OPENROUTER_API_KEY: "or-operator-key",
         NODE_OPTIONS: "",
-        NODE_USE_SYSTEM_CA: "1",
+        NODE_USE_SYSTEM_CA: value,
         OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "OPENCLAW_GATEWAY_TOKEN",
       },
       environmentValueSources: {
@@ -1514,6 +1521,7 @@ describe("stageSystemdService", () => {
         LLM_API_KEY: "inline",
         OPENROUTER_API_KEY: "file",
         NODE_OPTIONS: "inline",
+        NODE_USE_SYSTEM_CA: source,
         OPENCLAW_SERVICE_MANAGED_ENV_KEYS: "inline",
       },
     });
@@ -1532,7 +1540,7 @@ describe("stageSystemdService", () => {
       expect(envFile).not.toContain(key);
     }
     expect(unit).toContain("Environment=NODE_OPTIONS=\n");
-    expect(unit.includes("Environment=NODE_USE_SYSTEM_CA=1\n")).toBe(kind === "node");
+    expect(unit.match(/^Environment=NODE_USE_SYSTEM_CA=(.*)$/m)?.[1]).toBe(expected);
     expect(unit).toContain("Environment=OPENCLAW_GATEWAY_TOKEN=fresh-gateway-token");
     expect(unit).toContain("Environment=constructor=inline-constructor");
     expect(unit).not.toContain("Environment=toString=dotenv-string");
