@@ -279,6 +279,26 @@ describe("sessionsCleanupCommand", () => {
     expectLogsToInclude(logs, `Session store: ${remoteStorePath}`);
   });
 
+  it("shows the store agent's default model for a global cleanup row", async () => {
+    mocks.loadConfig.mockReturnValue({
+      agents: {
+        ownership: "explicit",
+        defaults: { model: "openai/gpt-4o" },
+        entries: { main: {}, work: { model: "openai/gpt-4o-mini" } },
+      },
+    });
+    mockPreviews(
+      cleanupPreview(
+        { agentId: "work" },
+        { beforeStore: { global: { sessionId: "example", updatedAt: 1 } } },
+      ),
+    );
+
+    await cleanup({ agent: "work", dryRun: true });
+
+    expectLogsToInclude(logs, "gpt-4o-mini");
+  });
+
   it("renders a dry-run action table with keep/archive/prune actions", async () => {
     mockPreviews(
       cleanupPreview(

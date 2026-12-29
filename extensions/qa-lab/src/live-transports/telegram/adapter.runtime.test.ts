@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   leaseRelease: vi.fn(),
   loadTelegramUserbotSkillRuntime: vi.fn(),
   messageWriteStatuses: vi.fn<() => string[]>(),
+  pollingCounts: vi.fn(),
   proxyClose: vi.fn(),
   proxyDrainUpdates: vi.fn(),
   readTelegramPrivateProductionDescriptor: vi.fn(),
@@ -217,6 +218,7 @@ beforeEach(() => {
   mocks.messageWriteStatuses.mockReturnValue([]);
   mocks.startApiProxy.mockResolvedValue({
     apiRoot: "http://127.0.0.1:3210",
+    pollingCounts: mocks.pollingCounts,
     close: mocks.proxyClose,
     drainUpdates: mocks.proxyDrainUpdates,
     messageWriteStatuses: mocks.messageWriteStatuses,
@@ -356,6 +358,20 @@ it("reports filtered updates and recent message writes on a canary timeout", asy
   const transport = createQaStateBackedTransportAdapter(state, adapter);
   const writes = ["sendMessage:400"];
   mocks.messageWriteStatuses.mockReturnValue(writes);
+  const polls = {
+    empty: 0,
+    nonempty: 0,
+    updates: 0,
+    http409: 0,
+    rateLimited: 0,
+    other4xx: 0,
+    http5xx: 0,
+    invalid: 0,
+    fetchFailed: 0,
+  };
+  polls.nonempty = 3;
+  polls.updates = 7;
+  mocks.pollingCounts.mockReturnValue(polls);
   await transport.reset();
   await onUpdate(nativeMessage({ senderId: 100, text: "private marker" }));
   await onUpdate(nativeMessage({ senderId: 201, senderUsername: "other-user" }));
@@ -364,11 +380,20 @@ it("reports filtered updates and recent message writes on a canary timeout", asy
   expect(adapter.describeTransportState?.()).toContain(
     "recent Bot API write statuses in proxy log=[none]",
   );
+  expect(adapter.describeTransportState?.()).toContain(
+    "proxy getUpdates=[empty=0, nonempty=0, updates=0",
+  );
+  mocks.pollingCounts.mockReturnValue({ ...polls, empty: 2, nonempty: 4, updates: 9, http409: 1 });
   writes.push("sendMessage:unrecorded");
   const error = await transport
     .waitForOutbound({ textIncludes: "private marker", timeoutMs: 5 })
     .catch((caught: unknown) => String(caught));
   expect(error).toContain("updates=3; filtered=3; matched=0");
+  expect(error).toContain("proxy getUpdates=[empty=2, nonempty=1, updates=2, http409=1");
+  mocks.pollingCounts.mockImplementationOnce(() => {
+    throw new Error("private proxy error");
+  });
+  expect(adapter.describeTransportState?.()).toContain("proxy getUpdates=[unavailable]");
   expect(error).toContain("own updates=1; other sender updates=1; off-route bot updates=1");
   expect(error).toContain("recent Bot API write statuses in proxy log=[sendMessage:unrecorded]");
   expect(error).not.toMatch(/private marker|other-user|100|201|42|400/u);

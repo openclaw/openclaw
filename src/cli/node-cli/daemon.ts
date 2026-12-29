@@ -1,7 +1,10 @@
 import path from "node:path";
 import { isStandaloneRuntimeExecutable } from "../../../cli-invocation.mjs";
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
-import { resolveRetainedNodeExtraCaCerts } from "../../bootstrap/node-startup-env.js";
+import {
+  anchorShellNodeExtraCaCerts,
+  resolveRetainedNodeExtraCaCerts,
+} from "../../bootstrap/node-startup-env.js";
 import {
   resolveDaemonInstallPlanInputs,
   resolveDaemonRuntimeBinDir,
@@ -102,6 +105,7 @@ type NodeDaemonInstallOptions = Parameters<typeof resolveNodeGatewayOptions>[0] 
   allCommands?: boolean;
   authFromEnv?: boolean;
   shellProxyUrl?: string;
+  shellExtraCaCerts?: string;
   runtime?: string;
   runtimePath?: string;
   expectedRuntimePin?: string;
@@ -619,7 +623,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     warn,
     title: "Node daemon runtime",
   });
-  const shellCaEnv = omitProcessLocalServiceEnv(process.env);
+  const shellCaEnv = anchorShellNodeExtraCaCerts(
+    omitProcessLocalServiceEnv(process.env),
+    opts.shellExtraCaCerts,
+  );
   const installedEnv = omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {});
   const relative = relativeConfigPath(installEnv);
   const configFromDotEnv =
