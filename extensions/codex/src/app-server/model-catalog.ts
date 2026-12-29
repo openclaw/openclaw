@@ -89,9 +89,6 @@ function codexAppServerModelsToCatalogEntries(
     const input = model.inputModalities
       .filter(isModelInputType)
       .filter((value) => allowRecording || value !== "audio");
-    if (!allowRecording && input.length === 0 && model.inputModalities.includes("audio")) {
-      input.push("text");
-    }
     const runtimeParams = buildCodexRuntimeModelParams(model.id, model.model);
     return {
       provider: "openai",
@@ -100,6 +97,11 @@ function codexAppServerModelsToCatalogEntries(
       providerOrder,
       nativeRuntime: runtime,
       ...(scope === "account" &&
+        !allowRecording && {
+          [Symbol.for("openclaw.internal.native-catalog-unverified.v1")]: authProfileId ?? null,
+        }),
+      ...(scope === "account" &&
+        allowRecording &&
         authProfileId && {
           [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: authProfileId,
         }),
@@ -108,7 +110,7 @@ function codexAppServerModelsToCatalogEntries(
           [Symbol.for("openclaw.internal.native-catalog-account.v1")]: accountKey,
         }),
       reasoning: model.supportedReasoningEfforts.length > 0,
-      ...(input.length > 0 ? { input } : {}),
+      ...(input.length > 0 || model.inputModalities.includes("audio") ? { input } : {}),
       ...(runtimeParams ? { params: runtimeParams } : {}),
       compat: {
         ...(scope === "pinned" &&
@@ -349,7 +351,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           models,
           runtime,
           result.scope,
-          ownsLocalProcess ? authProfileId : undefined,
+          ownsLocalProcess || !result.allowRecording ? authProfileId : undefined,
           result.accountKey,
           result.allowRecording,
         ),

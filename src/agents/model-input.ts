@@ -36,6 +36,7 @@ import { nativeModelCatalogEntry } from "./native-owned-model.js";
 
 const nativeCatalogProfile = Symbol.for("openclaw.internal.native-catalog-profile.v1");
 const nativeCatalogAccount = Symbol.for("openclaw.internal.native-catalog-account.v1");
+const nativeCatalogUnverified = Symbol.for("openclaw.internal.native-catalog-unverified.v1");
 const endpointInput = Symbol.for("openclaw.internal.endpoint-input.v1");
 
 type ConfiguredModelRef = {
@@ -195,6 +196,7 @@ export function nativeRuntimeRejectsAudio(
     | (ModelCatalogEntry & {
         [nativeCatalogProfile]?: string;
         [nativeCatalogAccount]?: string | null;
+        [nativeCatalogUnverified]?: string | null;
       })
     | undefined,
   route: RecordingRoute,
@@ -212,6 +214,15 @@ export function nativeRuntimeRejectsAudio(
     return false;
   }
   const account = variant[nativeCatalogAccount];
+  const unverified = variant[nativeCatalogUnverified];
+  if (unverified !== undefined) {
+    if (!unverified || unverified === profileId) {
+      return true;
+    }
+    if (account === undefined) {
+      return !selectedRecordingIdentity(profileId, auth);
+    }
+  }
   if (account === undefined) {
     const discovered = variant[nativeCatalogProfile];
     if (discovered === undefined || discovered === profileId) {

@@ -473,13 +473,22 @@ describe("Codex app-server model catalog", () => {
     const [shared] = await loadCodexAppServerModelCatalog(catalogParams, {
       appServer: { transport: "unix", url: "unix:///tmp/catalog.sock", homeScope: "user" },
     });
-    const [agent] = await loadCodexAppServerModelCatalog(catalogParams, {
+    const server = {
       appServer: { transport: "websocket", url: "ws://127.0.0.1:12345", homeScope: "agent" },
-    });
+    };
+    const [agent] = await loadCodexAppServerModelCatalog(catalogParams, server);
     const [owned] = await loadCodexAppServerModelCatalog(catalogParams, nativePluginConfig);
     expect(owned?.input).toEqual(["text", "audio"]);
     expect(shared?.input).toEqual(["text"]);
     expect(agent?.input).toEqual(["text"]);
+    listModelsMock.mockResolvedValue({
+      models: [{ ...opaqueCatalog().models[0]!, inputModalities: ["audio"] }],
+    });
+    const [audioOnly] = await loadCodexAppServerModelCatalog(
+      { ...catalogParams, config: {} },
+      server,
+    );
+    expect(audioOnly?.input).toEqual([]);
   });
 
   it("publishes the native user-home catalog when config/read returns an empty result", async () => {

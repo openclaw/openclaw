@@ -55,9 +55,11 @@ it.each([
   ["same user in another workspace", backup, user, "another-workspace", true],
   ["reassigned discovery profile", work, "another-user", workspace, true],
   ["missing user claim", backup, "", workspace, false],
+  ["failed shared login", backup, user, "another-workspace", false, backup],
+  ["separate verified login after key discovery", backup, user, workspace, true, work],
 ] as const)(
   "scopes native recording restrictions: %s",
-  async (_label, selected, who, where, supported) => {
+  async (_label, selected, who, where, supported, unverified?: string) => {
     const authStore = modelAuthStore({
       [work]: login("replacement", workspace),
       [selected]: login(who, where),
@@ -79,10 +81,15 @@ it.each([
       provider: model.provider,
       nativeRuntime: "codex",
       input: ["text" as const],
-      [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: work,
-      [Symbol.for("openclaw.internal.native-catalog-account.v1")]: sha256Hex(
-        JSON.stringify([user, workspace]),
-      ),
+      ...(!unverified && { [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: work }),
+      ...(unverified && {
+        [Symbol.for("openclaw.internal.native-catalog-unverified.v1")]: unverified,
+      }),
+      ...(unverified !== work && {
+        [Symbol.for("openclaw.internal.native-catalog-account.v1")]: sha256Hex(
+          JSON.stringify([user, workspace]),
+        ),
+      }),
     };
     const providerOutcomes = [
       {
