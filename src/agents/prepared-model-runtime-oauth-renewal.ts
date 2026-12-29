@@ -15,19 +15,23 @@ export function createPreparedModelRuntimeOAuthRenewal(host: {
   let running = false;
   const drain = async () => {
     await Promise.resolve();
-    while (queued.length > 0) {
-      const events = queued.splice(0);
-      const affected = new Set(
-        [...host.owners.values()].filter((owner) =>
-          events.some((event) => isPreparedModelRuntimeOwnerAffectedByAuthMutation(owner, event)),
-        ),
-      );
-      if (affected.size === 0 || (await host.replace(affected).catch(() => false))) {
-        continue;
+    try {
+      while (queued.length > 0) {
+        const events = queued.splice(0);
+        const affected = new Set(
+          [...host.owners.values()].filter((owner) =>
+            events.some((event) => isPreparedModelRuntimeOwnerAffectedByAuthMutation(owner, event)),
+          ),
+        );
+        if (affected.size === 0 || (await host.replace(affected).catch(() => false))) {
+          continue;
+        }
+        for (const event of events) {
+          host.invalidate(event);
+        }
       }
-      for (const event of events) {
-        host.invalidate(event);
-      }
+    } finally {
+      running = false;
     }
   };
   return (event: PreparedModelRuntimeAuthMutation): void => {
@@ -36,12 +40,6 @@ export function createPreparedModelRuntimeOAuthRenewal(host: {
       return;
     }
     running = true;
-    void runInDetachedAsyncContext(() =>
-      host.track(
-        drain().finally(() => {
-          running = false;
-        }),
-      ),
-    );
+    void runInDetachedAsyncContext(() => host.track(drain()));
   };
 }

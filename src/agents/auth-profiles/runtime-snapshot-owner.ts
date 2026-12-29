@@ -14,7 +14,7 @@ import {
   resolveLegacyAuthProfileSourceCandidates,
   type LegacyAuthProfileSource,
 } from "./legacy-source-files.js";
-import { resolveOAuthRenewal } from "./oauth-shared.js";
+import { resolveOAuthRenewal, type OAuthRenewal } from "./oauth-shared.js";
 import { shouldUseMainOwnerForLocalOAuthCredential } from "./ownership.js";
 import {
   resolveSharedAuthStoreOwnership,
@@ -391,7 +391,7 @@ export function classifyRuntimeAuthProfileSnapshotChange(
   next:
     | Pick<OwnedRuntimeAuthProfileStoreSnapshotEntry, "store" | "owner" | "legacyCandidates">
     | undefined,
-): "unchanged" | "availability" | "renewal" | "catalog" {
+): "unchanged" | "availability" | "catalog" | OAuthRenewal {
   const metadata = (entry: typeof previous, includeAvailability = true) =>
     entry && {
       state: runtimeAuthMetadataState(entry.store, includeAvailability),
@@ -406,15 +406,17 @@ export function classifyRuntimeAuthProfileSnapshotChange(
   if (isDeepStrictEqual(previousFacts, nextFacts)) {
     return "availability";
   }
-  return previousFacts &&
-    nextFacts &&
-    resolveOAuthRenewal(previousFacts.state.profiles, nextFacts.state.profiles) &&
-    isDeepStrictEqual(
+  if (
+    !previousFacts ||
+    !nextFacts ||
+    !isDeepStrictEqual(
       { ...previousFacts, state: { ...previousFacts.state, profiles: {} } },
       { ...nextFacts, state: { ...nextFacts.state, profiles: {} } },
     )
-    ? "renewal"
-    : "catalog";
+  ) {
+    return "catalog";
+  }
+  return resolveOAuthRenewal(previousFacts.state.profiles, nextFacts.state.profiles) ?? "catalog";
 }
 
 export function pruneAuthProfileStoreReferences(

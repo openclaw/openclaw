@@ -961,26 +961,27 @@ describe("prepared model auth publication", () => {
 
   it("serves replies while an identified OAuth account renews its token", async ({ signal }) => {
     const { input, initial, oauth, publishStore, profile, cleanup } = await publishOAuthOwner();
-    const build = createDeferred();
+    const build = createEnteredGate();
     try {
-      const builds = mocks.ensureOpenClawModelsJson.mock.calls.length;
+      const builds = mocks.resolveAmbientCredentials.mock.calls.length;
       const fence = createOAuthRefreshFence({ profileId: "test:primary", credential: oauth(0) });
       publishStore(fence);
       expect(initial.isCurrent()).toBe(true);
-      expect(mocks.ensureOpenClawModelsJson).toHaveBeenCalledTimes(builds);
+      expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(builds);
 
-      mocks.ensureOpenClawModelsJson.mockImplementationOnce(async () => {
-        await build.promise;
+      mocks.resolveAmbientCredentials.mockImplementationOnce(async () => {
+        await build.wait();
         return {};
       });
       const renewed = oauth(1);
       publishStore(renewed);
+      await withinTest(build.entered, signal);
       await expect(withinTest(loadDispatch(), signal)).resolves.toMatchObject({
         agentId: "default",
       });
       expect(initial.isCurrent()).toBe(true);
 
-      build.resolve();
+      build.release();
       await vi.waitFor(async () => expect(await profile()).toEqual(renewed));
       const replacement = await prepare(input);
       await expect(loadDispatch()).resolves.toMatchObject({ agentId: "default" });
@@ -991,29 +992,43 @@ describe("prepared model auth publication", () => {
       publishStore(createFailedOAuthRefreshFence(fence));
       expect(relinked.isCurrent()).toBe(false);
     } finally {
-      build.resolve();
+      build.release();
       cleanup();
     }
   });
 
-  it("applies a sign-out at once while a renewed runtime is still building", async () => {
+  it("applies a sign-out at once while a renewed runtime is still building", async ({ signal }) => {
     const { initial, oauth, publishStore, profile, cleanup } = await publishOAuthOwner();
-    const entered = createDeferred();
-    const build = createDeferred();
+    const build = createEnteredGate();
     try {
-      mocks.ensureOpenClawModelsJson.mockImplementationOnce(async () => {
-        entered.resolve();
-        await build.promise;
+      mocks.resolveAmbientCredentials.mockImplementationOnce(async () => {
+        await build.wait();
         return {};
       });
       publishStore(oauth(1));
-      await entered.promise;
+      await withinTest(build.entered, signal);
       publishStore();
       expect(initial.isCurrent()).toBe(false);
-      build.resolve();
+      build.release();
       await expect(profile()).resolves.toBeUndefined();
     } finally {
-      build.resolve();
+      build.release();
+      cleanup();
+    }
+  });
+
+  it.each([
+    ["an OIDC client without an account", { issuer: "https://issuer.example", clientId: "client" }],
+    ["no identity", {}],
+  ])("treats a new token with %s as a new login", async (_label, identity) => {
+    const { oauth, publishStore, input, cleanup } = await publishOAuthOwner();
+    try {
+      const login = (index: number) => ({ ...oauth(index), accountId: undefined, ...identity });
+      publishStore(login(1));
+      const signedIn = await prepare(input);
+      publishStore(login(2));
+      expect(signedIn.isCurrent()).toBe(false);
+    } finally {
       cleanup();
     }
   });
@@ -1021,11 +1036,15 @@ describe("prepared model auth publication", () => {
   it("rebuilds in the foreground when the renewed runtime fails to build", async () => {
     const { initial, oauth, publishStore, profile, cleanup } = await publishOAuthOwner();
     try {
-      mocks.ensureOpenClawModelsJson.mockRejectedValueOnce(new Error("renewal build failed"));
+      const builds = mocks.resolveAmbientCredentials.mock.calls.length;
+      mocks.resolveAmbientCredentials.mockImplementationOnce(() => {
+        throw new Error("renewal build failed");
+      });
       const renewed = oauth(1);
       publishStore(renewed);
       await vi.waitFor(() => expect(initial.isCurrent()).toBe(false));
       await expect(profile()).resolves.toEqual(renewed);
+      expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(builds + 2);
     } finally {
       cleanup();
     }

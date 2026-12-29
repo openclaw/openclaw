@@ -16,7 +16,7 @@ import {
   recordRuntimeAuthProfileStorePersistedMutation,
   resolveRuntimeStoreKey,
 } from "./mutation-lineage.js";
-import { resolveOAuthRenewal, type OAuthRenewal } from "./oauth-shared.js";
+import type { OAuthRenewal } from "./oauth-shared.js";
 import { prepareSharedAuthStoreOwnership } from "./path-resolve.async.js";
 import { captureAuthProfileOwnerScope } from "./path-resolve.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./path-resolve.native.js";
@@ -237,9 +237,7 @@ function recordChangedSnapshotRevisions(next: ReadonlyMap<string, OwnedRuntimeSn
         agentDir: shared ? undefined : path.dirname(key),
         profileSetChanged: authProfileSetChanged(previous?.store, candidate?.store),
         availabilityOnly: change === "availability",
-        ...(change === "renewal" && previous && candidate
-          ? { oauthRenewal: resolveOAuthRenewal(previous.store.profiles, candidate.store.profiles) }
-          : {}),
+        ...(change === "pending" || change === "settled" ? { oauthRenewal: change } : {}),
       });
     }
     runtimeAuthStoreSnapshotsRevision += 1;
@@ -418,6 +416,11 @@ export function replaceOwnedRuntimeAuthProfileStoreSnapshots(
       undefined,
       mutations.some(({ profileSetChanged }) => profileSetChanged),
       mutations.every(({ availabilityOnly }) => availabilityOnly),
+      mutations.every(({ availabilityOnly, oauthRenewal }) => availabilityOnly || oauthRenewal)
+        ? mutations.some(({ oauthRenewal }) => oauthRenewal === "settled")
+          ? "settled"
+          : mutations.find(({ oauthRenewal }) => oauthRenewal)?.oauthRenewal
+        : undefined,
     );
   } else {
     for (const { agentDir, profileSetChanged, availabilityOnly, oauthRenewal } of mutations) {
@@ -519,9 +522,7 @@ function setRuntimeAuthProfileStoreSnapshotAtKey(
       agentDir,
       profileSetChanged,
       changedMetadata === "availability",
-      changedMetadata === "renewal" && previousStore
-        ? resolveOAuthRenewal(previousStore.profiles, store.profiles)
-        : undefined,
+      changedMetadata === "pending" || changedMetadata === "settled" ? changedMetadata : undefined,
     );
   }
 }

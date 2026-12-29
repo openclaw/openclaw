@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   prepareAuthProfileAuthorizationWrite,
+  readAuthProfileAuthorizationLifetimes,
   copyAuthProfileAuthorizationIntent,
   copyAuthProfileAuthorizationInheritance,
 } from "./authorization-lifetime.js";
@@ -97,7 +98,12 @@ export function prepareAuthProfileStoreMutation(params: {
     });
   const credentialsChanged = !isDeepStrictEqual(existingRaw, payload);
   const existingStore =
-    credentialsChanged && !stateChanged
+    credentialsChanged &&
+    !stateChanged &&
+    isDeepStrictEqual(
+      readAuthProfileAuthorizationLifetimes(existingRaw),
+      readAuthProfileAuthorizationLifetimes(payload),
+    )
       ? mergePersistedAuthProfileState(existingRaw, () => null)
       : null;
   const oauthRenewal =

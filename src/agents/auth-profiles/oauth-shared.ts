@@ -9,7 +9,7 @@ import {
   isSafeToCopyOAuthIdentity,
   type OAuthIdentity,
 } from "./oauth-identity.js";
-import { isOAuthRefreshFence, isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
+import { isFailedOAuthRefreshFence, isPendingOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import type { AuthProfileStore, OAuthCredential, RuntimeAuthProfileStore } from "./types.js";
 
 export { hasOAuthIdentity } from "./oauth-identity.js";
@@ -76,11 +76,10 @@ export function resolveOAuthRenewal(
     if (
       before?.type !== "oauth" ||
       after?.type !== "oauth" ||
-      !hasOAuthIdentity(after) ||
-      [before, after].some(
-        (credential) => isOAuthRefreshFence(credential) && !isPendingOAuthRefreshFence(credential),
-      ) ||
-      !isDeepStrictEqual(oauthAccountFacts(before), oauthAccountFacts(after))
+      isFailedOAuthRefreshFence(before) ||
+      isFailedOAuthRefreshFence(after) ||
+      !isDeepStrictEqual(oauthAccountFacts(before), oauthAccountFacts(after)) ||
+      !hasMatchingOAuthIdentity(before, after)
     ) {
       return undefined;
     }

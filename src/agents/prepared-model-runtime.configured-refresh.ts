@@ -84,7 +84,13 @@ async function replaceOwnersAfterOAuthRenewalNow(
   host: PreparedModelRuntimeCatalogPublicationHost,
   affected: ReadonlySet<PreparedModelRuntimeOwner>,
 ): Promise<boolean> {
-  if (host.getPendingReplacement() || [...affected].some((owner) => owner.pending)) {
+  if (
+    host.getPendingReplacement() ||
+    [...affected].some(
+      ({ pending, provenance }) =>
+        pending || provenance === "explicit" || provenance === "standalone",
+    )
+  ) {
     return false;
   }
   const replaced = await runOutsideRemoteModelCatalogSnapshot(() =>
@@ -441,6 +447,7 @@ async function publishPreparedModelRuntimeReplacement(
     );
     const inventory = owner.catalogInventory;
     if (!remote) {
+      candidate.pluginGeneration = owner.pluginGeneration;
       inheritCatalogInventory(candidate, owner);
     } else if (inventory) {
       const custom = customContextProviderIds(
@@ -475,12 +482,7 @@ async function publishPreparedModelRuntimeReplacement(
       acquisitionSignal: signal,
       isPublicationCurrent: publication.isPublicationCurrent,
       isOwnerRegistered: publication.isOwnerRegistered,
-      ...(remote
-        ? {}
-        : {
-            selectPluginGeneration: (candidate: PreparedModelRuntimeOwner) =>
-              claims[candidates.indexOf(candidate)]?.owner.pluginGeneration,
-          }),
+      selectPluginGeneration: (candidate) => candidate.pluginGeneration,
     });
     if (remote) {
       await prepareReplacementCatalogs(claims, candidates, signal, buildTimeoutMs);
