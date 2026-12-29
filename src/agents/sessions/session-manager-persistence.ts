@@ -218,7 +218,7 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
       const adoptedMessage = "messageId" in receipt && receipt.messageId !== entry.id;
       const reloadAfterAppend =
         receipt.appended &&
-        (transcriptAppendNeedsReload(committed.before, loadedVersion) ||
+        (transcriptAppendNeedsReload(committed.before, loadedVersion, adoptedMessage) ||
           (initialModelParentId !== undefined && initialModelParentId !== initialModel?.parentId));
       if (
         requireReload &&

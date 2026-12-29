@@ -44,8 +44,9 @@ export function sessionMetadataAppendNeedsReload(
   if (!result) {
     return false;
   }
+  const adoptedMessage = "messageId" in result && result.messageId !== event.id;
   if (!result.appended) {
-    return "messageId" in result && result.messageId !== event.id;
+    return adoptedMessage;
   }
   const version = input.view.loadedVersion;
   const parent = "effectiveParentId" in result ? result.effectiveParentId : undefined;
@@ -53,7 +54,8 @@ export function sessionMetadataAppendNeedsReload(
     Boolean(
       version &&
       (committed.before.generation !== version.generation ||
-        committed.before.rawSeq !== version.rawSeq),
+        committed.before.rawSeq !== version.rawSeq ||
+        (adoptedMessage && committed.before.updatedAt !== version.updatedAt)),
     ) ||
     (parent !== undefined && parent !== event.parentId) ||
     (value.initialModelParentId !== undefined &&

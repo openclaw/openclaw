@@ -43,10 +43,13 @@ export type PersistRecordOptions = AppendPersistenceOptions & {
 export function transcriptAppendNeedsReload(
   before: SessionTranscriptContextVersion,
   loaded: SessionTranscriptContextVersion | undefined,
+  adoptedMessage = false,
 ): boolean {
   return (
     loaded !== undefined &&
-    (before.generation !== loaded.generation || before.rawSeq !== loaded.rawSeq)
+    (before.generation !== loaded.generation ||
+      before.rawSeq !== loaded.rawSeq ||
+      (adoptedMessage && before.updatedAt !== loaded.updatedAt))
   );
 }
 
@@ -104,7 +107,8 @@ export function adoptPersistedMessage(
     throw new Error(`Session transcript anchor was not returned: ${adoptedMessageId}`);
   }
   const reloadAfterAppend =
-    result.appended && transcriptAppendNeedsReload(snapshot.before, loadedVersion);
+    result.appended &&
+    transcriptAppendNeedsReload(snapshot.before, loadedVersion, adoptedMessageId !== undefined);
   return {
     ...(adoptedMessageId ? { adoptedMessageId } : {}),
     ...(result.anchor ? { anchor: result.anchor } : {}),
