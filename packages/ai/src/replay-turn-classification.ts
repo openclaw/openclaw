@@ -9,7 +9,9 @@ type AssistantTurnLike = {
   content?: unknown;
 };
 
-export function hasFinalAnswerAfterToolCalls(message: AssistantMessage): boolean {
+export function hasFinalAnswerAfterToolCalls(
+  message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn">,
+): boolean {
   const completedToolUse = message.stopReason === "toolUse" && message.endTurn === true;
   if (!completedToolUse && (message.stopReason !== "stop" || message.endTurn === false)) {
     return false;

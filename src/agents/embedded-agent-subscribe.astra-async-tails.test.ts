@@ -18,6 +18,7 @@ import { createTestAdmittedRunContext } from "./admitted-run-context.test-suppor
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./embedded-agent-runner/run/attempt-result.js";
 import { createEmbeddedRunContextRecoveryState } from "./embedded-agent-runner/run/context-recovery-state.js";
 import { resolveFinalAssistantVisibleText } from "./embedded-agent-runner/run/helpers.js";
+import { resolveSettledTurnFinalizationRequest } from "./embedded-agent-runner/run/incomplete-turn-recovery.js";
 import { prepareEmbeddedRunTerminal } from "./embedded-agent-runner/run/terminal-preparation.js";
 import { createUsageAccumulator } from "./embedded-agent-runner/usage-accumulator.js";
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
@@ -342,6 +343,7 @@ it.each([
         (meta): meta is typeof meta & { toolName: string } => meta.toolName !== undefined,
       ),
       lastAssistant: completed,
+      currentAttemptAssistant: completed,
       currentAttemptCompletedAssistant: completed,
       didSendViaMessagingTool: quiet,
       ...(quiet
@@ -370,7 +372,11 @@ it.each([
     ...(row.reasoning ? { reasoningLevel: "on" as const } : {}),
   } satisfies Parameters<typeof prepareEmbeddedRunTerminal>[0]["runParams"];
   const terminalState = {
-    outcome: { reason: "completed", status: "ok", stopReason: "stop" } as const,
+    outcome: {
+      reason: "completed",
+      status: "ok",
+      stopReason: completed?.stopReason ?? "stop",
+    } as const,
     signalOwnedInterruption: false,
   };
   const prepared = prepareEmbeddedRunTerminal({
@@ -388,6 +394,21 @@ it.each([
     resolvedToolResultFormat: "markdown",
     terminalState,
   });
+  if (row.repeatRecovery) {
+    expect(
+      resolveSettledTurnFinalizationRequest({
+        runParams,
+        attempt,
+        activeErrorContext: { provider: "openai", model: model.id },
+        modelApi: model.api,
+        executionContract: undefined,
+        payloadsWithToolMedia: prepared.payloadsWithToolMedia,
+        hasTerminalToolPresentation: false,
+        terminalState,
+        settledTurnFinalizationAvailable: true,
+      }),
+    ).toBeNull();
+  }
   const reply = row.reply;
   const visibleText = reply?.disposition === "visible" ? reply.text : undefined;
   if (delivery === "deferred" && visibleText !== undefined) {
