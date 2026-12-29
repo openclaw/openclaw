@@ -64,6 +64,7 @@ import type {
   ApplicationGatewayOptions,
   ApplicationGatewaySnapshot,
 } from "./gateway.ts";
+import { NATIVE_ADMISSION_TIMEOUT_CODE } from "./native-admission.ts";
 import { readHelloPluginCapabilities } from "./plugin-capabilities.ts";
 import {
   deriveDefaultGatewayUrl,
@@ -105,6 +106,7 @@ export function createApplicationGateway(
     phase: "stopped",
     offlineStable: false,
     deferredIntentCount: 0,
+    nativeAdmissionPending: connectionDeferred,
     hello: null,
     pluginCapabilities: null,
     canvasPluginSurfaceUrl: null,
@@ -768,14 +770,21 @@ export function createApplicationGateway(
     connect: (overrides) => connect(overrides),
     releaseDeferredConnection: () => {
       connectionDeferred = false;
+      if (snapshot.nativeAdmissionPending) {
+        setSnapshot({ nativeAdmissionPending: false });
+      }
     },
     isConnectionDeferred: () => connectionDeferred,
-    failDeferredConnection: (message: string) => {
+    failDeferredConnection: () => {
       if (!connectionDeferred) {
         return;
       }
-      connectionDeferred = false;
-      setSnapshot({ phase: "offline", lastError: message });
+      setSnapshot({
+        phase: "offline",
+        lastError: t("connection.nativeAdmission.timeout"),
+        lastErrorCode: NATIVE_ADMISSION_TIMEOUT_CODE,
+        nativeAdmissionPending: false,
+      });
     },
     defer: deferredIntents.defer,
     setSessionKey: (sessionKey) => {

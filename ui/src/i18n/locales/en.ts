@@ -1257,6 +1257,25 @@ const startupEnglish = {
       gatewayAuthorizationRejected:
         "HTTP authentication failed for this request. Check your Gateway secret and make sure the proxy forwards X-OpenClaw-Gateway-Authorization on every Gateway route.",
     },
+    nativeAdmission: {
+      title: "Connecting from the OpenClaw app",
+      summary: "This dashboard is waiting for the OpenClaw app to finish connecting it.",
+      stepOpen:
+        "Keep this page open. If it doesn’t finish, close it and reopen this dashboard from the OpenClaw app.",
+      timeout:
+        "The OpenClaw app didn’t finish connecting this dashboard. Reopen this page from the app, or choose Browser sign-in to connect in this browser.",
+      timeoutTitle: "The OpenClaw app didn’t finish connecting",
+      timeoutSummary:
+        "The OpenClaw app didn’t finish connecting this dashboard. Reload to retry the app handoff, or choose Browser sign-in to connect in this browser.",
+      timeoutStepOpen: "Close this page and reopen this dashboard from the OpenClaw app.",
+      timeoutStepBrowser: "To connect in this browser instead, choose Browser sign-in.",
+      timeoutReload: "Reload page",
+      browserSignIn: "Browser sign-in",
+      dialogPending:
+        "The OpenClaw app is still connecting this dashboard. Confirm is paused until the app finishes, or choose Cancel and reopen from the app.",
+      dialogTimeout:
+        "The OpenClaw app didn’t finish connecting this dashboard. Choose Confirm to continue with browser sign-in.",
+    },
     connecting: "Connecting",
     starting: "Starting…",
     restoring: "Restoring…",

@@ -1,5 +1,6 @@
 import type { SystemInfoResult } from "../../../../packages/gateway-protocol/src/index.js";
 import type { ApplicationContext } from "../../app/context.ts";
+import { releaseNativeTimeoutForBrowserSignIn } from "../../app/native-admission.ts";
 import {
   loadSettings,
   resolveGatewayCredentialsForUrlEdit,
@@ -406,17 +407,22 @@ export class ConnectionDraft {
         this.gatewaySecretVisible = !this.gatewaySecretVisible;
         this.changed();
       },
-      onConnect: () =>
+      onConnect: () => {
+        releaseNativeTimeoutForBrowserSignIn(this.context.gateway);
         this.context.gateway.connect({
           gatewayUrl: this.settings.gatewayUrl,
           token: this.settings.token,
           password: this.password,
-        }),
+        });
+      },
       onDiscardConnection: () => {
         this.resetConnectionDraft();
         this.changed();
       },
-      onReconnect: () => this.context.gateway.connect(),
+      onReconnect: () => {
+        releaseNativeTimeoutForBrowserSignIn(this.context.gateway);
+        this.context.gateway.connect();
+      },
       onSaveSession: () => {
         this.saveSession();
         this.changed();

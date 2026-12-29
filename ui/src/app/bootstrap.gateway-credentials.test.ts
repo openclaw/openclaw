@@ -3,7 +3,10 @@
 
 import { webcrypto } from "node:crypto";
 import { MessageChannel } from "node:worker_threads";
-import type { ConnectParams } from "@openclaw/gateway-client/browser";
+import {
+  DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
+  type ConnectParams,
+} from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import {
@@ -24,6 +27,7 @@ import {
   GATEWAY_STORE_TEST_HELLO,
 } from "./gateway-store.test-support.ts";
 import * as gatewayStore from "./gateway-store.ts";
+import { NATIVE_ADMISSION_TIMEOUT_CODE } from "./native-admission.ts";
 import {
   loadSettings,
   loadUiPreferences,
@@ -649,18 +653,65 @@ describe("pending Gateway credentials", () => {
     expect(store.clients).toHaveLength(1);
   });
 
-  it("surfaces a failure and releases the guard when deferred admission times out", () => {
+  it("surfaces a typed failure and keeps the deferred connection on the native path", () => {
     const store = createGatewayStoreTestStore({ deferConnectionStart: true });
     store.gateway.connect();
     expect(store.clients).toHaveLength(0);
-    store.gateway.failDeferredConnection?.("Native app connection timed out.");
+    store.gateway.failDeferredConnection?.();
     expect(store.gateway.snapshot).toMatchObject({
       phase: "offline",
-      lastError: "Native app connection timed out.",
+      lastErrorCode: NATIVE_ADMISSION_TIMEOUT_CODE,
+      nativeAdmissionPending: false,
     });
+    expect(store.gateway.snapshot.lastError).toContain("OpenClaw app");
+    expect(store.gateway.isConnectionDeferred?.()).toBe(true);
+    store.gateway.connect();
+    expect(store.clients).toHaveLength(0);
+    store.gateway.releaseDeferredConnection?.();
     expect(store.gateway.isConnectionDeferred?.()).toBe(false);
     store.gateway.connect();
     expect(store.clients).toHaveLength(1);
+  });
+
+  it("times out deferred WebView admission through the startup timer", async () => {
+    vi.stubGlobal("navigator", {
+      language: "en-US",
+      platform: "Linux armv8l",
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
+    });
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    vi.stubGlobal("crypto", webcrypto);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ basePath: "" })),
+    );
+    window.history.replaceState(
+      {},
+      "",
+      `/settings/appearance#nativeControlAuth=${encodeURIComponent("wss://gateway.example")}`,
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      runtime = bootstrapApplication();
+      vi.spyOn(runtime.router, "start").mockResolvedValue(undefined);
+      await runtime.start();
+      expect(runtime.context.gateway.snapshot.nativeAdmissionPending).toBe(true);
+      expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(true);
+      await vi.advanceTimersByTimeAsync(DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS);
+      expect(runtime.context.gateway.snapshot).toMatchObject({
+        phase: "offline",
+        lastErrorCode: NATIVE_ADMISSION_TIMEOUT_CODE,
+        nativeAdmissionPending: false,
+      });
+      expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(true);
+      runtime.context.gateway.releaseDeferredConnection?.();
+      expect(runtime.context.gateway.isConnectionDeferred?.()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      runtime?.stop();
+      runtime = undefined;
+    }
   });
 
   it("keeps automatic browser sign-in recovery when a native hint is pending", async () => {

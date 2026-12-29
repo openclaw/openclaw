@@ -194,9 +194,7 @@ export function bootstrapApplication(
             return;
           }
           pendingNativeAbandoned = true;
-          gateway.failDeferredConnection?.(
-            "Native app connection timed out. Reopen this page from the app.",
-          );
+          gateway.failDeferredConnection?.();
         }, DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS)
       : null;
     startupLifecycle.addDisposer(() => {

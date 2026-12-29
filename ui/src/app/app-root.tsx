@@ -44,6 +44,10 @@ import type {
 import type { ControlUiReadiness } from "./control-ui-readiness.ts";
 import { availableLinkReaders, availableLinkPreviewReaders } from "./link-reader-routing.ts";
 import {
+  NATIVE_ADMISSION_TIMEOUT_CODE,
+  releaseNativeTimeoutForBrowserSignIn,
+} from "./native-admission.ts";
+import {
   isNativeAndroidHost,
   isNativeWebChromeHost,
   nativeEmbedHost,
@@ -168,6 +172,18 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
   const cancelPendingGatewayConnection = () => {
     runtime.cancelPendingGatewayConnection();
     setPendingGatewayUrl(null);
+  };
+  const nativeAdmissionRecoveryText = () => {
+    if (snapshot().nativeAdmissionPending) {
+      return t("connection.nativeAdmission.summary");
+    }
+    if (snapshot().lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE) {
+      return t("connection.nativeAdmission.timeoutSummary");
+    }
+    return null;
+  };
+  const releaseDeferredForBrowserSignIn = () => {
+    releaseNativeTimeoutForBrowserSignIn(context.gateway);
   };
   const focusDashboardRoute = Promise.withResolvers<FocusDashboardRouteState>();
   let active = true;
@@ -508,10 +524,18 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
         >
           <Splash />
         </Show>
-        <Show when={!available() && (connected() || snapshot().lastError)}>
+        <Show
+          when={
+            (!available() && (connected() || snapshot().lastError)) ||
+            snapshot().nativeAdmissionPending
+          }
+        >
           <div class={terminal() ? "terminal-view-unavailable" : "desktop-view-unavailable"}>
             <div class="stack">
               <span>{t(terminal() ? "terminal.unavailable" : "desktop.unavailable")}</span>
+              <Show when={nativeAdmissionRecoveryText()}>
+                {(message) => <span>{message()}</span>}
+              </Show>
               <Escape label={t("common.back")} />
             </div>
           </div>
@@ -536,6 +560,7 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               (snapshot().phase === "connecting" || snapshot().phase === "reconnecting"),
             lastErrorCode: snapshot().lastErrorCode,
             lastErrorAuthReason: snapshot().lastErrorAuthReason,
+            nativeAdmissionPending: snapshot().nativeAdmissionPending === true,
             lastErrorPairing: snapshot().lastErrorPairing,
             hasToken: Boolean(loginToken().trim()),
             hasPassword: Boolean(loginPassword().trim()),
@@ -561,10 +586,12 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               : undefined,
             onBrowserPaired: (gatewayUrl: string) => {
               setLoginGatePinned(true);
+              releaseDeferredForBrowserSignIn();
               context.gateway.connect({ gatewayUrl, token: "", password: "", bootstrapToken: "" });
             },
             onConnect: () => {
               setLoginGatePinned(true);
+              releaseDeferredForBrowserSignIn();
               context.gateway.connect({
                 gatewayUrl: loginGatewayUrl(),
                 token: loginToken(),
@@ -719,8 +746,19 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                     pendingGatewayUrl: url(),
                     currentGatewayUrl: context.gateway.connection.gatewayUrl,
                     linkCarriesToken: Boolean(runtime.pendingGatewayConnection?.token),
+                    nativeAdmissionPending: snapshot().nativeAdmissionPending === true,
+                    nativeAdmissionTimeout:
+                      snapshot().lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE,
                     onConfirm: () => {
-                      if (runtime.confirmPendingGatewayConnection() !== false) {
+                      let confirmed = runtime.confirmPendingGatewayConnection();
+                      if (
+                        confirmed === false &&
+                        snapshot().lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE
+                      ) {
+                        releaseDeferredForBrowserSignIn();
+                        confirmed = runtime.confirmPendingGatewayConnection();
+                      }
+                      if (confirmed !== false) {
                         setPendingGatewayUrl(null);
                       }
                     },

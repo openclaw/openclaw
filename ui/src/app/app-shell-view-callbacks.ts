@@ -4,6 +4,7 @@ import type { NewSessionTarget } from "../pages/new-session/location.ts";
 import type { ShellNavigationCapability } from "./app-shell-navigation.ts";
 import type { ApplicationContext } from "./context.ts";
 import type { ControlUiReadinessOutlet } from "./control-ui-readiness.ts";
+import { releaseNativeTimeoutForBrowserSignIn } from "./native-admission.ts";
 import { createUpdateProgressWatcher, type UpdateProgress } from "./update-confirmation.ts";
 
 export function createShellViewCallbacks(host: {
@@ -16,6 +17,7 @@ export function createShellViewCallbacks(host: {
     retryGateway: () => {
       const gateway = host.context?.gateway;
       if (gateway && !isGatewayConnectionAttemptPending(gateway.snapshot)) {
+        releaseNativeTimeoutForBrowserSignIn(gateway);
         gateway.connect();
       }
     },

@@ -142,11 +142,13 @@ function Steps(props: { feedback: LoginFailureFeedback }) {
 function FailureFooter(props: { feedback: LoginFailureFeedback }) {
   return (
     <footer class="login-gate__foot">
-      <details class="login-gate__failure-detail">
-        <summary>{t("login.failure.rawError")}</summary>
-        <For each={props.feedback.details ?? []}>{(detail) => <p>{detail}</p>}</For>
-        <div class="login-gate__failure-raw mono">{props.feedback.rawError}</div>
-      </details>
+      <Show when={Boolean(props.feedback.rawError || props.feedback.details?.length)}>
+        <details class="login-gate__failure-detail">
+          <summary>{t("login.failure.rawError")}</summary>
+          <For each={props.feedback.details ?? []}>{(detail) => <p>{detail}</p>}</For>
+          <div class="login-gate__failure-raw mono">{props.feedback.rawError}</div>
+        </details>
+      </Show>
       <a
         class="session-link login-gate__failure-docs"
         href={props.feedback.docsHref}
@@ -296,6 +298,9 @@ function StatusBody(
     if (props.feedback.kind === "pairing-rejected" || props.feedback.kind === "pairing-expired") {
       return t("login.failure.pairing.requestAgain");
     }
+    if (props.feedback.kind === "native-admission-timeout") {
+      return t("connection.nativeAdmission.browserSignIn");
+    }
     return t(waiting() ? "login.failure.pairing.checkNow" : "common.connect");
   };
   return (
@@ -337,33 +342,41 @@ function StatusBody(
           {t("login.failure.pairing.waiting")}
         </p>
       )}
-      <div class="login-gate__actions">
-        <Show when={props.feedback.refreshAction}>
-          {(refreshAction) => (
-            <button
-              type="button"
-              class="btn primary login-gate__failure-refresh"
-              disabled={props.refreshing}
-              onClick={() => props.onRefresh()}
-            >
-              <Show when={!props.refreshing} fallback={t("common.refreshing")}>
-                <Errored fallback={t("common.retry")}>
-                  {props.readRefreshOutcome() ?? refreshAction().label}
-                </Errored>
-              </Show>
-            </button>
-          )}
-        </Show>
-        <button
-          class="btn login-gate__connect"
-          onClick={() => {
-            props.cancelRefresh();
-            props.model.onConnect();
-          }}
-        >
-          {connectLabel()}
-        </button>
-      </div>
+      {props.feedback.kind === "native-admission-pending" && (
+        <p class="login-gate__failure-summary login-gate__progress">
+          <span class="session-run-spinner" aria-hidden="true" />
+          {props.feedback.summary}
+        </p>
+      )}
+      <Show when={props.feedback.kind !== "native-admission-pending"}>
+        <div class="login-gate__actions">
+          <Show when={props.feedback.refreshAction}>
+            {(refreshAction) => (
+              <button
+                type="button"
+                class="btn primary login-gate__failure-refresh"
+                disabled={props.refreshing}
+                onClick={() => props.onRefresh()}
+              >
+                <Show when={!props.refreshing} fallback={t("common.refreshing")}>
+                  <Errored fallback={t("common.retry")}>
+                    {props.readRefreshOutcome() ?? refreshAction().label}
+                  </Errored>
+                </Show>
+              </button>
+            )}
+          </Show>
+          <button
+            class="btn login-gate__connect"
+            onClick={() => {
+              props.cancelRefresh();
+              props.model.onConnect();
+            }}
+          >
+            {connectLabel()}
+          </button>
+        </div>
+      </Show>
       <BrowserPairSlot {...props} />
       <details class="login-gate__connection">
         <ConnectionSummary model={props.model} />
