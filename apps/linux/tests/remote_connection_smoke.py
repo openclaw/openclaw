@@ -307,7 +307,7 @@ class ReconnectLaunch:
 
     def finish_connection(self, matched):
         with self.lock:
-            if not self.connected.is_set():
+            if self.matched is not False:
                 self.matched = matched
                 if not matched and not self.first_failure:
                     self.first_failure = {
@@ -516,7 +516,12 @@ def drive(binary, source, credential, label, artifacts):
                 finally:
                     with launch.lock:
                         fixture.launch = None
-                        latest = launch.result or launch.first_failure
+                        latest = launch.result
+                        # A second socket can be rejected while the first
+                        # connection's passing page is still on screen.
+                        if launch.first_failure and (latest is None or latest["passed"]):
+                            latest = launch.first_failure
+                            captured = None
                         if captured and captured["page"] != launch.page_number:
                             captured = None
                     if captured is not None and result is not latest:
@@ -525,6 +530,8 @@ def drive(binary, source, credential, label, artifacts):
                     if observation is not None:
                         report["phases"].append(observation)
             if captured is None:
+                if latest and "page" not in latest:
+                    raise SmokeFailure(latest["code"])
                 raise SmokeFailure("Dashboard changed after capture. Run the check again.")
             screenshot = f"{stem}-{phase}-{'passed' if captured['passed'] else 'failed'}.png"
             try:
