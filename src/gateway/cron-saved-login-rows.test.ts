@@ -403,7 +403,7 @@ it("stores a guest's old job as switched off and leaves the others alone", async
       expect(readRow(guest)).toMatchObject({ enabled: false });
       expect(converted.find((row) => row.job_id === guest)).toMatchObject({
         enabled: 0,
-        state_json: expect.stringContaining("created by a guest"),
+        state_json: expect.stringContaining("the guest who made it"),
       });
       expect(converted.find((row) => row.job_id === unreadable)?.job_json).toBe("{unreadable");
       expect(readRow(guest)).not.toHaveProperty("operatorSource");
