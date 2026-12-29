@@ -666,7 +666,9 @@ export function createPluginNpmRuntimeBuildOptions(
         dts: false,
         alias: bundledSdkImports,
         deps: {
-          alwaysBundle: (id) => bundledSdkSpecifiers.has(id),
+          alwaysBundle: (id) =>
+            bundledSdkSpecifiers.has(id) ||
+            (id === "typebox" && plan.packageJson.name === "@openclaw/firecrawl-plugin"),
           neverBundle: createNeverBundleDependencyMatcher(plan.packageJson, bundledSdkSpecifiers),
         },
         entry,

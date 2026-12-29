@@ -13,6 +13,7 @@ import {
   resolvePluginNpmRuntimeBuildPlan,
   type PluginPackageJson,
 } from "../scripts/lib/plugin-npm-runtime-build.mts";
+import { collectModuleSpecifiers } from "../scripts/root-dependency-ownership-audit.mts";
 import { resolveRuntimeWorkerThreadExecArgv } from "../src/infra/runtime-worker-url.js";
 import { defineBundledChannelSetupEntry } from "../src/plugin-sdk/channel-entry-contract.js";
 import { createCommandTest } from "./helpers/command-fixture.js";
@@ -453,6 +454,16 @@ it("includes top-level public runtime surfaces", () => {
     index: path.join(packageDir, "index.ts"),
     "runtime-api": path.join(packageDir, "runtime-api.ts"),
   });
+});
+
+it("packages Firecrawl tool schemas without a runtime TypeBox dependency", async () => {
+  const plan = await buildRuntime(copyPluginBuildFixture("firecrawl"));
+  const imports = fs
+    .readdirSync(plan.outDir, { recursive: true })
+    .filter((file) => /\.[cm]?js$/u.test(file))
+    .flatMap((file) => [...collectModuleSpecifiers(readSource(plan.outDir, file))]);
+  expect(imports.filter((id) => id === "typebox" || id.startsWith("typebox/"))).toEqual([]);
+  expect(plan.packageJson.dependencies?.typebox).toBeUndefined();
 });
 
 it("builds msteams startup runtime surfaces as CommonJS files", async () => {

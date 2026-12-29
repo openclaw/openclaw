@@ -1440,14 +1440,13 @@ importers:
         version: link:../../packages/plugin-sdk
 
   extensions/firecrawl:
-    dependencies:
-      typebox:
-        specifier: 1.4.5
-        version: 1.4.5
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
+      typebox:
+        specifier: 1.4.5
+        version: 1.4.5
 
   extensions/fireworks:
     devDependencies:
