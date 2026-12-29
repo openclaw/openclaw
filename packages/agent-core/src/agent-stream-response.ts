@@ -38,7 +38,7 @@ import { hasTerminalToolOutput, mergeToolExecutionFailure } from "./tool-batch-c
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
 import { resolveAgentAssistantTurnId } from "./tool-execution-context.js";
 import {
-  isToolRepeatRecoveryGuidance,
+  toolRepeatGuidanceId,
   mayBlockNextToolCall,
   mayBlockPendingToolCalls,
   type ToolRepeatVerdict,
@@ -207,7 +207,7 @@ export async function streamAgentResponse(
       : messages;
     return config.convertToLlm(
       transformed.map<AgentMessage>((message) => {
-        if (message.role === "custom" && isToolRepeatRecoveryGuidance(message)) {
+        if (toolRepeatGuidanceId(message)) {
           return convertToLlm([message])[0] ?? message;
         }
         if (message.role !== "custom" || message.customType !== "openclaw:turn-aborted") {

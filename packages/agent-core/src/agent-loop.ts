@@ -62,7 +62,7 @@ import {
   createToolRepeatState,
   createToolRepeatStopResult,
   formatToolRepeatStopMessage,
-  isToolRepeatRecoveryGuidance,
+  toolRepeatGuidanceId,
   resetToolRepeatState,
   type ToolRepeatState,
   type ToolRepeatVerdict,
@@ -286,18 +286,17 @@ async function runLoop(
       const queuedContext =
         getInternalSteeringQueueObserver(config.getSteeringMessages)?.drainContext?.() ?? [];
       const guidance = toolRepeatState.recovery?.pendingGuidance;
-      if (
-        guidance &&
-        state.context.messages.findLast(
-          (message) =>
-            message.role === "toolResult" ||
-            (message.role === "custom" &&
-              isToolRepeatRecoveryGuidance(message) &&
-              message.timestamp === guidance.timestamp &&
-              message.content === guidance.content),
-        )?.role !== "custom"
-      ) {
-        promptContext.push(guidance);
+      if (guidance) {
+        const id = toolRepeatGuidanceId(guidance);
+        const matches = (message: AgentMessage) => toolRepeatGuidanceId(message) === id;
+        if (
+          !id ||
+          (!state.context.messages.some(matches) &&
+            !promptContext.some(matches) &&
+            !queuedContext.some(matches))
+        ) {
+          promptContext.push(guidance);
+        }
       }
       if (promptContext.length > 0 || queuedContext.length > 0) {
         pendingMessages = [...promptContext, ...queuedContext];

@@ -1,6 +1,7 @@
 import type { AssistantMessage } from "@openclaw/llm-core";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareDispatchArguments, readDispatchCall } from "./dispatch-call.js";
+import { uuidv7 } from "./harness/session/uuid.js";
 import {
   copyInternalToolResultState,
   getInternalToolRepeatArguments,
@@ -13,6 +14,7 @@ import {
 import type {
   AgentContext,
   AgentLoopConfig,
+  AgentMessage,
   AgentTool,
   AgentToolCall,
   AgentToolResult,
@@ -254,15 +256,22 @@ export function appendToolRepeatNote<T extends AgentToolResult<unknown>>(
   });
 }
 
-export function isToolRepeatRecoveryGuidance(message: CustomMessage): boolean {
-  return (
-    message.customType === SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE &&
-    !message.display &&
-    !message.excludeFromContext &&
-    readArgument(message.details, "toolRepeatRecovery") === true &&
+export function toolRepeatGuidanceId(message: AgentMessage): string | undefined {
+  if (
+    message.role !== "custom" ||
+    message.customType !== SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE ||
+    message.display ||
+    message.excludeFromContext
+  ) {
+    return undefined;
+  }
+  const id = readArgument(message.details, "toolRepeatGuidanceId");
+  return typeof id === "string" &&
+    id &&
     readArgument(message.details, "kind") === "runtime-context" &&
     readArgument(message.details, "turnScoped") === true
-  );
+    ? id
+    : undefined;
 }
 
 export function createToolRepeatRecoveryGuidance(attempt: number): CustomMessage {
@@ -274,7 +283,7 @@ export function createToolRepeatRecoveryGuidance(attempt: number): CustomMessage
       kind: "runtime-context",
       turnScoped: true,
       replay: "append",
-      toolRepeatRecovery: true,
+      toolRepeatGuidanceId: uuidv7(),
     },
     content: currentTurnInstructionText(
       attempt === 1
