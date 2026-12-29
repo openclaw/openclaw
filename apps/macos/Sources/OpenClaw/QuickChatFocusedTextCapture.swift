@@ -39,6 +39,21 @@ protocol QuickChatTextTreeNode: Sendable {
     func children(limit: Int) -> QuickChatTextTreeChildren
 }
 
+struct QuickChatCaptureWindow: Sendable {
+    let walkDeadline: ContinuousClock.Instant
+    let outerDeadline: ContinuousClock.Instant
+
+    init(seconds: TimeInterval, start: ContinuousClock.Instant = .now) {
+        self.outerDeadline = start.advanced(by: .seconds(seconds))
+        self.walkDeadline = self.outerDeadline.advanced(by: .seconds(-min(1, seconds / 4)))
+    }
+
+    func remainingSeconds(now: ContinuousClock.Instant = .now) throws -> TimeInterval {
+        guard now < self.outerDeadline else { throw URLError(.timedOut) }
+        return now.duration(to: self.outerDeadline) / .seconds(1)
+    }
+}
+
 enum QuickChatFocusedTextCollector {
     static let truncationMarker = String(localized: "… [truncated]")
 
@@ -202,16 +217,13 @@ enum QuickChatFocusedTextCaptureService {
         // (~6s); a short per-message timeout keeps worst-case walks near the deadline.
         let root = QuickChatAXTextTreeNode(element: focusedWindow, messageTimeout: messageTimeout)
 
-        // AX reads are synchronous and can be expensive. Keep the bounded walk off the
-        // main actor; this adapter never logs or persists attribute values. The walk
-        // itself checks cancellation and a 3s wall-clock deadline per iteration.
-        let walkBudget = AppTimeouts.seconds("macos.quickChat.capture", default: 3)
+        let window = QuickChatCaptureWindow(seconds: AppTimeouts.seconds("macos.quickChat.capture", default: 4))
         let walk = Task.detached(priority: .userInitiated) {
             let title = root.title()?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
                 ?? String(localized: "Focused Window")
             let collection = QuickChatFocusedTextCollector.collect(
                 root: root,
-                deadline: ContinuousClock.now.advanced(by: .seconds(walkBudget)),
+                deadline: window.walkDeadline,
                 isCancelled: { Task.isCancelled })
             return (title, collection)
         }
@@ -220,7 +232,7 @@ enum QuickChatFocusedTextCaptureService {
             // AsyncTimeout does not join a hung AX walk. Forward its cancellation
             // to the detached worker so cooperative traversal also stops.
             let (title, collection) = try await AsyncTimeout.withTimeout(
-                seconds: AppTimeouts.seconds("macos.quickChat.capture", default: 4),
+                seconds: window.remainingSeconds(),
                 onTimeout: { URLError(.timedOut) },
                 operation: {
                     await withTaskCancellationHandler {

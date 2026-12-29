@@ -1,8 +1,19 @@
+import Foundation
 import Testing
 @testable import OpenClaw
 
 @Suite(.serialized)
 struct QuickChatFocusedTextCollectorTests {
+    @Test(arguments: [0.25, 1, 4, 8])
+    func `capture reserves time to return partial text after reading the title`(seconds: Double) throws {
+        let start = ContinuousClock.now
+        let window = QuickChatCaptureWindow(seconds: seconds, start: start)
+        let titleRead = start.advanced(by: .seconds(seconds / 8))
+        #expect(try window.remainingSeconds(now: titleRead) == seconds * 7 / 8)
+        #expect(try window.remainingSeconds(now: window.walkDeadline) == min(1, seconds / 4))
+        #expect(throws: URLError.self) { try window.remainingSeconds(now: window.outerDeadline) }
+    }
+
     @Test func `collector collapses adjacent parent-child echoes`() {
         let child = FakeTextNode(id: 2, stringValue: "same", computedName: "other")
         let root = FakeTextNode(id: 1, stringValue: "same", computedName: "same", children: [child])

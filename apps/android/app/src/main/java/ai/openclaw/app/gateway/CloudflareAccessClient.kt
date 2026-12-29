@@ -199,7 +199,7 @@ internal class CloudflareAccessClient(
             .connectTimeout(OperationTimeout.HttpConnect.inheriting(operation), TimeUnit.MILLISECONDS)
             .writeTimeout(OperationTimeout.HttpWrite.inheriting(operation), TimeUnit.MILLISECONDS)
             .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(OperationTimeout.HttpRead.resolve(timeoutMs), TimeUnit.MILLISECONDS)
             .build()
             .newCall(request)
         continuation.invokeOnCancellation { call.cancel() }

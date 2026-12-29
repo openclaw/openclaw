@@ -1,8 +1,10 @@
 package ai.openclaw.app.wear
 
+import ai.openclaw.wear.shared.OperationTimeoutSettings
 import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearRealtimeAudioFrameType
 import ai.openclaw.wear.shared.WearRealtimeTalkStatus
+import android.content.Context
 import android.os.Parcel
 import com.google.android.gms.wearable.ChannelClient
 import kotlinx.coroutines.CompletableDeferred
@@ -20,6 +22,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -28,6 +31,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -926,6 +933,119 @@ class WearRealtimeChannelRegistryTest {
         assertFalse(transport.wasOpened(globalExcess))
         assertEquals(1, transport.closeCount(globalExcess))
       }
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class WearRealtimeChannelTimeoutTest {
+  private val timers = UnconfinedTestDispatcher()
+  private val scope = CoroutineScope(SupervisorJob() + timers)
+  private val transport = FakeChannelTransport()
+  private val registry = WearRealtimeChannelRegistry(scope, transport)
+  private val explicit = WearRealtimeChannelRegistry(scope, transport, 1L, 333L, 222L)
+
+  init {
+    val store = RuntimeEnvironment.getApplication().getSharedPreferences("wear-channel-timeouts", Context.MODE_PRIVATE)
+    OperationTimeoutSettings.install(store, watch = false)
+  }
+
+  @After
+  fun tearDown() =
+    runBlocking {
+      scope.cancel()
+      transport.closeInputs()
+      scope.coroutineContext.job.join()
+      OperationTimeoutSettings.save("{}")
+      Unit
+    }
+
+  @Test
+  fun savedReadyBudgetAppliesToNextClaim() =
+    runBlocking {
+      suspend fun expiresWithin(
+        target: WearRealtimeChannelRegistry,
+        windowMs: Long,
+      ): Boolean =
+        withTimeoutOrNull(windowMs) {
+          assertEquals(null, target.claim("watch", "missing"))
+          true
+        } ?: false
+
+      assertTrue(OperationTimeoutSettings.save("""{"watchChannelReady":1}"""))
+      assertTrue(expiresWithin(registry, 300L))
+      assertTrue(OperationTimeoutSettings.save("""{"watchChannelReady":6000}"""))
+      assertFalse(expiresWithin(registry, 4_500L))
+      assertTrue(expiresWithin(explicit, 300L))
+      assertTrue(OperationTimeoutSettings.save("{}"))
+      assertFalse(expiresWithin(registry, 300L))
+      assertTrue(expiresWithin(registry, 4_500L))
+    }
+
+  @Test
+  fun savedPendingBudgetAppliesToEachUnclaimedChannel() =
+    runBlocking {
+      suspend fun checkExpiry(
+        target: WearRealtimeChannelRegistry,
+        expectedMs: Long,
+      ) {
+        val channel = FakeChannel("watch", "channel", "pending-$expectedMs")
+        val start = timers.scheduler.currentTime
+        target.accept(channel, appendAudio = { _, _ -> }, stopTalk = {})
+        withTimeout(1_000L) {
+          while (transport.closeCount(channel) == 0) {
+            timers.scheduler.advanceUntilIdle()
+            yield()
+          }
+        }
+        assertEquals(expectedMs, timers.scheduler.currentTime - start)
+      }
+
+      assertTrue(OperationTimeoutSettings.save("""{"watchChannelPending":50}"""))
+      checkExpiry(registry, 50L)
+      assertTrue(OperationTimeoutSettings.save("""{"watchChannelPending":30000}"""))
+      checkExpiry(registry, 30_000L)
+      checkExpiry(explicit, 333L)
+      assertTrue(OperationTimeoutSettings.save("{}"))
+      checkExpiry(registry, 15_000L)
+    }
+
+  @Test
+  fun savedRetirementBudgetBoundsBothCallbackAndClose() =
+    runBlocking {
+      suspend fun checkRetire(
+        target: WearRealtimeChannelRegistry,
+        expectedMs: Long,
+      ) {
+        val handoff = UnconfinedTestDispatcher()
+        val attemptId = "retire-$expectedMs"
+        val channel = FakeChannel("watch", "channel", attemptId)
+        val releaseStop = CompletableDeferred<Unit>()
+        val releaseClose = transport.holdClose(channel)
+        try {
+          target.accept(channel, appendAudio = { _, _ -> }, stopTalk = { releaseStop.await() })
+          transport.awaitOpened(channel)
+          val owner = checkNotNull(target.claim("watch", attemptId)).owner
+          val closing = async(handoff) { target.close(owner) }
+          handoff.scheduler.advanceUntilIdle()
+          assertTrue(closing.isCompleted)
+          assertEquals(expectedMs * 2, handoff.scheduler.currentTime)
+          assertEquals(0, transport.closeCount(channel))
+        } finally {
+          releaseStop.complete(Unit)
+          releaseClose.complete(Unit)
+          withTimeout(1_000L) { transport.awaitClosed(channel) }
+        }
+      }
+
+      assertTrue(OperationTimeoutSettings.save("""{"watchChannelRetire":50}"""))
+      checkRetire(registry, 50L)
+      assertTrue(OperationTimeoutSettings.save("""{"watchChannelRetire":2000}"""))
+      checkRetire(registry, 2_000L)
+      checkRetire(explicit, 222L)
+      assertTrue(OperationTimeoutSettings.save("{}"))
+      checkRetire(registry, 1_000L)
     }
 }
 

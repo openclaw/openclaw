@@ -692,6 +692,72 @@ describe("ModelSetupWizardRunner", () => {
     },
   );
 
+  it.each(["busy", "timeout"])(
+    "keeps a missing admission recoverable after a replacement reports %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      onTestFinished(
+        bindUiTimeouts((key) =>
+          key === "ui.model-setup.wizard-start"
+            ? 750
+            : key === "ui.model-setup.wizard-cancel"
+              ? 450
+              : undefined,
+        ),
+      );
+      const pending = new GatewayPendingRequests({ createRequestId: () => "start" });
+      const send = vi.fn();
+      const ids: string[] = [];
+      let running: string | undefined;
+      const client = createTestGatewayClient((method, raw, options) => {
+        const { sessionId } = raw as { sessionId: string };
+        if (method === "wizard.cancel") {
+          if (sessionId === running) {
+            running = undefined;
+            return { status: "cancelled" };
+          }
+          throw new GatewayRequestError({
+            code: "INVALID_REQUEST",
+            message: "wizard not found",
+            details: { code: "WIZARD_NOT_FOUND" },
+          });
+        }
+        expect(method).toBe("mcp.authLogin");
+        ids.push(sessionId);
+        if (ids.length === 1 || (ids.length === 2 && outcome === "timeout")) {
+          return pending.request({ send }, method, raw, options);
+        }
+        if (ids.length === 2 || running) {
+          throw new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message: "Setup busy",
+            details: { code: "SETUP_ADMISSION_BUSY" },
+          });
+        }
+        return { sessionId, done: true, status: "done" };
+      });
+      const runner = createRunner({ getClient: () => client });
+      const first = runner.startMcpLogin("original");
+      await vi.advanceTimersByTimeAsync(1_201);
+      await first;
+      expect(pending.hasPending).toBe(false);
+      runner.close();
+      const retry = runner.startMcpLogin("retry");
+      await vi.advanceTimersByTimeAsync(1_201);
+      await expect(retry).resolves.toBeNull();
+      running = ids[0];
+      runner.close();
+      await expect(runner.startMcpLogin("after admission")).resolves.toEqual({
+        startMethod: "mcp.authLogin",
+      });
+      expect(running).toBeUndefined();
+      expect(new Set(ids).size).toBe(3);
+    },
+  );
+
   it.each(["running", "timeout", "retained", "scope change"] as const)(
     "keeps a replacement off the wire until the previous admission is settled (%s)",
     async (mode) => {

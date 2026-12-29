@@ -165,7 +165,7 @@ Cloudflare Access allows 300 seconds for sign-in (`macos.cloudflare.login`), 15 
 | `macos.gateway.suspend`                                                                                  | 3000                                                                                           |
 | `macos.gateway.health`                                                                                   | 3000 menu/dashboard, 5000 reconnect, 8000 healthOK, 15000 health refresh                       |
 | `macos.gateway.lease`                                                                                    | 3000 reconciliation subprobe; 5000 same-route reacquire; 15000 normal acquire                  |
-| `macos.quickChat.capture`                                                                                | 3000 walk, 4000 outer; setting replaces both                                                   |
+| `macos.quickChat.capture`                                                                                | 4000 including the title. Reserve 25% (at most 1000) to return partial text.                   |
 | `macos.gateway.sessionPreview`                                                                           | 4000; same duration passed to RPC and caller watchdog                                          |
 | `macos.port.command`, `macos.update.status`                                                              | 5000                                                                                           |
 | `macos.tailscale.api`                                                                                    | 5000 inactivity; platform-default resource timeout unless configured                           |

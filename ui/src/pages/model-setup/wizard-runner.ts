@@ -43,11 +43,12 @@ export type McpCardOrigin = { agentId: string; sessionKey: string };
 
 const expiredAdmissions = new WeakMap<
   WizardSession["client"],
-  { session: WizardSession; reconcile: () => Promise<boolean> }
+  Map<WizardSession, () => Promise<boolean>>
 >();
 
 function forgetExpiredAdmission(session: WizardSession): void {
-  if (expiredAdmissions.get(session.client)?.session === session) {
+  const pending = expiredAdmissions.get(session.client);
+  if (pending?.delete(session) && pending.size === 0) {
     expiredAdmissions.delete(session.client);
   }
 }
@@ -461,23 +462,22 @@ export class ModelSetupWizardRunner {
       if (this.isRetired(session) || client.recoveryScope !== scope) {
         return false;
       }
-      expiredAdmissions.set(client, {
-        session,
-        reconcile: async () => {
-          if (this.isRetired(session) || client.recoveryScope !== scope) {
-            forgetExpiredAdmission(session);
-            return true;
-          }
-          // A missing ID before admission finishes does not settle a retained start.
-          return !awaitingReply && this.cancelSession(session, true);
-        },
+      const pending =
+        expiredAdmissions.get(client) ?? new Map<WizardSession, () => Promise<boolean>>();
+      pending.set(session, async () => {
+        if (this.isRetired(session) || client.recoveryScope !== scope) {
+          forgetExpiredAdmission(session);
+          return true;
+        }
+        return !awaitingReply && this.cancelSession(session, true);
       });
+      expiredAdmissions.set(client, pending);
       return true;
     };
     const start = async (): Promise<ModelSetupWizardResult> => {
-      const previous = expiredAdmissions.get(client);
-      if (previous) {
-        const settled = await previous.reconcile();
+      const previous = Array.from(expiredAdmissions.get(client) ?? []);
+      for (const [, reconcile] of previous) {
+        const settled = await reconcile();
         signal.throwIfAborted();
         if (!settled) {
           return {
@@ -489,7 +489,11 @@ export class ModelSetupWizardRunner {
       }
       awaitingReply = true;
       try {
-        return await sendStart();
+        const result = await sendStart();
+        for (const [expired] of previous) {
+          forgetExpiredAdmission(expired);
+        }
+        return result;
       } catch (error) {
         if (
           error instanceof GatewayProtocolRequestTimeoutError &&
@@ -735,7 +739,7 @@ export class ModelSetupWizardRunner {
     this.setState({ phase: "error", message });
   }
 
-  private async cancelSession(session: WizardSession, missingIsSettled = false): Promise<boolean> {
+  private async cancelSession(session: WizardSession, allowMissing = false): Promise<boolean> {
     try {
       const result = await this.sendCancellation(
         session,
@@ -751,9 +755,7 @@ export class ModelSetupWizardRunner {
         return false;
       }
     } catch (error) {
-      if (!missingIsSettled || !isWizardNotFoundError(error)) {
-        return false;
-      }
+      return allowMissing && isWizardNotFoundError(error);
     }
     forgetExpiredAdmission(session);
     return true;

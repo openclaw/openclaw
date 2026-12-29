@@ -6,6 +6,7 @@ import { isSetupAdmissionBusyError } from "../gateway-errors.ts";
 import { configuredUiTimeoutMs } from "../ui-timeouts.ts";
 import type { ChannelGatewayClient, ChannelsState } from "./state.ts";
 
+const WHATSAPP_QR_START_MIN_WAIT_MS = 5_000;
 const WHATSAPP_QR_LOGIN_LIFETIME_MS = 180_000;
 
 export function createWhatsAppLogin(owner: {
@@ -76,7 +77,7 @@ export function createWhatsAppLogin(owner: {
             const timeoutMs =
               deadline === undefined ? undefined : Math.ceil(deadline - performance.now());
             if (timeoutMs !== undefined && timeoutMs <= 0) {
-              throw new DOMException("WhatsApp login timed out", "TimeoutError");
+              throw new Error("WhatsApp login timed out");
             }
             return client.request<{
               message?: string;
@@ -92,7 +93,13 @@ export function createWhatsAppLogin(owner: {
                 timeoutMs: timeoutMs ?? 30_000,
                 ...(accountId ? { accountId } : {}),
               },
-              { signal, timeoutMs },
+              {
+                signal,
+                timeoutMs:
+                  timeoutMs === undefined
+                    ? undefined
+                    : addTimerTimeoutGraceMs(Math.max(timeoutMs, WHATSAPP_QR_START_MIN_WAIT_MS)),
+              },
             );
           },
           {

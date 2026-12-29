@@ -396,7 +396,7 @@ export function createChannelCapability(gateway: {
         }
         return;
       }
-      const timeoutMs = configuredUiTimeoutMs("ui.channels.probe");
+      const timeoutMs = probe ? configuredUiTimeoutMs("ui.channels.probe") : undefined;
       const res = await client.request<ChannelsStatusSnapshot | null>(
         "channels.status",
         {
