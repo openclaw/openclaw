@@ -255,11 +255,17 @@ describe("original requester media handoff", () => {
                     message?.idempotencyKey === `${entry.id}:generated-media-upload-failure`,
                 );
               const visibleText = extractStoredAssistantText(notice);
-              expect(visibleText).toContain("too-large");
+              expect(visibleText).toContain("too large");
               expect(visibleText).not.toContain(mediaPath);
               expect(visibleText).not.toContain("synthetic-private-key");
+              const uploadAttempt = attempt.mock.results[0];
+              assert(uploadAttempt?.type === "return");
+              const rejectedUpload = await uploadAttempt.value;
+              assert(rejectedUpload.status === "failed");
+              assert(rejectedUpload.error instanceof Error);
+              expect(visibleText).not.toContain(rejectedUpload.error.message);
               expect(JSON.stringify(request)).toContain("automatic media delivery failed");
-              expect(JSON.stringify(request)).toContain("too-large");
+              expect(JSON.stringify(request)).toContain("too large");
               expect(JSON.stringify(request)).not.toContain("The host sends its files");
             }
             expect(await fs.stat(mediaPath)).toMatchObject({ size: bytes.length });

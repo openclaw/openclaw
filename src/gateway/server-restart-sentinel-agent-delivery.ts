@@ -474,7 +474,6 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
             text: [
               `A generated file is too large to send to ${route.channel === "slack" ? "Slack" : "this chat"}. Ask me to make a smaller copy or share it another way.`,
               "I still have the original files for this request.",
-              `Upload details: ${reason}`,
             ].join("\n\n"),
           });
           if (!appended.ok) {
