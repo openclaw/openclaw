@@ -1459,6 +1459,86 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun overlappingHistoryRestoresOnlyTheMissingCommand() = assertOverlappingCommand(finished = false)
+
+  @Test
+  fun overlappingHistoryCannotRestartAnUnadvertisedFinishedCommand() = assertOverlappingCommand(finished = true)
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private fun assertOverlappingCommand(finished: Boolean) =
+    runTest {
+      for (dispatched in listOf(false, true)) {
+        val gateway = ScriptedGateway(json)
+        val history = CompletableDeferred<String>()
+        gateway.respondWith("sessions.messages.subscribe", "{}")
+        gateway.respond("chat.history") { history.await() }
+        val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+        controller.load("main")
+        runCurrent()
+        assertEquals(1, gateway.callCount("chat.history"))
+        val name = if (dispatched) "dispatch_action" else "exec"
+        val command = """{"command":"check draft --verbose"}"""
+        val args = if (dispatched) """{"id":"openclaw:core:exec","args":$command}""" else command
+
+        fun raw(data: String) = controller.handleGatewayEvent("session.tool", """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"name":"$name","toolCallId":"call",$data}}""")
+
+        fun item(
+          phase: String,
+          status: String,
+        ) = controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","phase":"$phase","name":"exec","title":"Exec","commandBearing":true,"meta":"Check draft","status":"$status"}""")
+        raw(""""phase":"update","partialResult":{"text":"New output"}""")
+        item("update", "running")
+        if (finished) {
+          raw(""""phase":"result","result":{"content":[{"type":"text","text":"Draft missing"}]},"isError":true""")
+          item("end", "failed")
+          controller.attachedFrame("lifecycle", """{"phase":"end"}""")
+        }
+        assertTrue(controller.attachedRows().isEmpty())
+        history.complete(
+          """{
+            "sessionId":"session-1","messages":[],"sessionInfo":{"key":"main","sessionId":"session-1","hasActiveRun":true},
+            "inFlightRun":{"runId":"remote","text":"","events":[
+              {"sessionKey":"main","runId":"remote","stream":"tool","ts":1,"data":{"phase":"start","name":"$name","toolCallId":"call","args":$args}},
+              {"sessionKey":"main","runId":"remote","stream":"tool","ts":2,"data":{"phase":"update","name":"$name","toolCallId":"call","partialResult":{"text":"Old output"}}}
+            ]}
+          }""",
+        )
+        runCurrent()
+        val row = controller.attachedRows().single()
+        assertEquals(if (finished) "Draft missing" else "New output", row.result)
+        assertEquals("check draft --verbose", completedCommandText(row))
+        assertEquals(dispatched, row.dispatcher)
+        assertEquals(if (finished) "Failed" else null, completedToolResultPresentation(row).outcome)
+        assertEquals(finished, controller.pendingToolCalls.value.isEmpty())
+        assertEquals(if (finished) 0 else 1, controller.pendingRunCount.value)
+        if (!finished) {
+          raw(""""phase":"update","partialResult":{"text":"Last line"}""")
+          assertEquals("Last line", controller.attachedRows().single().result)
+        }
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun aDifferentSnapshotCannotConfirmAnEndedCommand() =
+    runTest {
+      for ((sessionId, runId) in listOf("session-1" to "other", "replacement" to "remote")) {
+        val gateway = ScriptedGateway(json)
+        val history = CompletableDeferred<String>()
+        gateway.respond("chat.history") { history.await() }
+        val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+        controller.load("main")
+        runCurrent()
+        controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"call","result":"Draft missing","isError":true}""")
+        controller.attachedFrame("lifecycle", """{"phase":"end"}""")
+        history.complete(historyResponse(sessionId, emptyList(), inFlightRun = runId to "Other work"))
+        runCurrent()
+        assertEquals(runId, controller.selectedActiveRunPresentation.value.runId)
+        assertTrue(controller.attachedRows().isEmpty())
+      }
+    }
+
+  @Test
   fun workerDispatcherPreviewWaitsForThePreparedCommandWhenStartIsMissing() =
     runTest {
       val controller = loadSubscribedController()
@@ -1796,6 +1876,33 @@ class ChatControllerStreamReplayTest {
       result("log", """{"sessionId":"build","status":"completed","output":"Log tail","totalLines":10}""")
       val log = controller.toolActivities.value.single { it.toolCallId == "log" }
       assertTrue(log.showsProgress)
+    }
+
+  @Test
+  fun olderCommandCompletionCannotUndoADirectPolicyGate() =
+    runTest {
+      for (endFirst in listOf(false, true)) {
+        val controller = loadSubscribedController()
+        controller.handleGatewayEvent("sessions.changed", remoteActive)
+
+        fun end(status: String) =
+          controller.attachedFrame(
+            "item",
+            """{"kind":"tool","itemId":"tool:gate","toolCallId":"gate","phase":"end","name":"exec","title":"Exec","commandBearing":true,"status":"$status"}""",
+          )
+        if (endFirst) end("completed")
+        controller.attachedFrame(
+          "tool",
+          """{"phase":"result","name":"exec","toolCallId":"gate","commandBearing":true,"isError":false,"result":{"content":[{"type":"text","text":"Not available this turn"}],"details":{"gated":true}}}""",
+        )
+        if (!endFirst) end("completed")
+        val row = controller.attachedRows().single()
+        assertEquals("Blocked", completedToolResultPresentation(row).outcome)
+        assertEquals("Not available this turn", row.result)
+        assertFalse(row.isError)
+        end("skipped")
+        assertEquals("Skipped", completedToolResultPresentation(controller.attachedRows().single()).outcome)
+      }
     }
 
   @Test

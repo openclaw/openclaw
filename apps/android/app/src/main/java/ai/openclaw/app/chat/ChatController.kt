@@ -525,12 +525,14 @@ class ChatController internal constructor(
   )
 
   private class UnconfirmedTool(
-    val call: ChatPendingToolCall,
+    var call: ChatPendingToolCall,
     val scope: ChatCacheScope,
-    val sessionId: String?,
+    var sessionId: String?,
     val previewOnly: Boolean,
   ) {
     var finishedIn: String? = null
+    var endedDuringRead: Long? = null
+    val ended: Boolean get() = finishedIn != null || endedDuringRead != null
   }
 
   internal data class StreamingAssistant(
@@ -3758,6 +3760,7 @@ class ChatController internal constructor(
           if (run.owner != currentChatComposerRoutingOwner() || staged.scope != currentCacheScope()) return@removeAll true
           if (staged.finishedIn == null && telemetry[run.runId]?.terminal == true) return@removeAll true
           if (awaitingToolHistory()) return@removeAll false
+          if (staged.endedDuringRead != null && staged.finishedIn == null) return@removeAll true
           if (!matchesToolWindow(run.owner, session) || (staged.sessionId != null && staged.sessionId != _sessionId.value)) return@removeAll true
           if (staged.finishedIn == null && !session.advertisesRun(run.runId) && run.runId !in liveLocalRunIds) return@removeAll false
           if (staged.previewOnly && !hasVisibleCommand(run.runId, key.second, staged.call.name)) return@removeAll false
@@ -5158,6 +5161,7 @@ class ChatController internal constructor(
                 }
                 if (reconcileRunState) transferLostAckOwnershipFromHistory(history)
                 val reportedRun = history.inFlightRun
+                if (reconcileRunState && reportedRun != null) reconcileFinishedTools(reportedRun, history.sessionId, requestSequence)
                 val inFlightRun = reportedRun?.takeUnless { hasTerminalRunTelemetry(it.runId) }
                 val snapshotRunId = inFlightRun?.runId
                 if (reconcileRunState) {
@@ -7203,7 +7207,7 @@ class ChatController internal constructor(
           if (runId != null && !isOwned && !wasTimedOut) {
             val owner = liveRunOwner(runId)
             if (owner != null && matchesSelectedSession(owner, payload)) {
-              retireAwaitingTools(runId)
+              retireAwaitingTools(runId, payload.nonBlankString("sessionId"))
               if (currentSelectedSession().advertisesRun(runId)) {
                 retireRunTelemetry(runId)
                 publishRunPresentation()
@@ -7467,7 +7471,7 @@ class ChatController internal constructor(
         } else if (entry?.hasActiveRun == false || entry?.activeRunIds?.isEmpty() == true) {
           retireAwaitingTools()
         } else if (phase == "end" || phase == "error") {
-          payload.nonBlankString("runId")?.let(::retireAwaitingTools)
+          payload.nonBlankString("runId")?.let { retireAwaitingTools(it, entry?.sessionId ?: payload.nonBlankString("sessionId")) }
         }
       }
     }
@@ -7654,7 +7658,7 @@ class ChatController internal constructor(
         if (isTerminal) {
           synchronized(gatewayScopeApplyLock) {
             val owner = liveRunOwner(runId)
-            if (owner != null && matchesSelectedSession(owner, payload)) retireAwaitingTools(runId)
+            if (owner != null && matchesSelectedSession(owner, payload)) retireAwaitingTools(runId, payload.nonBlankString("sessionId"))
           }
         }
         return
@@ -7681,7 +7685,7 @@ class ChatController internal constructor(
             clearPendingRun(lifecycleRunId)
           } else {
             synchronized(gatewayScopeApplyLock) {
-              retireAwaitingTools(lifecycleRunId)
+              retireAwaitingTools(lifecycleRunId, payload.nonBlankString("sessionId"))
               publishRunPresentation()
             }
           }
@@ -7734,7 +7738,7 @@ class ChatController internal constructor(
           val waitingForRun = remote && scopedKey != null && (awaitingToolHistory() || !currentSelectedSession().advertisesRun(scopedKey.first.runId))
           val sessionId = payload.nonBlankString("sessionId") ?: _sessionId.value.takeUnless { awaitingToolHistory() }
           val staged = scopedKey?.let(toolsAwaitingRun::get)?.takeIf { it.scope == currentCacheScope() && (it.sessionId == null || sessionId == null || it.sessionId == sessionId) }
-          if (staged?.finishedIn != null) return
+          if (staged?.ended == true) return
           val existing = retired ?: if (waitingForRun) staged?.takeUnless { it.previewOnly }?.call else turnToolCallsById[key]
           val missingStart = activity == null && phase == "update" && existing == null
           if (missingStart && scopedKey == null) return
@@ -7753,6 +7757,7 @@ class ChatController internal constructor(
               dispatcher = confirmedDispatcher,
               liveOutput = stagedPreview?.takeIf { it.name == name || confirmedDispatcher }?.liveOutput,
             )
+          val commandBearing = data["commandBearing"] == JsonPrimitive(true)
           val args = data["args"].asObjectOrNull()
           val input = mergeToolArgs(call.args, args)
           val result = data["result"]
@@ -7770,7 +7775,7 @@ class ChatController internal constructor(
                   call.copy(hideFromChannelProgress = true)
                 } else {
                   val summary =
-                    if (activity.kind == "tool" && (phase == "update" || phase == "end") && data["commandBearing"] == JsonPrimitive(true)) {
+                    if (activity.kind == "tool" && (phase == "update" || phase == "end") && commandBearing) {
                       boundedToolText(data["meta"].asJsonStringOrNull(), CHAT_TOOL_DETAIL_MAX_CHARS)
                     } else {
                       null
@@ -7779,7 +7784,7 @@ class ChatController internal constructor(
                   call.copy(
                     name = resolved ?: call.name,
                     args = if (resolved != null) unwrapToolCallForDisplay(call.name, call.args).args else call.args,
-                    activity = activity,
+                    activity = activity.withCommandGate(call.commandGated && commandBearing),
                     isComplete = phase == "end",
                     commandSummary = summary ?: call.commandSummary,
                   )
@@ -7797,7 +7802,8 @@ class ChatController internal constructor(
               }
 
               phase == "result" -> {
-                val resultActivity = call.resultActivity(details)
+                val commandGated = !call.dispatcher && name.isLiveCommand() && outer?.get("gated") == JsonPrimitive(true)
+                val resultActivity = call.resultActivity(details)?.withCommandGate(commandGated && commandBearing)
                 val resultError = data["isError"].asBooleanOrNull() ?: envelope?.get("isError").asBooleanOrNull()
                 val rawResult =
                   toolResultText(result)
@@ -7812,6 +7818,7 @@ class ChatController internal constructor(
                   name = completed.name,
                   args = completed.args,
                   exitedNonzero = exitedNonzero(details) && (dispatched == null || matchesCoreTarget(target, input, completed.name)),
+                  commandGated = commandGated,
                   result = boundedToolText(rawResult, CHAT_TOOL_RESULT_MAX_CHARS) ?: call.result,
                   activity = resultActivity,
                   isComplete = true,
@@ -8007,16 +8014,46 @@ class ChatController internal constructor(
     return false
   }
 
-  private fun retireAwaitingTools(runId: String? = null) {
+  private fun retireAwaitingTools(
+    runId: String? = null,
+    sessionId: String? = null,
+  ) {
     val session = currentSelectedSession()
     toolsAwaitingRun.entries.removeAll { (key, staged) ->
       val run = key.first
-      if ((runId != null && run.runId != runId) || staged.finishedIn != null) return@removeAll false
-      if (!staged.call.isComplete || session == null || session.ownerAgentId != run.owner.agentId || !session.advertisesRun(run.runId)) return@removeAll true
+      if ((runId != null && run.runId != runId) || staged.ended) return@removeAll false
+      if (sessionId != null && staged.sessionId != null && sessionId != staged.sessionId) return@removeAll false
+      if (!staged.call.isComplete) return@removeAll true
+      if (staged.sessionId == null) staged.sessionId = sessionId
+      if (session == null || session.ownerAgentId != run.owner.agentId || !session.advertisesRun(run.runId)) {
+        if (runId == null || !awaitingToolHistory()) return@removeAll true
+        staged.endedDuringRead = activeHistoryReads.keys.maxOrNull() ?: return@removeAll true
+        return@removeAll false
+      }
       val id = session.sessionId ?: staged.sessionId ?: return@removeAll true
       if (staged.sessionId != null && staged.sessionId != id) return@removeAll true
       staged.finishedIn = id
       false
+    }
+  }
+
+  private fun reconcileFinishedTools(
+    run: ChatInFlightRun,
+    sessionId: String?,
+    request: Long,
+  ) {
+    if (sessionId == null) return
+    val owner = liveRunOwner(run.runId) ?: return
+    val scope = currentCacheScope() ?: return
+    for ((key, staged) in toolsAwaitingRun) {
+      if (!staged.ended || key.first != owner || staged.scope != scope || (staged.sessionId != null && staged.sessionId != sessionId)) continue
+      if (staged.endedDuringRead?.let { request <= it } == true) {
+        staged.finishedIn = sessionId
+        retireRunTelemetry(run.runId)
+      }
+      if (staged.finishedIn != sessionId) continue
+      val start = run.commands.firstOrNull { it.toolCallId == key.second } ?: continue
+      staged.call = staged.call.withRecoveredCommand(start)
     }
   }
 
@@ -8374,10 +8411,16 @@ class ChatController internal constructor(
       for (command in run.commands) {
         val key = owner to command.toolCallId
         val staged = toolsAwaitingRun[key]
-        if (turnToolCallsById.containsKey(key) || staged?.previewOnly == false) continue
-        if (staged != null && (staged.scope != scope || (staged.sessionId != null && staged.sessionId != _sessionId.value))) continue
-        val newer = staged?.call?.takeIf { it.showsProgress && command.matchesSource(it.name) }?.liveOutput
-        stageTool(key, command.copy(liveOutput = newer ?: command.liveOutput), scope, _sessionId.value, previewOnly = false)
+        if (staged != null && (staged.ended || staged.scope != scope || (staged.sessionId != null && staged.sessionId != _sessionId.value))) continue
+        val current = turnToolCallsById[key] ?: staged?.takeUnless { it.previewOnly }?.call
+        val recovered =
+          if (current != null) {
+            current.withRecoveredCommand(command).takeUnless { it === current } ?: continue
+          } else {
+            val newer = staged?.call?.takeIf { it.showsProgress && command.matchesSource(it.name) }?.liveOutput
+            command.copy(liveOutput = newer ?: command.liveOutput)
+          }
+        stageTool(key, recovered, scope, _sessionId.value, previewOnly = false)
       }
     }
     armPendingRunTimeout(runId)
@@ -10083,7 +10126,15 @@ private fun String.isLiveCommand(): Boolean = this == "exec" || this == "bash"
 
 private fun ChatPendingToolCall.matchesSource(source: String): Boolean = if (dispatcher) isToolDispatcher(source) else name == source
 
+private fun ChatPendingToolCall.withRecoveredCommand(start: ChatPendingToolCall): ChatPendingToolCall {
+  if (!showsProgress || dispatcher != start.dispatcher || (name != start.name && !isToolDispatcher(name))) return this
+  if (args.toolArgumentText("command") != null || args.toolArgumentText("cmd") != null) return this
+  return copy(name = start.name, args = mergeToolArgs(start.args, args), startedAtMs = minOf(startedAtMs, start.startedAtMs))
+}
+
 private fun JsonObject.commandPreview(): String? = boundedToolText(toolResultText(this["partialResult"]), CHAT_TOOL_RESULT_MAX_CHARS)
+
+private fun ChatAgentActivity.withCommandGate(gated: Boolean): ChatAgentActivity = if (gated && status == "completed") copy(status = "blocked") else this
 
 private fun ChatPendingToolCall.resultActivity(details: JsonObject?): ChatAgentActivity? {
   if (activity?.phase == "end" && activity.status != null) return activity
