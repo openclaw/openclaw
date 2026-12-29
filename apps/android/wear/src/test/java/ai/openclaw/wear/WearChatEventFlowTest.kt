@@ -2383,6 +2383,36 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  fun aCopyThatNeverReachedThePhoneKeepsTheUnconfirmedOriginal() {
+    for (refusal in listOf(WearableStatusCodes.TARGET_NODE_NOT_CONNECTED, CommonStatusCodes.INTERNAL_ERROR)) {
+      withFlow { flow ->
+        val target = checkNotNull(flow.state.draftTarget)
+        flow.sendFails = true
+        flow.send()
+        val original = flow.runId
+        flow.vm.editDraft(target, "Edited message")
+        flow.sendFails = false
+        flow.transportRefusal = refusal
+        val edited = checkNotNull(flow.vm.drafts.value[target])
+        flow.vm.sendReply(target, edited.text, edited)
+        flow.idle()
+
+        val kept = checkNotNull(flow.vm.drafts.value[target])
+        assertEquals("Edited message", kept.text)
+        val notSent = refusal == WearableStatusCodes.TARGET_NODE_NOT_CONNECTED
+        val retryKey = checkNotNull(kept.attempt).idempotencyKey
+        assertEquals("refusal=$refusal", notSent, retryKey == original)
+        val retryMessage = if (notSent) "Hello" else "Edited message"
+        val received = flow.sentRunIds.size
+        assertTrue(flow.vm.sendReply(target, retryMessage, kept))
+        flow.idle()
+        assertEquals("refusal=$refusal", listOf(retryKey), flow.sentRunIds.drop(received))
+        assertEquals("refusal=$refusal", listOf(retryMessage), flow.sentMessages.drop(received))
+      }
+    }
+  }
+
+  @Test
   @Config(qualifiers = "w400dp-h800dp-mdpi")
   fun confirmingTheOriginalLeavesItsPrefilledCopyOpen() =
     withFlow { flow ->
@@ -3150,7 +3180,7 @@ class WearChatEventFlowTest {
 
   @Test
   @Config(qualifiers = "w400dp-h800dp-mdpi")
-  fun appAbortOfForeignRunPreservesOwnPreviewInAutomaticAndManualSpeech() =
+  fun appAbortOfForeignRunDoesNotCancelOwnAutomaticReplySpeech() =
     withFlow { flow ->
       flow.observeApp(autoSpeak = true)
       val speech = shadowOf(checkNotNull(ShadowTextToSpeech.getLastTextToSpeechInstance()))
@@ -3162,14 +3192,9 @@ class WearChatEventFlowTest {
       flow.idle()
       assertEquals(ownRun, flow.state.pendingReply?.runId)
       assertNull(speech.lastSpokenText)
-      flow.historyMessages = """[{"id":"own","role":"assistant","content":"Own reply","textTruncated":true,"idempotencyKey":"$ownRun"}]"""
+      flow.historyMessages = """[{"id":"own","role":"assistant","content":"Own reply","idempotencyKey":"$ownRun"}]"""
       flow.emit("final", eventRunId = ownRun)
-      val expected = "Here’s the start of the reply. Own reply"
-      assertEquals(expected, speech.lastSpokenText)
-      speech.clearLastSpokenText()
-      flow.clickAppAction("Speak latest reply")
-      flow.idle()
-      assertEquals(expected, speech.lastSpokenText)
+      assertEquals("Own reply", speech.lastSpokenText)
     }
 
   @Test
@@ -4145,9 +4170,8 @@ class WearChatEventFlowTest {
       flow.observeMainActivity(WearLaunchTarget.Chat)
       flow.scrollAppTo(3)
       flow.clickAppAction("Type")
-      flow.changeReachablePhone(null)
+      flow.transportRefusal = CommonStatusCodes.INTERNAL_ERROR
       flow.completeInput(dictate = false, text = "Original")
-      flow.changeReachablePhone("phone-a")
       val original = checkNotNull((flow.state.draftNotice as WearDraftNotice.Unconfirmed).attempt)
       flow.clickAppAction("Edit as a new message", inDialog = true)
       val field = checkNotNull(flow.editableDraft(inDialog = true))

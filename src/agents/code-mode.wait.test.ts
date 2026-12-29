@@ -739,12 +739,12 @@ it("reports bounded output validation details after a mutation without exposing 
   expect(Buffer.byteLength(message, "utf8")).toBeLessThan(2048);
 });
 
-it("rejects stale exec timeout input before starting the command", async () => {
+it("rejects an exec timeout with an unclear unit before starting the command", async () => {
   const exec = createExecTool({ host: "gateway", security: "full", ask: "off" });
   const execute = vi.spyOn(exec, "execute");
 
   const details = await harness([exec]).run(
-    'await exec({ command: "printf ok", timeout: 5 });',
+    'await exec({ command: "printf ok", timeout: 5000 });',
     "preflight",
   );
 

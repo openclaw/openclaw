@@ -33,6 +33,7 @@ import { usePanePresentation } from "../chat-pane-presentation.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { AsyncQuestionSummary } from "./chat-async-question-summary.tsx";
 import { ChatBubbleActivity } from "./chat-bubble-activity-view.tsx";
+import { ContextDisclosure } from "./chat-context-disclosure.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { OmittedMedia, PairingQrNotices } from "./chat-message-attachment-status-solid.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
@@ -46,7 +47,7 @@ import {
   InlineToolCards,
   ToolMessage,
 } from "./chat-message-bubble-tools.tsx";
-import { MessageWorkContext } from "./chat-message-context-view.tsx";
+import { visibleMessageContext } from "./chat-message-context.ts";
 import {
   AssistantAttachments,
   ChatClawHubCard,
@@ -83,6 +84,9 @@ registerEnglishCatalog(registerChatSessionEnglish);
 
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
+const ContextBody = lazy(() => import("./chat-message-context-view.tsx"), {
+  export: "ContextBody",
+});
 const RecordingApiKeyNotice = lazy(() => import("./chat-read-aloud-status.tsx"), {
   export: "RecordingApiKeyNotice",
 });
@@ -230,10 +234,22 @@ export function GroupedMessage(props: {
                       {t("chat.queue.states.waitingToSend")}
                     </span>
                   </Show>
-                  <MessageWorkContext
-                    message={state().message}
-                    contextVisibility={props.options.contextVisibility}
-                  />
+                  <Show
+                    when={visibleMessageContext(state().message, props.options.contextVisibility)}
+                  >
+                    {(context) => (
+                      <ContextDisclosure
+                        message={state().message}
+                        sessionKey={props.options.sessionKey}
+                        agentId={props.options.agentId}
+                        snapshot={context().snapshot}
+                      >
+                        <ChatLazyBoundary>
+                          <ContextBody snapshot={context().snapshot} />
+                        </ChatLazyBoundary>
+                      </ContextDisclosure>
+                    )}
+                  </Show>
                 </>
               );
             }}
