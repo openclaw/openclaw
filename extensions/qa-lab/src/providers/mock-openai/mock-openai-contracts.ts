@@ -405,6 +405,7 @@ export type MockScenarioState = {
   compactionOverflowInjected: boolean;
   task: {
     started: boolean;
+    promptDigest?: string;
     compactionRetryActive: boolean;
     write?: MockToolPlan;
     yields: MockToolPlan[];

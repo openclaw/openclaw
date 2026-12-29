@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -1882,15 +1882,34 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const compactionRequested = QA_COMPACTION_RETRY_PROMPT_RE.test(taskPrompt);
     const compactionTask =
       compactionRequested || taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER);
-    if (
+    // When compaction drops a call but keeps its result, the saved task
+    // identifies its prompt without keeping an unbounded transcript alive.
+    const promptDigest = taskPrompt
+      ? createHash("sha256").update(taskPrompt).digest("hex")
+      : undefined;
+    const prior = scenarioState.task;
+    const rootCallId = completion.completedToolCallId;
+    const replacesUnanchoredCall =
+      !completion.taskOrigin &&
+      rootCallId !== undefined &&
+      activeTask.userItem !== undefined &&
+      (prior.write?.plannedToolCallId === rootCallId
+        ? !compactionTask
+        : prior.promptDigest !== undefined &&
+          prior.promptDigest !== promptDigest &&
+          prior.yields.some((plan) => plan.plannedToolCallId === rootCallId));
+    const startsTask =
       (requestKind === "agent-initial" || requestKind === "tool-continuation") &&
       currentPrompt &&
       subagentTurn?.kind !== "completion" &&
       subagentTurn?.kind !== "settled" &&
-      (activeTask.startsTask || (requestKind === "agent-initial" && !scenarioState.task.started))
-    ) {
+      (activeTask.startsTask ||
+        replacesUnanchoredCall ||
+        (requestKind === "agent-initial" && !prior.started));
+    if (startsTask) {
       scenarioState.task = {
         started: true,
+        promptDigest,
         compactionRetryActive: compactionTask,
         yields: [],
         waits: [],
@@ -1939,6 +1958,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const root = currentYield ?? (currentCompactionWrite ? task.write : undefined);
     if (recovering && root) {
       task.started = true;
+      task.promptDigest = promptDigest;
       for (const wait of completion.echoedWaits) {
         task.waits.push({ ...wait, root });
       }
@@ -2035,13 +2055,25 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       } else if (uxStream) {
         events = uxStream.events;
       } else {
-        events = await buildResponsesPayload(body, scenarioState, {
+        // Retain the original receipt for validation and logging only. A late
+        // wait must neither start another poll nor swallow the new task.
+        // Even an out-of-order write receipt still prevents a duplicate write.
+        const replacement =
+          startsTask &&
+          requestKind === "tool-continuation" &&
+          !(compactionTask && isCompactionRetryWrite(completion))
+            ? activeTask.userItem
+            : undefined;
+        const responseBody = replacement ? { ...toolDeclarationBody, input: [replacement] } : body;
+        events = await buildResponsesPayload(responseBody, scenarioState, {
           requestsImage: activeTask.requestsImage,
           subagentTurn,
           waitForTerminalRequesterSettled: terminalRequesterSettleGate.waitUntilSettled,
-          requestKind,
+          requestKind: replacement ? "agent-initial" : requestKind,
           compactionSummaryFaultMode,
-          completion,
+          completion: replacement
+            ? readScenarioToolCompletion(toolDeclarationBody, [replacement], taskPrompt)
+            : completion,
           completedCompactionWrite: currentCompactionWrite && canonicalWrite,
           hasCompletedYield: Boolean(currentYield),
           allowCodeModeWait:
@@ -2114,6 +2146,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     if (recorded.outcome === "success") {
       if (plan.plannedToolName === "sessions_yield") {
         task.started = true;
+        task.promptDigest ??= promptDigest;
         if (task.yields.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
           task.yields.shift();
         }

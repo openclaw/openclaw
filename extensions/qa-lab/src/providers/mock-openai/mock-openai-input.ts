@@ -46,14 +46,17 @@ function projectedTurns(history: string) {
 export function* scenarioHistory(input: ResponsesInputItem[], taskOrigin?: ResponsesInputItem) {
   const lastUser = input.findLastIndex(isUserTurn);
   const origin = taskOrigin ?? input.findLast(isResponsesToolCallOutput);
-  const currentUser = !origin || lastUser > input.lastIndexOf(origin);
+  const originIndex = origin ? input.lastIndexOf(origin) : -1;
   for (let index = lastUser; index >= 0; index--) {
     const item = input[index];
     if (item && isUserTurn(item)) {
       const { current, history } = splitMockConversationContext(extractInputText(item.content));
       yield {
         role: "user",
-        currentUser: index === lastUser && currentUser,
+        // A later resume can follow the authored turn that replaced a tool.
+        // Without an origin, don't turn historical prompts into fresh tasks.
+        currentUser: originIndex === -1 ? index === lastUser : index > originIndex,
+        item,
         text: current.replace(/^\[user sender=\{[^\n]*\}\]\n/u, ""),
       };
       yield* projectedTurns(history).toReversed();

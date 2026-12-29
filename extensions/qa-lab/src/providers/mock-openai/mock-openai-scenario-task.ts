@@ -171,6 +171,7 @@ export function resolveActiveScenarioTask(
       if (!continuation) {
         return {
           prompt: text,
+          userItem: "item" in turn ? turn.item : undefined,
           startsTask: "currentUser" in turn && turn.currentUser === true,
           projectedReadError,
           requestsImage: !imageHandled && QA_IMAGE_GENERATION_PROMPT_RE.test(text),

@@ -242,11 +242,11 @@ function findGeneratedCodeModeWaitTarget(
   }
   for (let i = input.lastIndexOf(toolCall) - 1; i >= 0; i--) {
     const item = input[i];
-    if (!item || !isResponsesToolCallOutput(item) || typeof item.call_id !== "string") {
+    if (!item || !isResponsesToolCallOutput(item)) {
       continue;
     }
     if (isDeepStrictEqual(readWaitReceipt(item)?.pending, args)) {
-      const target = findToolCallByCallId(input.slice(0, i), item.call_id);
+      const target = findToolCallByCallId(input.slice(0, i), readToolOutputCallId(item));
       if (target && isGeneratedCodeModeExecCall(target)) {
         return { root: target, wait: toolCall, args };
       }

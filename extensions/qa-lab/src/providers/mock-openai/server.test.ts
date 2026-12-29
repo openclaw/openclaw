@@ -1356,6 +1356,33 @@ describe("qa mock openai server", () => {
       findToolCall(await respondOpenAi(server, running, afterSummary), "wait");
       const wait = findToolCall(await respondOpenAi(server, running, options("waiting")), "wait");
       const resumed = toolResult(callIdOf(wait, "wait"), result.output);
+      for (const [index, alias] of [
+        { tool_call_id: call_id },
+        { tool_use_id: `${call_id}|${String(exec.id)}` },
+      ].entries()) {
+        const receipt = { ...pending, call_id: undefined, ...alias };
+        const replay = userInputs(compactionPrompt, exec, receipt, wait, resumed);
+        expect(await openAiReply(server, replay, options("alias-" + index))).toBe(marker);
+      }
+      for (const [index, invalid] of [
+        { call_id: undefined, tool_use_id: `${call_id}|wrong-item` },
+        { call_id: "different", tool_call_id: call_id },
+      ].entries()) {
+        const receipt = { ...pending, ...invalid };
+        const replay = userInputs(compactionPrompt, exec, receipt, wait, resumed);
+        expect(await openAiReply(server, replay, options("wrong-alias-" + index))).not.toBe(marker);
+      }
+      for (const [index, input] of [
+        userInputs(exec, ferryPrompt, pending),
+        userInputs(exec, pending, ferryPrompt),
+        userInputs(exec, ferryPrompt, "Continue after compaction.", pending),
+      ].entries()) {
+        const late = options("late-pending-" + index);
+        const reply = await respondOpenAi(server, input, late);
+        expectNoTool(reply);
+        expect(outputText(reply)).toBe("FERRY-OK");
+        expect(await openAiReply(server, [result], late)).not.toBe(marker);
+      }
       for (const [index, partialReplay] of [running, [exec], [pending]].entries()) {
         const late = options("late-wait-" + index);
         const lateWait = findToolCall(await respondOpenAi(server, running, late), "wait");
@@ -1623,36 +1650,49 @@ describe("qa mock openai server", () => {
     },
   );
 
-  it.each(["no output", "previous read", "late write"])(
-    "retires a pending write for an authored follow-up (%s)",
-    async (order) => {
-      const server = await startMockServer();
-      const options = { client_metadata: { session_id: "pending-then-ferry" } };
-      const write = findToolCall(await respondOpenAi(server, compactionPrompt, options), "write");
-      const late = toolResult(
-        callIdOf(write, "write"),
-        "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+  it.each([
+    "no output",
+    "previous read",
+    "late write",
+    "omitted call",
+    "late resume",
+    "already completed",
+  ])("retires a pending write for an authored follow-up (%s)", async (order) => {
+    const server = await startMockServer();
+    const options = { client_metadata: { session_id: "pending-then-ferry" } };
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt, options), "write");
+    const late = toolResult(
+      callIdOf(write, "write"),
+      "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+    );
+    if (order === "already completed") {
+      expect(await openAiReply(server, userInputs(compactionPrompt, late), options)).toBe(
+        "Protocol note: replay unsafe after write.",
       );
-      const input =
-        order === "previous read"
-          ? userInputs(
-              "Read the file.",
-              functionCall("read", { path: "before.txt" }, "before"),
-              toolResult("before", "old"),
-              ferryPrompt,
-            )
-          : order === "late write"
-            ? userInputs(compactionPrompt, write, ferryPrompt, late)
-            : userInputs(ferryPrompt);
-      const reply = await respondOpenAi(server, input, options);
-      expectNoTool(reply);
-      expect(outputText(reply)).toBe("FERRY-OK");
+    }
+    const input =
+      order === "previous read"
+        ? userInputs(
+            "Read the file.",
+            functionCall("read", { path: "before.txt" }, "before"),
+            toolResult("before", "old"),
+            ferryPrompt,
+          )
+        : order === "late write"
+          ? userInputs(compactionPrompt, write, ferryPrompt, late)
+          : order === "late resume"
+            ? userInputs(write, ferryPrompt, "Continue after compaction.", late)
+            : order === "no output"
+              ? userInputs(ferryPrompt)
+              : userInputs(ferryPrompt, late);
+    const reply = await respondOpenAi(server, input, options);
+    expectNoTool(reply);
+    expect(outputText(reply)).toBe("FERRY-OK");
 
-      const after = await respondOpenAi(server, [late], options);
-      expectNoTool(after);
-      expect(outputText(after)).not.toBe("Protocol note: replay unsafe after write.");
-    },
-  );
+    const after = await respondOpenAi(server, [late], options);
+    expectNoTool(after);
+    expect(outputText(after)).not.toBe("Protocol note: replay unsafe after write.");
+  });
 
   it("keeps the first write through a receipt-free resume", async () => {
     const server = await startMockServer();
@@ -1919,6 +1959,30 @@ describe("qa mock openai server", () => {
     );
   });
   const waitingYield = { status: "waiting", runId: "yield" };
+  it("does not poll a self-yield after a replacement without the original call", async () => {
+    const server = await startMockServer();
+    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "late-yield" } };
+    const prompt = "Subagent self yield QA worker.";
+    const exec = findToolCall(await respondOpenAi(server, prompt, options), "exec");
+    const pending = toolResult(callIdOf(exec, "exec"), JSON.stringify(waitingYield));
+    const reply = await respondOpenAi(server, userInputs(ferryPrompt, pending), options);
+    expectNoTool(reply);
+    expect(outputText(reply)).toBe("FERRY-OK");
+    expectNoTool(await respondOpenAi(server, [pending], options));
+  });
+  it("does not poll an earlier read after an authored follow-up", async () => {
+    const server = await startMockServer();
+    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "late-read" } };
+    const exec = findToolCall(await respondOpenAi(server, emptyRecoveryPrompt, options), "exec");
+    const pending = toolResult(
+      callIdOf(exec, "exec"),
+      JSON.stringify({ status: "waiting", runId: "read" }),
+    );
+    const reply = await respondOpenAi(server, userInputs(exec, ferryPrompt, pending), options);
+    expectNoTool(reply);
+    expect(outputText(reply)).toBe("FERRY-OK");
+  });
+
   it.each(["isError", "is_error"])(
     "rejects a different run on an earlier %s yield poll without settling it",
     async (flag) => {
