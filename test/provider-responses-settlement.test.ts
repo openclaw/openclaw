@@ -9608,6 +9608,31 @@ const displacedSnapshots: Array<{
       bound: remove ? 100 : 20,
     },
   ]),
+  ...(["output_text", "content_part"] as const).flatMap((revision) =>
+    ["draft:int", "final"].flatMap((revised) =>
+      [true, false].map((remove) => ({
+        name: revision + " supersedes seed with " + revised + " remove=" + String(remove),
+        seed: "draft:internal",
+        delta: "",
+        revision,
+        revised,
+        raw: [revised, "draft:internal"],
+        from: remove ? revised : /draft:internal$/u,
+        visible: remove ? "draft:internal" : revised,
+        bound: remove ? 100 : 60,
+      })),
+    ),
+  ),
+  ...[true, false].map((remove) => ({
+    name: "copy after retained growing siblings remove=" + String(remove),
+    seed: "draft",
+    delta: "",
+    later: " footer",
+    raw: ["draft!", " footer.", "draft footer"],
+    from: remove ? "draft!" : /draft footer$/u,
+    visible: remove ? " footer.draft footer" : "draft! footer.",
+    bound: remove ? 80 : 20,
+  })),
   {
     name: "near duplicate sibling grows",
     seed: "AB",

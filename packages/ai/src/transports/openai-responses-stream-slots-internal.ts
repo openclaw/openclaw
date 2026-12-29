@@ -79,6 +79,7 @@ type SnapshotPart = {
   index: number;
   refusal: boolean;
   itemId?: string;
+  revision?: true;
 };
 function sameIdentity(a: string | null | undefined, b: string | null | undefined) {
   return !a || !b || a === b;
@@ -289,6 +290,16 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     target += indexed?.text.length ?? 0;
     return position;
   });
+  if (positions.every(({ part, at }) => !part.text || at !== undefined)) {
+    return (seed: SnapshotPart, fragment: string, inside: number) => {
+      const position = positions[seed.index];
+      return position?.at !== undefined &&
+        inside >= 0 &&
+        position.part.text.startsWith(fragment, inside)
+        ? position.at + inside
+        : undefined;
+    };
+  }
   positions.reduceRight(
     (next, position) => {
       const { part, base } = position;
@@ -711,13 +722,11 @@ export function createResponsesOutputTracker(
           : undefined;
       if (original) {
         for (const { part } of entries) {
-          if (!part || !sameIdentity(part.itemId, completed.id)) {
-            continue;
-          }
-          const prior = original[part.index];
           if (
-            part.index === original.length ||
-            (prior && snapshotOffset(part, prior) !== undefined)
+            part?.revision &&
+            sameIdentity(part.itemId, completed.id) &&
+            part.index >= 0 &&
+            part.index <= original.length
           ) {
             original[part.index] = part;
           }

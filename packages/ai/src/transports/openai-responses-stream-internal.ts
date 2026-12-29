@@ -457,6 +457,7 @@ export async function processResponsesStream<TApi extends Api>(
                 : event.text;
           outputs.observeTextSnapshot(slot.item, slot.item.content ?? [], {
             itemId,
+            revision: true,
             index: event.content_index ?? Math.max(0, (slot.item.content?.length ?? 0) - 1),
             text,
             refusal:
