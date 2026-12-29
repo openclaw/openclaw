@@ -9,6 +9,7 @@ import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { observeState } from "../lib/reactive/observe-state.ts";
 import "./modal-dialog.tsx";
 import { LazyWizardStepControls } from "./lazy-wizard-step-controls.tsx";
+import { InlineAlert } from "./solid/inline-alert.tsx";
 import { SettingsSection } from "./solid/settings-ui.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
@@ -86,19 +87,33 @@ export function ComputerControl(props: { onContinue?: () => void }) {
       .join(", ");
   let skip: HTMLButtonElement | undefined;
   const controls = () => (
-    <div class="computer-control stack" id="computer-control">
+    <div
+      class="computer-control stack"
+      id="computer-control"
+      style={
+        props.onContinue
+          ? { "min-block-size": "min(17rem, 45dvh)", "align-content": "start" }
+          : undefined
+      }
+    >
       <Show when={!current()?.step?.title && (desktop()?.hostName ?? current()?.hostName)}>
         {(host) => <strong>{t("connection.computer.host", { host: host() })}</strong>}
       </Show>
       <Show when={!running() && offState()}>
-        {(key) => <p role="status">{t(`connection.computer.result.${key()}`)}</p>}
+        {(key) => (
+          <div class="muted" role="status">
+            {t(`connection.computer.result.${key()}`)}
+          </div>
+        )}
       </Show>
       <Show when={desktop()}>
         {(status) => (
           <>
             <Show when={!running() && (!props.onContinue || saved() || status().lastTest)}>
               <Show when={status().selection === "unset" && status().approval === "unknown"}>
-                <p role="alert">{t("connection.computer.result.cleanupUnknown")}</p>
+                <InlineAlert tone="danger" compact>
+                  {t("connection.computer.result.cleanupUnknown")}
+                </InlineAlert>
               </Show>
               <Show
                 when={
@@ -106,7 +121,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
                   !(status().selection === "unset" && status().approval === "unknown")
                 }
               >
-                <p>
+                <div class="muted">
                   {status().selection === "unset" && status().target !== "none"
                     ? t(`connection.computer.availability.${status().availability}`)
                     : status().selection === "on" && status().approval !== "valid"
@@ -126,19 +141,22 @@ export function ComputerControl(props: { onContinue?: () => void }) {
                     {" · "}
                     {t(`connection.computer.availability.${status().availability}`)}
                   </Show>
-                </p>
+                </div>
               </Show>
               <Show
                 when={
                   (status().target === "managed" && !offState()) || status().target === "manual"
                 }
               >
-                <p>{t(`connection.computer.${status().target}`)}</p>
+                <div class="muted">{t(`connection.computer.${status().target}`)}</div>
               </Show>
 
-              <Show when={status().lastTest} fallback={<p>{t("connection.computer.untested")}</p>}>
+              <Show
+                when={status().lastTest}
+                fallback={<div class="muted">{t("connection.computer.untested")}</div>}
+              >
                 {(test) => (
-                  <p>
+                  <div class="muted">
                     {t("connection.computer.last", {
                       result: t(`connection.computer.${test().outcome}`),
                       time: formatDateTimeMs(test().atMs),
@@ -147,31 +165,35 @@ export function ComputerControl(props: { onContinue?: () => void }) {
                       <br />
                       {t("connection.computer.capture")}
                     </Show>
-                  </p>
+                  </div>
                 )}
               </Show>
             </Show>
             <Show when={missing()}>
               {(names) => (
-                <p role="alert">
+                <InlineAlert tone="danger" compact>
                   {t("connection.computer.missing", {
                     permissions: names(),
                     host: status().hostName,
                   })}
-                </p>
+                </InlineAlert>
               )}
             </Show>
             <Show when={!running() && status().actions.includes("setup") && !saved() && admin()}>
-              <p>{t("connection.computer.disclosure", { host: status().hostName })}</p>
+              <div class="muted">
+                {t("connection.computer.disclosure", { host: status().hostName })}
+              </div>
               <Show when={status().platform === "linux"}>
-                <p>{t("connection.computer.linux")}</p>
+                <div class="muted">{t("connection.computer.linux")}</div>
               </Show>
               <Show when={props.onContinue}>
-                <p>{t("connection.computer.instructions", { host: status().hostName })}</p>
+                <div class="muted">
+                  {t("connection.computer.instructions", { host: status().hostName })}
+                </div>
               </Show>
             </Show>
             <Show when={!admin()}>
-              <p>{t("connection.computer.readonly")}</p>
+              <div class="muted">{t("connection.computer.readonly")}</div>
             </Show>
             <Show
               when={
@@ -182,29 +204,37 @@ export function ComputerControl(props: { onContinue?: () => void }) {
                 status().approval !== "unknown"
               }
             >
-              <p>{t("connection.computer.unavailable")}</p>
+              <div class="muted">{t("connection.computer.unavailable")}</div>
             </Show>
           </>
         )}
       </Show>
       <Show when={!running() && !desktop()}>
         <div class="state-stack">
-          <p role="alert" aria-hidden={current()?.reading || current()?.desktop ? "true" : "false"}>
+          <InlineAlert
+            tone="danger"
+            compact
+            aria-hidden={current()?.reading || current()?.desktop ? "true" : "false"}
+          >
             {t("connection.computer.result.readFailed")}
-          </p>
+          </InlineAlert>
           <Show when={current()?.reading || current()?.desktop}>
-            <p role="status">
+            <div class="muted" role="status">
               {t(
                 current()?.reading
                   ? "connection.computer.working"
                   : "connection.computer.availability.unknown",
               )}
-            </p>
+            </div>
           </Show>
         </div>
       </Show>
       <Show when={message() !== "off" && message()}>
-        {(key) => <p role="status">{t(`connection.computer.result.${key()}`)}</p>}
+        {(key) => (
+          <div class="muted" role="status">
+            {t(`connection.computer.result.${key()}`)}
+          </div>
+        )}
       </Show>
       <Show when={current()?.step} keyed>
         {(step) => {
@@ -230,7 +260,9 @@ export function ComputerControl(props: { onContinue?: () => void }) {
         }}
       </Show>
       <Show when={(desktop() && current()?.reading) || (current()?.busy && !current()?.step)}>
-        <p role="status">{t("connection.computer.working")}</p>
+        <div class="muted" role="status">
+          {t("connection.computer.working")}
+        </div>
       </Show>
     </div>
   );
@@ -243,7 +275,8 @@ export function ComputerControl(props: { onContinue?: () => void }) {
             <Show when={props.onContinue || (saved() && message())}>
               <button
                 type="button"
-                class={["btn", { "computer-control-skip": Boolean(props.onContinue) }]}
+                class="btn"
+                style={{ "margin-inline-end": props.onContinue ? "auto" : undefined }}
                 ref={(el) => (skip = el)}
                 onClick={() => {
                   if (props.onContinue) {
@@ -343,7 +376,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
           }
         }}
       >
-        <section class="oc-dialog computer-control-offer">
+        <section class="oc-dialog">
           <div class="oc-dialog__header">
             <h2 class="oc-dialog__title">{t("connection.computer.title")}</h2>
           </div>

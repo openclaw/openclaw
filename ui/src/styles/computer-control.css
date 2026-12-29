@@ -2,17 +2,3 @@
   gap: var(--space-2);
   overflow-wrap: anywhere;
 }
-.computer-control-offer .computer-control {
-  min-block-size: min(17rem, 45dvh);
-  align-content: start;
-}
-.computer-control-skip {
-  margin-inline-end: auto;
-}
-.computer-control p {
-  margin: 0;
-  color: var(--muted);
-}
-.computer-control [role="alert"] {
-  color: var(--danger);
-}
