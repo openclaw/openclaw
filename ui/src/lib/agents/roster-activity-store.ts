@@ -205,7 +205,6 @@ class RosterActivityStore {
       return;
     }
     if (!this.binding) {
-      // Reopen with the previous rows, not their membership authority or subscriptions.
       const previous = this.detached;
       this.detached = undefined;
       if (previous && this.context.sessions.isConnectionScopeCurrent(previous.connection)) {
