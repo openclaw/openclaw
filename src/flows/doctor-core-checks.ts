@@ -595,7 +595,7 @@ const workspaceSuggestionsCheck: CoreHealthCheck = {
     "Workspace backup and memory-system suggestions are captured as structured findings.",
   defaultEnabled: false,
   async detect(ctx) {
-    const scopes = resolveDoctorWorkspaceSuggestionScopes(ctx.cfg);
+    const scopes = resolveDoctorWorkspaceSuggestionScopes(ctx.cfg, ctx.env);
     const { collectWorkspaceSuggestionNotes } =
       await import("../commands/doctor-workspace-suggestions.js");
     const findings = await Promise.all(

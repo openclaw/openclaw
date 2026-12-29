@@ -666,6 +666,7 @@ export function resolveFinalDoctorHealthContributions(params: {
         const { note } = await import("../../packages/terminal-core/src/note.js");
         for (const { agentId, workspaceDir, labelAgent } of resolveDoctorWorkspaceSuggestionScopes(
           ctx.cfg,
+          ctx.env,
         )) {
           const prefix = labelAgent ? `Agent "${agentId}": ` : "";
           for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir, {
