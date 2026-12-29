@@ -636,6 +636,7 @@ export class DiscordRealtimeSpeakerSession {
       this.resetProviderContinuity(event.type);
     }
     if (event.direction === "server" && event.type === "response.created") {
+      this.recording.beginReply(this.playback.activeExactSpeech());
       this.playback.beginResponse();
     }
     if (event.direction === "server" && event.type === "input_audio_buffer.speech_started") {

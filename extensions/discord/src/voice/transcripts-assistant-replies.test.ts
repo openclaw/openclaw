@@ -197,6 +197,30 @@ defineDiscordVoiceTests((harness) => {
     ]);
   });
 
+  it("binds the question at response creation before later speech starts", async () => {
+    const f = await fixture();
+    transcribeAudioFileMock.mockResolvedValue(unavailable);
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    const provider = lastRealtimeBridgeParams();
+    provider.onEvent?.({ direction: "server", type: "response.created" });
+    const previous = f.streams.get(OWNER);
+    const receiving = f.begin(OWNER);
+    await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+    const stream = f.streams.get(OWNER)!;
+    stream.write(Buffer.alloc(96_000, 2));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    provider.onTranscript?.("assistant", "Earlier answer.", true);
+    provider.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+    stream.end();
+    await receiving;
+    await f.entry.processingQueue;
+    await stopTranscripts();
+    expect(f.sink.mock.calls.map(([row]) => row.text)).toContain("Earlier answer.");
+  });
+
   async function askThenChangeVoice(
     beforeChange: (setup: {
       f: Awaited<ReturnType<typeof fixture>>;

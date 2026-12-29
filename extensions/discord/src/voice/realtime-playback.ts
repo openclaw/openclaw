@@ -368,7 +368,7 @@ export class DiscordRealtimePlayback<TState> {
       this.responseAudio = "completed";
     } else if (this.responseAudio === "accepting") {
       this.responseAudio = "discarding";
-      this.discardedUnheard = !Array.from(this.outputs).some((output) => output.hasStarted());
+      this.discardedUnheard = !this.generatingOutput?.hasStarted();
     }
     this.generatingOutput = undefined;
     this.generatingItems.clear();

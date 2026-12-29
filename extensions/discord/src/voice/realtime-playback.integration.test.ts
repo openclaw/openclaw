@@ -895,3 +895,19 @@ it("clears active direct output for room controls without muting continuous repl
     fixture.close();
   }
 });
+it("does not credit a queued response with earlier playback in the same lane", () => {
+  const fixture = createRealtimePlaybackFixture();
+  const { playback } = fixture;
+  try {
+    playback.beginResponse();
+    playback.sendOutputAudio(Buffer.alloc(24000));
+    fixture.requireActiveState("first answer must be playing");
+    playback.handleResponseDone({ status: "completed" });
+    playback.beginResponse();
+    playback.sendOutputAudio(Buffer.alloc(24000));
+    playback.clearOutputAudio("barge-in");
+    expect(playback.isDiscardedUnheard()).toBe(true);
+  } finally {
+    fixture.close();
+  }
+});

@@ -291,3 +291,15 @@ it("keeps the answer already in progress when the next input is rejected", async
   await stop();
   expect(saved).toEqual(["First answer."]);
 });
+it("keeps a settled answer across a reset of later speech", async () => {
+  const { saved, session, speak, stop } = meeting();
+  const r = session();
+  speak(r);
+  r.beginReply();
+  const end = speak(r, false);
+  r.reply("Earlier answer.");
+  r.resetContinuity();
+  end();
+  await stop();
+  expect(saved).toEqual(["Earlier answer."]);
+});

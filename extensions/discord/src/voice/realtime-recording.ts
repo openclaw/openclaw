@@ -328,7 +328,8 @@ export class DiscordRealtimeRecording {
   }
 
   resetContinuity(): void {
-    this.keep((row) => row.ready);
+    // Publication waits for ordering, but reset only invalidates unfinished source speech.
+    this.keep((row) => row.ready || (row.reply && row.input?.complete === true));
     this.close();
     this.endReply();
     this.latestInputs = [];
