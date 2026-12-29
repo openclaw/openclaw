@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
+import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import {
   addSession,
   deleteSession,
@@ -16,11 +17,12 @@ import {
 } from "../model-auth.fixtures.test-support.js";
 import { prepareParticipationTestRun } from "../participation-ceiling.test-support.js";
 import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
+import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import {
   buildEmbeddedCompactionRuntimeContext,
   resolveCompactionContextTokenBudget,
   resolveCompactionHarnessRuntime,
-  resolveEmbeddedCompactionThinkingLevel,
+  prepareEmbeddedCompactionThinking,
   resolveEmbeddedCompactionTarget,
 } from "./compaction-runtime-context.js";
 import { resolveCompactionRuntimeSelection } from "./compaction-runtime-preparation.js";
@@ -31,7 +33,6 @@ import { buildContextEngineCompactionSessionTarget } from "./run/session-bootstr
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 type ContextInput = Parameters<typeof buildEmbeddedCompactionRuntimeContext>[0];
 type TargetInput = Parameters<typeof resolveEmbeddedCompactionTarget>[0];
-type ThinkingInput = Parameters<typeof resolveEmbeddedCompactionThinkingLevel>[0];
 const openAI = {
   provider: "openai",
   modelId: "gpt-5.5",
@@ -64,11 +65,19 @@ function checkTarget(params: TargetInput, provider: string, model: string, authP
   }).toEqual({ provider, model, authProfileId });
   return result;
 }
-function think(params: Partial<ThinkingInput> = {}) {
-  return resolveEmbeddedCompactionThinkingLevel({
-    provider: "demo",
-    modelId: "demo-model",
-    ...params,
+function think(overrides: Partial<ProviderRuntimeModel> = {}) {
+  return prepareEmbeddedCompactionThinking({
+    agentRuntime: "openclaw",
+    model: {
+      ...makeProviderModelFixture({
+        id: "demo-model",
+        provider: "demo",
+        api: "openai-responses",
+        baseUrl: "https://example.test",
+        reasoning: true,
+      }),
+      ...overrides,
+    },
   });
 }
 
@@ -101,24 +110,32 @@ describe("compaction runtime context", () => {
   );
 
   it("defaults thinking to low", () => {
-    expect(think()).toBe("low");
+    expect(think().initial.agentCoreThinkingLevel).toBe("low");
   });
 
   it("revalidates provider-denied default thinking", () => {
-    expect(
-      think({
-        provider: "custom",
-        modelId: "reasoning-model",
-        catalog: [
-          {
-            provider: "custom",
-            id: "reasoning-model",
-            reasoning: true,
-            thinkingLevelMap: { minimal: null, low: null, medium: null },
-          },
-        ],
-      }),
-    ).toBe("high");
+    const { selection, initial, policy } = think({
+      thinkingLevelMap: { minimal: null, low: null, medium: null },
+    });
+    expect(selection).toEqual({ requestedLevel: "low", level: "high", supported: false });
+    expect(initial.providerThinkingLevel).toBe("high");
+    expect(policy.canRetry("low")).toBe(false);
+  });
+
+  it("projects Ultra and retries from the same compaction model on each route", () => {
+    const primary = think({
+      compactionThinkingDefault: "ultra",
+      compat: { thinkingLevels: ["low", "high"] },
+    });
+    const fallback = think({
+      compactionThinkingDefault: "ultra",
+      compat: { thinkingLevels: ["low"] },
+    });
+    expect(primary.selection.level).toBe("ultra");
+    expect(primary.initial.agentCoreThinkingLevel).toBe("high");
+    expect(fallback.initial.agentCoreThinkingLevel).toBe("low");
+    expect(fallback.policy.canRetry("high")).toBe(false);
+    expect(primary.policy.canRetry("high")).toBe(true);
   });
 
   it("preserves routing, sender authority and delegated tool allowlist", () => {

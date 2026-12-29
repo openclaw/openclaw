@@ -47,6 +47,7 @@ type TrackedAssistantRun = {
 export class ChatLog extends Container {
   private readonly maxComponents: number;
   private readonly imageRenderer?: TuiImageRenderer;
+  private failures = new Map<string, RepeatableSystemMessage>();
   private tools = new Map<string, TrackedTool>();
   private assistantRuns = new Map<string, TrackedAssistantRun>();
   private userComponents = new Map<string, MarkdownMessageComponent>();
@@ -62,7 +63,11 @@ export class ChatLog extends Container {
   private toolsExpanded = false;
   private repeatableSystemMessage: RepeatableSystemMessage | null = null;
 
-  constructor(maxComponents = 180, imageOptions?: TuiImageRendererOptions) {
+  constructor(
+    maxComponents = 180,
+    imageOptions?: TuiImageRendererOptions,
+    private readonly screenReader = false,
+  ) {
     super();
     this.maxComponents = Math.max(20, Math.floor(maxComponents));
     this.imageRenderer = imageOptions ? new TuiImageRenderer(imageOptions) : undefined;
@@ -92,7 +97,7 @@ export class ChatLog extends Container {
         return;
       }
       this.removeChild(oldest);
-      for (const entries of [this.tools, this.pendingUsers]) {
+      for (const entries of [this.tools, this.pendingUsers, this.failures]) {
         for (const [id, entry] of entries) {
           if (entry.component === oldest) {
             entries.delete(id);
@@ -138,6 +143,7 @@ export class ChatLog extends Container {
   clearAll() {
     this.dispose();
     this.clear();
+    this.failures.clear();
     this.tools.clear();
     this.assistantRuns.clear();
     this.userComponents.clear();
@@ -157,13 +163,16 @@ export class ChatLog extends Container {
   private formatSystemText(text: string, count = 1) {
     const sanitized = sanitizeRenderableText(text);
     const visible = sanitized.trim() || (text ? "(no output)" : "");
-    return theme.system(count > 1 ? `${visible} x${count}` : visible);
+    const line = count > 1 ? `${visible} x${count}` : visible;
+    return this.screenReader ? `System: ${line}` : theme.system(line);
   }
 
   private createSystemMessage(text: string): RepeatableSystemMessage {
     const entry = new Container();
     const textNode = new Text(this.formatSystemText(text), 1, 0);
-    entry.addChild(new Spacer(1));
+    if (!this.screenReader) {
+      entry.addChild(new Spacer(1));
+    }
     entry.addChild(textNode);
     return {
       component: entry,
@@ -188,6 +197,23 @@ export class ChatLog extends Container {
     const message = this.createSystemMessage(text);
     this.append(message.component);
     this.repeatableSystemMessage = opts?.coalesceConsecutive ? message : null;
+  }
+
+  addFailure(text: string, runId?: string) {
+    const message = this.createSystemMessage(text);
+    this.appendNonSystem(message.component);
+    if (runId) {
+      this.failures.set(runId, message);
+    }
+  }
+
+  showFailureHint(runId: string, hint?: string) {
+    const failure = this.failures.get(runId);
+    if (failure && hint && hint !== failure.baseText && hint !== "run aborted") {
+      const detail = hint.replace(/^run error: /u, "");
+      failure.textNode.setText(this.formatSystemText(`${failure.baseText} ${detail}`));
+    }
+    return Boolean(failure);
   }
 
   addPendingSystem(runId: string, text: string) {
@@ -216,7 +242,7 @@ export class ChatLog extends Container {
       previous.setImages(options?.images ?? []);
       return previous;
     }
-    const component = new MarkdownMessageComponent("user", text, this.imageRenderer);
+    const component = this.newMessage("user", text, false);
     component.setImages(options?.images ?? []);
     if (options?.messageId) {
       this.userComponents.set(options.messageId, component);
@@ -248,7 +274,7 @@ export class ChatLog extends Container {
       return pending.component;
     }
 
-    const component = new MarkdownMessageComponent("user", text, this.imageRenderer);
+    const component = this.newMessage("user", text, false);
     component.setImages(options.images ?? []);
     this.userComponents.set(options.messageId, component);
     const protectedComponents = new Set<Component>([component]);
@@ -327,7 +353,7 @@ export class ChatLog extends Container {
       }
       return existing.component;
     }
-    const component = new MarkdownMessageComponent("user", text, this.imageRenderer);
+    const component = this.newMessage("user", text, false);
     if (options?.images?.length) {
       component.setImages(options.images);
     }
@@ -359,6 +385,15 @@ export class ChatLog extends Container {
 
   countPendingUsers() {
     return this.pendingUsers.size;
+  }
+
+  private newMessage(role: "user" | "assistant", text: string, streaming: boolean) {
+    return new MarkdownMessageComponent(
+      role,
+      text,
+      this.imageRenderer,
+      this.screenReader ? { streaming } : undefined,
+    );
   }
 
   private getAssistantRun(runId: string): TrackedAssistantRun {
@@ -446,7 +481,7 @@ export class ChatLog extends Container {
       return;
     }
     run.finalized.clear();
-    const component = new MarkdownMessageComponent("assistant", segmentText, this.imageRenderer);
+    const component = this.newMessage("assistant", segmentText, true);
     run.streaming = component;
     this.appendNonSystem(component);
   }
@@ -462,10 +497,10 @@ export class ChatLog extends Container {
     run.committedText = undefined;
     run.latestText = undefined;
     if (segmentText || images.length > 0) {
-      lastAssistant =
-        existing ?? new MarkdownMessageComponent("assistant", segmentText, this.imageRenderer);
+      lastAssistant = existing ?? this.newMessage("assistant", segmentText, false);
       if (existing) {
         existing.setText(segmentText);
+        existing.finish();
       } else {
         this.appendNonSystem(lastAssistant);
       }
@@ -488,6 +523,10 @@ export class ChatLog extends Container {
       this.assistantRuns.set(effectiveRunId, run);
     }
     this.releaseAssistantRunIfEmpty(effectiveRunId, run);
+  }
+
+  finishAssistant(runId: string) {
+    this.assistantRuns.get(runId)?.streaming?.finish();
   }
 
   dropAssistant(runId?: string) {
@@ -582,11 +621,17 @@ export class ChatLog extends Container {
       if (!run.streaming) {
         continue;
       }
+      run.streaming.finish();
       run.frozen.add(run.streaming);
       run.committedText = run.latestText ?? "";
       run.streaming = undefined;
     }
-    const component = new ToolExecutionComponent(toolName, args, this.imageRenderer);
+    const component = new ToolExecutionComponent(
+      toolName,
+      args,
+      this.imageRenderer,
+      this.screenReader,
+    );
     if (activity !== undefined) {
       component.setActivity(activity);
     }

@@ -7,6 +7,7 @@ import {
   publishSqliteDatabaseAdmission,
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
+import { readFiniteSqliteNumber } from "../infra/sqlite-number.js";
 import { schemaAdmission } from "../infra/sqlite-schema-admission.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
@@ -103,13 +104,15 @@ export function readExistingAgentSchemaMeta(db: EngineConnection): ExistingAgent
   if (!row) {
     return null;
   }
-  const schemaVersion = typeof row.schema_version === "number" ? row.schema_version : null;
+  const schemaVersion = readFiniteSqliteNumber(row.schema_version) ?? null;
   const physical = isPostgresSqlConnection(db) ? getPostgresPhysicalFacts(db) : undefined;
   const minReader = isPostgresSqlConnection(db)
     ? physical && physical.minReader !== physical.version
       ? physical.minReader
       : undefined
-    : row.min_reader;
+    : typeof row.min_reader === "bigint"
+      ? Number(row.min_reader)
+      : row.min_reader;
   if (
     minReader != null &&
     (typeof minReader !== "number" ||

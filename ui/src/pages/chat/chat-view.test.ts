@@ -3,7 +3,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import type {
   GatewaySessionRow,
   ModelAuthStatusResult,
@@ -94,7 +94,10 @@ import {
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
 import { ChatWelcome } from "./components/chat-welcome.tsx";
+import { loadNoticeContent } from "./system-notice-kinds.ts";
 import { RealtimeTalkLevelSignal } from "./talk/level.ts";
+
+await loadNoticeContent.preload();
 
 const registeredAttachmentPayloads = new Map<
   string,
@@ -1137,7 +1140,7 @@ describe("chat loading skeleton", () => {
 
   it.each([
     [
-      "shows active model-switch progress over the previous run's terminal status",
+      "shows active send progress over the previous run's terminal status",
       {
         runStatus: {
           phase: "done" as const,
@@ -1145,9 +1148,9 @@ describe("chat loading skeleton", () => {
           sessionKey: "main",
           occurredAt: 1_000,
         },
-        queue: [createPendingSend({ createdAt: 999, sendState: "waiting-model" })],
+        queue: [createPendingSend({ createdAt: 999, sendState: "sending" })],
       },
-      "Preparing model",
+      "Sending message",
       false,
       true,
     ],
@@ -3198,6 +3201,8 @@ describe("chat model controls", () => {
   );
 
   it("keeps the newest speed selection when an older patch fails late", async () => {
+    const firstSent = createDeferred<boolean>();
+    const secondSent = createDeferred<boolean>();
     const pendingPatches: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
     const operations: Promise<boolean>[] = [];
     let canonical: GatewaySessionRow = {
@@ -3247,6 +3252,7 @@ describe("chat model controls", () => {
               },
               reject,
             });
+            (pendingPatches.length === 1 ? firstSent : secondSent).resolve(fastMode);
           });
         },
       },
@@ -3268,13 +3274,20 @@ describe("chat model controls", () => {
 
     const first = switchChatSetting(host, { kind: "fastMode", value: "on" });
     operations.push(first);
-    await waitForFast(() => expect(pendingPatches).toHaveLength(1));
+    // The first write can load the mutation runtime. Wait for dispatch before racing it.
+    await expect(
+      awaitGateBeforeSettlement(firstSent.promise, first, "Speed on skipped sessions.patch"),
+    ).resolves.toBe(true);
+    expect(pendingPatches).toHaveLength(1);
     const second = switchChatSetting(host, { kind: "fastMode", value: "off" });
     operations.push(second);
 
     pendingPatches[0]?.reject(new Error("boom"));
     await expect(first).resolves.toBe(false);
-    await waitForFast(() => expect(pendingPatches).toHaveLength(2));
+    await expect(
+      awaitGateBeforeSettlement(secondSent.promise, second, "Speed off skipped sessions.patch"),
+    ).resolves.toBe(false);
+    expect(pendingPatches).toHaveLength(2);
     pendingPatches[1]?.resolve();
     await expect(second).resolves.toBe(true);
 

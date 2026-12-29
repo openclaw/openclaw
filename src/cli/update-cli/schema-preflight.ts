@@ -141,7 +141,11 @@ export async function captureTargetDatabaseSchemaContext(
     if (!isConfigValidationFailedError(error)) {
       throw error;
     }
-    throw createUpdateConfigFailure({ ...snapshot, issues: error.issues });
+    throw createUpdateConfigFailure(
+      { ...snapshot, issues: error.issues },
+      undefined,
+      inspectionEnv,
+    );
   }
   if (
     ((!snapshot.valid || validateConfigForAdmission) &&
@@ -150,7 +154,7 @@ export async function captureTargetDatabaseSchemaContext(
       configValidation !== "candidate") ||
     snapshot.readError
   ) {
-    throw createUpdateConfigFailure(snapshot);
+    throw createUpdateConfigFailure(snapshot, undefined, inspectionEnv);
   }
   return {
     env: inspectionEnv,

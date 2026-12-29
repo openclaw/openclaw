@@ -32,6 +32,7 @@ type SessionInputActorAcquisition = {
 };
 
 export type SessionInputActorBinding = {
+  restoreSignal?: AbortSignal;
   phase: "acceptInput" | "adoptRun";
   acquire(): Promise<SessionInputActorAcquisition | undefined>;
 };
@@ -180,6 +181,7 @@ export async function getSessionInputActor(
       return {
         actor: memory.actor,
         phase: "adoptRun" as const,
+        restoreSignal: undefined,
         storageAuthority: memory.authority,
         target: {
           agentId: memory.agentId,
@@ -230,6 +232,7 @@ export async function getSessionInputActor(
   return {
     ...acquired,
     phase: binding.phase,
+    restoreSignal: binding.restoreSignal,
     storageAuthority: acquired.storageAuthority ?? getSessionActorStorageBinding(scope)?.authority,
     assertCurrent: () => guard(() => acquired.actor.assertCurrent()),
     snapshot: (authority: SessionActorAuthority) => guard(() => acquired.actor.snapshot(authority)),

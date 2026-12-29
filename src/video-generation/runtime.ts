@@ -174,6 +174,7 @@ async function runVideoGeneration(
             authStore: params.authStore,
             timeoutMs: MODEL_CAPABILITY_LOOKUP_TIMEOUT_MS,
             inputImageRoles: params.inputImages?.map((image) => image.role),
+            providerOptions: params.providerOptions,
           });
           if (!modelCapabilities) {
             return provider;
@@ -390,6 +391,10 @@ async function runVideoGeneration(
           generationRequest[SUPPORTED_DURATIONS_HINT] = supportedDurations;
         }
         const result: VideoGenerationResult = await provider.generateVideo(generationRequest);
+        const appliedSize = result.metadata?.normalizedSize;
+        if (params.size && typeof appliedSize === "string") {
+          normalization.size = { requested: params.size, applied: appliedSize };
+        }
         const appliedDurationSeconds =
           asFiniteNumber(result.metadata?.normalizedDurationSeconds) ?? durationSeconds;
         if (

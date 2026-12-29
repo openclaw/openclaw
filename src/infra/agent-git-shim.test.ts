@@ -276,6 +276,11 @@ it.skipIf(process.platform === "win32")(
       const blob = git(origin, "rev-parse", "HEAD:file.txt");
       const tree = git(origin, "rev-parse", "HEAD^{tree}");
       const tool = await createGitExecTool(root, root);
+      const runGitScript = path.join(root, "run-git.py");
+      await fs.writeFile(
+        runGitScript,
+        'import subprocess\nimport sys\nsubprocess.run(["git", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", *sys.argv[1:]], check=True)\n',
+      );
       const shim = path.join(root, "git");
       await installAgentGitShim(root, process.env.PATH ?? "");
       const packedObjects = (cwd: string) =>
@@ -330,10 +335,7 @@ it.skipIf(process.platform === "win32")(
         if (pythonCommands.includes(args)) {
           const execution = await withEnvAsync({ GIT_ALLOW_PROTOCOL: undefined }, () =>
             tool.execute("python-git", {
-              command: `GIT_TRACE_PACKET=${quoteCliArg(packet)} python3 - <<'PY'
-import subprocess
-subprocess.run(${JSON.stringify(["git", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", ...args])}, check=True)
-PY`,
+              command: `GIT_TRACE_PACKET=${quoteCliArg(packet)} python3 ${[runGitScript, ...args].map(quoteCliArg).join(" ")}`,
               workdir: clone,
               yieldMs: 120_000,
             }),

@@ -1,5 +1,8 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { readBackgroundProcessActivity } from "../../agents/bash-process-observation.js";
+import { isAgentRunResetAbortReason } from "../../agents/run-termination.js";
+import { readLiveSessionSubagentYieldWait } from "../../agents/subagents/registry/subagent-registry-read.js";
 import { createMessageInjectionAuthority } from "../../auto-reply/reply/message-injection-authority.js";
 import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
@@ -14,7 +17,7 @@ import {
   withOwnedSessionTranscriptWrites,
   withSessionTranscriptSourcePublication,
 } from "../../config/sessions/transcript-write-context.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
+import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import {
@@ -34,6 +37,7 @@ import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import type { registerChatAbortController } from "../chat-abort.js";
 import { ExpectedProfileMismatchError } from "../expected-profile.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
+import { prepareGatewaySessionBackgroundProcessScope } from "../session-utils-core.js";
 import { captureGatewayClientUploadCommitGuard } from "../upload-policy.js";
 import { formatForLog } from "../ws-log.js";
 import { writePreRegisteredChatAbort } from "./chat-abort-authorization.js";
@@ -65,8 +69,9 @@ export function assertChatSendWorkAdmissionCurrent(params: {
   controller: AbortController;
   sourceRef: RpcSourceRef;
 }) {
+  const retained = params.retainedWork.isActive();
   if (
-    !params.retainedWork.isActive() ||
+    !retained ||
     !params.admission.isActive() ||
     params.lifecycleGeneration !== getAgentEventLifecycleGeneration() ||
     (params.controller.signal.aborted &&
@@ -75,6 +80,9 @@ export function assertChatSendWorkAdmissionCurrent(params: {
         params.sourceRef.input.custody.cancellationRetired
       ))
   ) {
+    if (retained && isAgentRunResetAbortReason(params.controller.signal.reason)) {
+      throw params.controller.signal.reason;
+    }
     throw new Error("Chat admission ended or was cancelled; submit a new turn.");
   }
 }
@@ -568,6 +576,18 @@ export function createChatSendWorkAdmission(params: {
       finishPendingInput = finish;
     },
   };
+}
+
+export function isChatSendSessionAwaitingResult(
+  { cfg, agentId, sessionKey, storePath }: PreparedChatSendSession,
+  entry: InternalSessionEntry | undefined,
+): boolean {
+  return (
+    readBackgroundProcessActivity(
+      prepareGatewaySessionBackgroundProcessScope({ cfg, key: sessionKey, agentId, entry }),
+    ).waiting ||
+    readLiveSessionSubagentYieldWait({ sessionKey, agentId, storePath, entry }) === "children"
+  );
 }
 
 export function assertChatSendExclusiveAdmission(

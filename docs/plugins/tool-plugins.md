@@ -428,6 +428,8 @@ Keep `typebox` in `dependencies`, reinstall, rebuild, and rerun validation.
 
 ### Tool does not appear after install
 
+When [Tool Search](/tools/tool-search) is on (the default for OpenClaw embedded and Copilot runs), a plugin tool is still available but the model reaches it through `tool_search`, `tool_describe`, and `dispatch_action` instead of seeing its schema in the direct tool list. Ask the agent to search for the tool, or set `tools.toolSearch: false` to send all schemas directly, before treating the plugin as broken.
+
 Check these in order:
 
 1. `openclaw plugins inspect <plugin-id> --runtime`

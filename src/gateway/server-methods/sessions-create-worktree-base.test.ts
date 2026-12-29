@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, test, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as repositorySetup from "../../agents/worktrees/repository-setup.js";
 import { ManagedWorktreeService, managedWorktrees } from "../../agents/worktrees/service.js";
 import {
@@ -18,10 +18,7 @@ import { refreshProjectClone } from "../../projects/project-clone.js";
 import { registerProjectRegistry, removeProjectRegistry } from "../../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../../projects/project-registry.test-support.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-} from "../../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
   controlUiClient,
   initializeRepository,
@@ -39,7 +36,7 @@ import {
 } from "../test/server-sessions.test-helpers.js";
 import type { GatewayClient } from "./client-types.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = createTempDirTracker();
 const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
 const execFileAsync = promisify(execFile);
 const git = (cwd: string, ...args: string[]) => execFileAsync("git", ["-C", cwd, ...args]);
@@ -194,6 +191,7 @@ test.each([
     expect(checkout).toHaveBeenCalledWith(
       expect.objectContaining({
         checkoutCommit: (await git(workspace, "rev-parse", "main")).stdout.trim(),
+        checkoutFromRef: true,
         runSetupScript: false,
       }),
     );
@@ -335,9 +333,9 @@ vi.mock("../../projects/project-clone.js", async (importOriginal) => {
 afterEach(async () => {
   projectCloneMocks.materialize.mockReset();
   dispatchInboundMessageMock.mockReset();
-  await closeOpenClawStateDatabaseAsync();
-  closeOpenClawStateDatabaseForTest();
+  await closeStateDatabaseForTest();
   testState.agentConfig = undefined;
+  tempDirs.cleanup();
 });
 
 test.each(["fresh", "retry"] as const)(
@@ -1089,9 +1087,14 @@ test.each(["fresh", "late reuse", "wrong origin", "requested port"] as const)(
   },
 );
 
-test.each(["local", "remote", "incognito"] as const)(
-  "chat.send keeps an accepted %s base pinned after setup fails and its branch moves",
-  async (source) => {
+test.each([
+  ["chat.send", "local"],
+  ["chat.send", "remote"],
+  ["chat.send", "incognito"],
+  ["sessions.create", "local"],
+] as const)(
+  "%s keeps an accepted %s base pinned after setup fails and its branch moves",
+  async (method, source) => {
     const { workspace, storePath: durablePath } = await workspaceFixture("pinned-worktree-base");
     const incognito = source === "incognito";
     const storePath = incognito
@@ -1099,6 +1102,7 @@ test.each(["local", "remote", "incognito"] as const)(
       : durablePath;
     await git(workspace, "branch", "base");
     const acceptedCommit = (await git(workspace, "rev-parse", "base")).stdout.trim();
+    using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
     using setup = await observeSetup(workspace);
     if (source === "remote") {
       await git(workspace, "config", "protocol.https.allow", "never");
@@ -1137,10 +1141,28 @@ test.each(["local", "remote", "incognito"] as const)(
         },
       });
       expect(await managedWorktrees.findLiveByOwner("session", sessionKey)).toBeUndefined();
+      expect(checkout).toHaveBeenCalledWith(
+        expect.objectContaining({
+          baseRef: "base",
+          checkoutCommit: acceptedCommit,
+          checkoutFromRef: true,
+        }),
+      );
       await git(workspace, "commit", "--allow-empty", "-m", "move base");
       await git(workspace, "branch", "-f", "base", "HEAD");
-      await sendRun(sessionKey, "retry", "retry-pinned-base", options);
+      if (method === "sessions.create") {
+        await requestOk(method, { agentId: "main", key: sessionKey, message: "retry" }, options);
+      } else {
+        await sendRun(sessionKey, "retry", "retry-pinned-base", options);
+      }
       await settleWorkspaceRuns(context, storePath, sessionKey);
+      expect(checkout).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          baseRef: "base",
+          checkoutCommit: acceptedCommit,
+          checkoutFromRef: false,
+        }),
+      );
       expect(setup.start).toHaveBeenCalledOnce();
       expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
       const worktree = await managedWorktrees.findLiveByOwner("session", sessionKey);

@@ -212,7 +212,10 @@ it("releases a cached roster on import failure and retries the live list", async
     await vi.waitFor(() => expect(sidebar.sidebarSnapshot).toBeNull());
     const retry = () => sidebar.querySelector<HTMLButtonElement>(".sidebar-agent-roster__link");
     await vi.waitFor(() => expect(retry()).not.toBeNull());
+    const refresh = vi.spyOn(owner.sessionData, "refreshSidebarSessions");
     retry()!.click();
+    expect(refresh).toHaveBeenCalledOnce();
+    await refresh.mock.results[0]!.value;
     await vi.waitFor(() => expect(sidebar.sessionData.rosterSnapshot?.membershipReady).toBe(true));
     await settle();
     expect(retry()).toBeNull();

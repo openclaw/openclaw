@@ -273,6 +273,9 @@ export function buildQaToolSearchArgs(
       ].join("\n"),
     };
   }
+  if (failureMode && targetTool === "session_status") {
+    return { sessionKey: "runtime-tool-fixture-missing-session" };
+  }
   if (failureMode && targetTool === "sessions_spawn") {
     return { task: "" };
   }

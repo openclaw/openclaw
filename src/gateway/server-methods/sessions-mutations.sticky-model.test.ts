@@ -267,12 +267,6 @@ beforeAll(async () => {
     assertCurrent: () => {},
   }).authProfileId;
   profileCatalog = await prepareUserProfileCatalog();
-  pluginMetadata.snapshot = createPluginMetadataSnapshotFixture({
-    plugins: [
-      { id: "codex", activation: { onAgentHarnesses: ["codex"] } },
-      { id: "native-fixture", activation: { onAgentHarnesses: ["claude-cli"] } },
-    ],
-  });
 });
 
 afterEach(() => {
@@ -283,6 +277,12 @@ afterEach(() => {
 beforeEach(() => {
   cfg = structuredClone(defaultConfig);
   setRuntimeConfigSnapshot(cfg);
+  pluginMetadata.snapshot = createPluginMetadataSnapshotFixture({
+    plugins: [
+      { id: "codex", activation: { onAgentHarnesses: ["codex"] } },
+      { id: "native-fixture", activation: { onAgentHarnesses: ["claude-cli"] } },
+    ],
+  });
   runtimeChoice.prepare.mockReset().mockImplementation(async (input) => ({
     kind: "ready",
     runtimeId: input.runtimeId ?? "openclaw",
@@ -687,6 +687,113 @@ describe("explicit session model runtimes", () => {
       });
     },
   );
+
+  it.each([
+    { source: undefined, expectCleared: true },
+    { source: "user" as const, expectCleared: false },
+  ])(
+    "clears inferred same-provider runtime on model-only patch while keeping explicit user pins (source=$source)",
+    async ({ source, expectCleared }) => {
+      const key = `agent:main:same-provider-switch-${source ?? "inferred"}`;
+      cfg.agents!.defaults!.models = {
+        "openai/gpt-5.6-sol": {},
+        "openai/gpt-4o": { agentRuntime: { id: "openclaw" } },
+      };
+      await seedSession(key, {
+        ...selectedModel,
+        agentRuntimeOverride: "codex",
+        ...(source ? { agentRuntimeOverrideSource: source } : {}),
+      });
+      runtimeChoice.prepare.mockImplementation(async ({ runtimeId }) =>
+        runtimeId === "codex"
+          ? {
+              kind: "unavailable",
+              message: 'Runtime "codex" is not available for openai/gpt-4o.',
+            }
+          : { kind: "ready", runtimeId: runtimeId ?? "openclaw", validate: () => undefined },
+      );
+
+      const response = await patchSession({ key, model: "openai/gpt-4o" });
+      if (expectCleared) {
+        expect(response[0], response[2]?.message).toBe(true);
+        expect(response[1]).toMatchObject({ resolved: { agentRuntime: { id: "openclaw" } } });
+        expect(readSession(key)).toMatchObject({
+          providerOverride: "openai",
+          modelOverride: "gpt-4o",
+        });
+        expect(readSession(key)?.agentRuntimeOverride).toBeUndefined();
+      } else {
+        expect(response[0]).toBe(false);
+        expect(response[2]?.message).toContain(
+          'Runtime "codex" is not available for openai/gpt-4o',
+        );
+        expect(readSession(key)).toMatchObject({
+          providerOverride: "openai",
+          modelOverride: "gpt-5.6-sol",
+          agentRuntimeOverride: "codex",
+          agentRuntimeOverrideSource: "user",
+        });
+      }
+    },
+  );
+
+  it("preserves nativeRuntimeConsent for operator.write same-provider model switch staying on the same inferred runtime", async () => {
+    const key = "agent:main:same-runtime-consent";
+    cfg.agents!.defaults!.models = {
+      "openai/gpt-5.6-sol": {},
+      "openai/gpt-5.4": {},
+    };
+    await seedSession(key, {
+      ...selectedModel,
+      agentRuntimeOverride: "codex",
+      nativeRuntimeConsent: "codex",
+    });
+    runtimeChoice.prepare.mockResolvedValue({
+      kind: "ready",
+      runtimeId: "codex",
+      validate: () => undefined,
+    });
+
+    const response = await patchSession({ key, model: "openai/gpt-5.4" }, ["operator.write"]);
+    expect(response[0], response[2]?.message).toBe(true);
+    expect(readSession(key)).toMatchObject({
+      providerOverride: "openai",
+      modelOverride: "gpt-5.4",
+      agentRuntimeOverride: "codex",
+      nativeRuntimeConsent: "codex",
+    });
+  });
+
+  it("clears inferred runtime when switching from a channel-default model to the agent default", async () => {
+    const key = "agent:main:telegram:group:-100123";
+    cfg.agents!.defaults!.model = { primary: "openai/gpt-4o" };
+    cfg.agents!.defaults!.models = {
+      "openai/gpt-5.6-sol": {},
+      "openai/gpt-4o": { agentRuntime: { id: "openclaw" } },
+    };
+    cfg.channels = {
+      modelByChannel: {
+        telegram: { "-100123": "openai/gpt-5.6-sol" },
+      },
+    };
+    await seedSession(key, {
+      groupId: "-100123",
+      agentRuntimeOverride: "codex",
+    });
+    runtimeChoice.prepare.mockImplementation(async ({ runtimeId }) =>
+      runtimeId === "codex"
+        ? {
+            kind: "unavailable",
+            message: 'Runtime "codex" is not available for openai/gpt-4o.',
+          }
+        : { kind: "ready", runtimeId: runtimeId ?? "openclaw", validate: () => undefined },
+    );
+
+    const response = await patchSession({ key, model: "openai/gpt-4o" });
+    expect(response[0], response[2]?.message).toBe(true);
+    expect(response[1]).toMatchObject({ resolved: { agentRuntime: { id: "openclaw" } } });
+    expect(readSession(key)?.agentRuntimeOverride).toBeUndefined();
+  });
 
   it.each([
     { model: undefined, agentRuntime: "codex" },

@@ -64,6 +64,7 @@ async function collectWorkspaceStatusPluginVersionReadiness(params: {
     const status = await gatherDaemonStatus({
       rpc: { timeout: params.options?.nonInteractive === true ? "3000" : "10000", json: true },
       probe: true,
+      probeForPluginVersionOnly: true,
       requireRpc: false,
       deep: params.options?.deep === true,
       allowExecSecretRefs: params.options?.allowExec === true,
@@ -502,7 +503,7 @@ export function resolveFinalDoctorHealthContributions(params: {
         async detect(ctx) {
           const { collectToolsMdMigrationFindings } =
             await import("../commands/doctor-tools-md-migration.js");
-          return collectToolsMdMigrationFindings(ctx.cfg);
+          return collectToolsMdMigrationFindings(ctx.cfg, ctx.env);
         },
       },
       async pending(ctx) {
@@ -666,9 +667,14 @@ export function resolveFinalDoctorHealthContributions(params: {
         const { note } = await import("../../packages/terminal-core/src/note.js");
         for (const { agentId, workspaceDir, labelAgent } of resolveDoctorWorkspaceSuggestionScopes(
           ctx.cfg,
+          ctx.env,
         )) {
           const prefix = labelAgent ? `Agent "${agentId}": ` : "";
-          for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir)) {
+          for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir, {
+            cfg: ctx.cfg,
+            env: ctx.env,
+            agentId,
+          })) {
             note(`${prefix}${suggestion}`, "Workspace");
           }
         }

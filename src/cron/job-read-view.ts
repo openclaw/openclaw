@@ -1,6 +1,6 @@
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { toPublicCronJob } from "./public-job.js";
-import { cronJobNeedsCreatorReauthorization } from "./tools-allow.js";
+import { type CronCreatorChannelCheck, cronJobNeedsCreatorReauthorization } from "./tools-allow.js";
 import type { CronDeliveryPreview, CronJob, CronToolsAllowProvenance } from "./types.js";
 
 export function cronScratchReadView(
@@ -19,30 +19,32 @@ export function cronScratchReadView(
 export function cronAddResultReadView(params: {
   result: CronJob | { created: boolean; updated?: boolean; job: CronJob };
   deliveryPreview: CronDeliveryPreview;
+  confirmedChannels?: CronCreatorChannelCheck;
 }) {
   const job = "job" in params.result ? params.result.job : params.result;
   if ("job" in params.result) {
     return {
       created: params.result.created,
       ...(params.result.updated === undefined ? {} : { updated: params.result.updated }),
-      job: cronJobReadView(job),
+      job: cronJobReadView(job, params.confirmedChannels),
       deliveryPreview: params.deliveryPreview,
     };
   }
   return {
-    ...cronJobReadView(job),
+    ...cronJobReadView(job, params.confirmedChannels),
     deliveryPreview: params.deliveryPreview,
   };
 }
 
 export function cronJobReadView(
   job: CronJob & { toolsAllowProvenance?: CronToolsAllowProvenance },
+  confirmedChannels?: CronCreatorChannelCheck,
 ) {
   const publicJob = toPublicCronJob(job);
   return {
     ...publicJob,
     configRevision: resolveCronJobConfigRevision(job),
-    reauthorizationRequired: cronJobNeedsCreatorReauthorization({ job }),
+    reauthorizationRequired: cronJobNeedsCreatorReauthorization({ job, confirmedChannels }),
     nextRunAtMs: job.state.nextRunAtMs,
     lastRunAtMs: job.state.lastRunAtMs,
     lastRunStatus: job.state.lastRunStatus ?? job.state.lastStatus,

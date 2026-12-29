@@ -20,6 +20,7 @@ import {
   requireBlockReplyHandler,
   setNoAbort,
 } from "./dispatch-from-config.test-support.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { createBlockReplyDeliveryHandler, type DirectBlockDelivery } from "./reply-delivery.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { createQuietTypingSignaler } from "./reply.test-helpers.js";
@@ -37,9 +38,10 @@ export function registerDurableBlockRoutingTests(): void {
       OriginatingChannel: "imessage",
       OriginatingTo: "imessage:+15550001111",
     });
-    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+    const replyResolver = async (_ctx: MsgContext, opts?: InternalGetReplyOptions) => {
       expect(opts?.suppressTyping).toBe(false);
       expect(opts?.typingPolicy).toBe("auto");
+      expect(opts?.questionPromptsHidden).toBe(false);
       await requireBlockReplyHandler(opts?.onBlockReply)(
         { text: "Private dashboard update" },
         { deliveryIntentId: "block-reply:v1:codex-app-server:thread-1:turn-1:private" },
@@ -81,8 +83,9 @@ export function registerDurableBlockRoutingTests(): void {
       },
     });
     const dispatcher = createDispatcher();
-    const replyResolver = async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+    const replyResolver = async (_ctx: MsgContext, opts?: InternalGetReplyOptions) => {
       expect(opts?.suppressTyping).toBe(true);
+      expect(opts?.questionPromptsHidden).toBe(true);
       await requireBlockReplyHandler(opts?.onBlockReply)(
         { text: "Private delegated progress" },
         { deliveryIntentId: "block-reply:v1:codex-app-server:thread-1:turn-1:child" },

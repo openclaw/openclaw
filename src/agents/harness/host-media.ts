@@ -8,6 +8,7 @@ import { bindHarnessReplyMedia } from "./reply-media.js";
 
 export function bindHarnessMedia(params: {
   attempt: Partial<EmbeddedRunAttemptParams>;
+  inputAudio?: boolean;
   config?: OpenClawConfig;
   assertActive: () => void;
   signal: AbortSignal;
@@ -70,6 +71,7 @@ export function bindHarnessMedia(params: {
           return result;
         }
       : undefined;
+  let prepareInputAudio: AgentHarnessHostCapabilities["prepareInputAudio"];
   let prepareContextMedia: AgentHarnessHostCapabilities["prepareContextMedia"];
   if (attempt.workspaceDir && attempt.model) {
     const contextMedia = {
@@ -102,6 +104,21 @@ export function bindHarnessMedia(params: {
       assertActive();
       attempt.abortSignal?.throwIfAborted();
     };
+    if (params.inputAudio && !attempt.skipPreparedUserTurnMessage) {
+      prepareInputAudio = async () => {
+        assertCurrent();
+        const { prepareHarnessInputAudio } = await import("./context-media-runtime.js");
+        const media = await resolveInputAttachmentMedia();
+        assertCurrent();
+        const clips = await prepareHarnessInputAudio({
+          ...contextMedia,
+          media,
+          signal: params.signal,
+        });
+        assertCurrent();
+        return clips;
+      };
+    }
     prepareContextMedia = async (request) => {
       assertCurrent();
       const { prepareHarnessContextMedia } = await import("./context-media-runtime.js");
@@ -127,6 +144,7 @@ export function bindHarnessMedia(params: {
       resolveInputAttachmentMedia,
       fitCurrentInput,
       ...(prepareContextMedia ? { prepareContextMedia } : {}),
+      ...(prepareInputAudio ? { prepareInputAudio } : {}),
       ...(prepareInputAttachments ? { prepareInputAttachments } : {}),
       ...(prepareReplyMedia ? { prepareReplyMedia } : {}),
     },

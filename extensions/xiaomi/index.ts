@@ -1,3 +1,4 @@
+import { clampThinkingLevel, resolveOpenAIModelReasoningEfforts } from "openclaw/plugin-sdk/llm";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   OpenClawConfig,
@@ -13,9 +14,22 @@ import {
   applyModelCompatPatch,
   buildProviderReplayFamilyHooks,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { createDeepSeekV4OpenAICompatibleThinkingWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
+import {
+  streamWithOpenAICompatibleReasoningPatch,
+  isOpenAICompatibleThinkingEnabled,
+  normalizeOpenAICompatibleReasoningReplay,
+  resolveOpenAICompatibleBodyOverrides,
+  resolveOpenAICompatibleEffortTiers,
+  retainOpenAICompatibleReasoningOptions,
+  wrapProviderPayloadHook,
+} from "openclaw/plugin-sdk/provider-stream-shared";
 import { PROVIDER_LABELS } from "openclaw/plugin-sdk/provider-usage";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { XIAOMI_MIMO_2_5_PRO_DEFAULT_THINKING_LEVELS } from "./model-profiles/mimo-2-5-pro.generated.js";
+import { XIAOMI_MIMO_2_5_DEFAULT_THINKING_LEVELS } from "./model-profiles/mimo-2-5.generated.js";
+import { XIAOMI_MIMO_2_6_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/mimo-2-6-flash.generated.js";
+import { XIAOMI_MIMO_2_6_PRO_ULTRASPEED_DEFAULT_THINKING_LEVELS } from "./model-profiles/mimo-2-6-pro-ultraspeed.generated.js";
+import { XIAOMI_MIMO_2_6_PRO_DEFAULT_THINKING_LEVELS } from "./model-profiles/mimo-2-6-pro.generated.js";
 import {
   applyXiaomiConnectionConfig,
   applyXiaomiTokenPlanConfig,
@@ -43,12 +57,12 @@ const XIAOMI_WIZARD_GROUP = {
   groupHint: "Pay-as-you-go / Token Plan",
 };
 const MIMO_ULTRASPEED_MODEL_ID = "mimo-v2.6-pro-ultraspeed";
-const MIMO_REASONING_MODEL_IDS = new Set([
-  "mimo-v2.5",
-  "mimo-v2.5-pro",
-  "mimo-v2.6-flash",
-  "mimo-v2.6-pro",
-  MIMO_ULTRASPEED_MODEL_ID,
+const MIMO_DEFAULTS = new Map([
+  ...XIAOMI_MIMO_2_5_DEFAULT_THINKING_LEVELS,
+  ...XIAOMI_MIMO_2_5_PRO_DEFAULT_THINKING_LEVELS,
+  ...XIAOMI_MIMO_2_6_FLASH_DEFAULT_THINKING_LEVELS,
+  ...XIAOMI_MIMO_2_6_PRO_DEFAULT_THINKING_LEVELS,
+  ...XIAOMI_MIMO_2_6_PRO_ULTRASPEED_DEFAULT_THINKING_LEVELS,
 ]);
 
 const MIMO_THINKING_PROFILE = {
@@ -62,41 +76,214 @@ function isXiaomiProvider(provider: string) {
   return provider === XIAOMI_PROVIDER_ID || provider === XIAOMI_TOKEN_PLAN_PROVIDER_ID;
 }
 
+function isMiMoRoute(provider: string, modelId: string) {
+  return (
+    isXiaomiProvider(provider) &&
+    MIMO_DEFAULTS.has(modelId) &&
+    (modelId !== MIMO_ULTRASPEED_MODEL_ID || provider === XIAOMI_PROVIDER_ID)
+  );
+}
+
+function normalizeMiMoModel({ model }: { model: ProviderRuntimeModel }) {
+  const normalized = applyModelCompatPatch(model, { omitEmptyArrayItems: true });
+  const { compat, thinkingLevelMap } = model;
+  const levels = compat?.thinkingLevels;
+  if (
+    !model.reasoning ||
+    model.api !== "openai-completions" ||
+    !isMiMoRoute(model.provider, model.id) ||
+    resolveOpenAIModelReasoningEfforts({ compat })?.includes("max") === false ||
+    compat?.thinkingFormat ||
+    (!levels && compat?.defaultThinkingLevel) ||
+    (thinkingLevelMap?.max !== undefined && thinkingLevelMap.xhigh !== undefined)
+  ) {
+    return normalized;
+  }
+  const xhigh = thinkingLevelMap?.max === null ? "high" : "max";
+  if (thinkingLevelMap?.[xhigh] === null) {
+    return normalized;
+  }
+  const needsXhigh =
+    (!levels || levels.includes("xhigh")) &&
+    thinkingLevelMap?.xhigh === undefined &&
+    clampThinkingLevel(model, "xhigh") !== "xhigh";
+  const needsMax =
+    (!levels || levels.includes("max")) &&
+    thinkingLevelMap?.max === undefined &&
+    clampThinkingLevel(model, "max") !== "max";
+  if (!needsXhigh && !needsMax) {
+    return normalized;
+  }
+  return {
+    ...normalized,
+    thinkingLevelMap: {
+      ...thinkingLevelMap,
+      ...(needsXhigh ? { xhigh } : {}),
+      ...(needsMax ? { max: "max" } : {}),
+    },
+  };
+}
+
+function wrapMiMoStream({
+  streamFn,
+  thinkingLevel,
+  extraParams,
+}: ProviderWrapStreamFnContext): ProviderWrapStreamFnContext["streamFn"] {
+  if (!streamFn) {
+    return undefined;
+  }
+  return (model, context, options) => {
+    if (!isXiaomiProvider(model.provider) || !MIMO_DEFAULTS.has(model.id.toLowerCase())) {
+      return streamFn(model, context, options);
+    }
+    const level = options?.reasoning ?? thinkingLevel;
+    const {
+      allowed,
+      mapped,
+      disabled,
+      override,
+      clearsEffort,
+      configuredThinking,
+      configuredSwitch,
+      acceptsEdit,
+      applySwitch,
+    } = resolveOpenAICompatibleEffortTiers(
+      model,
+      level,
+      ["high", "max"],
+      thinkingLevel,
+      extraParams,
+      options,
+    );
+    const overrideOff = override === "none" || override === "off";
+    const configuredType = isRecord(configuredThinking) ? configuredThinking.type : undefined;
+    const enabled =
+      !disabled &&
+      !overrideOff &&
+      configuredType !== "disabled" &&
+      configuredSwitch !== false &&
+      isOpenAICompatibleThinkingEnabled({ thinkingLevel, options });
+    // An explicit switch can enable replay on an off turn. It does not
+    // authorize generating an effort the user never selected.
+    const replayEnabled = configuredSwitch ?? (configuredType === "enabled" || enabled);
+    const normalizeReplay = (payload: Record<string, unknown>) =>
+      normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: replayEnabled });
+    const hint = mapped ?? (level === "max" || level === "xhigh" ? "max" : "high");
+    const accepts = (effort: unknown) => enabled && allowed.some((tier) => tier === effort);
+    const generated =
+      hint === "max" && accepts("max") ? "max" : accepts("high") ? "high" : undefined;
+    return streamWithOpenAICompatibleReasoningPatch(
+      streamFn,
+      model,
+      context,
+      options,
+      (payload) => {
+        if (configuredThinking === undefined || payload.thinking !== configuredThinking) {
+          payload.thinking = { type: replayEnabled ? "enabled" : "disabled" };
+        }
+        normalizeReplay(payload);
+        const selected = override && payload.reasoning_effort === override ? override : generated;
+        if (selected) {
+          payload.reasoning_effort = selected;
+        } else if (!clearsEffort(payload.reasoning_effort)) {
+          delete payload.reasoning_effort;
+        }
+        if (!enabled && configuredSwitch === undefined) {
+          retainOpenAICompatibleReasoningOptions(payload);
+        }
+        if (!enabled || configuredSwitch !== undefined) {
+          applySwitch(payload, replayEnabled);
+        }
+      },
+      (payload, restore, source) => {
+        if (source === "copy") {
+          normalizeReplay(payload);
+        }
+        if (
+          !enabled ||
+          (payload.reasoning_effort !== undefined && !acceptsEdit(payload.reasoning_effort))
+        ) {
+          restore();
+        } else if (configuredSwitch) {
+          applySwitch(payload, true);
+        }
+      },
+    );
+  };
+}
+
+function wrapMiMoSimpleCompletion({
+  streamFn,
+  extraParams,
+}: ProviderWrapStreamFnContext): ProviderWrapStreamFnContext["streamFn"] {
+  const { body } = resolveOpenAICompatibleBodyOverrides(extraParams);
+  if (!streamFn || body?.reasoning_effort !== "max") {
+    return undefined;
+  }
+  return (model, context, options) => {
+    const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
+    if (
+      model.api !== "openai-completions" ||
+      !isMiMoRoute(model.provider, model.id) ||
+      efforts?.includes("max") !== false
+    ) {
+      return streamFn(model, context, options);
+    }
+    let encodedHigh = false;
+    return streamFn(model, context, {
+      ...options,
+      onPayload: wrapProviderPayloadHook(
+        options?.onPayload,
+        (original, result) => {
+          const payload = result === undefined ? original : result;
+          if (isRecord(payload) && payload.reasoning_effort === "max") {
+            if (encodedHigh) {
+              payload.reasoning_effort = "high";
+            } else {
+              delete payload.reasoning_effort;
+            }
+          }
+          return result;
+        },
+        (payload) => {
+          encodedHigh =
+            efforts.includes("high") && isRecord(payload) && payload.reasoning_effort === "high";
+        },
+        true,
+      ),
+    });
+  };
+}
+
 const XIAOMI_PROVIDER_HOOKS = {
   ...buildProviderReplayFamilyHooks({
     family: "openai-compatible",
     dropReasoningFromHistory: false,
   }),
-  normalizeResolvedModel: ({ model }: { model: ProviderRuntimeModel }) =>
-    applyModelCompatPatch(model, { omitEmptyArrayItems: true }),
-  wrapStreamFn: (ctx: ProviderWrapStreamFnContext) =>
-    createDeepSeekV4OpenAICompatibleThinkingWrapper({
-      baseStreamFn: ctx.streamFn,
-      thinkingLevel: ctx.thinkingLevel,
-      shouldPatchModel: (model) =>
-        isXiaomiProvider(model.provider) && MIMO_REASONING_MODEL_IDS.has(model.id.toLowerCase()),
-    }),
+  normalizeResolvedModel: normalizeMiMoModel,
+  wrapStreamFn: wrapMiMoStream,
+  wrapSimpleCompletionStreamFn: wrapMiMoSimpleCompletion,
   resolveThinkingProfile: (ctx: ProviderDefaultThinkingPolicyContext) => {
-    const modelId = ctx.modelId.toLowerCase();
-    if (!MIMO_REASONING_MODEL_IDS.has(modelId)) {
+    const defaultLevel = MIMO_DEFAULTS.get(ctx.modelId.toLowerCase());
+    if (!defaultLevel) {
       return undefined;
     }
+    if (
+      ctx.agentRuntime !== "openclaw" ||
+      ctx.api !== "openai-completions" ||
+      !isMiMoRoute(ctx.provider, ctx.modelId)
+    ) {
+      return MIMO_THINKING_PROFILE;
+    }
     const requestedDefaultLevel = ctx.modelProfileDefaultThinkingLevel;
+    const profile = { ...MIMO_THINKING_PROFILE, defaultLevel };
     return requestedDefaultLevel !== undefined &&
-      ctx.modelId === modelId &&
-      isXiaomiProvider(ctx.provider) &&
-      // Only the pay-as-you-go catalog offers UltraSpeed. A custom Token Plan
-      // row still uses the existing wire policy without a profile preference.
-      (modelId !== MIMO_ULTRASPEED_MODEL_ID || ctx.provider === XIAOMI_PROVIDER_ID) &&
-      ctx.agentRuntime === "openclaw" &&
-      ctx.api === "openai-completions" &&
       (requestedDefaultLevel === "adaptive" ||
         ctx.thinkingLevelMap?.[requestedDefaultLevel] !== null)
-      ? { ...MIMO_THINKING_PROFILE, requestedDefaultLevel }
-      : MIMO_THINKING_PROFILE;
+      ? { ...profile, requestedDefaultLevel }
+      : profile;
   },
-  isModernModelRef: ({ modelId }: { modelId: string }) =>
-    MIMO_REASONING_MODEL_IDS.has(modelId.toLowerCase()),
+  isModernModelRef: ({ modelId }: { modelId: string }) => MIMO_DEFAULTS.has(modelId.toLowerCase()),
 };
 
 function assertCompatibleXiaomiKey(actualKey: string, expectedKind: "payg" | "token-plan"): void {

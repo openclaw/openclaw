@@ -752,16 +752,16 @@ describe("channel turn delivery", () => {
         });
       }
       const deliver = vi.fn();
-      await expect(
-        runAssembled({
-          delivery: { deliver, durable: { replyToMode: "first" } },
-          dispatchReplyWithBufferedBlockDispatcher: createDirectDeliveryDispatch(),
-        }),
-      ).rejects.toMatchObject(
+      const error: unknown = await runAssembled({
+        delivery: { deliver, durable: { replyToMode: "first" } },
+        dispatchReplyWithBufferedBlockDispatcher: createDirectDeliveryDispatch(),
+      }).catch((caught: unknown) => caught);
+      expect(error).toMatchObject(
         failure === "preflight"
           ? { message: "failed" }
           : { sentBeforeError: true, visibleReplySent: true },
       );
+      expect(error).not.toHaveProperty("deliveredInFull");
       expect(sendDurableMessageBatch).toHaveBeenCalledTimes(failure === "preflight" ? 0 : 1);
       expect(deliver).not.toHaveBeenCalled();
     },

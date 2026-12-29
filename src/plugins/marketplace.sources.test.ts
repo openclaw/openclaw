@@ -420,7 +420,9 @@ describe("marketplace plugins", () => {
       manifest: manifestFor(`${relativePlugin}${extension}`),
     });
     if (commit) {
-      runCommandWithTimeoutMock.mockResolvedValueOnce(commandSuccess);
+      runCommandWithTimeoutMock
+        .mockResolvedValueOnce(commandSuccess)
+        .mockResolvedValueOnce({ ...commandSuccess, stdout: commit });
     }
     mockSuccessfulMarketplaceInstall();
     expectMarketplaceInstallSuccess(await remoteInstall(marketplace), {

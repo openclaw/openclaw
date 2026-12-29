@@ -26,6 +26,7 @@ export type ScheduledToolTargets = Readonly<{
   boardSessionKey: string;
   assertCurrent: () => void;
   assertOwnerCurrent?: () => void;
+  verifiedJobOwner?: boolean;
   placement?: ScheduledExecutionFacts["placement"];
   execTarget?: ScheduledExecutionFacts["toolPolicy"]["execTarget"];
   sessionReadAgentOnly?: true;
@@ -47,7 +48,9 @@ export function readScheduledToolTargets(
     boardSessionKey: context.resources.boardSessionKey,
     telegramPostingRestrictions: context.telegramPostingRestrictions,
     assertCurrent: context.assertCurrent,
-    ...(ownerRecheck ? { assertOwnerCurrent: ownerRecheck } : {}),
+    ...(ownerRecheck
+      ? { assertOwnerCurrent: ownerRecheck, verifiedJobOwner: context.verifiedJobOwner }
+      : {}),
     ...(context.principal.kind === "ingress" ? {} : { placement: context.placement }),
     ...(execTarget ? { execTarget } : {}),
     ...(sessionReadAgentOnly ? { sessionReadAgentOnly } : {}),
@@ -111,6 +114,22 @@ export function readScheduledMemoryParent(
   run: OperationalRunInstanceRef | undefined,
 ): ScheduledMemoryParent | undefined {
   return memoryParentOf(run ? contextsByRun.get(run)?.resources.memory : undefined);
+}
+
+export function readScheduledOwnerRun(
+  run: OperationalRunInstanceRef | undefined,
+): { creatorSessionKey?: string } | undefined {
+  const context = run ? contextsByRun.get(run) : undefined;
+  if (!context?.authority.owner) {
+    return undefined;
+  }
+  const { principal, authority } = context;
+  if (principal.kind === "parent" && principal.requester.kind !== "unknown") {
+    return { creatorSessionKey: principal.parent.sessionKey };
+  }
+  return principal.kind === "operator" && authority.admissionSource === "operator-schedule"
+    ? {}
+    : undefined;
 }
 
 export function resolveScheduledRunMemoryReceipt(

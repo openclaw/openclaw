@@ -83,6 +83,101 @@ describe("renderPluginCatalogResults", () => {
     });
   });
 
+  it("offers a continuation instead of an empty state after a bounded sparse read", async () => {
+    const props = baseProps({
+      capabilities: "web-fetch",
+      result: { items: [], nextCursor: "sparse", manualContinuation: true },
+    });
+    const { container } = await mount(props);
+    const more = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Show more",
+    );
+    expect(more).toBeDefined();
+    expect(container.textContent).not.toContain(i18n.t("pluginsPage.noDiscoveryResults"));
+    more?.click();
+    expect(props.onLoadMore).toHaveBeenCalledOnce();
+  });
+
+  it("shows filters only through results and offers to clear them when nothing matches", async () => {
+    const installed = {
+      ...plugin("installed"),
+      local: {
+        present: true,
+        installed: true,
+        enabled: true,
+        state: "enabled" as const,
+        pluginId: "installed",
+        action: "manage" as const,
+      },
+    };
+    const props = baseProps({
+      intent: "official",
+      capabilities: "web-fetch",
+      result: { items: [installed] },
+      inventory: [
+        {
+          id: "installed",
+          name: "Installed plugin",
+          catalogId: "installed",
+          kind: ["tool"],
+          origin: "global",
+          installed: true,
+          enabled: true,
+          state: "enabled",
+        },
+      ],
+    });
+    const { container, ui } = await mount(props);
+    const pressed = () =>
+      [...container.querySelectorAll('button[aria-pressed="true"]')].map((chip) =>
+        chip.textContent?.trim(),
+      );
+    expect(pressed()).toEqual(["All"]);
+    expect(container.textContent).not.toContain("web-fetch");
+    ui.node('[data-plugin-id="installed"]').not.toBeNull();
+
+    const browse = { ...props, capabilities: undefined };
+    update(container, browse);
+    await waitForSolid(() => {
+      expect(cardIds(container)).toEqual([]);
+      expect(container.textContent).toContain(i18n.t("pluginsPage.allDiscoveryInstalled"));
+    });
+    const clearInstalled = container.querySelector<HTMLButtonElement>(".empty-state button");
+    expect(clearInstalled?.textContent).toBe("Clear filters");
+    clearInstalled?.click();
+    expect(props.onClearFilters).toHaveBeenCalledOnce();
+
+    const pinned = plugin("pin", {
+      catalog: { categoryRanks: { web: 0 }, categories: ["web"] },
+      local: installed.local,
+    });
+    update(container, { ...browse, category: "web", result: { items: [pinned, installed] } });
+    await waitForSolid(() => expect(cardIds(container)).toEqual([pinned.id]));
+    expect(container.querySelector("[data-plugin-state]")?.textContent).toBe("Installed");
+
+    update(container, { ...browse, query: "installed" });
+    await waitForSolid(() => expect(cardIds(container)).toEqual([installed.id]));
+
+    update(container, { ...props, result: { items: [] } });
+    await waitForSolid(() =>
+      expect(container.textContent).toContain(i18n.t("pluginsPage.noDiscoveryResults")),
+    );
+    const clear = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Clear filters",
+    );
+    clear?.click();
+    expect(props.onClearFilters).toHaveBeenCalledTimes(2);
+
+    update(container, { ...props, intent: "all", capabilities: undefined, result: { items: [] } });
+    await waitForSolid(() =>
+      expect(
+        Array.from(container.querySelectorAll("button")).some(
+          (button) => button.textContent === "Clear filters",
+        ),
+      ).toBe(false),
+    );
+  });
+
   it("keeps first installed catalog matches current without replacing their cards", async () => {
     const installed: PluginCatalogItem = {
       id: "installed",

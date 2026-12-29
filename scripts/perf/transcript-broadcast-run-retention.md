@@ -55,13 +55,17 @@ of reachable tool metadata keys, attempt continuations, and AsyncContextFrame
 retainer paths at N and 2N:
 
 ```sh
-python3 scripts/perf/run-tool-retention-counts.py /path/to/settled.heapsnapshot
+node scripts/perf/run-tool-retention-counts.mjs /path/to/settled.heapsnapshot
 ```
 
-The analyzer emits only source-reviewed labels and aggregates. It loads the full
-snapshot JSON, so allow several times its file size in memory. Exclude WeakMap ephemeron value edges when attributing
+The analyzer emits only source-reviewed labels and aggregates. It reads the snapshot
+in chunks and keeps the graph in memory, so allow several times the snapshot's
+file size. Exclude WeakMap ephemeron value edges when attributing
 why tool keys remain reachable. Follow `heap-retention-runbook.md` for local
 aggregate-only snapshot analysis; raw snapshots are not PR attachments.
+
+Owner paths are listed by descending tool count. Tied groups follow their first
+matching tool's node index in the snapshot.
 
 A reused HTTP pool may bound retained contexts at its connection count. Do not
 claim linear completed-run growth unless N/2N captures actually show it. Report

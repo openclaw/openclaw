@@ -621,6 +621,11 @@ final class ControlChannel {
             // Explicit disconnect and route replacement retire recovery before it can manage a process or tunnel.
             guard !Task.isCancelled, generation == self.synchronizeRouteGeneration(),
                   AppStateStore.shared.connectionMode == mode, self.state != .connected else { return }
+            // A retired claw stays retired; saving a new pairing refreshes the endpoint itself.
+            guard !MacOpenClawIDJoinCompletion.primaryIsRetiredClaw() else {
+                self.logger.info("control channel recovery skipped: the OpenClaw ID claw is retired")
+                return
+            }
             // Starting a gateway or tunnel cannot fix a rejected token or password; new credentials
             // replace the channel and refresh the endpoint themselves.
             guard await !self.gateway.configuredClientRejectedCredentials() else {

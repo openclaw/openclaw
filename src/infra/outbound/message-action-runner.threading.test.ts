@@ -1,4 +1,9 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
 import {
   resolveAndApplyOutboundReplyToId as applyReply,
   resolveAndApplyOutboundThreadId as applyThread,
@@ -73,5 +78,67 @@ it.each(["batched", "first"] as const)("consumes %s reply mode once", (mode) => 
   expect(hasRepliedRef.value).toBe(true);
   if (batched) {
     expect(matchesToolContextTarget).toHaveBeenCalledTimes(2);
+  }
+});
+
+afterEach(() => {
+  setActivePluginRegistry(createTestRegistry());
+});
+
+it.each([
+  { name: "a plain post to another chat", first: { target: "line:C999" }, next: "msg-42" },
+  {
+    name: "a reply in another chat",
+    first: { target: "line:C999", replyTo: "msg-7" },
+    next: "msg-42",
+  },
+  {
+    name: "a reply on another channel",
+    first: { target: "line:C123", replyTo: "msg-7" },
+    channel: "telegram",
+    next: "msg-42",
+  },
+  { name: "a reply without a target", first: { replyTo: "msg-7" }, next: undefined },
+  { name: "a reply here", first: { target: "line:C123", replyTo: "msg-7" }, next: undefined },
+  {
+    name: "a reply here without the channel prefix",
+    first: { target: "C123", replyTo: "msg-7" },
+    next: undefined,
+  },
+  {
+    name: "a reply here by channel name",
+    first: { target: "ops", to: "line:C123", replyTo: "msg-7" },
+    next: undefined,
+  },
+  {
+    name: "a reply in another thread here",
+    first: { target: "line:C123", threadId: "other", replyTo: "msg-7" },
+    next: undefined,
+  },
+])("tracks the first reply after $name", ({ first, next, channel = "line" }) => {
+  setActivePluginRegistry(
+    createTestRegistry([
+      {
+        pluginId: "line",
+        source: "test",
+        plugin: {
+          ...createChannelTestPluginBase({ id: "line" }),
+          messaging: { normalizeTarget: (raw: string) => raw.replace(/^line:/, "") },
+        },
+      },
+    ]),
+  );
+  for (const replyToMode of ["first", "batched"] as const) {
+    const toolContext = {
+      currentChannelProvider: "line" as const,
+      currentChannelId: "line:C123",
+      currentMessageId: "msg-42",
+      replyToMode,
+      hasRepliedRef: { value: false },
+    };
+    applyReply({ ...first }, { channel, toolContext });
+    const answer: Record<string, unknown> = {};
+    applyReply(answer, { channel: "line", toolContext });
+    expect(answer.replyTo).toBe(next);
   }
 });

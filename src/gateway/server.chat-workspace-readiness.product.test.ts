@@ -13,6 +13,7 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import "../agents/embedded-agent.js";
+import { readAgentRunAbortCause } from "../agents/run-termination.js";
 import * as workspaceReadiness from "../agents/workspace-readiness.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { readRegistryWorktrees } from "../agents/worktrees/registry-read.js";
@@ -21,6 +22,7 @@ import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import type { CreateManagedWorktreeParams } from "../agents/worktrees/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { waitForSessionRunEnd } from "../sessions/session-controller.native-runtime.js";
+import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import type { Deferred } from "../shared/deferred.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
 import {
@@ -498,9 +500,11 @@ it(
         preparationError,
         "Readiness failure",
       );
+      const source = expectDefined(getRpcSource(failed.runId), "active checkout run");
       failedGate.release.resolve();
       await wait(failedTurn.promise);
       await gateway.client.request("agent.wait", { runId: failed.runId, timeoutMs: 60_000 });
+      expect(readAgentRunAbortCause(source.input.abortSignal.reason)).toBe("workspace-preparation");
       expect(terminalErrors).toHaveLength(1);
       expect(JSON.stringify(terminalErrors)).toContain(preparationError.message);
       expect(failures).toEqual([]);

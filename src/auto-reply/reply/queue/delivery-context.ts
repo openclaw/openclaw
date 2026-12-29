@@ -156,6 +156,7 @@ export function resolveFollowupDeliveryStorageKey(run: FollowupRun): string {
     execution.extraSystemPromptStatic ?? "",
     execution.sourceReplyDeliveryMode ?? "",
     execution.taskSuggestionDeliveryMode ?? "",
+    execution.typedInChatWindow === true,
     execution.silentReplyPromptMode ?? "",
     execution.enforceFinalTag === true,
     execution.skipProviderRuntimeHints === true,

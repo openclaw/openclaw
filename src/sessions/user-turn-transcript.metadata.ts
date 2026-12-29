@@ -5,8 +5,10 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { readExternalReplyReference } from "../chat/external-reply.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { normalizeInputProvenance } from "./input-provenance.js";
+import { readReplyRecipient } from "./reply-recipient.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
 import type { UserTurnMessagePersistenceParams } from "./user-turn-transcript.types.js";
 
@@ -70,6 +72,9 @@ export function buildPersistedUserTurnMetadata(
   const senderIdentity = externalChannelTurn
     ? readTranscriptSenderIdentity(input.sender?.identity)
     : undefined;
+  const externalReply = externalChannelTurn
+    ? readExternalReplyReference(input.externalReply)
+    : undefined;
   const replyToId = normalizeOptionalString(input.replyToId);
   const replyPreviewText = normalizeOptionalString(input.replyToPreview?.text);
   const replyPreviewSender = normalizeOptionalString(input.replyToPreview?.senderLabel);
@@ -93,12 +98,14 @@ export function buildPersistedUserTurnMetadata(
     ...(senderIdentity && senderIdentity.id === senderId ? { senderIdentity } : {}),
     ...(suggestedBy ? { suggestedBy } : {}),
     ...(externalChannelTurn && input.sender?.forwarded === true ? { forwarded: true } : {}),
+    ...(externalReply ? { externalReply } : {}),
     ...(input.workContext ? { workContext: structuredClone(input.workContext) } : {}),
     ...(input.appContext ? { appContext: structuredClone(input.appContext) } : {}),
     ...(input.mentions?.length
       ? { humanMentions: input.mentions.map((mention) => ({ ...mention })) }
       : {}),
     ...(input.humanAddressed ? { humanAddressed: true } : {}),
+    ...(input.replyRecipient ? { replyRecipient: { ...input.replyRecipient } } : {}),
     ...(replyToId ? { replyToId } : {}),
     ...(replyPreviewText
       ? {
@@ -209,6 +216,11 @@ export function restorePreparedUserTurnOperationalMetaForRuntime<
   if (preparedMeta?.humanAddressed === true) {
     runtimeMeta.humanAddressed = true;
   }
+  delete runtimeMeta.replyRecipient;
+  const replyRecipient = readReplyRecipient(params.preparedMessage);
+  if (replyRecipient) {
+    runtimeMeta.replyRecipient = replyRecipient;
+  }
   delete nextMessage["__openclaw"];
   if (Object.keys(runtimeMeta).length > 0) {
     nextMessage["__openclaw"] = runtimeMeta;
@@ -286,9 +298,11 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
         ...(replyPreviewSender ? { senderLabel: replyPreviewSender } : {}),
       }
     : undefined;
+  const externalReply = readExternalReplyReference(originalMeta?.externalReply);
   const originalTransport = originalMeta?.transport;
   const steerTargetRunId = normalizePersistedSteerTargetRunId(originalMeta?.steerTargetRunId);
   const humanAddressed = originalMeta?.humanAddressed === true;
+  const replyRecipient = readReplyRecipient(message);
   const lateMedia = originalMeta?.lateMedia === true;
   const originalMedia = originalMeta?.media;
   const media = Array.isArray(originalMedia) ? structuredClone(originalMedia) : undefined;
@@ -321,6 +335,11 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
     ...(mediaImageLayout === undefined ? {} : { mediaImageLayout }),
     ...(intent === undefined ? {} : { intent }),
   };
+  if (externalReply) {
+    protectedMeta.externalReply = externalReply;
+  } else {
+    delete protectedMeta.externalReply;
+  }
   if (intent === undefined) {
     delete protectedMeta.intent;
   }
@@ -348,6 +367,10 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   delete protectedMeta.humanAddressed;
   if (humanAddressed) {
     protectedMeta.humanAddressed = true;
+  }
+  delete protectedMeta.replyRecipient;
+  if (replyRecipient) {
+    protectedMeta.replyRecipient = replyRecipient;
   }
   const protectedMessage: PersistedUserTurnMessage = {
     ...nextUserMessage,

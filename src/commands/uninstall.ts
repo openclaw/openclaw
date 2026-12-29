@@ -6,6 +6,7 @@ import {
   stylePromptTitle,
 } from "../../packages/terminal-core/src/prompt-style.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { resolveGatewaySupervisorLogPaths } from "../daemon/restart-logs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { withoutFileLogging } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -157,6 +158,10 @@ async function uninstallSelected(
     const operation = removesLocalData ? "uninstall-with-data" : "uninstall";
     if (dryRun) {
       runtime.log("[dry-run] remove gateway service");
+      if (process.platform === "darwin") {
+        const { stdoutPath } = resolveGatewaySupervisorLogPaths(process.env);
+        runtime.log(`[dry-run] service log is not removed: ${stdoutPath}`);
+      }
     } else if (!(await stopGatewayForCleanup(runtime, operation))) {
       serviceSafe = false;
       failed = true;
@@ -180,7 +185,11 @@ async function uninstallSelected(
     const state = await attemptCleanup("State cleanup failed", () =>
       removeStateAndLinkedPaths(cleanupPlan, runtime, {
         dryRun,
-        preserveInstallation: scopes.has("service") ? undefined : "service",
+        preserveInstallation: scopes.has("service")
+          ? process.platform === "win32"
+            ? "cli"
+            : undefined
+          : "service",
         preservePaths: scopes.has("workspace") ? [] : workspaceDirs,
         preserveDefaultWorkspaces: !scopes.has("workspace"),
         removeCompletionHooks: true,

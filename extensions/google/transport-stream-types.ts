@@ -64,6 +64,7 @@ export type GoogleSseAttempt =
   | {
       type: "ready";
       chunks: AsyncGenerator<GoogleStreamChunk>;
+      [Symbol.asyncDispose](): Promise<void>;
     }
   | { type: "timeout" };
 
@@ -75,6 +76,7 @@ export type GoogleSseAttemptParams = {
   request: GoogleGenerateContentRequest;
   videoSlots: Record<string, unknown>[];
   historicalAudio?: WeakSet<object>;
+  originalContents?: GoogleGenerateContentRequest["contents"];
   finalJson?: ReturnType<typeof prepareFinalModelRequestJson>;
   parentSignal?: AbortSignal;
   firstResponseTimeoutMs: number;

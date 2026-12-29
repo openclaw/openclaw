@@ -296,7 +296,6 @@ export function consolidateMediaCapabilityConfig(
     if (Object.keys(config).length === 0) {
       delete media[capability];
     }
-    changed = changed || legacyModels.length > 0;
   }
   const canonicalModels = [...migratedModels, ...sharedModels];
   if (canonicalModels.length > 0) {
