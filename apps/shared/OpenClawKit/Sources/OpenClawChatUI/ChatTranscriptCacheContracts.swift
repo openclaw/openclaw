@@ -336,9 +336,12 @@ public protocol OpenClawChatCommandOutbox: Sendable {
         replacing invalidLeafEntryID: String,
         expectedEpoch: Int,
         for scope: OpenClawChatOutboxScope) async -> Bool
-    /// Holds queued non-steer rows when the original branch cannot be established.
-    func parkQueuedNonSteerCommands(
+    /// Holds saved work when its original branch cannot be established. Advances the branch epoch in the
+    /// same write, so an unconfirmed row can match its receipt but cannot be resent on another branch.
+    /// Returns false when the hold was not saved or `observed` is out of date.
+    func holdCommandsForUnknownBranch(
         in scope: OpenClawChatOutboxScope,
+        observed: OpenClawChatOutboxBranchState,
         lastError: String) async -> Bool
     /// Retry only if the failed row still matches the version shown to the user.
     /// The default fails closed so a store cannot bypass branch-change parking.
@@ -484,8 +487,9 @@ extension OpenClawChatCommandOutbox {
         false
     }
 
-    public func parkQueuedNonSteerCommands(
+    public func holdCommandsForUnknownBranch(
         in _: OpenClawChatOutboxScope,
+        observed _: OpenClawChatOutboxBranchState,
         lastError _: String) async -> Bool
     {
         false

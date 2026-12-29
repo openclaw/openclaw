@@ -243,23 +243,23 @@ extension OpenClawChatViewModel {
         return await self.outboxBranchState(for: scope, in: outbox)
     }
 
-    /// Earlier versions could save a transcript without its last entry while a message waited.
+    /// Repairs a missing or display-only leaf from the cached transcript, or holds saved work when that
+    /// transcript has only imports. Runs before every leaf write, including each live message. Nil means
+    /// the hold was not saved, so callers must not record a new leaf.
     func outboxBranchState(
         for scope: OpenClawChatOutboxScope,
         in outbox: any OpenClawChatCommandOutbox) async -> OpenClawChatOutboxBranchState?
     {
         guard let state = await outbox.branchState(for: scope) else { return nil }
         guard state.hadPendingCommands, let transcriptCache else { return state }
+        let stored = state.lastActiveLeafEntryID
         let saved = await transcriptCache.loadTranscript(
             sessionKey: scope.sessionKey,
             agentID: Self.transcriptCacheAgentID(sessionKey: scope.sessionKey, agentID: scope.agentID))
-        let stored = state.lastActiveLeafEntryID
-        let storedIsImport = stored.map { id in
-            saved.contains {
-                ChatPayloadDecoding.trimmedNonEmptyString($0.transcriptMessageID) == id &&
-                    Self.isDisplayOnlyImportedRow($0)
-            }
-        } ?? false
+        let storedRow = stored.flatMap { id in
+            saved.first { ChatPayloadDecoding.trimmedNonEmptyString($0.transcriptMessageID) == id }
+        }
+        let storedIsImport = storedRow.map(Self.isDisplayOnlyImportedRow) ?? false
         guard stored == nil || storedIsImport else { return state }
         if let tip = Self.transcriptLeafEntryID(in: saved) {
             let replaced = if let stored, storedIsImport {
@@ -272,7 +272,9 @@ extension OpenClawChatViewModel {
             return await outbox.branchState(for: scope)
         }
         if saved.contains(where: Self.isDisplayOnlyImportedRow) {
-            _ = await outbox.parkQueuedNonSteerCommands(in: scope, lastError: Self.branchChangedError)
+            guard await outbox.holdCommandsForUnknownBranch(
+                in: scope, observed: state, lastError: Self.branchChangedError)
+            else { return nil }
         }
         return await outbox.branchState(for: scope)
     }

@@ -769,6 +769,56 @@ private func sendWhileOffline(_ vm: OpenClawChatViewModel, text: String) async t
     })
 }
 
+private func storeImportOnlyTranscript(in store: OpenClawChatSQLiteTranscriptCache) async {
+    await store.storeCanonicalTranscript(
+        sessionKey: "main",
+        agentID: "main",
+        messages: OpenClawChatViewModel.decodeMessages([AnyCodable([
+            "role": "assistant",
+            "content": [["type": "text", "text": "Working"]],
+            "timestamp": 2.0,
+            "__openclaw": ["id": "cli-only", "importedFrom": "claude-cli"],
+        ] as [String: Any])]),
+        canonicalMessageIdempotencyKeys: [])
+}
+
+private func liveOutboxMessage(id: String) -> OpenClawChatMessage {
+    OpenClawChatMessage(
+        role: "assistant",
+        content: [OpenClawChatMessageContent(type: "text", text: id, mimeType: nil, fileName: nil, content: nil)],
+        timestamp: 3,
+        transcriptMessageID: id)
+}
+
+enum UnknownBranchRow: String, CaseIterable {
+    case queued, queuedUnconfirmedRetry, failedUnconfirmed, failedOther, steer
+
+    var isUnconfirmed: Bool {
+        self == .queuedUnconfirmedRetry || self == .failedUnconfirmed
+    }
+
+    var command: OpenClawChatOutboxCommand {
+        var command = outboxTestCommand(
+            id: "follow-up",
+            text: "Also check the photos folder",
+            createdAt: Date().timeIntervalSince1970,
+            queueMode: self == .steer ? .steer : nil)
+        switch self {
+        case .queued, .steer:
+            break
+        case .queuedUnconfirmedRetry:
+            command.lastError = OpenClawChatSQLiteTranscriptCache.outboxExplicitUnconfirmedRetry
+        case .failedUnconfirmed:
+            command.status = .failed
+            command.lastError = OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError
+        case .failedOther:
+            command.status = .failed
+            command.lastError = "Run failed to start (error)."
+        }
+        return command
+    }
+}
+
 /// Protocol delegation plus switches makes race windows deterministic without copying the store contract.
 actor ScriptedOutbox: OpenClawChatCommandOutbox {
     enum Forwarding { case full, minimal, holdingCancellation }
@@ -1085,12 +1135,13 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
             for: scope)
     }
 
-    func parkQueuedNonSteerCommands(
+    func holdCommandsForUnknownBranch(
         in scope: OpenClawChatOutboxScope,
+        observed: OpenClawChatOutboxBranchState,
         lastError: String) async -> Bool
     {
-        guard self.forwarding == .full else { return false }
-        return await self.base.parkQueuedNonSteerCommands(in: scope, lastError: lastError)
+        guard self.forwarding == .full, self.parkingAvailable else { return false }
+        return await self.base.holdCommandsForUnknownBranch(in: scope, observed: observed, lastError: lastError)
     }
 }
 
@@ -1992,6 +2043,138 @@ struct ChatViewModelOutboxTests {
         #expect(second.lastError == first.lastError)
         #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == firstLeaf)
         #expect(await transport.state.sentMessages.isEmpty)
+    }
+
+    @Test(arguments: UnknownBranchRow.allCases, [
+        (leaf: String?.none, needsReconciliation: false),
+        (leaf: "cli-only", needsReconciliation: false),
+        (leaf: nil, needsReconciliation: true),
+        (leaf: "cli-only", needsReconciliation: true),
+    ])
+    @MainActor
+    func `Try Again never resends an unconfirmed follow-up on another branch`(
+        row: UnknownBranchRow,
+        saved: (leaf: String?, needsReconciliation: Bool)) async throws
+    {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        await storeImportOnlyTranscript(in: store)
+        if let leaf = saved.leaf {
+            try #require(await store.updateLastActiveLeafEntryID(leaf, expectedEpoch: 0, for: scope))
+        }
+        try #require(await store.enqueueCommand(row.command))
+        if saved.needsReconciliation {
+            try #require(await store.demoteBranchSwitchToReconcile(scope))
+        }
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.advertisedMethods = ["sessions.branches.list"]
+            $0.branchListingBehavior = .branches([OpenClawChatSessionBranch(
+                leafEntryId: "new-tip", headline: "", messageCount: 2, updatedAt: nil, active: true)])
+            $0.activePathEntryIDs = ["new-tip"]
+            $0.staleHistoryRows = outboxHistoryRows(["new-tip"])
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        model.load()
+        try await waitForOutboxState {
+            model.hasAppliedLiveHistory && model.outboxStatesByMessageID.values.first?.isFailed == true
+        }
+        while await store.branchState(for: scope)?.needsReconciliation != false {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        model.observeOutboxTranscriptTip(liveOutboxMessage(id: "new-tip"), session: model.currentSessionSnapshot())
+        await model.pendingCacheWriteTask?.value
+        #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "new-tip")
+        #expect(await transport.state.sentMessages.isEmpty)
+        let held = try #require(await store.loadCommands().first)
+        #expect(held.status == .failed)
+        #expect(OpenClawChatSQLiteTranscriptCache.deliveryIsUnconfirmed(held.lastError) == row.isUnconfirmed)
+
+        model.errorText = nil
+        let messageID = try #require(model.outboxStatesByMessageID.keys.first)
+        model.retryOutboxMessage(messageID)
+        while model.errorText == nil, await transport.state.sentMessages.isEmpty {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        if row.isUnconfirmed {
+            #expect(await transport.state.sentMessages.isEmpty)
+            let kept = try #require(await store.loadCommands().first)
+            #expect(kept.status == .failed)
+            #expect(kept.lastError == OpenClawChatSQLiteTranscriptCache.outboxUnconfirmedError)
+            #expect(kept.attemptVersion == held.attemptVersion)
+        } else {
+            #expect(await transport.state.sentMessages == ["Also check the photos folder"])
+            #expect(await transport.state.sentExpectedLeafEntryIDs == ["new-tip"])
+        }
+    }
+
+    @Test func `holding an unknown branch keeps the saved leaf and yields to newer branch state`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        try #require(await store.enqueueCommand(UnknownBranchRow.failedUnconfirmed.command))
+        try #require(await store.beginBranchSwitch(scope))
+        let switching = try #require(await store.branchState(for: scope))
+        #expect(await store.holdCommandsForUnknownBranch(in: scope, observed: switching, lastError: "held"))
+        let stillSwitching = try #require(await store.branchState(for: scope))
+        #expect(stillSwitching.switchPendingSince == switching.switchPendingSince)
+        #expect(stillSwitching.epoch == switching.epoch)
+
+        try #require(await store.demoteBranchSwitchToReconcile(scope))
+        let observed = try #require(await store.branchState(for: scope))
+        #expect(await store.holdCommandsForUnknownBranch(in: scope, observed: observed, lastError: "held"))
+        let held = try #require(await store.branchState(for: scope))
+        #expect(held.epoch == observed.epoch + 1)
+        #expect(held.needsReconciliation)
+        #expect(held.lastActiveLeafEntryID == nil)
+        #expect(await store.holdCommandsForUnknownBranch(in: scope, observed: observed, lastError: "held") == false)
+        #expect(await store.holdCommandsForUnknownBranch(in: scope, observed: held, lastError: "held"))
+        #expect(await store.branchState(for: scope)?.epoch == held.epoch)
+
+        let other = OpenClawChatOutboxScope(sessionKey: "other", agentID: "main")
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "other", text: "Hi", createdAt: Date().timeIntervalSince1970, sessionKey: "other")))
+        let unread = try #require(await store.branchState(for: other))
+        try #require(await store.updateLastActiveLeafEntryID("saved", expectedEpoch: unread.epoch, for: other))
+        #expect(await store.holdCommandsForUnknownBranch(in: other, observed: unread, lastError: "held") == false)
+        #expect(await store.loadCommands().first { $0.id == "other" }?.status == .queued)
+    }
+
+    @Test @MainActor func `a hold that was not saved keeps a live message from recording its branch`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        await storeImportOnlyTranscript(in: store)
+        try #require(await store.enqueueCommand(UnknownBranchRow.queued.command))
+        let outbox = ScriptedOutbox(base: store)
+        await outbox.setParkingAvailable(false)
+        let model = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: true), outbox: outbox, transcriptCache: store)
+        defer { model.detachTransport() }
+        let session = model.currentSessionSnapshot()
+        model.observeOutboxTranscriptTip(liveOutboxMessage(id: "new-tip"), session: session)
+        await model.pendingCacheWriteTask?.value
+        #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == nil)
+
+        await outbox.setParkingAvailable(true)
+        model.observeOutboxTranscriptTip(liveOutboxMessage(id: "new-tip"), session: session)
+        await model.pendingCacheWriteTask?.value
+        #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "new-tip")
+        #expect(await store.loadCommands().map(\.status) == [.failed])
     }
 
     @Test @MainActor func `live history before recovery keeps a CLI-only leaf on the cached branch`() async throws {
