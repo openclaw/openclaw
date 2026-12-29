@@ -584,7 +584,7 @@ async function prepareMutableFileBindingsForArgv(params: {
       const payload = bindingArgv.length
         ? await resolveMutableFileOperandSnapshot({
             argv: bindingArgv,
-            literalPath: redirectedLogin && process.platform !== "win32",
+            literalPath: redirectedLogin,
             env: params.env,
             cwd: params.cwd,
             shellCommand: null,

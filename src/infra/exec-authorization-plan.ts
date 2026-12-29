@@ -147,6 +147,13 @@ export async function resolveShellScriptPath(
   if (!token || (!literal && !isExactShellPath(token))) {
     return undefined;
   }
+  if (
+    literal &&
+    process.platform === "win32" &&
+    token.split(/[\\/]/u).some((part) => part !== "." && part !== ".." && /[. ]$/u.test(part))
+  ) {
+    return undefined;
+  }
   const base = cwd || process.cwd();
   if (token.includes("/..")) {
     let prefix = path.parse(token).root || base;

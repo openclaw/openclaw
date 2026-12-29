@@ -1238,7 +1238,6 @@ describe("mutable file operand binding", () => {
           ["bash", "sh daily\u00a0report.sh >report.log", "daily\u00a0report.sh"],
           ["zsh", "sh report.sh daily\u2009label >report.log", "report.sh"],
           ["bash", "sh report.sh >daily\u3000report.log", "report.sh"],
-          ["zsh", "sh >report.log daily\u00a0", "daily\u00a0"],
           ["bash", "sh >report.log daily\\ ", "daily "],
           ["zsh", "sh daily\rreport.sh >report.log", "daily\rreport.sh"],
           ["bash", "sh daily}report.sh >report.log", "daily}report.sh"],
@@ -1253,6 +1252,41 @@ describe("mutable file operand binding", () => {
           await expectRevalidation(binding, cwd);
           fs.writeFileSync(script, "false");
           await expectRevalidation(binding, cwd, false);
+        }
+      });
+    },
+  );
+
+  it("rechecks the exact redirected script when a trimmed neighbor exists", async () => {
+    await withTempDir("exec-script-name-", async (root) => {
+      const cwd = fs.realpathSync(root);
+      const neighbor = path.join(cwd, "daily");
+      const script = path.join(cwd, "daily\u00a0");
+      fs.writeFileSync(neighbor, "echo other");
+      fs.writeFileSync(script, "true");
+      const binding = await bind(
+        { kind: "argv", argv: ["bash", "-lc", "sh >report.log daily\u00a0"] },
+        cwd,
+      );
+      expect(scriptPaths(binding)).toEqual([script]);
+      fs.writeFileSync(neighbor, "echo updated");
+      await expectRevalidation(binding, cwd);
+      fs.writeFileSync(script, "false");
+      await expectRevalidation(binding, cwd, false);
+    });
+  });
+
+  it.runIf(process.platform === "win32")(
+    "rejects Windows aliases of redirected scripts",
+    async () => {
+      await withTempDir("exec-script-alias-", async (cwd) => {
+        fs.writeFileSync(path.join(cwd, "daily"), "true");
+        for (const payload of ['sh "daily " >report.log', "sh daily. >report.log"]) {
+          const command = { kind: "argv" as const, argv: ["bash", "-lc", payload] };
+          expect(await prepareSystemRunMutableFileBinding({ command, cwd })).toMatchObject({
+            ok: false,
+            message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
+          });
         }
       });
     },
