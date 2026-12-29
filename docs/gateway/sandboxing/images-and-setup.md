@@ -24,8 +24,8 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
     openclaw doctor --fix
     ```
 
-    To build the image before you turn on sandboxing, run the builder yourself. For a global
-    npm install:
+    To rebuild an existing image after upgrading OpenClaw, run the packaged builder directly.
+    You can also run it before enabling sandboxing. For a global npm install:
 
     ```bash
     bash "$(npm root -g)/openclaw/scripts/sandbox-image-build.sh"
@@ -39,14 +39,17 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
     scripts/sandbox-setup.sh
     ```
 
-    The default image does **not** include Node. If a skill needs it, use the common image or
-    your own image, or install it with [`setupCommand`](/gateway/sandboxing/setup-command).
+    The default image includes Node 24 for standalone skill scripts. Rebuild the image and
+    [recreate existing sandboxes](/cli/sandbox#openclaw-sandbox-recreate) to pick it up.
+    Use the common image if a skill also needs npm or pnpm.
 
   </Step>
   <Step title="Optional: build the common image">
-    The common image adds `curl`, `jq`, Node 24, pnpm, `python3`, `git`, and the system
-    libraries that Chromium needs. Projects install their own browser. `INSTALL_NODE=0`
-    skips the browser libraries.
+    The common image installs npm, pnpm, build tools, and the system libraries that Chromium
+    needs. Its default Node major is 24. Set `NODE_MAJOR` when building to select another
+    major. Set `INSTALL_NODE=0 INSTALL_PNPM=0` to build the common image from the standard
+    base without Node, pnpm, or Chromium's system libraries. With those switches, a custom
+    base keeps its own Node installation. Projects install their own browser.
 
     From a source checkout:
 
@@ -72,6 +75,36 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
 
   </Step>
 </Steps>
+
+### Bundled JavaScript helpers in existing sandboxes
+
+When a selected bundled skill declares a JavaScript runtime requirement, Docker and Podman
+sandboxes first use their existing Node or Bun. For the implicit default image, OpenClaw can
+also qualify its packaged Linux x64 or ARM64 Node runtime through the read-only skills mount.
+The selected skill instructions show that executable's path. This does not change the
+container's PATH, install packages, enable network access, or restart an active session.
+
+A stopped sandbox keeps a previously qualified, still-authorized skill selection until its next
+sandboxed turn can qualify an update. Reading a prompt alone never starts the container.
+If no qualified selection exists, OpenClaw reports that the runtime is pending instead of
+advertising a helper it cannot execute. Other ready skills remain available, with a recovery
+notice for each pending helper. Resume a sandboxed turn to qualify it.
+
+A narrower session selection hides a helper for that turn without deleting files still used by
+another authorized session. Removing it from the global bundled allowlist or disabling its
+skill configuration revokes its sandbox copies. A missing source can retain an older selection
+only when the current package identity, selection policy, and recorded runtime still qualify.
+
+Custom image settings remain operator-owned. Supply Node or Bun in that image. If the packaged
+runtime cannot run in an older default sandbox, preserve data you need, build the current default
+image, stop the Gateway, and [recreate the affected sandbox](/cli/sandbox#openclaw-sandbox-recreate).
+Copying this metadata into user, workspace, or plugin skills does not authorize runtime delivery
+or change their instructions.
+
+The runtime occupies about 123–127 MB per physical skills directory and guest architecture.
+Scopes sharing that directory share the executable. It remains available for stopped sandboxes
+and retained skill selections; removing a container does not remove its skills backing directory.
+Reclaim that storage only when the backing directory and its consumers are no longer needed.
 
 ### Packages, network, and certificates
 

@@ -6,6 +6,7 @@ metadata:
     "openclaw":
       {
         "emoji": "📊",
+        "sandboxRuntime": "node",
         "os": ["darwin", "linux"],
         "requires": { "bins": ["codexbar"] },
         "install":
@@ -28,18 +29,32 @@ metadata:
 
 Get per-model usage cost from CodexBar's local cost logs. Supports "current model" (most recent daily entry) or "all models" summaries for Codex or Claude.
 
-CodexBar ships CLI builds for macOS and Linux. When `codexbar` is on `PATH`, the skill reads local usage directly; the bundled Python summarizer also accepts exported CodexBar JSON through `--input` anywhere Python 3 is available.
+CodexBar ships CLI builds for macOS and Linux. The skill requires `codexbar` on `PATH`. Its JavaScript helper runs with Node.js, Bun, or the full runtime embedded in a normal standalone OpenClaw executable. It also accepts exported CodexBar JSON through `--input`.
 
 ## Quick start
 
 1. Fetch cost JSON via CodexBar CLI or pass a JSON file.
-2. Run the bundled script with Python 3. Substitute `py -3` on Windows or `python` if it runs Python 3.
+2. Run the bundled script with your installation's JavaScript runtime. The examples use Node.js:
 
 ```bash
-python3 "{baseDir}/scripts/model_usage.py" --provider codex --mode current
-python3 "{baseDir}/scripts/model_usage.py" --provider codex --mode all
-python3 "{baseDir}/scripts/model_usage.py" --provider claude --mode all --format json --pretty
+node "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
+node "{baseDir}/scripts/model_usage.mjs" --provider codex --mode all
+node "{baseDir}/scripts/model_usage.mjs" --provider claude --mode all --format json --pretty
 ```
+
+For a Bun-only installation, replace `node` with `bun --no-install` in these examples and the file/stdin examples below:
+
+```bash
+bun --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
+```
+
+With a normal JIT standalone OpenClaw installation, use the compiled executable's embedded Bun instead. This does not require `node` or `bun` on `PATH`:
+
+```bash
+BUN_BE_BUN=1 openclaw --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
+```
+
+Use this command only with the compiled standalone executable, not an npm launcher; substitute its full path if it is not named `openclaw` on `PATH`. The macOS app supplies its own `bun` to agent commands. Experimental trimmed AOT builds do not provide this general script mode; use a separately available Node.js or Bun runtime with those builds.
 
 ## Current model logic
 
@@ -57,8 +72,8 @@ python3 "{baseDir}/scripts/model_usage.py" --provider claude --mode all --format
 
 ```bash
 codexbar cost --provider codex --format json > /tmp/cost.json
-python3 "{baseDir}/scripts/model_usage.py" --input /tmp/cost.json --mode all
-cat /tmp/cost.json | python3 "{baseDir}/scripts/model_usage.py" --input - --mode current
+node "{baseDir}/scripts/model_usage.mjs" --input /tmp/cost.json --mode all
+cat /tmp/cost.json | node "{baseDir}/scripts/model_usage.mjs" --input - --mode current
 ```
 
 ## Output

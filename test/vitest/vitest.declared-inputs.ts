@@ -83,6 +83,8 @@ const historicalFixtureInputs = [
 ] as const;
 
 export const vitestDeclaredInputs = [
+  ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/find-sessions.sh"],
+  ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/wait-for-text.sh"],
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
   ["src/config/defaults.ollama-output-cap.test.ts", "extensions/ollama/openclaw.plugin.json"],
   ["src/agents/cli-output-jsonl.test.ts", "test/fixtures/cli/claude-2.1-thinking-progress.jsonl"],
@@ -109,8 +111,12 @@ export const vitestDeclaredInputs = [
     "test/scripts/fixtures/ci-checkout-auth.py",
   ],
   ["test/scripts/mac-elevation-host.test.ts", "scripts/codesign-mac-app.sh"],
+  ["test/scripts/model-usage.test.ts", "skills/model-usage/scripts/model_usage.mjs"],
+  ["test/scripts/model-usage.test.ts", "skills/model-usage/SKILL.md"],
   ["test/scripts/skill-creator.test.ts", "scripts/skill-creator.mjs"],
   ["test/scripts/skill-creator.test.ts", "scripts/prepare-skill-creator.mjs"],
+  ["test/scripts/skill-creator.test.ts", "skills/skill-creator/SKILL.md"],
+  ["test/scripts/skill-creator.test.ts", "skills/skill-creator/license.txt"],
   [
     "test/scripts/openai-chat-tools-readiness.test.ts",
     "scripts/e2e/lib/openai-chat-tools/scenario.sh",

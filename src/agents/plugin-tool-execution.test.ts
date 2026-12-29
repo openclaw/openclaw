@@ -248,6 +248,7 @@ it("releases managed workspace admission while the helper waits for exchange com
     workspaceDir: fixture.sandbox.workspaceDir,
     workspaceCwd: fixture.sandbox.workspaceDir,
     assertCurrent() {},
+    async retireUnusedRuntime() {},
     retain() {
       retained++;
       return () => {

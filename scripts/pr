@@ -826,7 +826,7 @@ try {
       const [head, anchor] = rows.slice(index * 2, index * 2 + 2);
       return !oid.test(head) || !oid.test(anchor) || head !== anchor;
     }).join("\n"));
-  } else if (operation === "verify" || operation === "bootstrap-verify") {
+  } else if (operation === "verify" || operation === "bootstrap-verify" || operation === "handoff-verify") {
     const [directory, ...components] = paths;
     const listing = git(repository, ["ls-tree", "-r", "-z", "--full-tree", revision, "--", ...components]);
     const text = listing.toString("utf8");
@@ -834,9 +834,8 @@ try {
     if (!Buffer.from(text).equals(listing) || rows.pop() !== "" || rows.length === 0) {
       throw new Error("Incomplete anchor listing");
     }
-    const names = new Set();
+    const names = new Map();
     const directories = new Set();
-    const expected = [];
     if (!lstatSync(directory).isDirectory()) throw new Error("Invalid extraction root");
     for (const row of rows) {
       const entry = /^(100644|100755) blob ([a-f0-9]+)\t([^\0]+)$/.exec(row);
@@ -854,8 +853,7 @@ try {
         }
       }
       if (!lstatSync(join(directory, path)).isFile()) throw new Error("Non-regular anchor file");
-      names.add(path);
-      expected.push(hash);
+      names.set(path, hash);
     }
     if (components.some(path => !names.has(path) && !directories.has(path))) throw new Error("Incomplete anchor components");
     if (operation === "bootstrap-verify") {
@@ -871,16 +869,32 @@ try {
       visit(directory);
     }
     // Git's stdin path quoting uses C/octal escapes, not JSON's Unicode escapes.
-    const input = [...names].map(path => '"' + join(directory, path).replace(/[\x00-\x1f\x7f\\"]/g, char =>
+    const input = [...names.keys()].map(path => '"' + join(directory, path).replace(/[\x00-\x1f\x7f\\"]/g, char =>
       char === "\\" || char === '"' ? "\\" + char : "\\" + char.charCodeAt(0).toString(8).padStart(3, "0"),
     ) + '"').join("\n") + "\n";
     const actual = git(repository, ["hash-object", "--no-filters", "--stdin-paths"], input);
-    if (!actual.equals(Buffer.from(expected.join("\n") + "\n"))) throw new Error("Anchor bytes differ");
+    if (!actual.equals(Buffer.from([...names.values()].join("\n") + "\n"))) throw new Error("Anchor bytes differ");
+    if (operation === "handoff-verify") {
+      const helper = "scripts/pr-lib/cache-lifetime.mjs";
+      if (!names.has("scripts/pr") || !components.includes("scripts/pr-lib")) throw new Error("Incomplete handoff inventory");
+      if (!names.has(helper) && lstatSync(join(directory, helper), { throwIfNoEntry: false })) {
+        throw new Error("Unexpected cache lifetime helper in selected workflow");
+      }
+      const needsBootstrap = [
+        "9948c0cdd282b998a5c42d59d66d75f94fbfa41c",
+        "59ab9b8dc32702e39ace76dcc27effd13d393a1a",
+        "0ff0a0505fcc4ebf60133f83dcf654436aa8d7aa",
+        "76e46f6c88748674485a364bb74ecf9979f97460",
+        "1a0cacc00d95762f610e2dbd0f97bd865a62ba85",
+        "b229477f10504b5fe863d2960d5cdaa09a73092b",
+      ].includes(names.get(helper));
+      process.stdout.write(needsBootstrap ? "bootstrap" : names.has(helper) ? "present" : "absent");
+    }
   } else {
     throw new Error("Unknown wrapper Git operation");
   }
 } catch (error) {
-  if (operation.startsWith("workflow-") || operation.startsWith("bootstrap-")) console.error(error.message);
+  if (operation.startsWith("workflow-") || operation.startsWith("bootstrap-") || operation === "handoff-verify") console.error(error.message);
   process.exitCode = 1;
 }
 EOF_WRAPPER_GIT
@@ -1155,22 +1169,68 @@ pr_start_dependency_lifetime() {
 }
 
 pr_collect_dependencies() {
+  local mode="${2:-collect}" policy status=0
   if [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION+x}" = x ]; then
     case "$OPENCLAW_PR_DEFER_CACHE_COLLECTION" in
-      1) return 0 ;;
+      1) [ "$mode" = handoff ] || return 0 ;;
       *)
         echo "OPENCLAW_PR_DEFER_CACHE_COLLECTION must be 1 or unset." >&2
         return 2
         ;;
     esac
   fi
-  [ "${OPENCLAW_PR_CACHE_COLLECTION_PID:-}" != "$$" ] || return 0
-  # Recovery must retain its target and lock-recover needs no Node toolchain.
-  case "$requested_subcommand" in
-    workspace | *-recover | worktree-recovery-plan | dependency-hold-release) ;;
-    *) node "$1" collect ;;
+  [ "$mode" = handoff ] || [ "${OPENCLAW_PR_CACHE_COLLECTION_PID:-}" != "$$" ] || return 0
+  case "$mode:${4:-}" in
+    handoff:absent) return 0 ;;
+    handoff:bootstrap)
+      [ -n "${pr_bootstrap_root:-}" ] && [ -n "${pr_bootstrap_revision:-}" ] || {
+        echo "Retained workflow requires a verified dependency bootstrap." >&2
+        return 1
+      }
+      ;;
+    handoff:present | collect: | materializing:)
+      # Recovery must retain its target and lock-recover needs no Node toolchain.
+      case "$requested_subcommand:$mode" in
+        workspace:* | *-recover:* | dependency-hold-release:* | worktree-recovery-plan:collect | worktree-recovery-plan:materializing)
+          export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
+          return 0
+          ;;
+      esac
+      [ "$mode" != materializing ] || return 0
+      local pr_bootstrap_root="${1%/scripts/pr-lib/cache-lifetime.mjs}" pr_bootstrap_revision="${3:-}"
+      ;;
+    *) echo "Cannot verify selected PR dependency cache helper." >&2; return 1 ;;
   esac
-  export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
+  policy=$(pr_dependency_tooling "$mode" "") || status=$?
+  case "$status:$policy" in
+    0:current | 0:defer) ;;
+    *)
+      if [ "${4:-}" = bootstrap ]; then
+        echo "Keep the workflow binding. Refresh the owner's qualified origin/main to a revision supporting cache deferral and retry from the current trusted wrapper." >&2
+      fi
+      [ "$status" = 0 ] || return "$status"
+      echo "Cannot verify PR dependency cache collection policy." >&2
+      return 1
+      ;;
+  esac
+  if [ "$mode" = handoff ]; then
+    pr_handoff_policy="$policy"
+  else
+    [ "$policy" != defer ] || export OPENCLAW_PR_DEFER_CACHE_COLLECTION=1
+    export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
+  fi
+}
+
+pr_prepare_dependency_handoff() {
+  local pr_handoff_policy=current
+  pr_collect_dependencies "$1" handoff "$2" "$3" || return $?
+  if [ "$#" -eq 5 ]; then
+    pr_materialize_dependencies "$4" "$5" "$2" || return $?
+  fi
+  if [ "$pr_handoff_policy" = defer ] || [ "$3" = bootstrap ]; then
+    [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION:-}" = 1 ] || echo "Skipping PR dependency cache collection: retained workflow $2 requires deferral in the child and its supervised processes." >&2
+    export OPENCLAW_PR_DEFER_CACHE_COLLECTION=1
+  fi
 }
 
 pr_materialize_dependencies() {
@@ -1178,13 +1238,23 @@ pr_materialize_dependencies() {
   # the complete official-main source closure before it can open the ledger.
   case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
   pr_verify_bootstrap || { echo "Refusing unauthenticated parent dependency helpers." >&2; return 1; }
-  pr_collect_dependencies "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs"
-  node --input-type=module - "$1" "$canonical_repo_root" "$2" "${3:-${PR_WORKFLOW_SOURCE_REVISION:-}}" "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" <<'EOF_TOOLING'
+  pr_collect_dependencies "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" materializing || return $?
+  pr_dependency_tooling "$@" || return $?
+  if [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION:-}" != 1 ]; then
+    export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
+  fi
+}
+
+pr_dependency_tooling() {
+  local direct=""
+  case "$1" in collect|handoff) direct=1 ;; esac
+  ${direct:+exec} \
+  node --input-type=module - "$1" "$canonical_repo_root" "$2" "${3:-${PR_WORKFLOW_SOURCE_REVISION:-}}" "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" "${pr_bootstrap_revision:-}" <<'EOF_TOOLING'
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  readlinkSync, realpathSync, rmSync,
+  readlinkSync, realpathSync, rmSync, statfsSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
@@ -1195,32 +1265,82 @@ function repository(url, root) {
   return `${parsed.hostname.toLowerCase()}/${parsed.pathname.replace(/^\/|\/$/g, "").replace(/\.git$/, "").toLowerCase()}`;
 }
 
-const { claimCreatedAnchor, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
-const { bindGitInvocation } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
-const { projectDependencyInputs } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
+const { claimCreatedAnchor, collectAndHoldDependencyCache, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
+const handoff = process.argv[2] === "handoff";
+const standalone = process.argv[2] === "collect";
+const control = handoff || standalone;
+const { bindGitInvocation } = control ? {} : await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
+const { assertDependencyInstallSpace = checkLegacyInstallSpace, projectDependencyInputs } = control ? {} : await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
+const canCollectAndHold = typeof collectAndHoldDependencyCache === "function";
+const deferred = process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION === "1";
+const alreadyCollected = process.env.OPENCLAW_PR_CACHE_COLLECTION_PID === String(process.ppid);
+const collectionPending = canCollectAndHold && !deferred && !alreadyCollected;
+
+function collect() {
+  if (!collectionPending) return;
+  try { sweepDependencyCaches(); }
+  catch (error) { console.error(`Warning: retaining PR dependency cache entries: ${error.message}`); }
+}
+
+function deferLegacyCollection() {
+  const source = /^[a-f0-9]{40}$/.test(process.argv[7] ?? "") ? ` at ${process.argv[7]}` : "";
+  if (handoff) {
+    const bytes = readFileSync(process.argv[6]);
+    const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    if (![
+      "32fbe461eb81d0a2eb2e83884a9e782f88260949",
+      "9aedbef38aadaad0e031a0f1a912011b3589d300",
+      "a413b93b7a6b88f868a0c15dedebb416963df352",
+      "91b7ec301b29e7bd9fcc2f3b1ab1b87b2e4962ad",
+      "c9daf447e88f5ff6ebe65748151b66eda918d667",
+      "942c3d02b06a52a5cae980d98ea12f275cd761cc",
+    ].includes(blob)) {
+      throw new Error(`Cannot verify cache collection deferral for the authenticated helper${source}. Check the qualified workflow and bootstrap revisions before retrying.`);
+    }
+  }
+  if (!handoff && !deferred && !alreadyCollected) {
+    console.error(`Skipping PR dependency cache collection: authenticated helper${source} cannot collect and hold the requested installation together. If interrupted records block reuse, refresh the owner's qualified origin/main to a revision supporting safe replay and start a fresh invocation, or select a matching installed OPENCLAW_PR_TOOLING_ROOT.`);
+  }
+}
+
+function checkLegacyInstallSpace(directory) {
+  let available;
+  try {
+    const { bavail, bsize } = statfsSync(directory, { bigint: true });
+    if (typeof bavail !== "bigint" || typeof bsize !== "bigint" || bavail < 0n || bsize <= 0n) {
+      throw new Error("Invalid filesystem capacity");
+    }
+    available = bavail * bsize;
+  } catch (cause) {
+    throw new Error(`Cannot determine disk space for dependency installation at ${directory}. Check the volume before preparing dependencies.`, { cause });
+  }
+  const required = 8n * 1024n ** 3n;
+  if (available < required) {
+    throw new Error(`Insufficient disk space for dependency installation at ${directory}: ${available} bytes available, ${required} required (4 GiB setup plus 4 GiB reserve). Free space or use a matching installed tooling root.`);
+  }
+}
 
 function dependencyKey(rows, tree, audit) {
   let identity = tree;
+  let reason = audit ? "runtime-mismatch" : "audit-missing";
   if (audit && audit.runtime.platform === process.platform && audit.runtime.arch === process.arch &&
       audit.runtime.modules === process.versions.modules) {
     const { inputs, presence, hasDist } = projectDependencyInputs(rows, audit);
     // Changed executable inputs may read new source paths. Keep the original
     // full-tree contract until their read set (including dependency hooks) is audited.
     const digest = createHash("sha256").update(inputs.join("\0")).digest("hex");
-    if (digest === audit.auditSha256 && !hasDist) {
+    reason = digest !== audit.auditSha256 ? "audit-inputs-changed" : hasDist ? "tracked-dist" : null;
+    if (reason === null) {
       identity = [inputs, presence];
     }
   }
-  return createHash("sha256").update(JSON.stringify([
+  const key = createHash("sha256").update(JSON.stringify([
     identity, process.platform, process.arch, process.versions.modules,
   ])).digest("hex");
+  return { key, scope: reason === null ? "audited-inputs" : "full-tree", reason };
 }
 
 function materializeDependencies(owner, canonicalPath, destination, revision) {
-  if (process.env.OPENCLAW_PR_CACHE_COLLECTION_PID !== String(process.ppid)) {
-    try { sweepDependencyCaches(); }
-    catch (error) { console.error(`Warning: retaining PR dependency cache entries: ${error.message}`); }
-  }
   const canonical = realpathSync(canonicalPath);
   destination = resolve(destination);
   const gitBinary = process.env.OPENCLAW_PR_GIT;
@@ -1270,10 +1390,10 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   // helper validate those pins before considering any external private donor.
   if (existsSync(destination)) {
     preflight(dirname(destination));
-    if (materialize(dirname(destination), destination)) return;
+    if (materialize(dirname(destination), destination)) { collect(); return; }
   }
   const privateDonor = preflight(root);
-  if (!privateDonor && materialize(root, destination)) return;
+  if (!privateDonor && materialize(root, destination)) { collect(); return; }
   if (process.env.OPENCLAW_PR_LIFETIME_FILE === join(dirname(destination), ".pr-bootstrap", "lifetime")) {
     throw new Error("PR dependency cache device changed; select a matching installed OPENCLAW_PR_TOOLING_ROOT or recover the cache with scripts/pr dependency-cache-recover.");
   }
@@ -1294,13 +1414,23 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const auditPath = join(dirname(owner), "dependency-inputs.json");
   // Older retained wrappers without a read-set audit keep full-tree isolation.
   const audit = existsSync(auditPath) ? JSON.parse(readFileSync(auditPath, "utf8")) : null;
-  const key = dependencyKey(sourceRows, tree, audit);
+  const identity = dependencyKey(sourceRows, tree, audit);
+  const { key } = identity;
   const cache = dependencyCacheRoot();
   const entry = join(cache, key);
   const anchor = claimCreatedAnchor(dirname(destination), process.ppid);
-  const use = (lock) => holdDependencyCache(lock, entry, anchor);
-  if (!withDependencyCacheLock(cache, use)) {
-    const stage = withDependencyCacheLock(cache, lock => stageDependencyCache(lock, entry, anchor));
+  const held = collectionPending &&
+    collectAndHoldDependencyCache(cache, entry, anchor);
+  const holdOrCheckSpace = (lock, directory) => {
+    if (holdDependencyCache(lock, entry, anchor)) return true;
+    assertDependencyInstallSpace(directory);
+    return false;
+  };
+  const stage = held ? undefined : withDependencyCacheLock(cache, (lock) => {
+    if (holdOrCheckSpace(lock, cache)) return;
+    return stageDependencyCache(lock, entry, anchor);
+  });
+  if (stage) {
     try {
       execFileSync("python3", ["-I", "-B", join(dirname(process.argv[6]), "export-tree.py"),
         gitBinary, canonical, revision, stage], { stdio: "inherit" });
@@ -1329,24 +1459,26 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
         }
       };
       verifyInventory(stage);
-      console.error(`Installing frozen scripts/pr dependencies for ${revision}.`);
       const bin = join(stage, ".pr-bin");
       mkdirSync(bin, { mode: 0o700 });
       const { env: installEnv } = bindGitInvocation(bin, gitBinary);
       // Lifecycle Git calls must not inherit a hook's checkout or index ownership.
       for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete installEnv[name];
-      const installed = spawnSync("pnpm", ["-C", stage, "install", "--frozen-lockfile", "--prefer-offline"], {
-        stdio: "inherit", env: installEnv,
-      });
-      rmSync(bin, { recursive: true });
-      if (installed.error) throw installed.error;
-      // Validation writes pins; keep them outside the install that will move.
-      const check = join(stage, ".pr-dependency-check");
-      if (installed.status !== 0 || !materialize(stage, check)) {
-        throw new Error("Frozen dependency installation failed.");
+      const reused = withDependencyCacheLock(cache, (lock) => holdOrCheckSpace(lock, stage));
+      if (!reused) {
+        console.error(`Installing frozen scripts/pr dependencies for ${revision} (key scope: ${identity.scope}${identity.reason ? `, ${identity.reason}` : ""}).`);
+        const installed = spawnSync("pnpm", ["-C", stage, "install", "--frozen-lockfile", "--prefer-offline"], {
+          stdio: "inherit", env: installEnv,
+        });
+        rmSync(bin, { recursive: true });
+        if (installed.error) throw installed.error;
+        const check = join(stage, ".pr-dependency-check");
+        if (installed.status !== 0 || !materialize(stage, check)) {
+          throw new Error("Frozen dependency installation failed.");
+        }
+        rmSync(check, { recursive: true });
+        withDependencyCacheLock(cache, (lock) => publishDependencyCache(lock, stage, entry, anchor));
       }
-      rmSync(check, { recursive: true });
-      withDependencyCacheLock(cache, (lock) => publishDependencyCache(lock, stage, entry, anchor));
     } finally {
       rmSync(stage, { recursive: true, force: true });
     }
@@ -1358,7 +1490,13 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
 }
 
 try {
-  materializeDependencies(...process.argv.slice(2));
+  if (!canCollectAndHold) deferLegacyCollection();
+  if (control) {
+    if (standalone) collect();
+    process.stdout.write(canCollectAndHold ? "current" : "defer");
+  } else {
+    materializeDependencies(...process.argv.slice(2));
+  }
 } catch (error) {
   console.error(`Dependency materialization refused: ${error.message}`);
   process.exitCode = 1;
@@ -1514,10 +1652,14 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           ) &&
           [ "$canonical_wrapper_revision" = "$anchor_wrapper_revision" ] &&
           pr_git -C "$canonical_repo_root" -c core.preloadIndex=false diff --quiet HEAD -- "${anchor_components[@]/#/:(top)}"; then
-          hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
-          echo "scripts/pr wrapper in this worktree $wrapper_route_reason; running the canonical checkout's wrapper (matches the $anchor_description trust anchor): $canonical_repo_root" >&2
-          pr_bind_git_invocation || exit 1
-          exec "$canonical_self" "$@"
+          anchor_helper=$(pr_batch_wrapper_git handoff-verify "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib) || exit 1
+          if [ "$anchor_helper" != bootstrap ]; then
+            hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
+            pr_prepare_dependency_handoff "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" || exit $?
+            echo "scripts/pr wrapper in this worktree $wrapper_route_reason; running the canonical checkout's wrapper (matches the $anchor_description trust anchor): $canonical_repo_root" >&2
+            pr_bind_git_invocation || exit 1
+            exec "$canonical_self" "$@"
+          fi
         fi
         # The canonical checkout cannot supply trusted code and dependency context.
         # Materialize the anchor wrapper bytes directly
@@ -1557,8 +1699,8 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
             # export fault can never smuggle different code past the
             # trust boundary. The temp dir is 0700 and exec'd immediately —
             # the same TOCTOU class as the canonical-substitution exec above.
-            if pr_batch_wrapper_git verify "$anchor_git_root" "$anchor_commit" \
-              "$anchor_exec_dir" "${anchor_components[@]}"; then
+            if anchor_helper=$(pr_batch_wrapper_git handoff-verify "$anchor_git_root" "$anchor_commit" \
+              "$anchor_exec_dir" "${anchor_components[@]}"); then
               anchor_extraction_valid=1
             fi
           fi
@@ -1576,10 +1718,8 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
             if [ ! -f "$anchor_dependency_owner" ]; then
               anchor_dependency_owner="$pr_bootstrap_root/scripts/pr-lib/materialize-dependencies.mjs"
             fi
-            if ! pr_materialize_dependencies "$anchor_dependency_owner" "$anchor_exec_dir/node_modules" "$anchor_commit"
-            then
-              exit 1
-            fi
+            pr_prepare_dependency_handoff "$anchor_exec_dir/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" \
+              "$anchor_dependency_owner" "$anchor_exec_dir/node_modules" || exit $?
             # Bash re-reads this copy: successful exec hands cleanup to the
             # same creator PID, in anchored bash or its drained supervisor.
             # Unknown/older cleanup owners retain their anchor and its dependency holds.

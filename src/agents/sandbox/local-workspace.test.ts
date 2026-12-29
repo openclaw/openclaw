@@ -59,6 +59,7 @@ function createLocalSandbox(
       workspaceDir: root,
       workspaceCwd: root,
       checkpoint: async () => {},
+      retireUnusedRuntime: async () => {},
       terminate: async (run) => await run(),
       retain: () => {
         assertCurrent();

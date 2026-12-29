@@ -1,0 +1,1678 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs, {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+
+const owner = resolve("scripts/pr-lib/materialize-dependencies.mjs");
+const lifetime = resolve("scripts/pr-lib/cache-lifetime.mjs");
+const wrapper = readFileSync("scripts/pr", "utf8");
+const bootstrap = wrapper.split("<<'EOF_TOOLING'\n")[1].split("\nEOF_TOOLING")[0];
+const functions = wrapper.slice(
+  wrapper.indexOf("pr_collect_dependencies() {"),
+  wrapper.indexOf("\n# Select trusted wrapper code"),
+);
+assert.ok(functions.startsWith("pr_collect_dependencies() {"));
+const floor = 8 * 1024 ** 3;
+const bootstrapRevision = "b".repeat(40);
+const lock = "lockfileVersion: '9.0'\n";
+const key = (index) => index.toString(16).padStart(64, "0");
+
+function identity(path) {
+  const stat = lstatSync(path, { bigint: true });
+  return ["dev", "ino", "uid", "mode"].map((name) => String(stat[name]));
+}
+
+function succeeded(result, phase = "command") {
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 0, phase + ": " + result.stdout + result.stderr);
+}
+
+function measured(result, readings) {
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, null);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, new RegExp(`capacity-probes=${readings.length}\\n$`));
+  return result;
+}
+
+function fixture(t) {
+  // openclaw-temp-dir: allow dependency-free producer fixture with exact cleanup.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "pr-install-capacity-")));
+  t.after(() => {
+    rmSync(root, { recursive: true });
+    assert.equal(existsSync(root), false);
+  });
+  const repo = join(root, "repo");
+  const bin = join(root, "bin");
+  mkdirSync(repo);
+  mkdirSync(join(repo, ".git"));
+  mkdirSync(bin);
+  writeFileSync(join(bin, "package.json"), '{"type":"commonjs"}\n');
+  const env = {
+    PATH: bin + delimiter + process.env.PATH,
+    HOME: root,
+    TMPDIR: root,
+    TMP: root,
+    TEMP: root,
+    LC_ALL: "C",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_ALLOW_PROTOCOL: "",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_TERMINAL_PROMPT: "0",
+    NODE_DISABLE_COMPILE_CACHE: "1",
+    TSX_DISABLE_CACHE: "1",
+  };
+  const run = (command, args, options = {}) =>
+    spawnSync(command, args, {
+      cwd: repo,
+      env,
+      encoding: "utf8",
+      timeout: 15_000,
+      maxBuffer: 1024 ** 2,
+      ...options,
+    });
+  const dependencies = { tsx: "1.0.0" };
+  writeFileSync(join(repo, "package.json"), JSON.stringify({ dependencies }));
+  writeFileSync(join(repo, "pnpm-lock.yaml"), lock);
+  const revision = "a".repeat(40);
+  const files = ["package.json", "pnpm-lock.yaml"];
+  const listing = files
+    .map((name) => {
+      const bytes = readFileSync(join(repo, name));
+      return `100644 blob ${createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex")}\t${name}\0`;
+    })
+    .join("");
+  writeFileSync(
+    join(bin, "pnpm"),
+    `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path');
+const root = process.argv[2] === '-C' ? process.argv[3] : process.cwd();
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
+for (const [name, version] of Object.entries({...manifest.devDependencies, ...manifest.dependencies})) {
+  const target = path.join(root, 'node_modules', name);
+  fs.mkdirSync(target, {recursive:true});
+  fs.writeFileSync(path.join(target, 'package.json'), JSON.stringify({name, version}));
+}
+fs.mkdirSync(path.join(root, 'node_modules/.pnpm'), {recursive:true});
+fs.copyFileSync(path.join(root, 'pnpm-lock.yaml'), path.join(root, 'node_modules/.pnpm/lock.yaml'));
+fs.appendFileSync(${JSON.stringify(join(root, "installed"))}, 'install\\n');
+`,
+    { mode: 0o700 },
+  );
+  const preload = (readings, refuseRemoval = false, blockedRetired = "", unlock = "") =>
+    "data:text/javascript," +
+    encodeURIComponent(`
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import cp from 'node:child_process';
+import { join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+if (process.argv[1] === '-' || process.argv[1] === undefined || process.argv[1] === ${JSON.stringify(lifetime)}) {
+const readings = ${JSON.stringify(readings)}; let calls = 0;
+const mutex = ${JSON.stringify(join(root, ".cache/openclaw/pr-dependencies/v3/.metadata-lock"))};
+const unlock = ${JSON.stringify(unlock)};
+if (unlock) {
+  const release = fs.rmdirSync;
+  fs.rmdirSync = (path, ...args) => {
+    if (path !== mutex) return release(path, ...args);
+    if (unlock === 'refuse') throw new Error('fixture unlock refused');
+    release(path, ...args);
+    fs.renameSync(unlock, ${JSON.stringify(join(root, "original"))});
+    fs.mkdirSync(unlock, {mode:0o700});
+  };
+}
+if (${JSON.stringify(blockedRetired)}) {
+  const remove = fs.rmSync;
+  fs.rmSync = (path, options) => {
+    if (String(path).startsWith(${JSON.stringify(join(root, ".cache/openclaw/pr-dependencies/v3/retired-"))})) {
+      assert.ok(!fs.existsSync(mutex));
+      fs.appendFileSync(${JSON.stringify(join(root, "retire-attempts"))}, String(path) + '\\n');
+      if (path === ${JSON.stringify(blockedRetired)}) throw Object.assign(new Error('fixture retirement denied'), {code:'EACCES'});
+    }
+    return remove(path, options);
+  };
+}
+const repo = ${JSON.stringify(repo)}, revision = ${JSON.stringify(revision)};
+const parent = process.argv[1] === '-' ? join(${JSON.stringify(root)}, '.cache/openclaw/pr-dependencies/v3') : ${JSON.stringify(root)};
+let stage;
+const publishPeer = (probe) => {
+  const peer = process.env.PR_TEST_TOOLING_PUBLICATION;
+  if (peer && Number(process.env.PR_TEST_PUBLICATION_PROBE) === probe) {
+    assert.ok(peer.startsWith(join(parent, 'shared-pr-tooling-')));
+    fs.renameSync(join(parent, 'ready-peer'), peer);
+  }
+};
+const git = (args) => {
+  const [option, cwd, command, ...rest] = args;
+  assert.equal(option, '-C');
+  if (command === 'config' && rest.includes('--get')) return '';
+  if (command === 'remote') return 'file://' + repo;
+  if (command === 'merge-base') return revision;
+  if (command === 'show') return fs.readFileSync(join(repo, rest[0].split(':')[1]), 'utf8');
+  if (command === 'ls-tree') return ${JSON.stringify(listing)};
+  if (command === 'rev-parse') {
+    if (rest.includes('--git-common-dir')) {
+      if (cwd === stage) publishPeer(0);
+      return join(repo, '.git');
+    }
+    if (rest.includes('--is-inside-work-tree')) return 'true';
+    if (rest.includes('--show-toplevel')) return cwd;
+    return revision;
+  }
+  if (command === 'worktree' && rest[0] === 'list') {
+    return fs.readdirSync(${JSON.stringify(root)}).filter(name => name.startsWith('shared-pr-tooling-'))
+      .map(name => 'worktree ' + join(${JSON.stringify(root)}, name) + '\\0\\0').join('');
+  }
+  if (command === 'worktree' && rest[0] === 'repair') {
+    assert.ok(fs.existsSync(rest[1]));
+    return '';
+  }
+  if (command === 'worktree' && rest[0] === 'remove') {
+    assert.equal(rest[1], '--force');
+    assert.ok(rest[2].startsWith(${JSON.stringify(join(root, "shared-pr-tooling-staging-"))}));
+    fs.rmSync(rest[2], {recursive:true});
+    return '';
+  }
+  if (command === 'worktree' && rest[0] === 'add') {
+    stage = rest[2];
+    for (const name of ${JSON.stringify(files)}) fs.copyFileSync(join(repo, name), join(rest[2], name));
+    return '';
+  }
+  assert.fail('unexpected fixture Git command');
+};
+const spawn = cp.spawnSync;
+cp.spawnSync = (command, args, options) => {
+  if (command === 'pnpm' || command === process.execPath && args[0] === ${JSON.stringify(owner)}) {
+    assert.ok(!fs.existsSync(mutex));
+  }
+  if (command === 'python3' && args[4] === 'retire') {
+    const { candidates, limit } = JSON.parse(options.input);
+    if (candidates.every(item => item.pending)) {
+      const results = candidates.slice(0, limit).map(({id, path}) => {
+        assert.ok(path.startsWith(${JSON.stringify(join(root, "pending-"))}));
+        assert.ok(!fs.existsSync(path) && !fs.existsSync(id));
+        return {id, state:'retired'};
+      });
+      return {status:0, stdout:JSON.stringify({results})};
+    }
+  }
+  if (command === 'git' || command === '/usr/bin/git') {
+    if (${JSON.stringify(refuseRemoval)} && args[2] === 'worktree' && args[3] === 'remove') {
+      return {status:1, stdout:'', stderr:'fixture removal refused'};
+    }
+    const stdout = git(args);
+    return {status:args[2] === 'config' ? 1 : 0, stdout, stderr:''};
+  }
+  if (command === process.execPath && args[0] === ${JSON.stringify(owner)}) {
+    const [, modules, target] = args;
+    assert.ok(modules.startsWith(${JSON.stringify(root + "/")}));
+    assert.ok(target.startsWith(${JSON.stringify(root + "/")}));
+    if (!fs.existsSync(modules)) return {status:78, stderr:''};
+    if (!fs.existsSync(target)) {
+      fs.mkdirSync(target);
+      for (const name of fs.readdirSync(modules)) fs.symlinkSync(join(modules, name), join(target, name), 'dir');
+    }
+    return {status:0, stderr:''};
+  }
+  return spawn(command, args, options);
+};
+cp.execFileSync = (command, args, options) => {
+  if (command === 'git' || command === '/usr/bin/git') return git(args);
+  assert.equal(command, 'python3');
+  assert.ok(args[2].endsWith('/export-tree.py'));
+  stage = args[6];
+  for (const name of ${JSON.stringify(files)}) fs.copyFileSync(join(repo, name), join(args[6], name));
+  return '';
+};
+fs.statfsSync = (path) => {
+  assert.equal(path, calls === 0 ? parent : stage);
+  assert.ok(calls < readings.length, 'unexpected capacity probe');
+  const value = readings[calls++];
+  publishPeer(calls);
+  if (value === 'error') throw new Error('fixture statfs failure');
+  if (value === 'invalid') return {bsize: 0n, bavail: 99n};
+  return {bsize: 1n, bavail: BigInt(value), bfree: 100n * 1024n ** 3n};
+};
+syncBuiltinESMExports();
+process.on('exit', () => console.error('capacity-probes=' + calls));
+}
+`);
+  const runFrozen = (anchor, fd, readings, helper, publisher) =>
+    run(
+      process.execPath,
+      [
+        "--import",
+        preload(readings),
+        ...(publisher ? ["--import", publisher] : []),
+        "--input-type=module",
+        "-",
+        owner,
+        repo,
+        join(anchor, "node_modules"),
+        revision,
+        helper,
+        bootstrapRevision,
+      ],
+      {
+        input: bootstrap,
+        env: {
+          ...env,
+          OPENCLAW_PR_GIT: "/usr/bin/git",
+          OPENCLAW_PR_CACHE_COLLECTION_PID:
+            !publisher && helper === lifetime ? String(process.pid) : "",
+        },
+        stdio: ["pipe", "pipe", "pipe", ...Array(6).fill("ignore"), fd],
+      },
+    );
+  return { root, repo, env, run, runFrozen, revision, preload };
+}
+
+test(
+  "frozen installs reuse a competing publication after export even below the install floor",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const f = fixture(t);
+    const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
+    const anchor = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.consumer`);
+    const publisher = join(f.root, "publish.mjs");
+    writeFileSync(
+      publisher,
+      `import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
+const mkdir = fs.mkdirSync;
+fs.mkdirSync = (path, ...args) => {
+  const result = mkdir(path, ...args);
+  if (!path.endsWith("/.pr-bin")) return result;
+  assert.ok(!fs.existsSync(${JSON.stringify(join(cache, ".metadata-lock"))}));
+  const [, , owner, repo, , revision, helper] = process.argv;
+  const other = join(process.env.HOME, "openclaw-pr-anchor-v3." + process.pid + ".publisher");
+  mkdir(other, { mode: 0o700 });
+  fs.copyFileSync(join(repo, "package.json"), join(other, "package.json"));
+  const fd = fs.openSync(other, "r");
+  try {
+    const published = spawnSync(process.execPath, [
+      "--import", ${JSON.stringify(f.preload([floor, floor]))}, "--input-type=module", "-",
+      owner, repo, join(other, "node_modules"), revision, helper,
+    ], {
+      input: ${JSON.stringify(bootstrap)}, encoding: "utf8", timeout: 10_000,
+      stdio: ["pipe", "pipe", "pipe", ...Array(6).fill("ignore"), fd],
+    });
+    assert.equal(published.status, 0, published.stderr);
+    assert.match(published.stderr, /Installing frozen scripts\\/pr dependencies/);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return result;
+};
+syncBuiltinESMExports();`,
+    );
+    mkdirSync(anchor, { mode: 0o700 });
+    writeFileSync(join(anchor, "package.json"), readFileSync(join(f.repo, "package.json")));
+    const fd = openSync(anchor, "r");
+    try {
+      const result = f.runFrozen(anchor, fd, [floor, floor - 1], lifetime, publisher);
+      succeeded(result);
+      measured(result, [floor]);
+      assert.doesNotMatch(result.stderr, /Installing frozen/);
+      assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
+      const entries = readdirSync(cache).filter((name) => /^[a-f0-9]{64}$/.test(name));
+      assert.equal(entries.length, 1);
+      assert.equal(
+        readdirSync(cache).some((name) => name.startsWith("install-")),
+        false,
+      );
+      const db = new DatabaseSync(join(cache, "lifetime.sqlite"), { readOnly: true });
+      try {
+        const holds = db
+          .prepare("SELECT anchor_path FROM holds WHERE entry_key = ?")
+          .all(entries[0]);
+        assert.equal(holds.length, 2);
+        assert.ok(holds.some((row) => row.anchor_path === anchor));
+        for (const row of holds) {
+          assert.equal(
+            realpathSync(join(row.anchor_path, "node_modules/tsx")),
+            join(cache, entries[0], "node_modules/tsx"),
+          );
+        }
+      } finally {
+        db.close();
+      }
+    } finally {
+      closeSync(fd);
+    }
+  },
+);
+
+test(
+  "frozen installs check capacity around export while reuse stays probe-free",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const f = fixture(t);
+    const anchor = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.capacity`);
+    mkdirSync(anchor, { mode: 0o700 });
+    writeFileSync(join(anchor, "package.json"), readFileSync(join(f.repo, "package.json")));
+    const fd = openSync(anchor, "r");
+    const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
+    const run = (readings, helper = lifetime) =>
+      measured(f.runFrozen(anchor, fd, readings, helper), readings);
+    try {
+      for (const readings of [[floor - 1], [floor, floor - 1]]) {
+        const result = run(readings);
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.match(
+          result.stderr,
+          /dependency installation.*(?:space|capacity)|(?:space|capacity).*dependency installation/i,
+        );
+        assert.equal(existsSync(join(f.root, "installed")), false);
+        assert.equal(
+          readdirSync(cache).some((name) => /^(?:install-|[a-f0-9]{64}$)/.test(name)),
+          false,
+        );
+      }
+      const older = join(f.root, "older-helper/scripts/pr-lib");
+      mkdirSync(older, { recursive: true });
+      for (const name of ["cache-lifetime-process.py", "git-invocation.mjs"]) {
+        symlinkSync(resolve("scripts/pr-lib", name), join(older, name));
+      }
+      const olderLifetime = join(older, "cache-lifetime.mjs");
+      const unrecorded = join(cache, "install-1-unrecorded");
+      const marker = join(unrecorded, "retain");
+      const lifetimeSource = readFileSync(lifetime, "utf8");
+      assert.ok(lifetimeSource.includes("export function collectAndHoldDependencyCache("));
+      writeFileSync(
+        olderLifetime,
+        lifetimeSource
+          .replace(
+            "export function collectAndHoldDependencyCache(",
+            "function collectAndHoldDependencyCache(",
+          )
+          .replace(
+            "export function sweepDependencyCaches() {",
+            `export function sweepDependencyCaches() {
+  if (deferCacheCollection !== "1" && existsSync(${JSON.stringify(unrecorded)})) {
+    rmSync(${JSON.stringify(unrecorded)}, {recursive: true});
+  }`,
+          ),
+      );
+      const source = readFileSync(owner, "utf8");
+      assert.ok(source.includes("export function assertDependencyInstallSpace("));
+      writeFileSync(
+        join(older, "materialize-dependencies.mjs"),
+        source.replace(
+          "export function assertDependencyInstallSpace(",
+          "function assertDependencyInstallSpace(",
+        ),
+      );
+      for (const readings of [[floor - 1], [floor, floor - 1], ["error"], [floor, "invalid"]]) {
+        const refused = run(readings, olderLifetime);
+        assert.equal(refused.status, 1);
+        assert.match(refused.stderr, /disk space for dependency installation/);
+        assert.equal(existsSync(join(f.root, "installed")), false);
+        assert.equal(
+          readdirSync(cache).some((name) => /^(?:install-|[a-f0-9]{64}$)/.test(name)),
+          false,
+        );
+      }
+      renameSync(cache, join(f.root, "failed-capacity-probes"));
+      succeeded(run([floor, floor], olderLifetime), "cold install with older helpers");
+      const entries = readdirSync(cache).filter((name) => /^[a-f0-9]{64}$/.test(name));
+      assert.equal(entries.length, 1);
+      rmSync(join(anchor, "node_modules"), { recursive: true });
+      const requested = join(cache, entries[0]);
+      const original = join(f.root, "existing-install");
+      renameSync(requested, original);
+      mkdirSync(requested, { mode: 0o700 });
+      writeFileSync(join(requested, "unexpected"), "retain");
+      const retained = [original, requested].map(identity);
+      const mismatch = run([], olderLifetime);
+      assert.equal(mismatch.status, 1);
+      assert.match(
+        mismatch.stderr,
+        /PR dependency installation ledger differs; retain installation/,
+      );
+      assert.ok(mismatch.stderr.includes("authenticated helper at " + bootstrapRevision));
+      assert.match(mismatch.stderr, /origin\/main.*safe replay.*fresh invocation/);
+      assert.match(mismatch.stderr, /matching installed OPENCLAW_PR_TOOLING_ROOT/);
+      assert.deepEqual([original, requested].map(identity), retained);
+      assert.equal(readFileSync(join(requested, "unexpected"), "utf8"), "retain");
+      renameSync(requested, join(f.root, "retained-replacement"));
+      renameSync(original, requested);
+      const hit = run([], olderLifetime);
+      succeeded(hit, "cache or donor hit");
+      assert.match(hit.stderr, /Skipping PR dependency cache collection: authenticated helper/);
+      assert.match(hit.stderr, /capacity-probes=0/);
+      const seedUnrecorded = () => {
+        mkdirSync(unrecorded, { mode: 0o700 });
+        writeFileSync(marker, "retain");
+      };
+      seedUnrecorded();
+      succeeded(f.run(process.execPath, [olderLifetime, "collect"]));
+      assert.equal(existsSync(marker), false);
+      seedUnrecorded();
+      const projected = run([], olderLifetime);
+      succeeded(projected, "existing projection");
+      assert.equal(readFileSync(marker, "utf8"), "retain");
+      assert.match(projected.stderr, /Skipping PR dependency cache collection/);
+      assert.match(projected.stderr, /capacity-probes=0/);
+      rmSync(join(anchor, "node_modules"), { recursive: true });
+      const donor = join(f.repo, "node_modules");
+      mkdirSync(donor);
+      const installed = run([], olderLifetime);
+      succeeded(installed, "installed donor");
+      assert.equal(readFileSync(marker, "utf8"), "retain");
+      assert.match(installed.stderr, /Skipping PR dependency cache collection/);
+      rmSync(donor, { recursive: true });
+      assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
+      const api = await import(pathToFileURL(lifetime));
+      const before = identity(requested);
+      const retired = [];
+      api.withDependencyCacheLock(cache, () => {
+        const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+        try {
+          db.prepare("DELETE FROM holds WHERE entry_key = ?").run(entries[0]);
+          db.prepare("UPDATE installations SET settled = 1, last_used = 10").run();
+          for (let index = 0; index < 4; index++) {
+            const entry = join(cache, key(100 + index));
+            mkdirSync(entry, { mode: 0o700 });
+            db.prepare("INSERT INTO installations VALUES (?, ?, ?, ?, ?, 1, ?)").run(
+              key(100 + index),
+              ...identity(entry),
+              index + 11,
+            );
+          }
+          db.prepare("UPDATE owner SET sequence = 14 WHERE id = 1").run();
+          for (let index = 0; index < 5; index++) {
+            const path = join(cache, `retired-${index}`);
+            mkdirSync(path, { mode: 0o700 });
+            retired.push(path);
+            db.prepare(
+              "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+            ).run(path, key(200 + index), ...identity(path));
+          }
+        } finally {
+          db.close();
+        }
+      });
+      const standalone = (body, env = {}) =>
+        f.run(
+          "/bin/bash",
+          [
+            "-c",
+            `set -eu
+${functions}
+requested_subcommand=ls
+canonical_repo_root="$1"
+${body}`,
+            "fixture",
+            f.repo,
+            olderLifetime,
+            resolve("."),
+          ],
+          { env: { ...f.env, ...env } },
+        );
+      const inherited = standalone(`pr_collect_dependencies "$2"
+pr_collect_dependencies "$2"
+node "$2" collect`);
+      succeeded(inherited);
+      assert.equal(inherited.stderr.match(/Skipping PR dependency cache collection/g)?.length, 1);
+      assert.equal(readFileSync(marker, "utf8"), "retain");
+      for (const value of ["", "0"]) {
+        const badFlag = standalone('pr_collect_dependencies "$2"', {
+          OPENCLAW_PR_DEFER_CACHE_COLLECTION: value,
+        });
+        assert.equal(badFlag.status, 2);
+        assert.match(badFlag.stderr, /must be 1 or unset/);
+      }
+      for (const subcommand of ["ls", "worktree-recovery-plan"]) {
+        const unknown = standalone(
+          `requested_subcommand=${subcommand}
+pr_collect_dependencies "$2" handoff "" present`,
+          { OPENCLAW_PR_DEFER_CACHE_COLLECTION: "1" },
+        );
+        assert.notEqual(unknown.status, 0);
+        assert.match(unknown.stderr, /cannot verify.*deferral/i);
+      }
+      const retainedHandoff = `pr_bootstrap_revision="${bootstrapRevision}"
+pr_prepare_dependency_handoff "$2" "${f.revision}" bootstrap`;
+      const unqualified = `pr_bootstrap_root="\${2%/scripts/pr-lib/cache-lifetime.mjs}"
+${retainedHandoff}`;
+      const unsafe = standalone(unqualified, { OPENCLAW_PR_DEFER_CACHE_COLLECTION: "1" });
+      assert.equal(unsafe.status, 1);
+      assert.match(unsafe.stderr, /cannot verify.*deferral/i);
+      assert.match(unsafe.stderr, /Keep the workflow binding.*qualified origin\/main/);
+      writeFileSync(olderLifetime, "process.exit(0);\n");
+      const silent = standalone(unqualified);
+      assert.equal(silent.status, 1);
+      assert.match(silent.stderr, /cannot verify.*collection policy/i);
+      const anchored = `pr_bootstrap_root="$3"
+${retainedHandoff}`;
+      assert.equal(standalone(anchored, { OPENCLAW_PR_DEFER_CACHE_COLLECTION: "0" }).status, 2);
+      const deferred = standalone(`${anchored}
+test "$OPENCLAW_PR_DEFER_CACHE_COLLECTION" = 1
+test -z "\${OPENCLAW_PR_CACHE_COLLECTION_PID:-}"
+node "$3/scripts/pr-lib/cache-lifetime.mjs" collect
+/bin/bash -euc 'test "$OPENCLAW_PR_DEFER_CACHE_COLLECTION" = 1; node "$1" collect' child "$3/scripts/pr-lib/cache-lifetime.mjs"`);
+      succeeded(deferred, "pre-deferral workflow with a qualified bootstrap");
+      assert.match(deferred.stderr, /Skipping PR dependency cache collection: retained workflow/);
+      assert.equal(retired.filter(existsSync).length, retired.length);
+      const unverified = standalone('pr_collect_dependencies "$2" handoff "" ""');
+      assert.notEqual(unverified.status, 0);
+      assert.match(unverified.stderr, /cannot verify selected.*helper/i);
+      const incomplete = standalone('pr_collect_dependencies "$2" handoff "" present');
+      assert.notEqual(incomplete.status, 0);
+      assert.match(incomplete.stderr, /cannot verify.*collection policy/i);
+      assert.equal(readFileSync(marker, "utf8"), "retain");
+      const runBootstrap = (readings, expected = readings, blockedRetired = "") =>
+        measured(
+          f.run(
+            "/bin/bash",
+            [
+              "-c",
+              `${functions}
+pr_verify_bootstrap() { return 0; }
+requested_subcommand=review-checkout
+canonical_repo_root="$1"
+pr_bootstrap_root="$2"
+anchor="$HOME/openclaw-pr-anchor-v3.$$.wrapper"
+mkdir -m 700 "$anchor"
+cp "$1/package.json" "$anchor/package.json"
+exec 9< "$anchor"
+pr_materialize_dependencies "$3" "$anchor/node_modules" "$4" || exit "$?"
+pr_collect_dependencies "$2/scripts/pr-lib/cache-lifetime.mjs"
+`,
+              "fixture",
+              f.repo,
+              resolve("."),
+              owner,
+              f.revision,
+            ],
+            {
+              env: {
+                ...f.env,
+                OPENCLAW_PR_GIT: "/usr/bin/git",
+                NODE_OPTIONS: "--import=" + f.preload(readings, false, blockedRetired),
+              },
+            },
+          ),
+          expected,
+        );
+      const result = runBootstrap([floor - 1], []);
+      succeeded(result, "requested frozen reuse under collection pressure");
+      assert.deepEqual(identity(requested), before);
+      assert.equal(retired.filter(existsSync).length, 1, "one four-retirement sweep per Bash PID");
+      assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
+      const oldOnly = join(requested, "old-install-only");
+      writeFileSync(oldOnly, "old installation");
+      const detached = join(cache, "retired-a");
+      api.withDependencyCacheLock(cache, () => {
+        const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+        try {
+          db.prepare("DELETE FROM holds WHERE entry_key = ?").run(entries[0]);
+          db.prepare("DELETE FROM installations WHERE key = ?").run(entries[0]);
+          for (let index = 5; index < 8; index++) {
+            const path = join(cache, `retired-${index}`);
+            mkdirSync(path, { mode: 0o700 });
+            retired.push(path);
+            db.prepare(
+              "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+            ).run(path, key(200 + index), ...identity(path));
+          }
+        } finally {
+          db.close();
+        }
+      });
+      const blocked = runBootstrap([], [], retired[4]);
+      assert.equal(blocked.status, 1);
+      assert.match(blocked.stderr, /installation ledger differs; retain installation/);
+      assert.match(blocked.stderr, /Warning:.*fixture retirement denied/);
+      assert.deepEqual(
+        readFileSync(join(f.root, "retire-attempts"), "utf8").trim().split("\n"),
+        retired.slice(4),
+      );
+      assert.equal(existsSync(retired[4]), true);
+      assert.equal(
+        retired.filter(existsSync).length,
+        1,
+        "one failed retirement must not block the other three selected paths",
+      );
+      assert.deepEqual(identity(requested), before);
+      assert.equal(existsSync(oldOnly), true);
+      assert.equal(existsSync(detached), false);
+      assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
+      const invalid = join(cache, "retired-f");
+      mkdirSync(invalid, { mode: 0o700 });
+      api.withDependencyCacheLock(cache, () => {
+        const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+        try {
+          db.prepare(
+            "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+          ).run(invalid, key(300), ...before);
+        } finally {
+          db.close();
+        }
+      });
+      const partial = runBootstrap([], [], retired[4]);
+      assert.equal(partial.status, 1);
+      assert.match(partial.stderr, /Warning:.*transition identity changed/);
+      assert.match(partial.stderr, /Warning:.*fixture retirement denied/);
+      assert.match(partial.stderr, /installation ledger differs; retain installation/);
+      assert.equal(existsSync(invalid), true);
+      const competitor = join(cache, `install-${process.pid}-active`);
+      mkdirSync(competitor, { mode: 0o700 });
+      api.withDependencyCacheLock(cache, (cacheLock) => {
+        const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+        try {
+          db.prepare("DELETE FROM dependency_transitions WHERE path = ?").run(invalid);
+          const fifth = join(cache, key(104));
+          mkdirSync(fifth, { mode: 0o700 });
+          db.prepare("INSERT INTO installations VALUES (?, ?, ?, ?, ?, 1, 15)").run(
+            key(104),
+            ...identity(fifth),
+          );
+          db.prepare("UPDATE owner SET sequence = 15 WHERE id = 1").run();
+          const transition = db.prepare(
+            "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+          );
+          for (let index = 8; index < 10; index++) {
+            const path = join(cache, `retired-${index}`);
+            mkdirSync(path, { mode: 0o700 });
+            retired.push(path);
+            transition.run(path, key(200 + index), ...identity(path));
+          }
+          transition.run(detached, entries[0], ...identity(fifth));
+          assert.throws(
+            () => api.collectUnusedDependencyCaches(cacheLock, requested),
+            /transition identity changed/,
+          );
+          assert.deepEqual(identity(requested), before);
+          db.prepare("DELETE FROM dependency_transitions WHERE path = ?").run(detached);
+          transition.run(detached, entries[0], ...before);
+          db.prepare(
+            "INSERT INTO dependency_transitions VALUES (?, ?, 'install', ?, ?, ?, ?, ?, ?, ?)",
+          ).run(
+            competitor,
+            entries[0],
+            anchor,
+            ...identity(anchor).slice(0, 2),
+            ...identity(competitor),
+          );
+        } finally {
+          db.close();
+        }
+      });
+      succeeded(runBootstrap([floor, floor]), "same-key interrupted detach recovery");
+      assert.equal(existsSync(competitor), true);
+      assert.deepEqual(retired.filter(existsSync), [retired[9]]);
+      assert.equal(existsSync(join(cache, key(100))), false);
+      assert.equal(existsSync(join(cache, key(101))), true);
+      assert.equal(existsSync(oldOnly), false);
+      assert.equal(existsSync(detached), false);
+      assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\ninstall\n");
+    } finally {
+      closeSync(fd);
+    }
+  },
+);
+
+function seedInstallations(cache, db, start = 0, end = 5) {
+  for (let index = start; index < end; index++) {
+    const entry = join(cache, key(index));
+    mkdirSync(entry, { mode: 0o700 });
+    db.prepare("INSERT INTO installations VALUES (?, ?, ?, ?, ?, 1, ?)").run(
+      key(index),
+      ...identity(entry),
+      index + 1,
+    );
+  }
+}
+
+async function replayFixture(t, f = fixture(t), entryKey = key(0)) {
+  const api = await import(pathToFileURL(lifetime));
+  const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
+  api.withDependencyCacheLock(cache, () => {});
+  const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+  t.after(() => db.close());
+  const requested = join(cache, entryKey);
+  const transitions = db.prepare("SELECT kind FROM dependency_transitions ORDER BY kind");
+  const kinds = () => transitions.all().map((row) => row.kind);
+  const stdio = ["pipe", "pipe", "pipe", ...Array(4).fill("ignore")];
+  const run = (role, body, lifetimePath, lifetimeFd) => {
+    const path = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.${role}`);
+    mkdirSync(path, { mode: 0o700, recursive: true });
+    const anchorFd = openSync(path, "r");
+    try {
+      return f.run(process.execPath, ["--input-type=module", "-", cache, requested, path], {
+        input: `import * as api from ${JSON.stringify(pathToFileURL(lifetime).href)};
+const [cache, entry, path] = process.argv.slice(2);
+const anchor = api.claimCreatedAnchor(path, process.ppid);
+${body}`,
+        env: lifetimePath ? { ...f.env, OPENCLAW_PR_LIFETIME_FILE: lifetimePath } : f.env,
+        stdio: [...stdio, lifetimeFd ?? "ignore", "ignore", anchorFd],
+      });
+    } finally {
+      closeSync(anchorFd);
+    }
+  };
+  const stage = (suffix, beforeMkdir = false) => {
+    const lease = join(cache, `lifetime-${process.pid}-${suffix}`);
+    const fd = openSync(lease, "wx+", 0o600);
+    let open = true;
+    const release = () => {
+      if (open) {
+        closeSync(fd);
+        open = false;
+      }
+    };
+    t.after(release);
+    succeeded(
+      f.run(
+        "python3",
+        ["-I", "-B", "-S", resolve("scripts/pr-lib/cache-lifetime-process.py"), "shared", "7"],
+        { stdio: [...stdio, fd] },
+      ),
+    );
+    const create =
+      "api.withDependencyCacheLock(cache, lock => api.stageDependencyCache(lock, entry, anchor))";
+    const body = beforeMkdir
+      ? `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import assert from "node:assert/strict";
+const mkdir = fs.mkdirSync;
+const failure = new Error("interrupted before stage mkdir");
+fs.mkdirSync = (name, ...args) => {
+  if (name.startsWith(cache + "/install-")) {
+    process.stdout.write(name);
+    throw failure;
+  }
+  return mkdir(name, ...args);
+};
+syncBuiltinESMExports();
+assert.throws(() => ${create}, error => error === failure);`
+      : `process.stdout.write(${create});`;
+    const result = run(`publisher-${suffix}`, body, lease, fd);
+    succeeded(result);
+    const path = result.stdout;
+    if (beforeMkdir) {
+      assert.equal(existsSync(path), false);
+      const record = db
+        .prepare("SELECT dev, ino, uid, mode FROM dependency_transitions WHERE path = ?")
+        .get(path);
+      assert.deepEqual(Object.values(record), [null, null, null, null]);
+      return { path, release };
+    }
+    assert.ok(path.startsWith(cache + "/install-") && realpathSync(path) === path);
+    const publish = () =>
+      succeeded(
+        run(
+          `publisher-${suffix}`,
+          `api.withDependencyCacheLock(cache, lock => api.publishDependencyCache(lock, ${JSON.stringify(path)}, entry, anchor));`,
+          lease,
+          fd,
+        ),
+      );
+    const nestedStage = () => {
+      const nested = run(`nested-${suffix}`, `process.stdout.write(${create});`, lease, fd);
+      succeeded(nested);
+      return nested.stdout;
+    };
+    return { path, release, publish, nestedStage };
+  };
+  const miss = (role, remaining = [], target = requested) => {
+    const result = run(
+      role,
+      `if (api.collectAndHoldDependencyCache(cache, ${JSON.stringify(target)}, anchor)) throw new Error("unexpected hit");`,
+    );
+    succeeded(result);
+    assert.doesNotMatch(result.stderr, /Warning:/);
+    assert.equal(existsSync(requested), false);
+    assert.deepEqual(kinds(), remaining);
+  };
+  const collect = () => {
+    const result = f.run(process.execPath, [lifetime, "collect"]);
+    succeeded(result);
+    assert.doesNotMatch(result.stderr, /Warning:/);
+  };
+  const interruptDetach = (original) => {
+    original.publish();
+    original.release();
+    collect();
+    seedInstallations(cache, db, 1);
+    api.withDependencyCacheLock(cache, () => {
+      db.exec("BEGIN IMMEDIATE");
+      db.prepare("DELETE FROM installations WHERE key = ? AND settled = 1").run(key(0));
+      db.prepare(
+        "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+      ).run(join(cache, "retired-a"), key(0), ...identity(requested));
+      db.exec("COMMIT");
+    });
+  };
+  return { api, cache, db, requested, kinds, stage, run, miss, collect, interruptDetach };
+}
+
+test(
+  "retained handoff replays a settled publication before deferring child collection",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const f = fixture(t);
+    const entry = createHash("sha256")
+      .update(
+        JSON.stringify([f.revision, process.platform, process.arch, process.versions.modules]),
+      )
+      .digest("hex");
+    const { api, cache, db, requested, kinds, stage } = await replayFixture(t, f, entry);
+    const publisher = stage("a");
+    const marker = join(requested, "interrupted");
+    writeFileSync(join(publisher.path, "interrupted"), "old");
+    api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    const launch = (defer) =>
+      f.run(
+        "/bin/bash",
+        [
+          "-euc",
+          `
+${functions}
+requested_subcommand=merge-run
+canonical_repo_root="$1"
+pr_bootstrap_root="$2"
+pr_bootstrap_revision="${bootstrapRevision}"
+bootstrap_helper="$5"
+pr_verify_bootstrap() { test "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" = "$bootstrap_helper"; }
+anchor="$HOME/openclaw-pr-anchor-v3.$$.wrapper"
+mkdir -m 700 "$anchor"
+cp "$1/package.json" "$anchor/package.json"
+exec 9< "$anchor"
+pr_prepare_dependency_handoff "$5" "$4" bootstrap "$3" "$anchor/node_modules"
+test "$OPENCLAW_PR_CACHE_COLLECTION_PID" = "$$"
+test "$OPENCLAW_PR_DEFER_CACHE_COLLECTION" = 1
+/bin/bash -euc 'test "$OPENCLAW_PR_DEFER_CACHE_COLLECTION" = 1; node "$1" collect' child "$5"
+`,
+          "fixture",
+          f.repo,
+          resolve("."),
+          owner,
+          f.revision,
+          lifetime,
+        ],
+        {
+          env: {
+            ...f.env,
+            OPENCLAW_PR_GIT: "/usr/bin/git",
+            NODE_OPTIONS: "--import=" + f.preload([floor, floor]),
+            ...(defer ? { OPENCLAW_PR_DEFER_CACHE_COLLECTION: "1" } : {}),
+          },
+        },
+      );
+    for (const defer of [false, true]) {
+      if (defer) {
+        publisher.release();
+      }
+      const skipped = launch(defer);
+      assert.equal(skipped.status, 1, skipped.stderr);
+      assert.match(skipped.stderr, /installation ledger differs; retain installation/);
+      assert.doesNotMatch(skipped.stderr, /capacity-probes=[1-9]|Skipping PR dependency cache/);
+      assert.equal(readFileSync(marker, "utf8"), "old");
+      assert.deepEqual(kinds(), ["install"]);
+    }
+    const result = launch(false);
+    succeeded(result);
+    assert.match(
+      result.stderr,
+      /Using frozen scripts\/pr[\s\S]*retained workflow .* deferral in the child/,
+    );
+    assert.match(result.stderr, /capacity-probes=2/);
+    assert.equal(existsSync(marker), false);
+    assert.deepEqual(kinds(), []);
+    assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
+    const row = db.prepare("SELECT anchor_path FROM holds WHERE entry_key = ?").get(entry);
+    assert.equal(
+      realpathSync(join(row.anchor_path, "node_modules/tsx")),
+      join(requested, "node_modules/tsx"),
+    );
+  },
+);
+
+for (const route of ["standalone", "related", "unrelated"]) {
+  test(
+    `interrupted replay recovers a publication in either filename order on ${route}`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      for (const first of [true, false]) {
+        const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
+        seedInstallations(cache, db, 1, 6);
+        const [retired] = api.withDependencyCacheLock(cache, (cacheLock) =>
+          api.collectUnusedDependencyCaches(cacheLock),
+        );
+        const detached = identity(retired);
+        const stages = [stage("a"), stage("b")].toSorted((a, b) => a.path.localeCompare(b.path));
+        const [publisher, competitor] = first ? stages : stages.toReversed();
+        api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+        publisher.release();
+        competitor.release();
+        if (route === "standalone") {
+          collect();
+        } else {
+          miss("caller", ["retire"], route === "related" ? requested : join(cache, key(6)));
+        }
+        assert.equal(existsSync(competitor.path), false);
+        assert.equal(existsSync(requested), false);
+        assert.deepEqual(kinds(), ["retire"]);
+        assert.deepEqual(identity(retired), detached);
+        assert.equal(db.prepare("SELECT count(*) AS n FROM operation_lifetimes").get().n, 0);
+        collect();
+        assert.equal(existsSync(retired), false);
+        assert.deepEqual(kinds(), ["retire"]);
+      }
+    },
+  );
+}
+
+test(
+  "interrupted publication protects distinct nested anchors sharing one operation lease",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { api, cache, db, requested, kinds, stage, collect, miss } = await replayFixture(t);
+    const publisher = stage("a");
+    const nested = publisher.nestedStage();
+    assert.notEqual(identity(nested)[1], identity(publisher.path)[1]);
+    const leases = db.prepare("SELECT anchor_path, lease_path, retired FROM operation_lifetimes");
+    const owners = leases.all();
+    assert.equal(owners.length, 2);
+    assert.notEqual(owners[0].anchor_path, owners[1].anchor_path);
+    assert.equal(owners[0].lease_path, owners[1].lease_path);
+    rmSync(nested, { recursive: true });
+    api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    const before = identity(requested);
+    collect();
+    assert.deepEqual(identity(requested), before);
+    assert.deepEqual(leases.all(), owners);
+    assert.deepEqual(kinds(), ["install", "install"]);
+    publisher.release();
+    miss("caller");
+    assert.deepEqual(leases.all(), []);
+    assert.equal(existsSync(owners[0].lease_path), false);
+  },
+);
+
+test(
+  "interrupted replay protects live competitors and defers recovery beyond the four-slot limit",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { api, cache, requested, kinds, stage, collect } = await replayFixture(t);
+    const [publisher, ...competitors] = ["a", "b", "c", "d"]
+      .map((suffix) => stage(suffix))
+      .toSorted((a, b) => a.path.localeCompare(b.path));
+    api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    const before = identity(requested);
+    publisher.release();
+    collect();
+    assert.deepEqual(identity(requested), before);
+    assert.ok(competitors.every((item) => existsSync(item.path)));
+    for (const competitor of competitors) {
+      competitor.release();
+    }
+    collect();
+    assert.deepEqual(identity(requested), before);
+    assert.equal(competitors.filter((item) => existsSync(item.path)).length, 2);
+    assert.deepEqual(kinds(), ["install", "install", "install"]);
+    collect();
+    assert.equal(existsSync(requested), false);
+    assert.deepEqual(kinds(), []);
+  },
+);
+
+test(
+  "interrupted publication after a completed eviction replays before the stale retirement",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
+    seedInstallations(cache, db);
+    const prior = identity(requested);
+    collect();
+    assert.equal(existsSync(requested), false);
+    assert.deepEqual(kinds(), ["retire"]);
+    const publisher = stage("a");
+    api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    assert.deepEqual(kinds(), ["install", "retire"]);
+    const publication = identity(requested);
+    const update = db.prepare("UPDATE dependency_transitions SET ino = ? WHERE kind = 'retire'");
+    update.run(publication[1]);
+    for (const current of ["", join(cache, key(1)), requested]) {
+      const detached = api.withDependencyCacheLock(cache, (cacheLock) =>
+        api.collectUnusedDependencyCaches(cacheLock, current),
+      );
+      assert.deepEqual(detached, []);
+      assert.deepEqual(identity(requested), publication);
+      assert.deepEqual(kinds(), ["install", "retire"]);
+    }
+    update.run(prior[1]);
+    publisher.release();
+    for (const role of ["caller", "again"]) {
+      miss(role);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM installations").get().n, 4);
+    }
+  },
+);
+
+for (const first of ["lookup", "standalone"]) {
+  test(
+    `interrupted intent before mkdir allows a verified publication to recover on ${first}`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
+      const publisher = stage("a");
+      const pending = stage("b", true);
+      api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+      publisher.release();
+      if (first === "standalone") {
+        pending.release();
+        collect();
+        assert.equal(existsSync(requested), false);
+        assert.deepEqual(kinds(), []);
+      } else {
+        miss("caller", ["install"]);
+        const retained = db.prepare("SELECT path FROM dependency_transitions").get();
+        assert.equal(retained.path, pending.path);
+        pending.release();
+      }
+      miss("again");
+      assert.equal(db.prepare("SELECT count(*) AS n FROM operation_lifetimes").get().n, 0);
+    },
+  );
+
+  test(
+    `interrupted intent before mkdir allows a verified eviction to recover on ${first}`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const { db, requested, kinds, stage, miss, collect, interruptDetach } =
+        await replayFixture(t);
+      const original = stage("a");
+      const pending = stage("b", true);
+      interruptDetach(original);
+      assert.deepEqual(kinds(), ["install", "retire"]);
+      if (first === "standalone") {
+        collect();
+        assert.equal(existsSync(requested), false);
+        assert.deepEqual(kinds(), ["install", "retire"]);
+      } else {
+        miss("caller", ["install", "retire"]);
+      }
+      pending.release();
+      miss("again");
+      assert.equal(db.prepare("SELECT count(*) AS n FROM operation_lifetimes").get().n, 0);
+    },
+  );
+
+  test(
+    `interrupted staging settles a private empty directory left after mkdir on ${first}`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
+      const [publisher, pending] = [stage("a"), stage("b")].toSorted((a, b) =>
+        a.path.localeCompare(b.path),
+      );
+      db.prepare(
+        "UPDATE dependency_transitions SET dev = NULL, ino = NULL, uid = NULL, mode = NULL WHERE path = ?",
+      ).run(pending.path);
+      api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+      publisher.release();
+      const before = [pending.path, requested].map(identity);
+      collect();
+      assert.deepEqual([pending.path, requested].map(identity), before);
+      pending.release();
+      if (first === "standalone") {
+        collect();
+      } else {
+        miss("caller");
+      }
+      assert.equal(existsSync(pending.path), false);
+      assert.equal(existsSync(requested), false);
+      assert.deepEqual(kinds(), []);
+      miss("again");
+    },
+  );
+
+  test(
+    `interrupted staging with a distinct failed install preserves detach ownership on ${first}`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const { api, cache, db, requested, kinds, stage, miss, collect, interruptDetach } =
+        await replayFixture(t);
+      const original = stage("a");
+      const failed = stage("b");
+      interruptDetach(original);
+      rmSync(failed.path, { recursive: true });
+      assert.deepEqual(kinds(), ["install", "retire"]);
+      if (first === "standalone") {
+        failed.release();
+        const duplicate = join(cache, "retired-b");
+        const before = identity(requested);
+        db.prepare(
+          "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+        ).run(duplicate, key(0), ...before);
+        assert.throws(
+          () =>
+            api.withDependencyCacheLock(cache, (cacheLock) =>
+              api.collectUnusedDependencyCaches(cacheLock),
+            ),
+          /retirement identity is ambiguous/,
+        );
+        assert.deepEqual(identity(requested), before);
+        db.prepare("DELETE FROM dependency_transitions WHERE path = ?").run(duplicate);
+        collect();
+      } else {
+        miss("caller", ["install", "retire"]);
+        failed.release();
+      }
+      assert.equal(existsSync(requested), false);
+      assert.equal(existsSync(join(cache, "retired-a")), false);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM installations").get().n, 4);
+      miss("again");
+      assert.equal(db.prepare("SELECT count(*) AS n FROM operation_lifetimes").get().n, 0);
+    },
+  );
+
+  test(
+    `interrupted publication with a failed competing installer recovers on ${first}`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
+      const publisher = stage("a");
+      const failed = stage("b");
+      assert.notEqual(identity(publisher.path)[1], identity(failed.path)[1]);
+      rmSync(failed.path, { recursive: true });
+      api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+      const before = identity(requested);
+      publisher.release();
+      if (first === "standalone") {
+        collect();
+        assert.deepEqual(identity(requested), before);
+        assert.deepEqual(kinds(), ["install", "install"]);
+      }
+      failed.release();
+      if (first === "standalone") {
+        collect();
+        assert.equal(existsSync(requested), false);
+        assert.deepEqual(kinds(), []);
+      } else {
+        miss("caller");
+      }
+      miss("again");
+      assert.equal(db.prepare("SELECT count(*) AS n FROM operation_lifetimes").get().n, 0);
+    },
+  );
+}
+
+test(
+  "interrupted intent before mkdir can settle only its own record beside an unrelated entry",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { db, requested, kinds, stage, collect } = await replayFixture(t);
+    const pending = stage("a", true);
+    mkdirSync(requested, { mode: 0o700 });
+    const before = identity(requested);
+    pending.release();
+    collect();
+    assert.deepEqual(identity(requested), before);
+    assert.deepEqual(kinds(), []);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM operation_lifetimes").get().n, 0);
+  },
+);
+
+test(
+  "interrupted staging retains nonempty stages without blocking independent eviction",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { api, cache, db, requested, kinds, stage, run } = await replayFixture(t);
+    const pending = stage("a");
+    pending.release();
+    const collect = () =>
+      api.withDependencyCacheLock(cache, (cacheLock) =>
+        api.collectUnusedDependencyCaches(cacheLock),
+      );
+    db.exec("UPDATE dependency_transitions SET dev = NULL");
+    assert.throws(collect, /transition identity changed/);
+    db.exec("UPDATE dependency_transitions SET ino = NULL, uid = NULL, mode = NULL");
+    const marker = join(pending.path, "replacement");
+    writeFileSync(marker, "retain");
+    const publisher = stage("b");
+    api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    publisher.release();
+    const leases = db.prepare("SELECT lease_path FROM operation_lifetimes ORDER BY lease_path");
+    const protectedPaths = () => [
+      pending.path,
+      requested,
+      ...leases.all().map((row) => row.lease_path),
+    ];
+    const before = protectedPaths().map(identity);
+    assert.equal(before.length, 4);
+    seedInstallations(cache, db, 1);
+    const commands = {
+      lookup: "api.collectAndHoldDependencyCache(cache, entry, anchor);",
+      sweep: "api.sweepDependencyCaches();",
+      direct:
+        "process.stdout.write(JSON.stringify(api.withDependencyCacheLock(cache, lock => api.collectUnusedDependencyCaches(lock))));",
+    };
+    for (const [index, [role, body]] of Object.entries(commands).entries()) {
+      seedInstallations(cache, db, index + 5, index + 6);
+      const oldest = join(cache, key(index + 1));
+      const previous = identity(oldest);
+      const result = run(role, body);
+      if (role === "lookup") {
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /installation ledger differs/);
+      } else {
+        succeeded(result);
+      }
+      assert.match(
+        result.stderr,
+        /Warning: retaining PR dependency cache entries: (?:ENOTEMPTY|EEXIST)/,
+      );
+      assert.deepEqual(protectedPaths().map(identity), before);
+      assert.equal(readFileSync(marker, "utf8"), "retain");
+      assert.deepEqual(kinds(), ["install", "install", "retire"]);
+      assert.equal(existsSync(oldest), false);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM installations").get().n, 4);
+      const detached = db
+        .prepare("SELECT path FROM dependency_transitions WHERE kind = 'retire'")
+        .get();
+      if (role === "direct") {
+        assert.deepEqual(JSON.parse(result.stdout), [detached.path]);
+        assert.deepEqual(identity(detached.path), previous);
+      } else {
+        assert.equal(existsSync(detached.path), false);
+      }
+    }
+  },
+);
+
+test(
+  "interrupted publication retains ambiguous or unverified competing records",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { api, cache, db, requested, kinds, stage } = await replayFixture(t);
+    const publisher = stage("a");
+    const failed = stage("b");
+    const record = db
+      .prepare("SELECT rowid, * FROM dependency_transitions WHERE path = ?")
+      .get(failed.path);
+    const replacementPath = join(cache, "replacement");
+    mkdirSync(replacementPath, { mode: 0o700 });
+    rmSync(failed.path, { recursive: true });
+    api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    publisher.release();
+    failed.release();
+    const before = identity(requested);
+    const refusal = (error) => {
+      for (const current of [requested, ""]) {
+        assert.throws(
+          () =>
+            api.withDependencyCacheLock(cache, (cacheLock) =>
+              api.collectUnusedDependencyCaches(cacheLock, current),
+            ),
+          error,
+        );
+        assert.deepEqual(identity(requested), before);
+        assert.deepEqual(kinds(), ["install", "install"]);
+      }
+    };
+    for (const [field, value, error] of [
+      ["ino", before[1], /ambiguous/],
+      ["ino", null, /ambiguous/],
+      ["ino", "invalid", /ambiguous/],
+      ["ino", "18446744073709551616", /ambiguous/],
+      ["anchor_ino", "0", /ambiguous/],
+      ["path", join(cache, "retired-a"), /outside the lifetime namespace/],
+    ]) {
+      const update = db.prepare(`UPDATE dependency_transitions SET ${field} = ? WHERE rowid = ?`);
+      update.run(value, record.rowid);
+      refusal(error);
+      update.run(record[field], record.rowid);
+    }
+    db.prepare(
+      "UPDATE dependency_transitions SET dev = NULL, ino = NULL, uid = NULL, mode = NULL, anchor_ino = '0' WHERE rowid = ?",
+    ).run(record.rowid);
+    refusal(/ambiguous/);
+    db.prepare(
+      "UPDATE dependency_transitions SET dev = ?, ino = ?, uid = ?, mode = ?, anchor_ino = ? WHERE rowid = ?",
+    ).run(record.dev, record.ino, record.uid, record.mode, record.anchor_ino, record.rowid);
+    const replacement = identity(replacementPath);
+    renameSync(replacementPath, failed.path);
+    refusal(/stage identity changed|transition identity changed/);
+    assert.deepEqual(identity(failed.path), replacement);
+  },
+);
+
+test(
+  "interrupted publication settles its owner before unrelated pending lifetimes consume the sweep",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const f = fixture(t);
+    const api = await import(pathToFileURL(lifetime));
+    const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
+    api.withDependencyCacheLock(cache, () => {});
+    const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+    try {
+      seedInstallations(cache, db);
+      const anchors = [];
+      for (let index = 0; index < 2; index++) {
+        const anchor = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.${index}`);
+        mkdirSync(anchor, { mode: 0o700 });
+        anchors.push(anchor);
+        const lease = join(cache, `lifetime-${process.pid}-a${index}`);
+        closeSync(openSync(lease, "wx", 0o600));
+        db.prepare("INSERT INTO operation_lifetimes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)").run(
+          anchor,
+          ...identity(anchor),
+          lease,
+          ...identity(lease),
+        );
+        db.prepare("INSERT INTO pending_lifetimes VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+          join(f.root, `pending-${index}`),
+          ...identity(anchor),
+          join(cache, `lifetime-${process.pid}-b${index}`),
+          1,
+          0,
+        );
+      }
+      const requested = join(cache, key(6));
+      mkdirSync(requested, { mode: 0o700 });
+      db.prepare(
+        "INSERT INTO dependency_transitions VALUES (?, ?, 'install', ?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        join(cache, `install-${process.pid}-z`),
+        key(6),
+        anchors[1],
+        ...identity(anchors[1]).slice(0, 2),
+        ...identity(requested),
+      );
+      const caller = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.caller`);
+      mkdirSync(caller, { mode: 0o700 });
+      const fd = openSync(caller, "r");
+      let result;
+      try {
+        result = f.run(
+          process.execPath,
+          ["--import", f.preload([]), "--input-type=module", "-", cache, requested, caller],
+          {
+            input: `import { claimCreatedAnchor, collectAndHoldDependencyCache } from ${JSON.stringify(pathToFileURL(lifetime).href)};
+const anchor = claimCreatedAnchor(process.argv[4], process.ppid);
+if (collectAndHoldDependencyCache(process.argv[2], process.argv[3], anchor)) throw new Error("unexpected hit");`,
+            stdio: ["pipe", "pipe", "pipe", ...Array(6).fill("ignore"), fd],
+          },
+        );
+      } finally {
+        closeSync(fd);
+      }
+      succeeded(measured(result, []));
+      assert.doesNotMatch(result.stderr, /Warning:/);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM pending_lifetimes").get().n, 1);
+      assert.deepEqual(anchors.filter(existsSync), [anchors[0]]);
+      assert.equal(existsSync(requested), false);
+      assert.equal(existsSync(join(cache, key(0))), false);
+      assert.equal(existsSync(join(cache, key(1))), true);
+    } finally {
+      db.close();
+    }
+  },
+);
+
+test(
+  "frozen installs standalone collection drains later selected paths after a refusal",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const f = fixture(t);
+    const api = await import(pathToFileURL(lifetime));
+    const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
+    const retired = [];
+    api.withDependencyCacheLock(cache, () => {
+      const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+      try {
+        for (let index = 0; index < 5; index++) {
+          const path = join(cache, `retired-${index}`);
+          mkdirSync(path, { mode: 0o700 });
+          retired.push(path);
+          db.prepare(
+            "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+          ).run(path, key(index), ...identity(path));
+        }
+      } finally {
+        db.close();
+      }
+    });
+    const result = measured(
+      f.run(process.execPath, ["--import", f.preload([], false, retired[0]), lifetime, "collect"]),
+      [],
+    );
+    succeeded(result);
+    assert.match(result.stderr, /Warning:.*fixture retirement denied/);
+    assert.deepEqual(
+      readFileSync(join(f.root, "retire-attempts"), "utf8").trim().split("\n"),
+      retired.slice(0, 4),
+    );
+    assert.deepEqual(retired.filter(existsSync), [retired[0], retired[4]]);
+    const original = join(f.root, "original");
+    const recorded = identity(retired[4]);
+    renameSync(retired[4], original);
+    mkdirSync(retired[4], { mode: 0o700 });
+    const replacement = identity(retired[4]);
+    const partial = f.run(process.execPath, ["--import", f.preload([]), lifetime, "collect"]);
+    succeeded(measured(partial, []));
+    assert.match(partial.stderr, /Warning:.*transition identity changed/);
+    assert.deepEqual(identity(retired[4]), replacement);
+    assert.equal(existsSync(retired[0]), false, "a later refusal lost an earlier retirement");
+    for (const fault of [retired[4], "refuse"]) {
+      renameSync(retired[4], join(f.root, fault === "refuse" ? "replacement" : "mismatch"));
+      renameSync(original, retired[4]);
+      const outcome = f.run(process.execPath, [
+        "--import",
+        f.preload([], false, "", fault),
+        lifetime,
+        "collect",
+      ]);
+      succeeded(measured(outcome, []));
+      if (fault === "refuse") {
+        assert.match(outcome.stderr, /Warning:.*fixture unlock refused/);
+        assert.deepEqual(identity(retired[4]), recorded);
+      } else {
+        assert.match(outcome.stderr, /Warning:.*retirement identity changed after unlock/);
+        assert.deepEqual(identity(original), recorded);
+        assert.notDeepEqual(identity(retired[4]), recorded);
+      }
+    }
+  },
+);
+
+test(
+  "shared tooling checks replacement allocation and install without blocking existing donors",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const f = fixture(t);
+    const donor = join(f.root, "donor");
+    const checkout = join(f.root, "linked-checkout");
+    mkdirSync(checkout);
+    for (const name of ["package.json", "pnpm-lock.yaml"]) {
+      writeFileSync(join(checkout, name), readFileSync(join(f.repo, name)));
+    }
+    for (const directory of [donor, f.repo]) {
+      mkdirSync(join(directory, "node_modules/.pnpm"), { recursive: true });
+      writeFileSync(join(directory, "node_modules/.pnpm/lock.yaml"), "lockfileVersion: '6.0'\n");
+    }
+    const baseline = readdirSync(f.root).toSorted();
+    const moduleUrl = pathToFileURL(resolve("scripts/lib/tooling-dependencies.mjs")).href;
+    const run = (readings, requested = donor, refuseRemoval = false, peer = "", probe = 0) =>
+      measured(
+        f.run(
+          process.execPath,
+          [
+            "--import",
+            f.preload(readings, refuseRemoval),
+            "--input-type=module",
+            "-e",
+            `import { toolingDependencyOptions } from ${JSON.stringify(moduleUrl)};
+try { toolingDependencyOptions(${JSON.stringify(checkout)}, 'watch-pr-ci'); }
+catch (error) { console.error(error.message); process.exitCode = 1; }`,
+          ],
+          {
+            env: {
+              ...f.env,
+              OPENCLAW_PR_TOOLING_ROOT: requested,
+              PR_TEST_TOOLING_PUBLICATION: peer,
+              PR_TEST_PUBLICATION_PROBE: String(probe),
+            },
+          },
+        ),
+        peer && !probe ? [floor] : readings,
+      );
+    const publishDuringSetup = (peer, readings, probe = 0, refuseRemoval = false) => {
+      const before = identity(peer);
+      renameSync(peer, join(f.root, "ready-peer"));
+      const result = run(readings, donor, refuseRemoval, peer, probe);
+      succeeded(result, "peer published while preparing shared tooling");
+      assert.ok(result.stderr.includes("tooling root " + peer + "\n"));
+      assert.doesNotMatch(result.stderr, /installing matching shared tooling/);
+      assert.deepEqual(identity(peer), before);
+      const stages = readdirSync(f.root).filter((name) =>
+        name.startsWith("shared-pr-tooling-staging-"),
+      );
+      assert.equal(stages.length, refuseRemoval ? 1 : 0);
+      if (refuseRemoval) {
+        assert.match(result.stderr, /tooling cleanup failed.*fixture removal refused/);
+        assert.ok(result.stderr.includes(join(f.root, stages[0])));
+        rmSync(join(f.root, stages[0]), { recursive: true });
+      }
+    };
+    for (const requested of [donor, ""]) {
+      for (const readings of [[floor - 1], ["error"]]) {
+        const result = run(readings, requested);
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.match(
+          result.stderr,
+          /dependency installation.*(?:space|capacity)|(?:space|capacity).*dependency installation/i,
+        );
+        assert.doesNotMatch(result.stderr, /Install dependencies in this checkout/);
+        assert.deepEqual(readdirSync(f.root).toSorted(), baseline);
+      }
+    }
+    const late = run([floor, floor - 1]);
+    assert.equal(late.status, 1, late.stdout + late.stderr);
+    assert.match(late.stderr, /Insufficient disk space/);
+    assert.doesNotMatch(
+      late.stderr,
+      /tooling cleanup failed|Install dependencies in this checkout/,
+    );
+    assert.deepEqual(readdirSync(f.root).toSorted(), baseline);
+    assert.equal(existsSync(join(f.root, "installed")), false);
+    const refused = run([floor, floor - 1], donor, true);
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.match(refused.stderr, /Insufficient disk space/);
+    assert.match(refused.stderr, /tooling cleanup failed.*fixture removal refused/);
+    assert.equal(existsSync(join(f.root, "installed")), false);
+    const retained = readdirSync(f.root).filter((name) =>
+      name.startsWith("shared-pr-tooling-staging-"),
+    );
+    assert.equal(retained.length, 1);
+    assert.ok(refused.stderr.includes(join(f.root, retained[0])));
+    assert.equal(existsSync(join(f.root, retained[0], "package.json")), true);
+    rmSync(join(f.root, retained[0]), { recursive: true });
+    succeeded(run([floor, floor]), "cold install");
+    const ready = readdirSync(f.root).filter((name) =>
+      /^shared-pr-tooling-[a-f0-9]{16}$/.test(name),
+    );
+    assert.equal(ready.length, 1);
+    const published = join(f.root, ready[0]);
+    publishDuringSetup(published, [floor, floor - 1]);
+    publishDuringSetup(published, [floor - 1], 1);
+    for (const requested of [published, donor, ""]) {
+      succeeded(run([], requested), "donor or keyed cache hit");
+    }
+    rmSync(join(published, "node_modules/.pnpm/lock.yaml"));
+    const stale = identity(published);
+    succeeded(run([floor, floor], ""), "numbered replacement");
+    const numbered = published + "-1";
+    publishDuringSetup(numbered, [floor, floor]);
+    publishDuringSetup(numbered, [floor, floor - 1], 0, true);
+    publishDuringSetup(numbered, [floor, floor - 1], 2);
+    publishDuringSetup(numbered, [floor, "error"], 2, true);
+    assert.deepEqual(identity(published), stale);
+    assert.equal(existsSync(join(numbered, "node_modules/.pnpm/lock.yaml")), true);
+    assert.equal(existsSync(join(published, "node_modules")), true);
+    for (const requested of [donor, ""]) {
+      succeeded(run([], requested), "numbered cache hit");
+    }
+    assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\ninstall\n");
+    assert.equal(
+      readdirSync(f.root).some((name) => name.startsWith("shared-pr-tooling-staging-")),
+      false,
+    );
+    for (const directory of [donor, f.repo]) {
+      assert.equal(
+        readFileSync(join(directory, "node_modules/.pnpm/lock.yaml"), "utf8"),
+        "lockfileVersion: '6.0'\n",
+      );
+    }
+  },
+);
+
+test("capacity uses available blocks and rejects unknown or invalid measurements", async () => {
+  const { assertDependencyInstallSpace } = await import(pathToFileURL(owner));
+  const original = fs.statfsSync;
+  let reading;
+  fs.statfsSync = (path, options) => {
+    assert.equal(path, "synthetic-installation");
+    assert.deepEqual(options, { bigint: true });
+    return reading;
+  };
+  syncBuiltinESMExports();
+  try {
+    for (reading of [
+      { bsize: 0n, bavail: BigInt(floor) },
+      { bsize: -1n, bavail: 1n },
+      { bsize: 1n, bavail: -1n },
+      { bsize: 1n, bavail: Number.NaN },
+      { bsize: 1, bavail: Infinity },
+      { bsize: 1n },
+      null,
+    ]) {
+      assert.throws(
+        () => assertDependencyInstallSpace("synthetic-installation"),
+        /Cannot determine disk space/,
+      );
+    }
+    reading = { bsize: 1n, bavail: BigInt(floor - 1), bfree: BigInt(floor * 2) };
+    assert.throws(
+      () => assertDependencyInstallSpace("synthetic-installation"),
+      /Insufficient disk space/,
+    );
+    reading = { bsize: 4096n, bavail: BigInt(floor / 4096) };
+    assertDependencyInstallSpace("synthetic-installation");
+  } finally {
+    fs.statfsSync = original;
+    syncBuiltinESMExports();
+  }
+});

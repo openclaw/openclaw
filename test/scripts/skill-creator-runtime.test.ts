@@ -26,6 +26,10 @@ it("refreshes missing or changed skill-creator assets while current source launc
   const cwd = dirs.make("skill-creator-runtime-");
   const output = "skills/skill-creator/scripts/skill-creator.mjs";
   writeSkillCreatorSourceFixture(cwd);
+  // This fixture isolates CLI freshness. Real declared-tree packaging is covered
+  // in skill-creator.test.ts; it must not download a sandbox runtime here.
+  const manifest = path.join(cwd, "skills/skill-creator/SKILL.md");
+  fs.writeFileSync(manifest, fs.readFileSync(manifest, "utf8").replace(/^metadata:.*\n/mu, ""));
   await setupStampedProject(cwd, {
     trackConfig: true,
     files: {
@@ -35,7 +39,7 @@ it("refreshes missing or changed skill-creator assets while current source launc
   execFileSync(node, [path.join(cwd, "scripts/prepare-skill-creator.mjs")], { cwd });
   const original = fs.readFileSync(path.join(cwd, output), "utf8");
   fs.unlinkSync(path.join(cwd, output));
-  runRuntimePostBuild({ rootDir: cwd, timings: false });
+  await runRuntimePostBuild({ rootDir: cwd, timings: false });
   expect(fs.readFileSync(path.join(cwd, output), "utf8")).toBe(original);
   const { deps } = await trackProjectWithGit(cwd);
   writeRuntimePostBuildStamp({
@@ -43,9 +47,9 @@ it("refreshes missing or changed skill-creator assets while current source launc
     inputSignature: resolveRunNodeInputSignature(deps, "runtime"),
   });
   const { spawn, spawnCalls } = createCurrentGitSpawnRecorder();
-  const postbuild = vi.fn((params: Parameters<typeof runRuntimePostBuild>[0]) => {
-    runRuntimePostBuild({ ...params, timings: false });
-  });
+  const postbuild = vi.fn((params: Parameters<typeof runRuntimePostBuild>[0]) =>
+    runRuntimePostBuild({ ...params, timings: false }),
+  );
   const launch = () =>
     runNodeCommand(cwd, {
       args: ["gateway", "run"],

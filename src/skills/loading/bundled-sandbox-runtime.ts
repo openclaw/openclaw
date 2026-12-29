@@ -1,0 +1,345 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { root } from "@openclaw/fs-safe/root";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveStandaloneSidecarRoot } from "../../../cli-invocation.mjs";
+import { hasErrnoCode } from "../../infra/errno.js";
+import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
+import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy.js";
+import { NODE_RUNTIME_VERSION } from "../../shared/node-runtime-release.js";
+import { SANDBOX_NODE_ASSETS } from "../../shared/sandbox-node-runtime.js";
+import {
+  decodeSkillLibraryFile,
+  prepareSkillBundle,
+  readSkillBundleTree,
+} from "../library/bundle.js";
+import { resolveSkillKey } from "../skill-key.js";
+import type { SkillEntry } from "../types.js";
+import { parseSkillFrontmatter, resolveSkillManifestMetadata } from "./frontmatter.js";
+import { createSkillEntry } from "./skill-entry-metadata.js";
+import { materializeSkill } from "./skill-materializer.js";
+import { shouldSyncSkillPath } from "./skill-paths.js";
+import { resolveSkillSource } from "./source.js";
+import type { SyncedSkillGeneration } from "./workspace-skill-runtime-generation.js";
+
+export const SANDBOX_SKILL_MANIFEST = "skills.json";
+
+const packagedTreeOptions = {
+  allowHardlinks: (rootDir: string) =>
+    !shouldRejectHardlinkedPluginFiles({ origin: "bundled", rootDir }),
+};
+
+export type BundledSandboxSkill = {
+  name: string;
+  revision: string;
+};
+
+export type BundledSandboxSkillsManifest = {
+  version: 1;
+  nodeVersion: string;
+  skills: Record<string, BundledSandboxSkill>;
+};
+
+export type BundledSandboxSkillSource = {
+  packageRoot: string;
+  relativePath: string;
+  retained?: SyncedSkillGeneration;
+  retentionUnavailable?: true;
+} & (
+  | {
+      kind: "ready";
+      revision: string;
+      files: Awaited<ReturnType<typeof readSkillBundleTree>>;
+    }
+  | { kind: "pending"; reason: string }
+);
+
+export async function collectBundledSandboxSkills(
+  packageRoot: string,
+): Promise<BundledSandboxSkillsManifest> {
+  const skills: Record<string, BundledSandboxSkill> = {};
+  for (const container of ["skills", "custodian-skills"]) {
+    const directory = path.join(packageRoot, container);
+    const entries = await fs.readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
+      if (hasErrnoCode(error, "ENOENT")) {
+        return [];
+      }
+      throw error;
+    });
+    for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name, "en"))) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) {
+        continue;
+      }
+      const skillPath = path.join(directory, entry.name);
+      const safeRoot = await root(skillPath);
+      const document = await safeRoot.read("SKILL.md", {
+        maxBytes: 1024 * 1024,
+        symlinks: "reject",
+        hardlinks: packagedTreeOptions.allowHardlinks(skillPath) ? "allow" : "reject",
+      });
+      const frontmatter = parseSkillFrontmatter(document.buffer.toString("utf8"));
+      if (resolveSkillManifestMetadata(frontmatter)?.sandboxRuntime !== "node") {
+        continue;
+      }
+      if (!frontmatter.name) {
+        throw new Error("A packaged sandbox helper must declare its skill name.");
+      }
+      const files = await readSkillBundleTree(skillPath, shouldSyncSkillPath, packagedTreeOptions);
+      skills[`${container}/${entry.name}`] = {
+        name: frontmatter.name,
+        revision: prepareSkillBundle(files).revision,
+      };
+    }
+  }
+  return { version: 1, nodeVersion: NODE_RUNTIME_VERSION, skills };
+}
+
+export function parseBundledSandboxSkillsManifest(value: unknown): BundledSandboxSkillsManifest {
+  if (
+    !isRecord(value) ||
+    value.version !== 1 ||
+    value.nodeVersion !== NODE_RUNTIME_VERSION ||
+    !isRecord(value.skills) ||
+    Object.keys(value.skills).length > 256 ||
+    Object.entries(value.skills).some(
+      ([key, skill]) =>
+        !/^(skills|custodian-skills)\/[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(key) ||
+        !isRecord(skill) ||
+        typeof skill.name !== "string" ||
+        !skill.name ||
+        typeof skill.revision !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(skill.revision),
+    )
+  ) {
+    throw new Error(
+      "Packaged sandbox skill declarations are invalid; repair this OpenClaw installation.",
+    );
+  }
+  // SAFETY: The guard validates every manifest field and every keyed skill record.
+  return value as BundledSandboxSkillsManifest;
+}
+
+async function isAbsentEntry(filePath: string): Promise<boolean> {
+  try {
+    await fs.lstat(filePath);
+    return false;
+  } catch (error) {
+    return hasErrnoCode(error, "ENOENT");
+  }
+}
+
+export async function prepareBundledSandboxSkillSources(
+  entries: readonly SkillEntry[],
+  retained?: {
+    directory: string;
+    generations: SyncedSkillGeneration[];
+    bundledRoot?: string;
+    custodianAllowed: boolean;
+    claimedNames: readonly string[];
+    onUnavailable?: (generation: SyncedSkillGeneration) => void;
+  },
+) {
+  const declared = entries.filter(
+    (entry) =>
+      entry.metadata?.sandboxRuntime === "node" &&
+      ["openclaw-bundled", "openclaw-custodian"].includes(resolveSkillSource(entry.skill)),
+  );
+  const prepared = new Map<SkillEntry, BundledSandboxSkillSource>();
+  if (!declared.length && !retained?.generations.length) {
+    return prepared;
+  }
+  const located =
+    resolveStandaloneSidecarRoot() ??
+    (await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url }));
+  if (!located) {
+    return prepared;
+  }
+  const packageRoot = await fs.realpath(located);
+  let manifest: BundledSandboxSkillsManifest | undefined;
+  try {
+    const packageFiles = await root(packageRoot);
+    const { buffer } = await packageFiles.read(`${SANDBOX_NODE_ASSETS}/${SANDBOX_SKILL_MANIFEST}`, {
+      maxBytes: 128 * 1024,
+      symlinks: "reject",
+      hardlinks: packagedTreeOptions.allowHardlinks(packageRoot) ? "allow" : "reject",
+    });
+    manifest = parseBundledSandboxSkillsManifest(JSON.parse(buffer.toString("utf8")));
+  } catch {
+    // Existing discovered slots can report pending; absence cannot grant authority.
+  }
+  const coldGenerations = new Map<SkillEntry, SyncedSkillGeneration | null>();
+  const currentBundledRoot =
+    retained?.bundledRoot && (await fs.realpath(retained.bundledRoot).catch(() => undefined));
+  if (retained && manifest && currentBundledRoot === path.join(packageRoot, "skills")) {
+    const claimed = new Set(retained.claimedNames);
+    const unavailable = new Map<string, SyncedSkillGeneration>();
+    // Prefer the producer-matched revision. A different retained revision can
+    // explain a requested slot's unavailability, never authorize its old bytes.
+    const candidates = retained.generations
+      .toReversed()
+      .toSorted(
+        (a, b) =>
+          Number(manifest.skills[b.origin]?.revision === b.sourceRevision) -
+          Number(manifest.skills[a.origin]?.revision === a.sourceRevision),
+      );
+    for (const bundle of candidates) {
+      const record = manifest.skills[bundle.origin];
+      if (
+        (bundle.origin.startsWith("custodian-skills/") && !retained.custodianAllowed) ||
+        claimed.has(bundle.skillName) ||
+        record?.name !== bundle.skillName
+      ) {
+        continue;
+      }
+      const directory = path.join(packageRoot, bundle.origin);
+      const document = path.join(directory, "SKILL.md");
+      if (!(await isAbsentEntry(document))) {
+        continue;
+      }
+      try {
+        // A surviving package parent binds the absent slot. A current claimant,
+        // unresolved present entry, or withdrawn manifest cannot select old bytes.
+        const parent = path.dirname(directory);
+        if (
+          (await fs.realpath(parent)) !== parent ||
+          (!(await isAbsentEntry(directory)) && (await fs.realpath(directory)) !== directory)
+        ) {
+          continue;
+        }
+        // A current producer-matched slot can explain failed recovery without
+        // trusting damaged metadata or making its retained path selectable.
+        if (record.revision === bundle.sourceRevision) {
+          unavailable.set(bundle.skillName, bundle);
+        }
+        const files = await readSkillBundleTree(path.join(retained.directory, bundle.destination));
+        if (prepareSkillBundle(files).revision !== bundle.revision) {
+          continue;
+        }
+        const file = files.find((item) => item.path === "SKILL.md");
+        if (!file) {
+          continue;
+        }
+        const content = decodeSkillLibraryFile(file).toString("utf8");
+        const frontmatter = parseSkillFrontmatter(content);
+        if (
+          frontmatter.name !== bundle.skillName ||
+          !frontmatter.description ||
+          resolveSkillManifestMetadata(frontmatter)?.sandboxRuntime !== "node"
+        ) {
+          continue;
+        }
+        const source = bundle.origin.startsWith("custodian-skills/")
+          ? "openclaw-custodian"
+          : "openclaw-bundled";
+        const retainedEntry = createSkillEntry({
+          skill: materializeSkill({
+            content,
+            frontmatter,
+            name: frontmatter.name,
+            description: frontmatter.description,
+            filePath: document,
+            baseDir: directory,
+            source,
+            sourceOptions: { source, scope: "project", origin: "top-level" },
+          }),
+          frontmatter,
+        });
+        if (
+          JSON.stringify([resolveSkillKey(retainedEntry), retainedEntry.skill.name]) !==
+          bundle.identity
+        ) {
+          continue;
+        }
+        declared.push(retainedEntry);
+        coldGenerations.set(
+          retainedEntry,
+          record.revision === bundle.sourceRevision ? bundle : null,
+        );
+        claimed.add(bundle.skillName);
+      } catch {
+        // Retained bytes are inert unless both their whole tree and current slot qualify.
+      }
+    }
+    for (const [name, bundle] of unavailable) {
+      if (!claimed.has(name)) {
+        retained.onUnavailable?.(bundle);
+      }
+    }
+  }
+  const candidates = await Promise.all(
+    declared.map(async (entry) => {
+      const directory = entry.syncSourceDir ?? entry.skill.baseDir;
+      let source: string;
+      let missingDirectory = false;
+      try {
+        source = await fs.realpath(directory);
+      } catch {
+        if (!(await isAbsentEntry(directory))) {
+          return undefined;
+        }
+        // Missing package children need a surviving physical parent and an exact
+        // manifest entry below; a vanished path alone cannot retain authority.
+        try {
+          source = path.join(await fs.realpath(path.dirname(directory)), path.basename(directory));
+          missingDirectory = true;
+        } catch {
+          return undefined;
+        }
+      }
+      const relativePath = path.relative(packageRoot, source).split(path.sep).join("/");
+      if (!/^(skills|custodian-skills)\/[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(relativePath)) {
+        return undefined;
+      }
+      try {
+        if ((await fs.realpath(entry.skill.filePath)) !== path.join(source, "SKILL.md")) {
+          return undefined;
+        }
+      } catch {
+        if (
+          !(await isAbsentEntry(entry.skill.filePath)) ||
+          path.resolve(entry.skill.filePath) !== path.resolve(directory, "SKILL.md")
+        ) {
+          return undefined;
+        }
+      }
+      return { entry, source, relativePath, missingDirectory };
+    }),
+  );
+  const owned = candidates.filter((candidate) => candidate !== undefined);
+  if (!owned.length) {
+    return prepared;
+  }
+  const pending = (relativePath: string, entry: SkillEntry): BundledSandboxSkillSource => ({
+    kind: "pending",
+    packageRoot,
+    relativePath,
+    ...(coldGenerations.has(entry)
+      ? coldGenerations.get(entry) === null
+        ? { retentionUnavailable: true as const }
+        : { retained: coldGenerations.get(entry)! }
+      : {}),
+    reason:
+      "Packaged skill runtime identity is unavailable. Repair this OpenClaw installation before upgrading its sandbox skills.",
+  });
+  for (const { entry, source, relativePath, missingDirectory } of owned) {
+    const recorded = manifest?.skills[relativePath];
+    if (missingDirectory) {
+      if (recorded?.name === entry.skill.name) {
+        prepared.set(entry, pending(relativePath, entry));
+      }
+      continue;
+    }
+    try {
+      const files = await readSkillBundleTree(source, shouldSyncSkillPath, packagedTreeOptions);
+      const revision = prepareSkillBundle(files).revision;
+      if (!recorded || recorded.name !== entry.skill.name || revision !== recorded.revision) {
+        prepared.set(entry, pending(relativePath, entry));
+        continue;
+      }
+      prepared.set(entry, { kind: "ready", packageRoot, relativePath, revision, files });
+    } catch {
+      prepared.set(entry, pending(relativePath, entry));
+    }
+  }
+  return prepared;
+}
