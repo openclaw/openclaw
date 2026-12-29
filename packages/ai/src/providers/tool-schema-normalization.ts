@@ -1,3 +1,4 @@
+import { types as utilTypes } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { SCHEMA_MAP_KEYS, SCHEMA_NESTED_KEYS } from "./schema-walk.js";
 import {
@@ -73,11 +74,28 @@ function inferUnionBranchType(schema: Record<string, unknown>): string | undefin
 type SchemaProfile = "compat" | "openapi" | "moonshot";
 const publishedNormalizations = createToolSchemaNormalizationCache<unknown>();
 
+function hasCustomJsonSerialization(value: object): boolean {
+  if (utilTypes.isBoxedPrimitive(value)) {
+    return true;
+  }
+  for (let current: object | null = value; current; current = Reflect.getPrototypeOf(current)) {
+    if (utilTypes.isProxy(current)) {
+      return true;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(current, "toJSON");
+    if (descriptor) {
+      return typeof descriptor.get === "function" || typeof descriptor.value === "function";
+    }
+  }
+  return false;
+}
+
 function normalizeToolSchemaRecursive(
   schema: unknown,
   profile: SchemaProfile | `${SchemaProfile}-map`,
   depth = 0,
   inferBranchType = false,
+  stripEmptyAnnotations = true,
 ): unknown {
   const mapProfile =
     profile === "compat-map"
@@ -87,13 +105,20 @@ function normalizeToolSchemaRecursive(
         : profile === "moonshot-map"
           ? "moonshot"
           : undefined;
+  if (!schema || typeof schema !== "object") {
+    return schema;
+  }
+  const canStripEmpty =
+    stripEmptyAnnotations &&
+    (profile === "compat" || profile === "compat-map") &&
+    !hasCustomJsonSerialization(schema);
   if (Array.isArray(schema)) {
     if (mapProfile) {
       return schema;
     }
     let changed = false;
     const normalized = schema.map((entry) => {
-      const next = normalizeToolSchemaRecursive(entry, profile, 1, inferBranchType);
+      const next = normalizeToolSchemaRecursive(entry, profile, 1, inferBranchType, canStripEmpty);
       changed ||= next !== entry;
       return next;
     });
@@ -106,6 +131,7 @@ function normalizeToolSchemaRecursive(
   const record = schema;
   let changed = false;
   let hadNullType = false;
+  let strippedAnnotation = false;
   const nullable = profile === "openapi" && record.nullable === true;
   const entries: Array<[string, unknown]> = [];
   for (const [key, value] of Object.entries(record)) {
@@ -115,6 +141,7 @@ function normalizeToolSchemaRecursive(
       (OPENAI_NULLABLE_ANNOTATION_KEYS.has(key) || key === "type")
     ) {
       hadNullType ||= key === "type";
+      strippedAnnotation ||= key !== "type";
       changed = true;
       continue;
     }
@@ -144,12 +171,14 @@ function normalizeToolSchemaRecursive(
     }
     let next = value;
     if (mapProfile) {
-      next = normalizeToolSchemaRecursive(value, mapProfile, 1);
+      next = normalizeToolSchemaRecursive(value, mapProfile, 1, false, canStripEmpty);
     } else if (SCHEMA_MAP_KEYS.has(key)) {
       next = normalizeToolSchemaRecursive(
         value,
         profile === "moonshot" ? "moonshot-map" : "compat-map",
         1,
+        false,
+        canStripEmpty,
       );
     } else if (SCHEMA_NESTED_KEYS.has(key)) {
       next = normalizeToolSchemaRecursive(
@@ -157,6 +186,7 @@ function normalizeToolSchemaRecursive(
         profile === "moonshot" ? "moonshot" : "compat",
         1,
         profile === "moonshot" && (key === "anyOf" || key === "oneOf"),
+        canStripEmpty,
       );
     }
     changed ||= next !== value;
@@ -208,7 +238,10 @@ function normalizeToolSchemaRecursive(
   if (profile === "compat") {
     if (Object.keys(normalized).length === 0) {
       if (depth !== 0) {
-        return schema;
+        if (!strippedAnnotation || !canStripEmpty) {
+          return schema;
+        }
+        return hadNullType ? { type: null } : normalized;
       }
       return { type: "object", properties: {}, required: [], additionalProperties: false };
     }
