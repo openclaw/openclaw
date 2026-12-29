@@ -452,7 +452,7 @@ describe("self-woken continuation projection", () => {
           messages,
           runId: "late",
           soleActiveRunId: "late",
-          liveContinuation: { runId: "late", source },
+          liveContinuation: { runId: "late", source, startedAt: 4 * 60_000 },
           toolMessages: [
             {
               role: "assistant",
@@ -495,7 +495,7 @@ describe("self-woken continuation projection", () => {
           messages,
           runId,
           soleActiveRunId: "late",
-          liveContinuation: { runId: "late", source: "exec" },
+          liveContinuation: { runId: "late", source: "exec", startedAt: 3 * 60_000 },
           stream,
           streamStartedAt: 3 * 60_000,
           runWorking: true,
@@ -515,6 +515,12 @@ describe("self-woken continuation projection", () => {
     };
     const blocks = (...input: Parameters<typeof liveFrames>) =>
       liveFrames(...input).map(({ key }) => key);
+    const wakes = (frame: ReturnType<typeof frames>[number] | undefined) => [
+      ...(frame?.wakes?.values() ?? []),
+    ];
+    const opened = [{ source: "exec", timestamp: 3 * 60_000 }];
+    expect(wakes(liveFrames(answeredTurn(), null)[0])).toEqual(opened);
+    expect(wakes(liveFrames(answeredTurn(), "Command finished.")[0])).toEqual(opened);
     const saved = [...answeredTurn(), wake("exec", 3, "late"), result(4, "late")];
     const [block] = blocks(saved, null);
     expect(blocks(answeredTurn(), null)).toEqual([block]);
