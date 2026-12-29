@@ -279,6 +279,25 @@ describe("handleBashChatCommand", () => {
     expect(cancelBackgroundExecSessionMock).toHaveBeenCalledWith("session-1");
   });
 
+  it("does not promise a session ID while a foreground command can still finish", async () => {
+    const started = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
+    createExecToolMock.mockReturnValue({
+      execute: async () => {
+        started.resolve();
+        await done.promise;
+        return { details: { status: "completed", exitCode: 0, aggregated: "ready" } };
+      },
+    });
+    const first = handleBashChatCommand(buildParams("/bash first"));
+    await started.promise;
+    const busy = await handleBashChatCommand(buildParams("/bash second"));
+    done.resolve();
+    expect((await first).text).toContain("ready");
+    expect(busy.text).toContain("Try again when it finishes");
+    expect(busy.text).not.toContain("session ID");
+  });
+
   it("keeps pending command hints tied to their job after another starts", async () => {
     const id = "first-session:0123456789ab";
     const call = (input: string) => handleBashChatCommand(buildParams(input));

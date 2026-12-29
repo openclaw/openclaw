@@ -259,7 +259,7 @@ export async function handleBashChatCommand(params: {
       text:
         liveJob.state === "running"
           ? `⚠️ A bash job is already running. ${bashJobHint(liveJob.sessionId)}`
-          : "⚠️ A bash job is starting. Wait for its session ID.",
+          : "⚠️ A bash job is already in progress. Try again when it finishes.",
     };
   }
 
