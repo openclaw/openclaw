@@ -127,6 +127,19 @@ Path rules:
 - A room with its own non-empty `allowFrom` admits only those senders, even under `groupPolicy: "open"`. Otherwise `"open"` admits every sender.
 - To allow no rooms, keep the allowlist empty or set `groupPolicy: "disabled"`.
 
+## Approve with reactions
+
+OpenClaw adds a reaction to each approval prompt for every decision the request allows. Select ✅ to allow the request once, ♾️ to always allow it, or ❌ to deny it. ♾️ is missing when the request cannot be allowed permanently. The bot's own reactions never count as a decision. The `/approve` command in the prompt keeps working.
+
+Reactions need all of the following. Otherwise prompts stay text-only:
+
+- `approvals.exec.enabled` or `approvals.plugin.enabled` is true, with `mode` set to `session` (default) or `both`. See [exec approvals](/tools/exec-approvals).
+- `channels.nextcloud-talk.allowFrom` lists the approvers by user ID. `"*"` does not make everyone an approver.
+- The bot has the `reaction` feature (Talk 21 or later).
+- `apiUser` and its app password are set, and that user is in the room. Talk does not return an ID for bot messages, so OpenClaw reads the room history to find its prompt.
+
+Only a listed approver who is also allowed to message the bot in that room can decide. If OpenClaw cannot find its prompt, it asks you to use `/approve`. Removing a reaction does not undo a decision.
+
 ## Quoted replies
 
 On Talk 21 and later, the agent sees the quoted message's text and author, subject to the context-visibility policy. Quoted files contribute only their caption or filename.

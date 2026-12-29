@@ -20,4 +20,11 @@ describe("nextcloudTalkApprovalAuth", () => {
     expect(authorize("users/owner")).toBe(true);
     expect(authorize("guests/owner")).toBe(false);
   });
+
+  it("does not disable text approvals when reactions are not configured", () => {
+    const capability = nextcloudTalkPlugin.approvalCapability;
+    expect(capability?.nativeRuntimeAsync).toBeDefined();
+    expect(capability?.getActionAvailabilityState).toBeUndefined();
+    expect(capability?.getExecInitiatingSurfaceState).toBeUndefined();
+  });
 });

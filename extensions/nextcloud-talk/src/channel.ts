@@ -1,6 +1,6 @@
 import { describeWebhookAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
-import { createChannelApprovalAuth } from "openclaw/plugin-sdk/approval-auth-runtime";
+import { CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY } from "openclaw/plugin-sdk/approval-handler-adapter-runtime";
 import {
   adaptScopedAccountAccessor,
   createScopedChannelConfigAdapter,
@@ -26,6 +26,7 @@ import {
   createAllowlistProviderRouteAllowlistWarningCollector,
   createConditionalWarningCollector,
 } from "openclaw/plugin-sdk/channel-policy";
+import { registerChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
 import { resolveLoggerBackedRuntime } from "openclaw/plugin-sdk/extension-shared";
 import { resolveGatewayPort } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
@@ -44,6 +45,11 @@ import {
   resolveDefaultNextcloudTalkAccountId,
   resolveNextcloudTalkAccount,
 } from "./accounts.js";
+import {
+  isNextcloudTalkNativeApprovalConfigured,
+  nextcloudTalkApprovalCapability,
+  shouldSuppressLocalNextcloudTalkApprovalPrompt,
+} from "./approval-native.js";
 import { probeNextcloudTalkBotResponseFeature } from "./bot-preflight.js";
 import { NextcloudTalkChannelConfigSchema } from "./config-schema.js";
 import { nextcloudTalkDoctor } from "./doctor.js";
@@ -73,15 +79,6 @@ import {
   resolveNextcloudTalkLegacyWebhook,
 } from "./webhook-route.js";
 import { createNextcloudTalkWebhookSpool } from "./webhook-spool.js";
-
-const nextcloudTalkApprovalAuth = createChannelApprovalAuth({
-  channelLabel: "Nextcloud Talk",
-  resolveInputs: ({ cfg, accountId }) => {
-    const account = resolveNextcloudTalkAccount({ cfg, accountId });
-    return { allowFrom: account.config.allowFrom };
-  },
-  normalizeApprover: (value) => normalizeNextcloudTalkAllowEntry(String(value)) || undefined,
-}).approvalAuth;
 
 function normalizeOrigin(value: string): string | null {
   return URL.parse(value)?.origin.toLowerCase() ?? null;
@@ -255,7 +252,7 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
             },
           }),
       },
-      approvalCapability: nextcloudTalkApprovalAuth,
+      approvalCapability: nextcloudTalkApprovalCapability,
       doctor: nextcloudTalkDoctor,
       groups: {
         resolveRequireMention: resolveNextcloudTalkGroupRequireMention,
@@ -464,6 +461,19 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
                 await stop();
                 throw error;
               }
+              registerChannelRuntimeContext({
+                channelRuntime: ctx.channelRuntime,
+                channelId: "nextcloud-talk",
+                accountId: monitoredAccount.accountId,
+                capability: CHANNEL_APPROVAL_NATIVE_RUNTIME_CONTEXT_CAPABILITY,
+                context: isNextcloudTalkNativeApprovalConfigured({
+                  cfg,
+                  accountId: monitoredAccount.accountId,
+                })
+                  ? { accountId: monitoredAccount.accountId }
+                  : null,
+                abortSignal: ctx.abortSignal,
+              });
               statusSink(channelReadyPatch());
               if (routeConflict && legacyListener) {
                 logger.warn(
@@ -551,6 +561,7 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
         chunkerMode: "markdown",
         textChunkLimit: 4000,
         sanitizeText: ({ text }) => sanitizeAssistantVisibleText(text),
+        shouldSuppressLocalPayloadPrompt: shouldSuppressLocalNextcloudTalkApprovalPrompt,
       },
       attachedResults: {
         channel: "nextcloud-talk",

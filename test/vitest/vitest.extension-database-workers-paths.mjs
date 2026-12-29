@@ -119,6 +119,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/msteams/src/monitor-handler/message-handler.ingress-lifecycle.test.ts",
   "extensions/msteams/src/msteams-ingress.test.ts",
   "extensions/nextcloud-talk/src/inbound.room-info-retry.test.ts",
+  "extensions/nextcloud-talk/src/approval-reactions.test.ts",
   "extensions/nextcloud-talk/src/webhook-spool.test.ts",
   "extensions/nostr/src/nostr-bus.inbound.test.ts",
   "extensions/nostr/src/nostr-bus.outbound.test.ts",

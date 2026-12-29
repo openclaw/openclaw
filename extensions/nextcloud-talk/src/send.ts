@@ -100,6 +100,7 @@ export async function sendMessageNextcloudTalk(
   text: string,
   opts: NextcloudTalkSendOpts & {
     silent?: boolean;
+    referenceId?: string;
     onPlatformSendDispatch?: () => Promise<void>;
     assertDirectAdapterHandoff?: () => void;
   },
@@ -127,6 +128,7 @@ export async function sendMessageNextcloudTalk(
       message,
       replyTo: opts.replyTo || undefined,
       ...(opts.silent ? { silent: true } : {}),
+      ...(opts.referenceId ? { referenceId: opts.referenceId } : {}),
     },
     signedValue: message,
     beforeRequest: opts.assertDirectAdapterHandoff,

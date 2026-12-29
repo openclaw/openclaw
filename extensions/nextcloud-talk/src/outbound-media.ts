@@ -237,6 +237,26 @@ export async function isNextcloudTalkOutboundFileEcho(params: {
   }
 }
 
+export async function findNextcloudTalkBotMessageId(params: {
+  account: ResolvedNextcloudTalkAccount;
+  roomToken: string;
+  referenceId: string;
+  signal?: AbortSignal;
+}): Promise<string | undefined> {
+  const { account, roomToken, referenceId, signal } = params;
+  const history = await createFileClient(account).history(roomToken, undefined, { signal });
+  const ids = history.flatMap((entry) =>
+    isRecord(entry) &&
+    entry.token === roomToken &&
+    entry.actorType === "bots" &&
+    entry.referenceId === referenceId &&
+    /^[1-9]\d*$/u.test(String(entry.id))
+      ? [String(entry.id)]
+      : [],
+  );
+  return ids.length === 1 ? ids[0] : undefined;
+}
+
 export async function sendMediaNextcloudTalk(
   ctx: ChannelMessageSendMediaContext,
 ): Promise<NextcloudTalkSendResult> {
