@@ -13,6 +13,7 @@ import {
 import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import type { ManagedRun, RunExit } from "../../process/supervisor/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../../shared/monotonic-time.js";
 import { createPendingRequestRegistry } from "../../shared/pending-request-registry.js";
 import type { PreparedComputerLaunch } from "./computer-launch.js";
 import { DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS } from "./computer-process-timeout.js";
@@ -26,6 +27,7 @@ import {
 import type { MacGatewayDesktopLease } from "./mac-gateway-desktop.js";
 
 const STARTUP_TIMEOUT_MS = 60_000;
+const CHECK_TIMEOUT_MS = 120_000;
 const SHUTDOWN_TIMEOUT_MS = 30_000;
 const MAX_MESSAGE_CHARS = 32 * 1024 * 1024;
 
@@ -36,22 +38,42 @@ export async function checkNativeGatewayDesktop(options: {
   assertCurrent(): void;
   update(message: string, permission?: DesktopPermissionId): void;
 }) {
+  const deadline = monotonicDeadlineAfter(CHECK_TIMEOUT_MS);
+  let assertLogin: PreparedComputerLaunch["assertLogin"];
   const child = startComputerHostProcess({
+    onLoginBound(check) {
+      if (process.platform === "linux") {
+        assertLogin = check;
+      }
+    },
     env: process.env,
     pluginIds: ["cua-computer"],
     check: options,
     assertCurrent: () => options.assertCurrent(),
   });
+  let capabilities: ComputerUseCapabilityDescriptor;
   try {
-    const capabilities = await child.ready;
+    capabilities = await child.ready;
     if (capabilities.provider.id !== "cua-computer") {
       throw new Error("DESKTOP_CHECK_FAILED:provider");
     }
     options.assertCurrent();
-    return capabilities;
   } finally {
     await child.close();
   }
+  if (assertLogin) {
+    options.signal.throwIfAborted();
+    options.assertCurrent();
+    const remaining = Math.ceil(remainingMonotonicMs(deadline));
+    if (remaining <= 0) {
+      throw new Error("DESKTOP_CHECK_FAILED:timeout");
+    }
+    const signal = AbortSignal.any([options.signal, AbortSignal.timeout(remaining)]);
+    await assertLogin(signal);
+    signal.throwIfAborted();
+    options.assertCurrent();
+  }
+  return capabilities;
 }
 
 export function startComputerHostProcess(params: {
@@ -293,7 +315,11 @@ export function startComputerHostProcess(params: {
             : "Gateway computer provider startup timed out",
         ),
       ),
-    params.check ? (process.platform === "darwin" ? 480_000 : 120_000) : STARTUP_TIMEOUT_MS,
+    params.check
+      ? process.platform === "darwin"
+        ? 480_000
+        : CHECK_TIMEOUT_MS
+      : STARTUP_TIMEOUT_MS,
   ).unref();
   void ready.promise.then(
     () => clearTimeout(startupTimer),

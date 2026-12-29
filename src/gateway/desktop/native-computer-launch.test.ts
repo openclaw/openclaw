@@ -10,8 +10,11 @@ import * as roots from "../../infra/windows-install-roots.js";
 import { buildEncodedPowerShellArgs } from "../../infra/windows-powershell-spawn.js";
 import * as processes from "../../infra/windows-process-start.js";
 import * as commands from "../../process/exec.js";
+import { getProcessSupervisor } from "../../process/supervisor/index.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
 import { withMockedWindowsPlatform } from "../../test-utils/vitest-spies.js";
+import { computerCapabilities, runExit } from "./computer.test-support.js";
 import {
   openNativeReadinessWindow,
   prepareNativeComputerLaunch,
@@ -100,6 +103,72 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
       "COMPUTER_DRIVER_UNAVAILABLE",
     );
   });
+
+  it.each([
+    ["active", undefined],
+    ["inactive", "COMPUTER_DRIVER_UNAVAILABLE"],
+    ["unknown", "COMPUTER_DRIVER_UNAVAILABLE"],
+    ["cancelled", "cancelled"],
+    ["expired", "DESKTOP_CHECK_FAILED:timeout"],
+    ["cleanup", "cleanup failed"],
+  ])(
+    "settles Linux readiness against the login after worker cleanup (%s)",
+    async (state, failure) => {
+      const { checkNativeGatewayDesktop } = await import("./computer-process.js");
+      const { seat, query } = fixture();
+      const supervisor = getProcessSupervisor();
+      const controller = new AbortController();
+      const computerUse = computerCapabilities({
+        id: "cua-computer",
+        label: "Fixture",
+        generation: "one",
+      });
+      const exited = createDeferredCore<ReturnType<typeof runExit>>();
+      vi.spyOn(supervisor, "spawn").mockImplementation(async ({ onStdout }) => ({
+        runId: "fixture",
+        startedAtMs: 0,
+        activity: { resultSettled: false, lastOutputAtMs: 0 },
+        cancel: vi.fn(),
+        wait: () => exited.promise,
+        stdin: {
+          write(data) {
+            const message: { type: string } = JSON.parse(data.toString());
+            if (message.type === "check") {
+              onStdout?.(JSON.stringify({ type: "checked", verified: true, computerUse }) + "\n");
+            } else if (message.type === "stop") {
+              exited.resolve(runExit());
+            }
+          },
+          end() {},
+        },
+      }));
+      const cleanup = vi.fn(async () => {
+        if (state === "inactive") {
+          seat.Active = "no";
+        } else if (state === "unknown") {
+          query.mockRejectedValueOnce(new Error("seat unavailable"));
+        } else if (state === "cancelled") {
+          controller.abort(new Error("cancelled"));
+        } else if (state === "expired") {
+          vi.spyOn(performance, "now").mockReturnValue(performance.now() + 120_001);
+        } else if (state === "cleanup") {
+          throw new Error("cleanup failed");
+        }
+      });
+      vi.spyOn(supervisor, "acquireScopeCleanup").mockReturnValue(cleanup);
+      const result = checkNativeGatewayDesktop({
+        signal: controller.signal,
+        assertCurrent: vi.fn(),
+        update: vi.fn(),
+      });
+      if (failure) {
+        await expect(result).rejects.toThrow(failure);
+      } else {
+        await expect(result).resolves.toEqual(computerUse);
+      }
+      expect(cleanup).toHaveBeenCalledOnce();
+    },
+  );
 
   it("rechecks only the bound login and seat before reuse", async () => {
     const { seat, replies, query } = fixture();
