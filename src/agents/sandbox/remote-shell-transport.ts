@@ -265,6 +265,7 @@ async function uploadDirectoryToRemoteCommand(
             return error;
           }
           fail(error);
+          return undefined;
         })
       : undefined;
   const [tarError, remoteError, pipeError] = await Promise.all([tarDone, remoteDone, pipeDone]);
