@@ -193,14 +193,26 @@ function requireExecApprovalsBaseHash(
   }
 }
 
+const WINDOWS_NATIVE_EXECUTABLE_EXTENSIONS = [".com", ".exe", ".bat", ".cmd"];
+
 function isWindowsWhichCandidate(candidate: string): boolean {
-  if (!fs.existsSync(candidate)) {
-    return false;
-  }
   try {
     return fs.statSync(candidate).isFile();
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    if (code !== "EACCES" && code !== "EPERM") {
+      return false;
+    }
+  }
+  try {
+    const link = fs.lstatSync(candidate);
+    if (link.isDirectory() || !link.isSymbolicLink()) {
+      return false;
+    }
+    const target = path.resolve(path.dirname(candidate), fs.readlinkSync(candidate));
+    return fs.statSync(target).isFile();
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -231,7 +243,9 @@ async function handleSystemWhich(rawBins: unknown[], env?: Record<string, string
     const normalizedBin = normalizeLowercaseStringOrEmpty(bin);
     const hasWindowsExtension =
       process.platform === "win32" &&
-      extensions.some((ext) => ext.length > 0 && normalizedBin.endsWith(ext));
+      [...extensions, ...WINDOWS_NATIVE_EXECUTABLE_EXTENSIONS].some(
+        (ext) => ext.length > 0 && normalizedBin.endsWith(ext),
+      );
     for (const dir of directories) {
       if (hasWindowsExtension) {
         const candidate = path.join(dir, bin);

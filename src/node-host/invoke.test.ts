@@ -354,20 +354,41 @@ describe("node host invoke", () => {
     },
   );
 
-  it("keeps Windows system.which extension lookup and aliases that deny stat", async () => {
+  it("keeps Windows system.which extension lookup and aliases whose metadata is denied", async () => {
     const dir = tempDirs.make("which-alias-");
+    const target = path.join(dir, "target.exe");
+    fs.writeFileSync(target, "");
     const alias = path.join(dir, "alias.exe");
-    fs.writeFileSync(alias, "");
     const build = path.join(dir, "build.cli.py");
     fs.writeFileSync(build, "");
+    const matchesAlias = (value: unknown) => String(value).toLowerCase() === alias.toLowerCase();
     const stat = fs.statSync;
-    const spy = vi.spyOn(fs, "statSync").mockImplementation((...args) => {
-      if (String(args[0]).endsWith("alias.exe")) {
+    const lstat = fs.lstatSync;
+    const readlink = fs.readlinkSync;
+    const statSpy = vi.spyOn(fs, "statSync").mockImplementation((...args) => {
+      if (matchesAlias(args[0])) {
         throw Object.assign(new Error("Access denied"), { code: "EACCES" });
       }
       return Reflect.apply(stat, fs, args);
     });
+    const lstatSpy = vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+      if (matchesAlias(args[0])) {
+        return {
+          isFile: () => false,
+          isDirectory: () => false,
+          isSymbolicLink: () => true,
+        } as fs.Stats;
+      }
+      return Reflect.apply(lstat, fs, args);
+    });
+    const readlinkSpy = vi.spyOn(fs, "readlinkSync").mockImplementation((...args) => {
+      if (matchesAlias(args[0])) {
+        return target;
+      }
+      return Reflect.apply(readlink, fs, args);
+    });
     try {
+      expect(fs.existsSync(alias)).toBe(false);
       const { result } = await withMockedWindowsPlatform(() =>
         withEnvAsync({ PATH: dir, PATHEXT: ".CLI.PY;.EXE" }, () =>
           invokeCommand("system.which", { bins: ["alias", "build"] }),
@@ -377,7 +398,9 @@ describe("node host invoke", () => {
         bins: { alias, build },
       });
     } finally {
-      spy.mockRestore();
+      statSpy.mockRestore();
+      lstatSpy.mockRestore();
+      readlinkSpy.mockRestore();
     }
   });
 
@@ -399,6 +422,148 @@ describe("node host invoke", () => {
     expect(JSON.parse(expectDefined(result.payloadJSON, "system.which response"))).toEqual({
       bins: { tool, "probe.exe": explicit, "build.cli.py": composite },
     });
+  });
+
+  it("finds a Windows system.which name with a native extension when PATHEXT omits it", async () => {
+    const dir = tempDirs.make("which-win-native-");
+    const probe = path.join(dir, "probe.exe");
+    fs.writeFileSync(probe, "");
+    const { result } = await withMockedWindowsPlatform(() =>
+      withEnvAsync({ PATH: dir, PATHEXT: ".CMD" }, () =>
+        invokeCommand("system.which", { bins: ["probe.exe", "probe"] }),
+      ),
+    );
+    expect(JSON.parse(expectDefined(result.payloadJSON, "system.which response"))).toEqual({
+      bins: { "probe.exe": probe },
+    });
+  });
+
+  function mockDeniedWindowsCandidate(
+    candidate: string,
+    metadata: { lstat: "symlink" | "nonsymlink"; readlink?: string | Error },
+  ): () => void {
+    const matches = (value: unknown) => String(value).toLowerCase() === candidate.toLowerCase();
+    const stat = fs.statSync;
+    const lstat = fs.lstatSync;
+    const readlink = fs.readlinkSync;
+    const statSpy = vi.spyOn(fs, "statSync").mockImplementation((...args) => {
+      if (matches(args[0])) {
+        throw Object.assign(new Error("Access denied"), { code: "EACCES" });
+      }
+      return Reflect.apply(stat, fs, args);
+    });
+    const lstatSpy = vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+      if (matches(args[0])) {
+        return {
+          isFile: () => false,
+          isDirectory: () => false,
+          isSymbolicLink: () => metadata.lstat === "symlink",
+        } as fs.Stats;
+      }
+      return Reflect.apply(lstat, fs, args);
+    });
+    const readlinkSpy = vi.spyOn(fs, "readlinkSync").mockImplementation((...args) => {
+      if (matches(args[0])) {
+        if (metadata.readlink === undefined) {
+          throw Object.assign(new Error("Not a symbolic link"), { code: "EINVAL" });
+        }
+        if (metadata.readlink instanceof Error) {
+          throw metadata.readlink;
+        }
+        return metadata.readlink;
+      }
+      return Reflect.apply(readlink, fs, args);
+    });
+    return () => {
+      statSpy.mockRestore();
+      lstatSpy.mockRestore();
+      readlinkSpy.mockRestore();
+    };
+  }
+
+  it("resolves a relative Windows system.which symlink target from the candidate directory", async () => {
+    const dir = tempDirs.make("which-relative-");
+    const targetName = `${path.basename(dir)}-target.exe`;
+    fs.writeFileSync(path.join(dir, targetName), "");
+    const candidate = path.join(dir, "relative.exe");
+    const restore = mockDeniedWindowsCandidate(candidate, {
+      lstat: "symlink",
+      readlink: targetName,
+    });
+    try {
+      const { result } = await withMockedWindowsPlatform(() =>
+        withEnvAsync({ PATH: dir, PATHEXT: ".EXE" }, () =>
+          invokeCommand("system.which", { bins: ["relative"] }),
+        ),
+      );
+      expect(JSON.parse(expectDefined(result.payloadJSON, "system.which response"))).toEqual({
+        bins: { relative: candidate },
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it("rejects a denied Windows system.which candidate that is not a symlink", async () => {
+    const dir = tempDirs.make("which-nonsymlink-");
+    const candidate = path.join(dir, "blocked.exe");
+    const restore = mockDeniedWindowsCandidate(candidate, { lstat: "nonsymlink" });
+    try {
+      const { result } = await withMockedWindowsPlatform(() =>
+        withEnvAsync({ PATH: dir, PATHEXT: ".EXE" }, () =>
+          invokeCommand("system.which", { bins: ["blocked"] }),
+        ),
+      );
+      expect(JSON.parse(expectDefined(result.payloadJSON, "system.which response"))).toEqual({
+        bins: {},
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it("rejects a Windows system.which symlink whose target is a directory", async () => {
+    const dir = tempDirs.make("which-dir-symlink-");
+    const targetDir = path.join(dir, "target-dir");
+    fs.mkdirSync(targetDir);
+    const candidate = path.join(dir, "linkdir.exe");
+    const restore = mockDeniedWindowsCandidate(candidate, {
+      lstat: "symlink",
+      readlink: targetDir,
+    });
+    try {
+      const { result } = await withMockedWindowsPlatform(() =>
+        withEnvAsync({ PATH: dir, PATHEXT: ".EXE" }, () =>
+          invokeCommand("system.which", { bins: ["linkdir"] }),
+        ),
+      );
+      expect(JSON.parse(expectDefined(result.payloadJSON, "system.which response"))).toEqual({
+        bins: {},
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  it("rejects a Windows system.which symlink safely when readlink fails", async () => {
+    const dir = tempDirs.make("which-readlink-error-");
+    const candidate = path.join(dir, "broken.exe");
+    const restore = mockDeniedWindowsCandidate(candidate, {
+      lstat: "symlink",
+      readlink: Object.assign(new Error("Invalid reparse point"), { code: "EINVAL" }),
+    });
+    try {
+      const { result } = await withMockedWindowsPlatform(() =>
+        withEnvAsync({ PATH: dir, PATHEXT: ".EXE" }, () =>
+          invokeCommand("system.which", { bins: ["broken"] }),
+        ),
+      );
+      expect(JSON.parse(expectDefined(result.payloadJSON, "system.which response"))).toEqual({
+        bins: {},
+      });
+    } finally {
+      restore();
+    }
   });
 
   it.each(["Projects "])("lists and reopens node-host directory %j", async (directory) => {
