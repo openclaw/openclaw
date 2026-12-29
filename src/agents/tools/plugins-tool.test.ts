@@ -96,11 +96,16 @@ it.each([
   [
     { source: "clawhub", packageName: "@tiny-fish/openclaw-plugin", version: "0.2.0" },
     "clawhub:@tiny-fish/openclaw-plugin@0.2.0",
+    false,
   ],
-  [{ source: "clawhub", packageName: "@tiny-fish/openclaw-plugin" }, "@tiny-fish/openclaw-plugin"],
+  [
+    { source: "clawhub", packageName: "@tiny-fish/openclaw-plugin" },
+    "@tiny-fish/openclaw-plugin",
+    true,
+  ],
 ])(
   "hands legacy install requests to the user without calling the Gateway: %j",
-  async (request, ref) => {
+  async (request, ref, expectCard) => {
     const args = { action: "install", ...request };
     vi.stubEnv("OPENCLAW_CLAWHUB_URL", "https://private-registry.example/team");
     try {
@@ -128,7 +133,7 @@ it.each([
         expect(message).toContain("same ClawHub registry as the Gateway");
         expect(message).toContain(command);
         expect(message).toContain("Ask the operator");
-        expect(message.includes("message(action=")).toBe(!request.version);
+        expect(message.includes("message(action=")).toBe(expectCard);
         expect(message).not.toContain("Never run the install yourself");
         expect(message.indexOf("same ClawHub registry")).toBeLessThan(message.indexOf(command));
         expect(message).not.toContain("private-registry.example");
