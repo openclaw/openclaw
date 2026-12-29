@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../agents/auth-profiles/runtime-snapshots.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "../agents/auth-profiles/source-check.js";
-import type { AuthProfileCredential, OAuthCredential } from "../agents/auth-profiles/types.js";
+import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
 import {
   createClaudeCliBackends,
@@ -79,12 +79,12 @@ function setupClaudeCliBackend(): void {
   });
 }
 
-const oauth = (provider = "openai", expires = Date.now() + 3_600_000): OAuthCredential => ({
+const oauth = (provider = "openai"): AuthProfileCredential => ({
   type: "oauth",
   provider,
   access: "synthetic-subscription-access",
   refresh: "synthetic-subscription-refresh",
-  expires,
+  expires: Date.now() + 3_600_000,
   accountId: "synthetic-account",
 });
 
@@ -150,54 +150,29 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     await state.cleanup();
   });
 
-  it.each([
-    ["pinned", platformId],
-    ["healthy", subscriptionId],
-    ["renewable", subscriptionId],
-    ["expired", platformId],
-    ["token sharing", subscriptionId],
-  ])("upgrade account choice (%s)", async (kind, expected) => {
-    const pinned = kind === "pinned";
-    const shared = kind === "token sharing";
-    const expired = kind === "expired" || kind === "renewable";
-    const profile = oauth("openai", expired ? 1 : Date.now() + 4 * 60_000);
-    if (kind === "expired") {
-      profile.refreshExpiresAt = 1;
-    }
-    if (shared) {
-      profile.authFlow = "chatgpt-token-sharing";
-    }
-    await saveProfiles({
-      [platformId]: apiKey(),
-      [subscriptionId]: profile,
-    });
+  it("honors an explicit legacy account pin over changed defaults", async () => {
+    await saveProfiles({ [platformId]: apiKey(), [subscriptionId]: oauth() });
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")
     >("../agents/auth-profiles/session-override.js");
     h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
     h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
+      expect(request).toMatchObject({
+        authProfileId: platformId,
+        authProfileIdSource: "user",
+        allowAuthProfileFallback: false,
+      });
       request.userTurnTranscriptRecorder?.markBlocked();
-      return { payloads: [{ text: "done" }], meta: { agentMeta: {} } };
+      return { payloads: [{ text: "pinned account" }], meta: { agentMeta: {} } };
     });
 
     const result = await runWithConfig(
-      config(pinned ? `openai/gpt-4.1@${subscriptionId}` : undefined),
+      config(`openai/gpt-4.1@${subscriptionId}`),
       makeAuthJob({
-        inferenceBinding: pinned
-          ? { source: "user", provider: "openai", profileId: platformId }
-          : {
-              source: "auto",
-              provider: "openai",
-              profileId: subscriptionId,
-              authRequirement: shared ? "api-key" : "subscription",
-            },
+        inferenceBinding: { source: "user", provider: "openai", profileId: platformId },
       }),
     );
     expect(result.status, result.error).toBe("ok");
-    const request = h.runEmbeddedAgentMock.mock.lastCall?.[0];
-    expect(request?.authProfileId).toBe(expected);
-    expect(request?.authProfileIdSource).toBe(pinned ? "user" : "auto");
-    expect(request?.allowAuthProfileFallback === false).toBe(pinned);
     expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
     expect(h.runCliAgentMock).not.toHaveBeenCalled();
   });

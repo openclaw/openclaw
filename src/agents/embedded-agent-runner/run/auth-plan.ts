@@ -237,6 +237,7 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       metadataSnapshot: params.preparedModelRuntime?.metadataSnapshot,
       authProfileStore: attemptAuthProfileStore,
       sessionAuthProfileId: preferredProfileId,
+      savedSubscription: runParams.savedSubscription,
       sessionAuthProfileSource: runParams.authProfileIdSource,
       allowAuthProfileFallback: runParams.allowAuthProfileFallback,
       harnessId: harness.id,

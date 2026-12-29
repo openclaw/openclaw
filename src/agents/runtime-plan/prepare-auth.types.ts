@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
+  ProviderModelRouteAuthRequirement,
   ProviderModelRouteSource,
   ProviderResolveModelRoutesContext,
   ProviderRouteOverridePresence,
@@ -8,6 +9,11 @@ import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snaps
 import type { ProviderResolveAuthProfileIdContext } from "../../plugins/provider-runtime.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import type { AgentRuntimeCredentialSource } from "./credential-source.types.js";
+
+export type SavedSubscription = {
+  profileId: string;
+  authRequirement: ProviderModelRouteAuthRequirement;
+};
 
 export type PrepareAgentRuntimeAuthPlanParams = {
   rateLimitRotation?: {
@@ -32,6 +38,7 @@ export type PrepareAgentRuntimeAuthPlanParams = {
   metadataSnapshot?: PluginMetadataSnapshot;
   authProfileStore?: AuthProfileStore;
   sessionAuthProfileId?: string;
+  savedSubscription?: SavedSubscription;
   requiredAuthProfileId?: string;
   sessionAuthProfileSource?: "auto" | "user" | "user-link";
   allowAuthProfileFallback?: boolean;

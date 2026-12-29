@@ -46,6 +46,7 @@ import { deliveryContextFromSession } from "../../utils/delivery-context.read.js
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobToolPolicyContext } from "../execution-context-admission.js";
 import { resolveScheduledRunMemoryReceipt } from "../execution-context-registry.js";
+import { resolveCronSavedSubscription } from "../inference-binding.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
@@ -626,6 +627,9 @@ export function createCronPromptExecutor(
           verboseLevel: params.resolvedVerboseLevel,
           runTimeoutOverrideMs: params.runTimeoutOverrideMs,
           toolsAllow: params.agentPayload?.toolsAllow,
+          savedSubscription: liveAuth
+            ? resolveCronSavedSubscription(job, providerOverride)
+            : undefined,
           scheduledRuntimeAuthority: params.job.runtimeAuthority,
           scheduledRuntimeAuthorityRecoveryRequired:
             params.job.runtimeAuthorityRecoveryRequired === true,

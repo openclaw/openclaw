@@ -36,6 +36,7 @@ import type { ReplyDeliveryObserver } from "../../reply-completion.js";
 import type { ResolvedToolPromptFinalizer } from "../../resolved-tool-prompt.types.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { EmbeddedRunTrigger } from "../../run-trigger.js";
+import type { SavedSubscription } from "../../runtime-plan/prepare-auth.types.js";
 import type { PromptMode } from "../../system-prompt.types.js";
 import type { EmbeddedAgentExecutionPhaseInfo } from "../execution-phase.js";
 import type { SessionForkRequest } from "../session-fork-request.js";
@@ -75,6 +76,7 @@ export type RunEmbeddedAgentParams = Pick<
   sandboxSessionKey?: string;
   sandboxAgentId?: string;
   trigger?: EmbeddedRunTrigger;
+  savedSubscription?: SavedSubscription;
   scheduledRuntimeAuthority?: CronRuntimeAuthority;
   scheduledRuntimeAuthorityRecoveryRequired?: boolean;
   memoryFlushWritePath?: string;

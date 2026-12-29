@@ -579,14 +579,30 @@ function prepareAuthCandidates(
         : undefined;
   const resolveCandidate = (profileId: string) =>
     resolveProfile(params, profileId, { ignoreCooldown: profileId === attemptedProfile });
+  const profiles = resolvedOrderedProfileIds.map(resolveCandidate);
+  const saved = params.savedSubscription;
+  const subscription =
+    saved && !ownership && !lockedProfileId && !params.rateLimitRotation
+      ? profiles.find(
+          (profile) =>
+            profile.profileId === saved.profileId &&
+            (profile.mode === "oauth" || profile.mode === "token") &&
+            profile.readiness !== "unavailable" &&
+            profile.cooldown === "clear" &&
+            resolveProviderModelRouteAuthRequirement(profile.mode, profile.authRequirement) ===
+              saved.authRequirement,
+        )
+      : undefined;
+  const preferredProfileId =
+    subscription && profiles[0]?.mode === "api_key"
+      ? subscription.profileId
+      : (lockedProfileId ?? providerPreferredProfileId);
   let sourcePlan = buildProviderModelAuthSourcePlan({
     ...(ownership ? { ownership } : {}),
-    profiles: resolvedOrderedProfileIds.map(resolveCandidate),
-    ...(lockedProfileId || providerPreferredProfileId
-      ? { preferredProfileId: lockedProfileId ?? providerPreferredProfileId }
-      : {}),
+    profiles,
+    preferredProfileId,
     explicitOrder: automaticOrderResolution.hasExplicitOrder,
-    preserveProfilePriority: Boolean(lockedProfileId),
+    preserveProfilePriority: Boolean(lockedProfileId || subscription),
     ...(fallbackDirectSource ? { fallback: fallbackDirectSource } : {}),
     allowCooldown: params.allowTransientCooldownProbe,
   });

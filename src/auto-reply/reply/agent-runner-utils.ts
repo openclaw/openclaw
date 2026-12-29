@@ -26,6 +26,7 @@ import {
 import { resolveMessageSecretScope } from "../../cli/message-secret-scope.js";
 import { selectLiveRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { resolveCronSavedSubscription } from "../../cron/inference-binding.js";
 import {
   isTrustedMessageActionTurnIngress,
   mintMessageActionTurnCapability,
@@ -482,6 +483,10 @@ export async function buildEmbeddedRunExecutionParams(params: {
           ...(authProfile.authProfileIdSource === "user"
             ? { allowAuthProfileFallback: false }
             : {}),
+          savedSubscription:
+            params.provider === params.run.provider
+              ? resolveCronSavedSubscription(job, params.provider)
+              : undefined,
           scheduledRuntimeAuthority: job.runtimeAuthority,
           scheduledRuntimeAuthorityRecoveryRequired: job.runtimeAuthorityRecoveryRequired === true,
         }
