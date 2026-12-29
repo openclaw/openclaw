@@ -349,10 +349,12 @@ vi.mock("../video-generation/runtime.js", () => ({
 vi.mock("../tts/tts.js", () => ({
   getTtsPersona: vi.fn(() => undefined),
   getTtsProviderAsync: mocks.getTtsProviderAsync,
+  isTtsProviderConfiguredAsync: vi.fn(async () => false),
   listTtsPersonas: vi.fn(() => []),
   listSpeechVoices: vi.fn(async () => []),
   resolveTtsConfig: mocks.resolveTtsConfig,
   resolveTtsPrefsPathAsync: vi.fn(async () => "/tmp/tts.json"),
+  resolveTtsProviderOrder: vi.fn((provider: string) => [provider]),
   resolveExplicitTtsOverridesAsync: mocks.resolveExplicitTtsOverridesAsync,
   textToSpeech: mocks.textToSpeech,
 }));
@@ -1743,6 +1745,15 @@ describe("capability cli", () => {
       expect.objectContaining({ provider: "xiaomi", modelId: undefined }),
     );
     expect(firstTextToSpeechCall()?.disableFallback).toBe(true);
+  });
+
+  it("keeps the auto-selected TTS primary when preparing fallback credentials", async () => {
+    mocks.getTtsProviderAsync.mockReturnValueOnce("microsoft");
+    await convertTts();
+    expect(firstTextToSpeechCall()).toMatchObject({
+      overrides: { provider: "microsoft" },
+      disableFallback: false,
+    });
   });
 
   it("rejects conflicting TTS provider and model selections", async () => {

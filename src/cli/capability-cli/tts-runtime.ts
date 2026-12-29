@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { callGateway } from "../../gateway/call.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../../gateway/connection-details.js";
 import { isLoopbackHost } from "../../gateway/net.js";
+import { resolveProviderAuthProfileApiKey } from "../../plugins/provider-auth-availability.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { resolveModelRefOverride } from "../../shared/model-ref-override.js";
 import { canonicalizeSpeechProviderId, listSpeechProviders } from "../../tts/provider-registry.js";
@@ -18,11 +19,13 @@ import { updateTtsPrefsAsync } from "../../tts/tts-settings-write-worker.js";
 import { resolveTtsPersonaList } from "../../tts/tts-settings.js";
 import {
   getTtsProviderAsync,
+  isTtsProviderConfiguredAsync,
   listTtsPersonas,
   listSpeechVoices,
   resolveExplicitTtsOverridesAsync,
   resolveTtsConfig,
   resolveTtsPrefsPathAsync,
+  resolveTtsProviderOrder,
   textToSpeech,
 } from "../../tts/tts.js";
 import { getTtsCommandSecretTargetIds } from "../command-secret-targets.js";
@@ -80,11 +83,20 @@ export async function runTtsConvert(params: {
       params.provider ??
       resolveModelRefOverride(params.modelId).provider ??
       (await getTtsProviderAsync(ttsConfig, prefsPath));
-    const effectiveCfg = await injectTtsAuthProfileApiKey({
-      cfg,
-      provider: ttsProvider,
-      channelId: params.channel,
-    });
+    const providers = [params.provider, params.modelId, params.voiceId].some((value) =>
+      normalizeOptionalString(value),
+    )
+      ? [ttsProvider]
+      : resolveTtsProviderOrder(ttsProvider, cfg);
+    let effectiveCfg = cfg;
+    for (const provider of providers) {
+      effectiveCfg = await injectTtsAuthProfileApiKey({
+        cfg: effectiveCfg,
+        provider,
+        channelId: params.channel,
+        fallback: provider !== ttsProvider,
+      });
+    }
     if (effectiveCfg !== cfg) {
       pinRuntimeConfigSnapshot(effectiveCfg);
     }
@@ -101,7 +113,7 @@ export async function runTtsConvert(params: {
       cfg: effectiveCfg,
       prefsPath,
       channel: params.channel,
-      overrides,
+      overrides: { ...overrides, provider: overrides.provider ?? ttsProvider },
       disableFallback: Boolean(overrides.provider),
     });
     if (!localResult.success || !localResult.audioPath) {
@@ -143,6 +155,7 @@ async function injectTtsAuthProfileApiKey(params: {
   cfg: OpenClawConfig;
   provider?: string;
   channelId?: string;
+  fallback?: boolean;
 }): Promise<OpenClawConfig> {
   const { cfg } = params;
   if (!params.provider) {
@@ -176,11 +189,24 @@ async function injectTtsAuthProfileApiKey(params: {
   if (ttsProviderConfigHasApiKey(existing?.value)) {
     return cfg;
   }
-  const auth = await resolveApiKeyForProviderCore({
-    provider: providerId,
-    cfg,
-  }).catch(() => undefined);
-  if (!auth?.apiKey || auth.mode !== "api-key") {
+  let apiKey: string | undefined;
+  if (params.fallback) {
+    if (await isTtsProviderConfiguredAsync(effectiveTtsConfig, providerId, cfg)) {
+      return cfg;
+    }
+    apiKey = await resolveProviderAuthProfileApiKey({
+      provider: providerId,
+      cfg,
+      profileTypes: ["api_key"],
+    }).catch(() => undefined);
+  } else {
+    const auth = await resolveApiKeyForProviderCore({
+      provider: providerId,
+      cfg,
+    }).catch(() => undefined);
+    apiKey = auth?.mode === "api-key" ? auth.apiKey : undefined;
+  }
+  if (!apiKey) {
     return cfg;
   }
 
@@ -195,7 +221,7 @@ async function injectTtsAuthProfileApiKey(params: {
   const key = existing?.key ?? providerId;
   const providerConfig = {
     ...(isObjectRecord(existing?.value) ? existing.value : {}),
-    apiKey: auth.apiKey,
+    apiKey,
   };
   tts.providers = {
     ...(isObjectRecord(tts.providers) ? tts.providers : {}),
