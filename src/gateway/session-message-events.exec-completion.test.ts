@@ -141,7 +141,11 @@ async function commitExecReply(
       withFullRuntimeReplyConfig(config ?? cfg),
     );
     return extraImage
-      ? [replies ?? [], { mediaUrl: path.join(invited, "shared.png") }].flat()
+      ? [
+          replies ?? [],
+          { text: "Separate notice" },
+          { mediaUrl: path.join(invited, "shared.png") },
+        ].flat()
       : replies;
   });
   const expectedTarget = await captureSessionEventTargetForHost("main", sessionKey, {
@@ -234,6 +238,7 @@ async function commitExecReply(
   });
   const stored = JSON.stringify(completions[0]);
   expect(stored.match(/"openUrl":"\/api\/chat\/media\/outgoing\//g) ?? []).toHaveLength(images);
+  expect(stored).not.toContain("Separate notice");
   if (participant) {
     expect(stored).toContain('"alt":"shared.png"');
   }
