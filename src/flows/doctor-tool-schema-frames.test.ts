@@ -12,6 +12,11 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 type ResolveModel = typeof import("../agents/embedded-agent-runner/model.js").resolveModelAsync;
 
 const resolveModelAsync = vi.hoisted(() => vi.fn());
+const acquirePluginRegistryForInspection = vi.hoisted(() => vi.fn());
+vi.mock("../plugins/loader.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/loader.js")>()),
+  acquirePluginRegistryForInspection,
+}));
 vi.mock("../agents/embedded-agent-runner/model.js", () => ({ resolveModelAsync }));
 const { prepareDoctorToolSchemaFrames } = await import("./doctor-tool-schema-frames.js");
 const realModel = () =>
@@ -229,14 +234,16 @@ it.each([
 );
 
 it.each([
-  { enabled: true, providerId: true, runtime: undefined, deferred: true },
-  { enabled: true, providerId: false, runtime: "foo", deferred: true },
-  { enabled: true, providerId: false, runtime: undefined, deferred: false },
-  { enabled: true, providerId: true, runtime: "openclaw", deferred: false },
-  { enabled: false, providerId: true, runtime: undefined, deferred: false },
-])("classifies a harness model miss ($enabled, $providerId, $runtime)", async (scenario) => {
+  { name: "a serving harness", deferred: true },
+  { name: "an explicit runtime", runtime: "foo", providerId: false, deferred: true },
+  { name: "another explicit runtime", runtime: "openclaw", deferred: false },
+  { name: "a required worker profile", requiredProfile: true, deferred: false },
+  { name: "a harness that rejects the selection", supported: false, deferred: false },
+  { name: "no provider ownership", providerId: false, deferred: false },
+  { name: "a disabled plugin", enabled: false, deferred: false },
+])("classifies a harness model miss with $name", async (scenario) => {
   await withOpenClawTestState({}, async (state) => {
-    const { enabled, providerId, runtime, deferred } = scenario;
+    const { runtime, deferred } = scenario;
     const cfg: OpenClawConfig = {
       agents: {
         defaults: {
@@ -244,7 +251,8 @@ it.each([
           models: { "foo/bar": runtime ? { agentRuntime: { id: runtime } } : {} },
         },
       },
-      plugins: { entries: { foo: { enabled } } },
+      plugins: { entries: { foo: { enabled: scenario.enabled ?? true } } },
+      ...(scenario.requiredProfile ? { cloudWorkers: { requiredProfile: "foo" } } : {}),
     };
     const metadataSnapshot = createPluginMetadataSnapshotFixture({
       plugins: [
@@ -252,12 +260,26 @@ it.each([
           id: "foo",
           activation: {
             onAgentHarnesses: ["foo"],
-            ...(providerId ? { agentHarnessesUseProviderId: true } : {}),
+            ...((scenario.providerId ?? true) ? { agentHarnessesUseProviderId: true } : {}),
           },
         },
       ],
     });
     resolveModelAsync.mockResolvedValue({ error: "Unknown model: foo/bar" });
+    const release = vi.fn(async () => {});
+    acquirePluginRegistryForInspection.mockReset().mockResolvedValue({
+      registry: {
+        agentHarnesses: [
+          {
+            harness: {
+              id: "foo",
+              supports: () => ({ supported: scenario.supported ?? true }),
+            },
+          },
+        ],
+      },
+      release,
+    });
 
     const result = await withPluginRuntimeGenerationScope({ metadataSnapshot }, () =>
       prepareDoctorToolSchemaFrames(cfg, { mode: "fix", env: state.env }),
@@ -271,9 +293,9 @@ it.each([
         path: "agents.main.model",
       }),
     ]);
+    expect(release).toHaveBeenCalledTimes(acquirePluginRegistryForInspection.mock.calls.length);
   });
 });
-
 it("records deferred model preparation and continues with a healthy agent", async () => {
   await withOpenClawTestState({}, async (state) => {
     resolveModelAsync.mockImplementation(async (...args: Parameters<ResolveModel>) => {

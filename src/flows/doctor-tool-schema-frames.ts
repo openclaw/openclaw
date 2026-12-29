@@ -5,9 +5,13 @@ import {
   resolveAgentWorkspaceDir,
 } from "../agents/agent-scope.js";
 import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
-import { hasProviderIdAgentHarnessOwner } from "../agents/harness/runtime-plugin-load-plan.js";
+import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
+import {
+  hasProviderIdAgentHarnessOwner,
+  resolveAgentHarnessOwnerPluginIds,
+} from "../agents/harness/runtime-plugin-load-plan.js";
+import { buildAgentHarnessSupportContext } from "../agents/harness/support.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
-import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { supportsModelTools } from "../agents/model-tool-support.js";
 import { readPreparedModelCatalog } from "../agents/prepared-model-catalog.js";
@@ -34,6 +38,62 @@ export type DoctorToolSchemaOptions = {
   runWithPluginMetadataSnapshot?: PluginMetadataSnapshotScopeRunner;
   deferInspectionDisposal?: (dispose: () => Promise<void>) => void;
 };
+
+/** Asks the owning plugin whether its harness can serve this selection, without activating it. */
+async function canHarnessServeModel(params: {
+  cfg: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+  agentId: string;
+  workspaceDir: string;
+  modelRef: { provider: string; model: string };
+}): Promise<boolean> {
+  const { cfg, env, agentId, workspaceDir, modelRef } = params;
+  const { provider, model: modelId } = modelRef;
+  const { runtime } = resolveAgentHarnessPolicy({ config: cfg, agentId, provider, modelId });
+  const metadataSnapshot = resolvePluginMetadataSnapshot({ config: cfg, env, workspaceDir });
+  if (
+    !hasProviderIdAgentHarnessOwner({
+      provider,
+      runtime,
+      config: cfg,
+      workspaceDir,
+      getMetadataSnapshot: () => metadataSnapshot,
+    })
+  ) {
+    return false;
+  }
+  const { acquirePluginRegistryForInspection } = await import("../plugins/loader.js");
+  const inspection = await acquirePluginRegistryForInspection({
+    config: cfg,
+    env,
+    workspaceDir,
+    onlyPluginIds: resolveAgentHarnessOwnerPluginIds({
+      runtime: provider,
+      provider,
+      config: cfg,
+      workspaceDir,
+      metadataSnapshot,
+    }),
+  });
+  try {
+    const harness = inspection.registry.agentHarnesses.find(
+      (entry) => entry.harness.id === provider,
+    )?.harness;
+    return (
+      harness?.supports(
+        buildAgentHarnessSupportContext({
+          config: cfg,
+          agentId,
+          provider,
+          modelId,
+          requestedRuntime: runtime,
+        }),
+      ).supported === true
+    );
+  } finally {
+    await inspection.release();
+  }
+}
 
 function modelContextFinding(agentId: string, reason: string, deferred = false): HealthFinding {
   return {
@@ -96,19 +156,7 @@ export async function prepareDoctorToolSchemaFrames(
         if (!resolution.model) {
           if (
             !resolution.deferred &&
-            hasProviderIdAgentHarnessOwner({
-              provider: modelRef.provider,
-              runtime: resolveModelRuntimePolicy({
-                config: cfg,
-                agentId,
-                provider: modelRef.provider,
-                modelId: modelRef.model,
-              }).policy?.id,
-              config: cfg,
-              workspaceDir,
-              getMetadataSnapshot: () =>
-                resolvePluginMetadataSnapshot({ config: cfg, env, workspaceDir }),
-            })
+            (await canHarnessServeModel({ cfg, env, agentId, workspaceDir, modelRef }))
           ) {
             findings.push({
               checkId: "core/doctor/runtime-tool-schemas",

@@ -1060,6 +1060,29 @@ describe("doctor health contributions", () => {
     expect(invalidatePluginMetadataSnapshot).toHaveBeenCalledOnce();
   });
 
+  it("prints a deferred runtime schema check and its next step", async () => {
+    const check = CORE_HEALTH_CHECKS.find(
+      (entry) => entry.id === "core/doctor/runtime-tool-schemas",
+    )!;
+    vi.spyOn(check, "detect").mockResolvedValueOnce([
+      {
+        checkId: "core/doctor/runtime-tool-schemas",
+        severity: "info",
+        message: "foo was deferred.",
+        fixHint: "Run foo to validate.",
+      },
+    ]);
+    const ctx = createDoctorHealthFlowContext({});
+
+    await requireDoctorContribution("doctor:runtime-tool-schemas").run(ctx);
+
+    expect(mocks.note).toHaveBeenCalledWith(
+      "- foo was deferred.\n  Run foo to validate.",
+      "Runtime tool schemas",
+    );
+    expect(ctx.healthOk).not.toBe(false);
+  });
+
   it("commits config migrations before reporting a runtime schema diagnostic failure", async () => {
     const cfg = { channels: { discord: { streaming: { mode: "partial" } } } } as OpenClawConfig;
     const ctx = createPendingConfigWrite(cfg);
