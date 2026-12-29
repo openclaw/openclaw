@@ -496,7 +496,11 @@ export async function streamAgentResponse(
             context.messages.splice(partialIndex, 1);
             context.messages.push(message);
           }
-          if (pendingTextEnd && delivery !== "prefix") {
+          if (
+            pendingTextEnd &&
+            (delivery !== "prefix" ||
+              pendingTextEnd.index < committedContentCount + message.content.length)
+          ) {
             const { update, index } = pendingTextEnd;
             pendingTextEnd = undefined;
             const event = update.assistantMessageEvent;

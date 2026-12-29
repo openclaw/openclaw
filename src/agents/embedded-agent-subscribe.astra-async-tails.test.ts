@@ -1187,7 +1187,7 @@ it.each(["before", "after", "between", "narration"] as const)(
             : partial.content,
     };
     const executions: string[] = [];
-    const { agent, requests } = captureAgent([makeTool("lookup", executions)], {
+    const { agent, requests, events } = captureAgent([makeTool("lookup", executions)], {
       streamFn: () =>
         requests.length === 1
           ? completedResponse(result, [
@@ -1220,6 +1220,25 @@ it.each(["before", "after", "between", "narration"] as const)(
     await subscription.waitForPendingEvents();
     expect(executions).toHaveLength(between ? 2 : 1);
     expect(requests).toHaveLength(2);
+    const closes = events.filter(
+      (event) =>
+        event.type === "message_update" &&
+        event.assistantMessageEvent.type === "text_end" &&
+        event.assistantMessageEvent.content === draft.text,
+    );
+    expect(closes).toMatchObject([
+      {
+        holdForToolSettlement: true,
+        assistantMessageEvent: { contentIndex: kind === "narration" ? 1 : 0 },
+      },
+    ]);
+    const savedAt = events.findIndex(
+      (event) =>
+        event.type === "message_end" &&
+        event.message.role === "assistant" &&
+        event.message.content.some((b) => b.type === "text" && b.text === draft.text),
+    );
+    expect(events.findIndex((event) => event === closes[0])).toBeLessThan(savedAt);
     expect.soft(sent).toEqual(kind === "after" ? ["Confirmed."] : []);
     const stored = agent.state.messages.find(
       (m) =>

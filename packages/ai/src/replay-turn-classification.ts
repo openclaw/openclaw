@@ -140,9 +140,14 @@ export function finalAnswerPhaseAfterToolCalls(
 }
 
 export function hasFinalAnswerAfterToolCalls(
-  message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn">,
+  message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn" | "openclawDelivery">,
 ): boolean {
-  return finalAnswerPhaseAfterToolCalls(message) !== undefined;
+  return (
+    finalAnswerPhaseAfterToolCalls(message) !== undefined ||
+    (message.endTurn !== false &&
+      (message.stopReason === "stop" || message.stopReason === "toolUse") &&
+      message.openclawDelivery?.mediaUrls?.some((url) => url.trim().length > 0) === true)
+  );
 }
 
 export function hasOnlyAssistantReasoningContent(message: AssistantTurnLike): boolean {

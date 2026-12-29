@@ -633,6 +633,39 @@ describe("agent loop repeat guard", () => {
     },
   );
 
+  it("keeps a structured media reply without asking the model to replace it", async () => {
+    const executed: string[] = [];
+    const mediaUrls = ["https://example.test/counter.png"];
+    const { agent, requests } = captureAgent([makeTool("read", executed)], {
+      streamFn: () => {
+        if (requests.length === 1) {
+          return reply(
+            makeAssistantMessage(Array.from({ length: 19 }, (_, i) => makeCall("read", String(i)))),
+          );
+        }
+        if (requests.length === 2) {
+          return reply({
+            ...makeAssistantMessage([
+              makeCall("read", "blocked"),
+              { type: "text", text: "[[reply_to_current]]" },
+            ]),
+            openclawDelivery: { mediaUrls },
+          });
+        }
+        return reply(makeAssistantMessage(answer));
+      },
+    });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    await agent.prompt("Show the counter.");
+    expect(executed).toHaveLength(19);
+    expect(requests).toHaveLength(2);
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      stopReason: "stop",
+      openclawDelivery: { mediaUrls },
+    });
+  });
+
   it("stores a completed answer after a repeat-blocked async call seen only at stop", async () => {
     const executed: string[] = [];
     let step = 0;

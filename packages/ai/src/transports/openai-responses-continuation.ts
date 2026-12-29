@@ -5,6 +5,7 @@ import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ResponseInput, ResponseOutputItem } from "openai/resources/responses/responses.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
+import { restoreSplitResponses } from "../replay-turn-classification.js";
 import {
   getSessionResourceOwnerId,
   registerSessionResourceCleanup,
@@ -739,23 +740,42 @@ function connectionIdentity(params: HttpContinuationIdentity): string {
   );
 }
 
+function compactedToolRound(recorded: readonly Message[]) {
+  const last = recorded.findLast((message) => message.role === "assistant");
+  const split = last?.stopReason === "stop" && last.openclawSplitAnswer && last.endTurn === false;
+  if (!split && last?.stopReason !== "toolUse") {
+    return undefined;
+  }
+  const messages = split ? restoreSplitResponses([...recorded]) : recorded;
+  const index = messages.findLastIndex((message) => message.role === "assistant");
+  const response = messages[index];
+  if (
+    response?.role !== "assistant" ||
+    !response.content.some((item) => item.type === "toolCall")
+  ) {
+    return undefined;
+  }
+  return {
+    response,
+    results: messages.slice(index + 1).filter((message) => message.role === "toolResult"),
+  };
+}
+
 function compactedToolBaseline(
   state: ResponsesContinuationState,
   request: ResponsesContinuationRequest,
   messages: readonly Message[],
 ): ResponsesContinuationState | undefined {
-  const index = messages.findLastIndex((message) => message.role === "assistant");
-  const response = messages[index];
+  const round = compactedToolRound(messages);
   if (
-    response?.role !== "assistant" ||
-    response.stopReason !== "toolUse" ||
-    response.responseId !== state.lastResponseId ||
-    response.model !== request.model
+    !round ||
+    round.response.responseId !== state.lastResponseId ||
+    round.response.model !== request.model
   ) {
     return undefined;
   }
-  const rawCalls = response.content.filter((item) => item.type === "toolCall");
-  const rawResults = messages.slice(index + 1).filter((message) => message.role === "toolResult");
+  const rawCalls = round.response.content.filter((item) => item.type === "toolCall");
+  const rawResults = round.results;
   if (
     !rawCalls.length ||
     rawCalls.length !== rawResults.length ||
@@ -772,7 +792,7 @@ function compactedToolBaseline(
   const lastResponseItems = state.lastResponseItems.filter((item) => item.type !== "reasoning");
   const calls = responseToolCalls(lastResponseItems);
   const lastCall = input.findLastIndex((item) => item.type === "function_call");
-  const start = lastCall + 1 - lastResponseItems.length;
+  const start = lastCall - lastResponseItems.findLastIndex((item) => item.type === "function_call");
   if (!calls.length || start < 0) {
     return undefined;
   }
@@ -914,11 +934,9 @@ export class PersistentResponsesTurn {
   }
 
   recordCompaction(messages: readonly Message[]) {
-    const response = messages.findLast((message) => message.role === "assistant");
     this.#compacted = Boolean(
       this.#previous &&
-      response?.stopReason === "toolUse" &&
-      response.responseId === this.#previous.lastResponseId,
+      compactedToolRound(messages)?.response.responseId === this.#previous.lastResponseId,
     );
   }
 

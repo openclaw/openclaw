@@ -1413,6 +1413,81 @@ describe("native OpenAI Responses SSE continuation", () => {
     }
   });
 
+  it.each([false, true])(
+    "continues a compacted split tool round only with the original draft (changed=%s)",
+    async (changed) => {
+      const requestModel = { ...astra, id: "gpt-6.3-astra", reasoning: true };
+      const state: ProviderPromptState = {};
+      const stream = wrapStreamFnWithProviderPromptState({
+        streamFn: createOpenAIResponsesTransportStreamFn(),
+        state,
+        persistent: true,
+        effectiveContextTokenBudget: 272000,
+      });
+      const send = async (messages: Context["messages"]) =>
+        (
+          await stream(
+            requestModel,
+            { messages, tools: [functionTool("lookup")] },
+            {
+              apiKey: "synthetic",
+              sessionId: "session-1",
+              onPayload: (payload) => (isRecord(payload) ? { ...payload, store: true } : payload),
+            },
+          )
+        ).result();
+      const output = [
+        { ...wireCall("split", "lookup"), status: "completed" },
+        wireMessage("msg_draft", "Checking."),
+      ];
+      sseState.outcomes.push(
+        sdkEvents(
+          ...output.map((item, index) => outputItem("done", item, index)),
+          completedResponse("resp_split", output, { store: true }),
+        ),
+        sdkUncitedCompletion("resp_end", "Done."),
+      );
+      const original = await send([userMessage("original task")]);
+      expect(original.stopReason, original.errorMessage).toBe("toolUse");
+      const [call, draft] = original.content;
+      if (call?.type !== "toolCall" || draft?.type !== "text") {
+        throw new Error("Expected a call followed by a draft");
+      }
+      const round: Context["messages"] = [
+        { ...original, content: [call] },
+        {
+          role: "toolResult",
+          toolCallId: call.id,
+          toolName: call.name,
+          content: [{ type: "text", text: "observed" }],
+          isError: false,
+          timestamp: 2,
+        },
+        {
+          ...original,
+          stopReason: "stop",
+          endTurn: false,
+          openclawSplitAnswer: true,
+          content: [changed ? { ...draft, text: "Changed." } : draft],
+        },
+      ];
+      const snapshot = structuredClone(round);
+      state.persistentReasoning?.recordCompaction(round);
+      const answer = await send([userMessage("checkpoint"), ...round]);
+      expect(round).toEqual(snapshot);
+      if (changed) {
+        expect(answer.errorMessage).toContain("Persistent lost the response chain");
+        expect(sseState.requests).toHaveLength(1);
+        return;
+      }
+      expect(answer.stopReason, answer.errorMessage).toBe("stop");
+      expect(sseState.requests[1]).toMatchObject({
+        previous_response_id: "resp_split",
+        input: [{ type: "function_call_output", call_id: "call_split", output: "observed" }],
+      });
+    },
+  );
+
   it.each([
     "committed",
     "unstored",
