@@ -22,27 +22,27 @@ pub(crate) fn register_linux(
     if !output.status.success() && !unassigned {
         return Err(format!("xdg-mime query failed: {}", output.status).into());
     }
-    // Older xdg-utils can skip a valid quoted Exec and report a fallback.
-    // Don't rewrite the preference if the desktop resolves it differently.
+    // Older xdg-utils can miss a valid quoted Exec. GIO can skip a missing
+    // AppImage that is still in the xdg-mime cache. Respect both lookups.
     let current = AppInfo::default_for_uri_scheme(scheme);
-    if current
-        .as_ref()
-        .is_some_and(|info| info.id().as_deref() != Some(default))
-    {
-        return Ok(());
-    }
-    if !default.is_empty() {
+    if !default.is_empty() || current.is_some() {
         let exe = tauri::utils::platform::current_exe()?;
         let Some(name) = exe.file_name() else {
             return Ok(());
         };
-        // Refresh Tauri's handler after a move. Its bundled launcher also
-        // advertises the scheme, but a bare Exec without %u drops the URL.
         let generated = format!("{}-handler.desktop", name.to_string_lossy());
-        let launcher = default == format!("{}.desktop", app.package_info().name)
-            && current.and_then(|info| info.commandline()).as_deref()
-                == Some(std::path::Path::new(name));
-        if default != generated && !launcher {
+        let repair = match current {
+            None => default == generated,
+            Some(info) => {
+                // Leave working handlers alone. Only the bundled launcher's
+                // bare Exec drops the URL, including as a fallback after a move.
+                let launcher = format!("{}.desktop", app.package_info().name);
+                (default == generated || default == launcher)
+                    && info.id().as_deref() == Some(launcher.as_str())
+                    && info.commandline().as_deref() == Some(std::path::Path::new(name))
+            }
+        };
+        if !repair {
             return Ok(());
         }
     }
