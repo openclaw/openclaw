@@ -105,6 +105,24 @@ it("consumes a pasted-text card when a command retains the composer's files", as
   expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual([file.id]);
 });
 
+it("keeps a pasted-text card staged when /clear is cancelled", async () => {
+  const card = pasteCard("Meeting notes.\n".repeat(80));
+  const confirmConversationReset = vi.fn(async () => false);
+  const host = makeChatHost({
+    requestHandlers: {},
+    chatMessage: "/clear",
+    chatAttachments: [card],
+    confirmConversationReset,
+  });
+
+  await handleSendChat(host);
+
+  await vi.waitFor(() => expect(confirmConversationReset).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(host.chatQueue).toHaveLength(0));
+  expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual([card.id]);
+  expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(card.dataUrl);
+});
+
 it("creates a pasted-text card even when upload limits would reject it as a file", () => {
   const text = "x".repeat(4096);
   const event = new Event("paste", { cancelable: true });

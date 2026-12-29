@@ -124,7 +124,7 @@ export function readChatCommandTargetAccess(
 }
 
 export function localSlashCommandKeepsDraftInput(name: string): boolean {
-  return ["help", "usage", "think", "fast", "verbose", "agents"].includes(name);
+  return ["help", "usage", "think", "fast", "verbose", "agents", "clear"].includes(name);
 }
 
 export function shouldQueueLocalSlashCommand(name: string): boolean {
