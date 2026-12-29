@@ -3,15 +3,21 @@ import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
 import {
+  isGatewayRestartUnavailableError,
+  isGatewaySuspendUnavailableError,
+} from "../../../packages/gateway-protocol/src/restart-unavailable.ts";
+import {
   LINK_READER_BADGE_TONES,
   type ControlUiLinkReaderPreview,
 } from "../../../src/shared/control-ui-link-reader.js";
+import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../lib/external-link.ts";
 import { takeGraphemes } from "../lib/graphemes.ts";
 import { formatRelativeTimestamp } from "../lib/reactive/format.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { formatGitHubItemReference, parseGitHubLinkTarget } from "./github-link-target.ts";
+import { linkReaderErrorMessage } from "./link-reader-error.ts";
 import { createPreviewRenderer } from "./link-reader-preview-root.tsx";
 import {
   linkReaderAuthorHref,
@@ -292,17 +298,29 @@ function ErrorNotice(props: { message: () => string }) {
   );
 }
 
-function unavailableNote(target: LinkReaderTarget) {
-  return target.reader.pluginId === "github" ? t("linkReader.previewNotAvailable") : "";
+function unavailableNote(target: LinkReaderTarget, error: unknown) {
+  if (target.reader.pluginId !== "github") {
+    return "";
+  }
+  if (
+    error instanceof GatewayRequestError &&
+    error.gatewayCode === "UNAVAILABLE" &&
+    (isGatewaySuspendUnavailableError(error) ||
+      isGatewayRestartUnavailableError(error) ||
+      (isRecord(error.details) && error.details.reason === "github-identity"))
+  ) {
+    return "";
+  }
+  return t("linkReader.previewNotAvailable");
 }
 
 const renderErrorContent = createPreviewRenderer<{
   target: LinkReaderTarget;
-  message: () => string;
+  error: unknown;
 }>(
   (props) => {
     const target = () => props.value.target;
-    const note = () => unavailableNote(target());
+    const note = () => unavailableNote(target(), props.value.error);
     const item = () => parseGitHubLinkTarget(target().href);
     const sourceLabel = () => {
       const current = item();
@@ -333,25 +351,25 @@ const renderErrorContent = createPreviewRenderer<{
         <Show when={!note()}>
           <div class="link-reader-hovercard__error-body">
             <div class="link-reader-hovercard__title">{t("linkReader.previewUnavailable")}</div>
-            <ErrorNotice message={props.value.message} />
+            <ErrorNotice message={() => linkReaderErrorMessage(props.value.error)} />
           </div>
         </Show>
       </>
     );
   },
-  ({ target }) => unavailableNote(target) || t("linkReader.previewUnavailable"),
+  ({ target, error }) => unavailableNote(target, error) || t("linkReader.previewUnavailable"),
 );
 
 export function renderPreviewError(
   card: HTMLDivElement,
   target: LinkReaderTarget,
-  message: () => string,
+  error: unknown,
   afterCommit: () => void,
 ): void {
   card.dataset.loading = "false";
   card.removeAttribute("data-cached");
   card.removeAttribute("data-state");
-  renderErrorContent(card, { target, message }, afterCommit);
+  renderErrorContent(card, { target, error }, afterCommit);
 }
 
 const renderPreviewContent = createPreviewRenderer<{

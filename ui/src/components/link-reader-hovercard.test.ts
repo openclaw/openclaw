@@ -328,6 +328,26 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["github-identity", "gateway-suspending", "gateway-restarting", "unknown"])(
+    "uses the failure reason, not the text, for %s",
+    async (reason) => {
+      const { anchor, provider } = createLink();
+      const message = "Reconnect the GitHub identity in Settings.";
+      connect(
+        provider,
+        vi
+          .fn()
+          .mockRejectedValue(
+            new GatewayRequestError({ code: "UNAVAILABLE", message, details: { reason } }),
+          ),
+      );
+      await hover(anchor);
+      expect(card()?.querySelector('[role="status"]')?.textContent).toBe(
+        reason === "unknown" ? "Preview not available" : message,
+      );
+    },
+  );
+
   it.each([
     null,
     { title: "Wrong reader", url: "https://other.example/item/1" },

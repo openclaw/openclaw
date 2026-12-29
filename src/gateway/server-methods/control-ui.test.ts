@@ -469,6 +469,7 @@ describe("controlUi.githubPreview", () => {
     expectError(respond, {
       code: "UNAVAILABLE",
       message: previewUnavailable,
+      details: { reason: "github-identity" },
       retryable: false,
     });
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -503,6 +504,7 @@ describe("controlUi.githubPreview", () => {
       expectError(respond, {
         code: "UNAVAILABLE",
         message: new githubIdentity.GitHubIdentityError("changed").message,
+        details: { reason: "github-identity" },
         retryable: false,
       });
     },
@@ -538,9 +540,27 @@ describe("controlUi.githubPreview", () => {
     }
   });
 
+  it.each([401, 403, 404])("only marks fixable preview errors for HTTP %i", async (status) => {
+    const error = new gitHubPublicApi.ControlUiGitHubError(status, "unavailable");
+    vi.spyOn(gitHubPublicApi, "loadControlUiGitHubPreview").mockRejectedValue(error);
+    vi.spyOn(gitHubPublicApi, "loadGitHubDetail").mockRejectedValue(error);
+    for (const method of ["githubPreview", "githubDetail"]) {
+      const { respond, send } = fixture(method);
+      await send(githubTarget(99816));
+      const marked = method === "githubPreview" && status !== 404;
+      expectError(respond, {
+        code: "UNAVAILABLE",
+        message: expect.stringContaining(`HTTP ${status}`),
+        retryable: false,
+        ...(marked ? { details: { reason: "github-identity" } } : {}),
+      });
+    }
+  });
+
   it.each([
     ...(["unavailable", "unverified", "rate_limited"] as const).map((reason) => ({
       failure: `managed identity ${reason}`,
+      identityFix: reason !== "rate_limited",
       managed: true,
       error: new githubIdentity.GitHubIdentityError(reason),
       message:
@@ -551,12 +571,14 @@ describe("controlUi.githubPreview", () => {
     })),
     {
       failure: "GitHub quota",
+      identityFix: false,
       managed: false,
       error: new gitHubPublicApi.ControlUiGitHubError(429, "rate limited"),
       message: "GitHub API rate limit exceeded (HTTP 429). Wait and retry.",
       retryable: true,
     },
-  ])("preserves the $failure diagnostic", async ({ managed, error, message, retryable }) => {
+  ])("preserves the $failure diagnostic", async (scenario) => {
+    const { managed, error, message, retryable, identityFix } = scenario;
     const loadPreview = vi.spyOn(gitHubPublicApi, "loadControlUiGitHubPreview");
     if (managed) {
       vi.spyOn(githubIdentity, "prepareGitHubReadIdentity").mockRejectedValue(error);
@@ -580,7 +602,12 @@ describe("controlUi.githubPreview", () => {
     if (managed) {
       expect(loadPreview).not.toHaveBeenCalled();
     }
-    expectError(respond, { code: "UNAVAILABLE", message, retryable });
+    expectError(respond, {
+      code: "UNAVAILABLE",
+      message,
+      retryable,
+      ...(identityFix ? { details: { reason: "github-identity" } } : {}),
+    });
   });
 });
 
