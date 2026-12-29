@@ -1354,6 +1354,82 @@ struct GatewayProcessManagerTests {
         }
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func `hosting stop settlement cannot overwrite newer Pause or Resume`(
+        resumed: Bool, custodyReadFails: Bool) async throws
+    {
+        let home = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let enteredRead = AsyncTestGate()
+        let releaseRead = AsyncTestGate()
+        defer { releaseRead.open() }
+        try await self.withLaunchAgentEnvironment(homeDirectory: home) {
+            let appState = AppStateStore.shared
+            let previousPause = appState.isPaused
+            let previousMode = appState.connectionMode
+            appState.isPaused = false
+            appState.connectionMode = .local
+            defer {
+                appState.isPaused = previousPause
+                appState.connectionMode = previousMode
+            }
+            let defaults = AppDefaults.standard
+            let previousHosting = defaults.object(forKey: GatewayHosting.defaultsKey)
+            defaults.set(GatewayHosting.service.rawValue, forKey: GatewayHosting.defaultsKey)
+            defer { defaults.set(previousHosting, forKey: GatewayHosting.defaultsKey) }
+            try self.writeManagedLaunchAgent()
+            let runtime = try self.makeServiceBunFixture(home: home)
+            let manager = self.manager
+            defer { manager.retainedServiceCLI = nil }
+            manager.desiredActive = true
+            manager.hostingChangeInProgress = true
+            defer { manager.hostingChangeInProgress = false }
+            let original = try await ManagedNodeGatewayMigration.captureServiceCustody()
+            let status = """
+            {"ok":true,"service":{"runtimeIntent":{"status":"known","stored":false,"revision":"absent"}}}
+            """
+            let failure = #"{"ok":false,"error":"transient runtime inspection failure"}"#
+            let reads = Mutex(0)
+            GatewayLaunchAgentManager.setTestingInterceptDaemonCommands(true) { args in
+                guard args.first == "status" else { return }
+                let read = reads.withLock { count in count += 1
+                    return count
+                }
+                GatewayLaunchAgentManager.setTestingDaemonStatusPayload(
+                    read == 2 || (read == 3 && custodyReadFails) ? failure : status)
+                if read == 4 {
+                    enteredRead.open()
+                    await releaseRead.wait()
+                }
+            }
+            GatewayLaunchAgentManager.clearTestingDaemonCommandCalls()
+            let transition = Task {
+                try await manager.repairPreparedBundledRuntime(
+                    runtime: runtime, source: .request, expectedService: original)
+            }
+            await enteredRead.wait()
+            let pause = manager.stop()
+            #expect(await pause.value == nil)
+            if resumed { manager.setActive(true) }
+            let newerStatus = manager.status
+            let newerGeneration = manager.gatewayStartGeneration
+            releaseRead.open()
+            do {
+                _ = try await transition.value
+                Issue.record("Expected the superseded hosting transition to stop")
+            } catch {
+                #expect(!GatewayHostingError.isRuntimeSelectionChanged(error))
+            }
+            #expect(manager.desiredActive == resumed)
+            #expect(manager.status == newerStatus)
+            #expect(manager.gatewayStartGeneration == newerGeneration)
+            #expect(manager.lastFailureReason == nil)
+            let commands = GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot()
+            #expect(commands.filter { $0.first == "uninstall" }.count == 1)
+            #expect(!commands.contains { ["start", "install"].contains($0.first ?? "") })
+        }
+    }
+
     @Test func `hosting stop rechecks custody after asynchronous CLI resolution`() async throws {
         let resolving = AsyncTestGate()
         let finishResolution = AsyncTestGate()

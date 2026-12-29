@@ -281,6 +281,10 @@ extension GatewayProcessManager {
         _ change: HostingChange,
         admission: () throws -> Void = {}) async throws
     {
+        func checkCurrent() throws {
+            guard !self.isTerminating, self.gatewayStartGeneration == change.generation,
+                  self.desiredActive, !AppStateStore.shared.isPaused else { throw CancellationError() }
+        }
         _ = await self.launchAgentEnableTask?.value
         await self.waitForPendingLaunchAgentDisable()
         try await self.checkHostingChange(change, requiresActive: true)
@@ -292,9 +296,13 @@ extension GatewayProcessManager {
         change.generation = self.gatewayStartGeneration
         let failure = await stop.value
         await self.waitForPendingLaunchAgentDisable()
-        guard !self.isTerminating, self.gatewayStartGeneration == change.generation,
-              self.desiredActive, !AppStateStore.shared.isPaused else { throw CancellationError() }
-        let current = try await Self.hostingServiceCustody()
+        try checkCurrent()
+        let current: ManagedNodeGatewayMigration.ServiceCustody
+        do { current = try await Self.hostingServiceCustody() } catch {
+            try checkCurrent()
+            throw error
+        }
+        try checkCurrent()
         // An uninstall that failed before changing the original service retains that claim;
         // any other installed definition is external to this transition and remains untouched.
         guard current.matchesUninstall(of: change.expectedService) || current == change.expectedService else {
