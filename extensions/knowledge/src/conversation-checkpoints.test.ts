@@ -74,6 +74,16 @@ it("uses the full canonical key before considering legacy aliases", () => {
   expect(find(key).cursor).toBeUndefined();
 });
 
+it.each(["agent:main:signal:group:example=", "agent:main:project[blue]"])(
+  "preserves the whole key in a receiptless two-column checkpoint for %s",
+  (sessionKey) => {
+    const page = note(1, `${sessionKey}\t${iso}`);
+    const find = conversationCheckpoints(new Map([[1, page]]), receipts);
+    expect(find(sessionKey).cursor?.through).toBe(through);
+    expect(find(sessionKey.split(/[=[\]]/u)[0]!).cursor).toBeUndefined();
+  },
+);
+
 it("does not borrow a cursor from a neighboring structured key", () => {
   const neighbor = key + ".";
   const page = note(1, [neighbor, iso, through + 5, receiptId].join("\t"));
@@ -292,6 +302,20 @@ it.each([
   expect(() => find(key)).toThrow("is ambiguous");
 });
 
+it("does not credit a skipped activity just because the next column is a UUID", () => {
+  const page = note(1, [key, iso, "skipped", unrelated].join("\t"));
+  expect(() => conversationCheckpoints(new Map([[1, page]]), receipts)(key)).toThrow(
+    "is ambiguous",
+  );
+});
+
+it("keeps a completed cursor when its activity is a prose remark followed by a UUID", () => {
+  const page = note(1, [key, iso, "(1 tool message skipped)", original].join("\t"));
+  expect(conversationCheckpoints(new Map([[1, page]]), receipts)(key).cursor?.through).toBe(
+    through,
+  );
+});
+
 it("keeps the previous complete cursor when a partial run rolls over", () => {
   const base = `${key}\t${iso}\t${through + 5}\t${original}`;
   const notes = new Map([[1, note(1, base + "\n" + "x".repeat(10_000 - base.length - 1))]]);
@@ -315,6 +339,46 @@ it("keeps the previous complete cursor when a partial run rolls over", () => {
   expect(complete.body).not.toContain("partial:");
   expect(conversationCheckpoints(notes, receipts)(key).cursor?.through).toBe(nextThrough);
   expect(notes.get(1)?.body.startsWith(base)).toBe(true);
+});
+
+it("replaces the partial and the older writable cursor in its continuation", () => {
+  const base = `${key}\t${iso}\t${through + 5}\t${original}`;
+  const older = [key, new Date(through - 30_000).toISOString(), through - 29_995, unrelated].join(
+    "\t",
+  );
+  const root = note(1, base + "\n" + "x".repeat(10_000 - base.length - 1));
+  const notes = new Map([
+    [1, root],
+    [2, note(2, older + "\n" + otherRow + "\n")],
+  ]);
+  const nextThrough = through + 60_000;
+  const before = through + 30_000;
+  const plan = () => conversationCheckpoints(notes, receipts)(key);
+  const partial = plan().write(nextThrough, undefined, nextReceipt, undefined, undefined, {
+    partialBefore: before,
+    resumeAfter: through,
+  });
+  expect(partial.title).toBe(note(2, "").title);
+  expect(partial.body).toContain(older);
+  notes.set(2, note(2, partial.body));
+  expect(plan().cursor).toMatchObject({
+    through: nextThrough,
+    partialBefore: before,
+    resumeAfter: through,
+  });
+  const complete = plan().write(nextThrough, nextThrough + 5, different);
+  expect(complete.title).toBe(note(2, "").title);
+  notes.set(2, note(2, complete.body));
+  expect(plan().cursor).toEqual({
+    through: nextThrough,
+    listedAt: nextThrough + 5,
+    requestId: different,
+  });
+  expect(complete.body.trimEnd().split("\n")).toEqual([
+    [key, new Date(nextThrough).toISOString(), nextThrough + 5, different].join("\t"),
+    otherRow,
+  ]);
+  expect(notes.get(1)).toBe(root);
 });
 
 it("retains scoped window identity when it publishes a refresh alongside a legacy row", () => {

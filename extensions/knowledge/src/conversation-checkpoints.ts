@@ -161,15 +161,20 @@ function tabCursor(line: string, receipts: Receipts) {
         meta.length === Number(Boolean(scope)) + Number(Boolean(truncation))
       : !next) &&
     !remarks.some(Boolean);
+  const legacyNames =
+    activity === undefined && first.length === 1 && /^agent:\S+$/u.test(key)
+      ? /[:.]$/u.test(key)
+        ? [key, ...legacyKeys(key)]
+        : [key]
+      : names.flatMap(legacyKeys);
   return {
-    names: owned !== undefined ? [owned] : structured ? [key] : names.flatMap(legacyKeys),
+    names: owned !== undefined ? [owned] : structured ? [key] : legacyNames,
     competing: provenAliases.length > 1 || new Set(names).size > 1,
     skip:
+      skipStatus.test(activity?.trim() ?? "") ||
       (!direct && skipped.test(key.replaceAll(owned ?? names[0] ?? "", ""))) ||
       (!structured &&
-        [activity, receipt, extra, next, ...remarks].some((cell) =>
-          skipStatus.test(cell?.trim() ?? ""),
-        )),
+        [receipt, extra, next, ...remarks].some((cell) => skipStatus.test(cell?.trim() ?? ""))),
     writable,
     entry:
       through === undefined
@@ -439,6 +444,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     let fallback: Entry | undefined;
     let partial: Partial | undefined;
     const partialLocations = new Map<Page, Location>();
+    const completedLocations = new Map<Page, Location>();
     let partialTarget: Location | undefined;
     const entries: Entry[] = [];
     for (const [page, positions] of index.get(key) ?? []) {
@@ -456,6 +462,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
         continue;
       }
       const location = { page, rows: parsed.rows, keepsBoundary: parsed.keepsBoundary };
+      completedLocations.set(page, location);
       if (page === last) {
         tail = location;
       }
@@ -547,9 +554,10 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
           ? ((activePartial ? partialTarget : undefined) ?? appendHere)
           : activePartial && partialTarget
             ? completedTarget(
-                partialTarget.page === target?.page
-                  ? target
-                  : { page: partialTarget.page, rows: [] },
+                completedLocations.get(partialTarget.page) ?? {
+                  page: partialTarget.page,
+                  rows: [],
+                },
               )
             : target && completedTarget(target);
         if (active) {
