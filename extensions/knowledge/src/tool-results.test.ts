@@ -301,13 +301,11 @@ it("keeps a rejected Scribe correction from inserting a second active deadline",
       replacement: { ...change.replacement, body: "Alder delivery moved to October 22." },
     }),
   ).rejects.toThrow(/correctionRef/);
-  await expect(
-    tool("knowledge_correct", {
-      id: hit.correctionRef,
-      reason: change.reason,
-      replacement: change.replacement,
-    }),
-  ).rejects.toThrow(/correctionRef/);
+  for (const id of [hit.correctionRef, "P-107"]) {
+    await expect(
+      tool("knowledge_correct", { id, reason: change.reason, replacement: change.replacement }),
+    ).rejects.toThrow(/correctionRef/);
+  }
   const fallback = await tool("knowledge_remember", {
     ...update,
     items: [{ kind: "commitment", text: "Alder is due October 22.", subject }],

@@ -1,6 +1,7 @@
 import type { FeatureHandlers, FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { Static } from "typebox";
+import { Check } from "typebox/value";
 import type { ChronicleOutput, LastSeenOutput } from "./chronicle-contract.js";
 import type { contract, FullOutputContract } from "./contract.js";
 import type { EvidenceReadOutput } from "./evidence-read-contract.js";
@@ -9,6 +10,7 @@ import { hashPrefix } from "./hash-fence.js";
 import type { SourceCheckOutput, VerifyOutput } from "./ingestion-contract.js";
 import type { OntologyOutput, RecordOutput } from "./inspection-contract.js";
 import { COMPACT_SNIPPET_CHARS, COMPACT_SNIPPET_LEAD_IN } from "./limits.js";
+import { id as recordId } from "./model.js";
 import type { Receipt } from "./mutation-contract.js";
 import type { RememberOutput } from "./remember-contract.js";
 import type { FullHit, LookupOutput, SearchOutput, WorkerSearchHit } from "./retrieval-contract.js";
@@ -559,7 +561,7 @@ export function trackPluginCorrection(run: PluginCorrections, input: unknown) {
   const reference = typeof args.correctionRef === "string" ? args.correctionRef : args.id;
   const refValue = typeof reference === "string" ? reference : "";
   const full = run.refs.get(refValue);
-  if (!full && args.id === undefined && !refValue.includes(":") && isRecord(args.replacement)) {
+  if (!full && !Check(recordId, args.id) && !refValue.includes(":") && isRecord(args.replacement)) {
     run.pending.add(replacementKey(args.replacement));
     return;
   }
