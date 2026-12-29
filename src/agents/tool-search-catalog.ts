@@ -785,11 +785,11 @@ export function applyToolCatalogCompaction(
         catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
         !controlToolNames.has(tool.name) &&
         (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name));
+      const clientCollision = pinned && shadowedByClient(tool);
       const directClient =
-        pinned &&
-        shadowedByClient(tool) &&
+        clientCollision &&
         (params.selection?.mode !== "tools" || !selected({ source: "client", name: tool.name }));
-      if (directClient && !canDispatch) {
+      if (clientCollision && !canDispatch) {
         (reservedNativeNames ??= new Set()).add(normalizeToolPolicyName(tool.name));
       }
       const directVisible =

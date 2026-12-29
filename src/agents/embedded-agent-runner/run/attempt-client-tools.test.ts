@@ -439,6 +439,7 @@ describe("prepareEmbeddedAttemptClientTools", () => {
     { direct: true, dispatch: true },
     { direct: false, dispatch: true },
     { direct: true, dispatch: false },
+    { direct: false, dispatch: false },
     { direct: true, dispatch: false, newlyAvailable: true },
     { direct: true, dispatch: false, includeOnly: true },
   ])(
@@ -517,7 +518,7 @@ describe("prepareEmbeddedAttemptClientTools", () => {
           effectiveTools: restored.tools,
           pinTools: (tools) => prepareSessionToolSurface({ ...pin, tools, clientTools }),
         });
-      const conflict = direct && !dispatch && !includeOnly;
+      const conflict = !dispatch && !includeOnly;
       if (conflict) {
         for (const name of [record.name, "KNOWLEDGE_REMEMBER"]) {
           expect(() => resume([clientTool(name)])).toThrow(SavedToolNameConflictError);
