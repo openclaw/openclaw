@@ -244,7 +244,7 @@ function rewrittenPrefixLength(
       return retained;
     }
     const [start, end] = whole;
-    if (start >= length) {
+    if (start > length || (start === length && end > start)) {
       break;
     }
     retained += start - cursor;
@@ -318,6 +318,13 @@ function projectSlices(
       }
     }
     if (literalLength) {
+      if (start === end && low > 0 && input[low - 1]?.end === start && from instanceof RegExp) {
+        const atBoundary = new RegExp(from.source, from.sticky ? from.flags : from.flags + "y");
+        atBoundary.lastIndex = start;
+        if (atBoundary.exec(text.slice(0, start))?.[0] === "") {
+          low--;
+        }
+      }
       const source = input[low] ?? input.at(-1);
       if (source) {
         append(source.owner, output + literalLength);
@@ -391,7 +398,7 @@ export function applyPluginTextReplacements(
   let next = text;
   const independent = queuedPrefix?.standalone ? copyReplacementState(replacements) : undefined;
   if (independent && queuedPrefix?.sourceStart) {
-    queuedPrefix.standaloneRange = { sourceStart: queuedPrefix.sourceStart };
+    queuedPrefix.standaloneRange ??= { sourceStart: queuedPrefix.sourceStart };
   }
   let index = 0;
   for (const { from, to } of replacements) {
@@ -512,9 +519,17 @@ function copyReplacementState(replacements: PluginTextReplacement[]) {
   });
 }
 
+function applyLayers(text: string, layers: PluginTextReplacement[][], prefix?: QueuedPrefix) {
+  let result = text;
+  for (const replacements of layers) {
+    result = applyPluginTextReplacements(result, replacements, undefined, prefix);
+  }
+  return result;
+}
+
 function transformAssistantEventText(
   event: unknown,
-  replacements: PluginTextReplacement[],
+  layers: PluginTextReplacement[][],
   observeTiming: boolean,
 ): AssistantMessageEvent {
   if (!isRecord(event)) {
@@ -540,9 +555,9 @@ function transformAssistantEventText(
     const source = next.delta;
     const initial =
       (observeTiming || timing?.trackTextAppends) && length !== undefined && length < source.length
-        ? copyReplacementState(replacements)
+        ? layers.map(copyReplacementState)
         : undefined;
-    const rewritten = applyPluginTextReplacements(source, replacements, undefined, prefix);
+    const rewritten = applyLayers(source, layers, prefix);
     next.delta = rewritten;
     if (rewritten === "") {
       updateAssistantTextPrefix(next, 0);
@@ -563,12 +578,7 @@ function transformAssistantEventText(
                   (arrivals && sourceEnd < source.length ? source.slice(0, sourceEnd) : undefined),
               };
               if (arrivals) {
-                applyPluginTextReplacements(
-                  source,
-                  copyReplacementState(initial),
-                  undefined,
-                  proven,
-                );
+                applyLayers(source, initial.map(copyReplacementState), proven);
                 for (const range of [proven, proven.standaloneRange]) {
                   if (sourceEnd <= sourceStart || (range?.sourceStart ?? 0) > outputStart) {
                     proven.length = 0;
@@ -588,19 +598,13 @@ function transformAssistantEventText(
                 proven.standalone ??
                 (sourceEnd === source.length
                   ? rewritten
-                  : applyPluginTextReplacements(
-                      source.slice(0, sourceEnd),
-                      copyReplacementState(initial),
-                    ));
+                  : applyLayers(source.slice(0, sourceEnd), initial.map(copyReplacementState)));
               if (
                 proven.reconstructed &&
                 sourceStart > 0 &&
                 sourceEnd < source.length &&
                 early ===
-                  applyPluginTextReplacements(
-                    source.slice(0, sourceStart),
-                    copyReplacementState(initial),
-                  )
+                  applyLayers(source.slice(0, sourceStart), initial.map(copyReplacementState))
               ) {
                 return { text: early, end: 0 };
               }
@@ -623,26 +627,34 @@ function transformAssistantEventText(
       );
     }
   }
-  if (next.type === "text_end" && typeof next.content === "string") {
-    next.content = applyPluginTextReplacements(next.content, replacements);
-  }
-  if (
-    next.type === "toolcall_end" &&
-    isRecord(next.toolCall) &&
-    Object.hasOwn(next.toolCall, "arguments")
-  ) {
-    next.toolCall = {
-      ...next.toolCall,
-      arguments: transformContentText(next.toolCall.arguments, replacements, "arguments"),
-    };
-  }
-  for (const field of ["partial", "message", "error"]) {
-    if (Object.hasOwn(next, field)) {
-      next[field] = transformContentText(next[field], replacements, "message");
+  for (const replacements of layers) {
+    if (next.type === "text_end" && typeof next.content === "string") {
+      next.content = applyPluginTextReplacements(next.content, replacements);
+    }
+    if (
+      next.type === "toolcall_end" &&
+      isRecord(next.toolCall) &&
+      Object.hasOwn(next.toolCall, "arguments")
+    ) {
+      next.toolCall = {
+        ...next.toolCall,
+        arguments: transformContentText(next.toolCall.arguments, replacements, "arguments"),
+      };
+    }
+    for (const field of ["partial", "message", "error"]) {
+      if (Object.hasOwn(next, field)) {
+        next[field] = transformContentText(next[field], replacements, "message");
+      }
     }
   }
   return next as AssistantMessageEvent;
 }
+
+type IteratorFactory = MutableAssistantMessageEventStream[typeof Symbol.asyncIterator];
+const outputChains = new WeakMap<
+  IteratorFactory,
+  { original: IteratorFactory; layers: PluginTextReplacement[][]; observeTiming: boolean }
+>();
 
 function wrapStreamTextTransforms(
   stream: MutableAssistantMessageEventStream,
@@ -656,7 +668,11 @@ function wrapStreamTextTransforms(
   stream.result = async () =>
     transformContentText(await originalResult(), replacements, "message") as AssistantMessage;
 
-  const originalAsyncIterator = stream[Symbol.asyncIterator].bind(stream);
+  const current = stream[Symbol.asyncIterator];
+  const inner = outputChains.get(current);
+  const originalAsyncIterator = inner?.original ?? current.bind(stream);
+  const layers = inner ? [...inner.layers, replacements] : [replacements];
+  const timing = observeTiming || inner?.observeTiming === true;
   stream[Symbol.asyncIterator] = function () {
     return createStreamIteratorWrapper({
       iterator: originalAsyncIterator(),
@@ -666,11 +682,22 @@ function wrapStreamTextTransforms(
           ? result
           : {
               done: false as const,
-              value: transformAssistantEventText(result.value, replacements, observeTiming),
+              value:
+                layers.length > 1 && (result.value.type !== "text_delta" || result.value.partial)
+                  ? layers.reduce(
+                      (event, layer) => transformAssistantEventText(event, [layer], timing),
+                      result.value,
+                    )
+                  : transformAssistantEventText(result.value, layers, timing),
             };
       },
     });
   };
+  outputChains.set(stream[Symbol.asyncIterator], {
+    original: originalAsyncIterator,
+    layers,
+    observeTiming: timing,
+  });
   return stream;
 }
 

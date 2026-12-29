@@ -388,14 +388,8 @@ export function updateAssistantTextPrefix(
             last--;
           }
           const boundary = originals[last];
-          if (boundary && boundary !== part) {
-            const prior = boundary.project?.();
-            const group = projectPrefix(
-              prior?.end ?? boundary.end,
-              start,
-              sourceStart,
-              prior?.text,
-            );
+          if (boundary) {
+            const group = projectPrefix(boundary.end, start, sourceStart);
             if (group.end > start) {
               proof = group;
               arrival = { ...arrival, first: part.first, order: part.order };

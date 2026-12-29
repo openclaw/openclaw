@@ -5275,9 +5275,251 @@ it.each(
 );
 
 it.each(
+  [
+    {
+      name: "remove header",
+      head: "H",
+      body: "answer",
+      first: { from: /^H/u, to: "" },
+      next: { from: /^answer/u, to: "ready" },
+      expected: "ready!",
+    },
+    {
+      name: "copy and select",
+      head: "H",
+      body: "answer",
+      first: { from: /^(H)(answer)/u, to: "$2$1" },
+      next: { from: /^answer/u, to: "" },
+      expected: "H!",
+    },
+    {
+      name: "copy and discard",
+      head: "H",
+      body: "A",
+      first: { from: /A$/u, to: "$`$&$`" },
+      next: { from: /H/gu, to: "" },
+      expected: "A!",
+    },
+    {
+      name: "literal suffix",
+      head: "H",
+      body: "answer",
+      first: { from: /^(H)answer/u, to: "$1answer" },
+      next: { from: "H", to: "" },
+      expected: "answer!",
+    },
+    {
+      name: "conditional prefix",
+      head: "#",
+      body: "answer",
+      first: { from: /^#(?=answer!)/u, to: "" },
+      next: { from: /^#?answer/u, to: "ready" },
+      expected: "ready!",
+    },
+    {
+      name: "repeated input",
+      head: "src",
+      body: "/src",
+      first: { from: /^.*\//u, to: "" },
+      next: { from: /^src/u, to: "path" },
+      expected: "path!",
+    },
+    {
+      name: "consumed delimiter",
+      head: "Hanswer",
+      body: ";",
+      first: { from: /^H(answer);/u, to: "$1" },
+      next: { from: /answer/u, to: "ready" },
+      expected: "ready!",
+    },
+    {
+      name: "disambiguated suffix",
+      head: "H",
+      body: "answer",
+      first: { from: /^H(?=answer!)/u, to: "x" },
+      next: { from: /^[Hx]/u, to: "" },
+      expected: "answer!",
+    },
+  ].flatMap(({ name, head, body, first, next, expected }) =>
+    ["live", "buffered", "head held", "tail held", "replay"].map((delivery) => ({
+      name,
+      head,
+      body,
+      first,
+      next,
+      expected,
+      delivery,
+    })),
+  ),
+)(
+  "equivalent output chains: $name / $delivery",
+  async ({ head, body, first, next, expected, delivery }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const model = makeCompletionsModel();
+    const run = async (stacked: boolean) => {
+      clock.mockReturnValue(start);
+      const queue = createAssistantMessageEventStream();
+      const source = delivery === "replay" ? createAssistantMessageEventStream() : queue;
+      const inner = wrapStreamFnTextTransforms({
+        streamFn: () => queue,
+        output: stacked ? [first] : [first, next],
+      });
+      const id = stacked ? "stacked" : "single";
+      const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+        stacked ? wrapStreamFnTextTransforms({ streamFn: inner, output: [next] }) : inner,
+        {
+          runId: id,
+          provider: model.provider,
+          model: model.id,
+          api: model.api,
+          trace: createDiagnosticTraceContext(),
+          nextCallId: () => id,
+        },
+      )(model, { messages: [] });
+      for (const [ms, delta, held] of [
+        [20, head, "head held"],
+        [40, body, "tail held"],
+      ] as const) {
+        clock.mockReturnValue(start + ms);
+        source.push(
+          {
+            type: "text_delta",
+            contentIndex: 0,
+            delta,
+            ...(delivery === held || delivery === "buffered" ? { buffered: true } : {}),
+          },
+          { trackTextAppends: true },
+        );
+      }
+      if (source !== queue) {
+        const item = await source[Symbol.asyncIterator]().next();
+        if (item.done || item.value.type !== "text_delta") {
+          throw new Error("missing replay source");
+        }
+        const replay = { ...item.value };
+        copyAssistantEventTimes(item.value, replay, true);
+        queue.push(replay);
+      }
+      clock.mockReturnValue(start + 60);
+      queue.push(
+        {
+          type: "text_delta",
+          contentIndex: 0,
+          delta: "!",
+          ...(delivery === "buffered" ? { buffered: true } : {}),
+        },
+        { trackTextAppends: true },
+      );
+      clock.mockReturnValue(start + 100);
+      const message = createAssistantOutput(model);
+      message.content = [{ type: "text", text: head + body + "!" }];
+      finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+      const seen = [];
+      for await (const event of stream) {
+        if (event.type === "text_delta") {
+          seen.push({ delta: event.delta, buffered: Boolean(event.buffered) });
+        }
+      }
+      const content = (await stream.result()).content;
+      expect(seen).toMatchObject([{ delta: expected }]);
+      expect(content).toMatchObject([{ type: "text", text: expected }]);
+      await waitForDiagnosticEventsDrained();
+      await sdk.provider.forceFlush();
+      const spans = sdk.exporter
+        .getFinishedSpans()
+        .filter((span) => span.name === "openclaw.model.call");
+      expect(spans).toHaveLength(stacked ? 2 : 1);
+      const attrs = spans.at(-1)?.attributes;
+      const bound = attrs?.["openclaw.model_call.time_to_first_token_upper_bound_ms"];
+      const firstAt = attrs?.["openclaw.model_call.time_to_first_token_ms"];
+      const generation = attrs?.["openclaw.model_call.generation_duration_ms"];
+      expect(firstAt ?? bound).toBeTypeOf("number");
+      return { seen, content, firstAt, bound, generation };
+    };
+    const single = await run(false);
+    expect(await run(true)).toEqual(single);
+  },
+);
+
+it.each([false, true])("complete replay of copied owner: needs fresh=%s", async (fresh) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const source = createAssistantMessageEventStream();
+  const queue = createAssistantMessageEventStream();
+  const model = makeCompletionsModel();
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    wrapStreamFnTextTransforms({
+      streamFn: () => queue,
+      output: [{ from: fresh ? /^A(?=AB)/u : /^A/u, to: "" }],
+    }),
+    {
+      runId: "duplicate",
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "duplicate",
+    },
+  )(model, { messages: [] });
+  for (const [ms, delta] of [
+    [20, "A"],
+    [40, "!"],
+  ] as const) {
+    clock.mockReturnValue(start + ms);
+    source.push({ type: "text_delta", contentIndex: 0, delta }, { trackTextAppends: true });
+  }
+  const inner = await wrapStreamFnTextTransforms({
+    streamFn: () => source,
+    output: [{ from: /^(A)!/u, to: "$1$1" }],
+  })(model, { messages: [] });
+  const chunk = await inner[Symbol.asyncIterator]().next();
+  if (chunk.done || chunk.value.type !== "text_delta") {
+    throw new Error("missing replay");
+  }
+  expect(chunk.value.delta).toBe("AA");
+  const copy = { ...chunk.value };
+  copyAssistantEventTimes(chunk.value, copy, true);
+  queue.push(copy);
+  clock.mockReturnValue(start + 80);
+  queue.push({ type: "text_delta", contentIndex: 0, delta: "B" });
+  clock.mockReturnValue(start + 100);
+  const message = createAssistantOutput(model);
+  message.content = [{ type: "text", text: "AAB" }];
+  finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+  const seen = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      seen.push([event.delta, Boolean(event.buffered)]);
+    }
+  }
+  expect(seen).toEqual([["AB", true]]);
+  expect((await stream.result()).content).toMatchObject([{ type: "text", text: "AB" }]);
+  expect(await exportedTiming()).toEqual({
+    first: undefined,
+    bound: fresh ? 80 : 40,
+    generation: undefined,
+  });
+});
+
+it.each(
   [false, true].flatMap((stacked) =>
     [false, true].flatMap((held) =>
       [
+        {
+          name: "insert from left",
+          first: { from: /(?<=A)/u, to: ":" },
+          next: { from: "A", to: "" },
+          expected: ":B",
+          tail: false,
+        },
+        {
+          name: "insert from right",
+          first: { from: /(?=B)/u, to: ":" },
+          next: { from: "A", to: "" },
+          expected: ":B",
+          tail: true,
+        },
         {
           name: "extend matched head",
           first: { from: "A", to: "A:" },
