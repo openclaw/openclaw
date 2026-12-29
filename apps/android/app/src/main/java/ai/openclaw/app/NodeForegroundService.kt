@@ -223,7 +223,8 @@ class NodeForegroundService : Service() {
       .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
       .apply {
         if (observedRuntime?.messageSpeechState?.value?.isActive == true) {
-          addAction(0, nativeString("Stop speaking"), servicePendingIntent(ACTION_STOP_MESSAGE_SPEECH, requestCode = 3))
+          val stopSpeaking = servicePendingIntent(ACTION_STOP_MESSAGE_SPEECH, requestCode = 3)
+          addAction(0, nativeString("Stop speaking"), stopSpeaking).setDeleteIntent(stopSpeaking)
         }
       }.addAction(0, nativeString("Disconnect"), servicePendingIntent(ACTION_STOP, requestCode = 2))
       .build()

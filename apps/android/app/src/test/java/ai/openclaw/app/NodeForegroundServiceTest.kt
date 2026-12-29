@@ -178,7 +178,9 @@ class NodeForegroundServiceTest {
       }
       assertEquals("m1", runtime.messageSpeechState.value?.messageId)
 
-      val intent = Shadows.shadowOf(checkNotNull(stopSpeaking()).actionIntent).savedIntent
+      val stopIntent = checkNotNull(stopSpeaking()).actionIntent
+      assertEquals(stopIntent, Shadows.shadowOf(service).lastForegroundNotification.deleteIntent)
+      val intent = Shadows.shadowOf(stopIntent).savedIntent
       service.onStartCommand(intent, 0, 2)
       assertNull(runtime.messageSpeechState.value)
       drainWithMainLooper {
