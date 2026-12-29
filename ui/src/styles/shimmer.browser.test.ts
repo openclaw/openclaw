@@ -331,17 +331,27 @@ fixture.describe("Control UI shimmer", () => {
       expect(overflow).toEqual([0, 0, 0, 0, 0]);
     });
   });
-  it("truncates the light the way its label truncates", async () => {
+  it("truncates the light exactly where its label truncates", async () => {
     await withBrowserPage(fixture.page({ reducedMotion: "no-preference" }), async (page) => {
-      const label = (overflow: string) =>
-        `<div class="text-shimmer" style="width:60px;overflow:hidden;white-space:nowrap;text-overflow:${overflow}">Reviewing the release${light("Reviewing the release")}</div>`;
+      const text = "Reviewing every release note and checking each screenshot against main";
+      const label = (style: string) =>
+        `<div class="text-shimmer" style="overflow:hidden;white-space:nowrap;text-overflow:${style}">${text}${light(text)}</div>`;
+      const recap = (spinner: string) =>
+        `<div class="activity-feed__session-row">${spinner}<p class="activity-feed__recap-text text-shimmer">${text}${light(text)}</p></div>`;
       await page.setContent(
-        styleDocument(readStyles("styles/base"), label("clip") + label("ellipsis")),
+        styleDocument(
+          `${readStyles("styles/base", "styles/activity")}
+          #labels { width: 200px; --muted: #888; --text: #888; }
+          .shimmer-light * { animation: none !important; mask: none !important; }
+          .lit > .text-shimmer, .lit .activity-feed__recap-text { -webkit-text-fill-color: transparent; }
+          .plain .shimmer-light { display: none; }`,
+          `<div id="labels" class="activity-feed plain">${label("clip")}${label("ellipsis")}${recap("")}${recap('<i class="session-row__spinner"></i>')}</div>`,
+        ),
       );
-      const truncation = await page
-        .locator(".shimmer-light > span > span")
-        .evaluateAll((texts) => texts.map((text) => getComputedStyle(text).textOverflow));
-      expect(truncation).toEqual(["clip", "ellipsis"]);
+      const labels = page.locator("#labels");
+      const plain = await labels.screenshot();
+      await labels.evaluate((element) => element.classList.replace("plain", "lit"));
+      expect((await labels.screenshot()).equals(plain)).toBe(true);
     });
   });
   it("runs both sweeps on compositor properties and stops them in forced colors", async () => {

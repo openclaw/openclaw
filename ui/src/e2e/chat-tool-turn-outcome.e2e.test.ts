@@ -604,10 +604,12 @@ suite.define(() => {
       .locator(".chat-tool-row__cmd")
       .first()
       .evaluate((node) => {
-        const style = getComputedStyle(node);
-        return { animationName: style.animationName, color: style.color };
+        return {
+          animations: node.getAnimations({ subtree: true }).length,
+          color: getComputedStyle(node).color,
+        };
       });
-    expect(settled.animationName).toBe("none");
+    expect(settled.animations).toBe(0);
     expect(settled.color).not.toBe("rgba(0, 0, 0, 0)");
     const failedRow = page.locator(".chat-tool-msg-summary").first();
     expect(await failedRow.getByText("failed", { exact: true }).isVisible()).toBe(true);
