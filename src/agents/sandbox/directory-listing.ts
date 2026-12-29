@@ -1,0 +1,60 @@
+import { isUtf8 } from "node:buffer";
+import { omitOpenClawIdKeys } from "../openclaw-id-key-path.js";
+import type {
+  SandboxBackendCommandParams,
+  SandboxBackendCommandResult,
+} from "./backend-handle.types.js";
+import type { AdmittedDirectoryEntry } from "./fs-bridge.types.js";
+
+// Verify the physical cwd and enumerate "." in the same shell. A marker
+// preserves trailing newlines in the directory name across command substitution.
+const script = [
+  "# openclaw-pinned-directory-listing",
+  'CDPATH= cd -P "$1" || exit 1',
+  "opened=$(pwd -P && printf x) || exit 1",
+  'if [ "${opened%??}" != "$2" ]; then echo "Directory changed after authorization" >&2; exit 1; fi',
+  "set -- .",
+  'find "$1" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\000" "$kind" "$name"; done\' sh {} +',
+].join("\n");
+
+export async function listVerifiedDirectory(params: {
+  run: (command: SandboxBackendCommandParams) => Promise<SandboxBackendCommandResult>;
+  requestedPath: string;
+  guestPath: string;
+  identityPaths: Iterable<string>;
+  signal?: AbortSignal;
+}): Promise<AdmittedDirectoryEntry[]> {
+  params.signal?.throwIfAborted();
+  const { code, stdout, stderr } = await params.run({
+    script,
+    args: [params.requestedPath, params.guestPath],
+    allowFailure: true,
+    signal: params.signal,
+  });
+  params.signal?.throwIfAborted();
+  if (code !== 0) {
+    throw new Error(stderr.toString("utf8") || "Directory listing failed");
+  }
+  let entries: AdmittedDirectoryEntry[] = [];
+  for (let start = 0; start < stdout.length;) {
+    const end = stdout.indexOf(0, start);
+    if (end < 0) {
+      throw new Error("Incomplete directory listing");
+    }
+    const entry = stdout.subarray(start, end);
+    start = end + 1;
+    if (entry.length < 2 || !isUtf8(entry)) {
+      continue;
+    }
+    const value = entry.toString("utf8");
+    entries.push({ name: value.slice(1), isDirectory: value[0] === "d", isFile: value[0] === "f" });
+  }
+  for (const directory of params.identityPaths) {
+    entries = omitOpenClawIdKeys(directory, entries).map((entry) => ({
+      name: entry.name,
+      isDirectory: entry.isDirectory,
+      isFile: entry.isFile === true,
+    }));
+  }
+  return entries;
+}

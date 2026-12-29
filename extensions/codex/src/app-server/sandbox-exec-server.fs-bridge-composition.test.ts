@@ -263,6 +263,11 @@ it.runIf(process.platform !== "win32")(
         sandbox: policy,
       });
 
+    await expect(
+      rpc(socket, "fs/readDirectory", { path: "file:///workspace/public", sandbox: policy }),
+    ).resolves.toMatchObject({
+      entries: expect.arrayContaining([{ fileName: "ok.txt", isDirectory: false, isFile: true }]),
+    });
     await fs.mkdir(local("private/nested"));
     await fs.writeFile(local("private/nested/secret.txt"), "denied");
     await expect(

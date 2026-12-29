@@ -220,6 +220,10 @@ export class SandboxFsPathGuard {
     target: SandboxResolvedFsPath,
     signal?: AbortSignal,
   ): Promise<[string, ...string[]]> {
+    return (await this.resolveReadPolicyPathsWithTarget(target, signal)).policyPaths;
+  }
+
+  async resolveReadPolicyPathsWithTarget(target: SandboxResolvedFsPath, signal?: AbortSignal) {
     const resolved = await this.resolveCanonicalReadTarget(target, "authorize file reads", signal);
     const observedPath = await resolveIdentityPathViaExistingAncestor(resolved.canonicalHostPath);
     const first = this.policyPathForCanonicalHostIdentity(resolved.target, observedPath);
@@ -379,7 +383,7 @@ export class SandboxFsPathGuard {
         paths.push(policyPath);
       }
     }
-    return paths;
+    return { ...resolved, policyPaths: paths };
   }
 
   private mountMayNameSource(

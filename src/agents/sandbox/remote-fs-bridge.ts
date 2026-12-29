@@ -17,6 +17,7 @@ import type {
   SandboxBackendCommandResult,
   SandboxFsBridgeContext,
 } from "./backend-handle.types.js";
+import { listVerifiedDirectory } from "./directory-listing.js";
 import { SANDBOX_FILE_IDENTITY } from "./file-mutation-identity.js";
 import {
   buildPinnedMutationArgs,
@@ -99,7 +100,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   );
 
   readonly copySourceAdmission: CopySourceAdmission = {
-    resolvePolicyPaths: async (params) => await this.resolveCopySourcePolicyPaths(params),
+    resolvePolicyPaths: async (params) => (await this.resolveReadPaths(params, "copy")).policyPaths,
     readDirectory: async (params) => await this.readAdmittedDirectoryEntries(params),
   };
 
@@ -140,11 +141,32 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return canonicalPath;
   }
 
-  private async resolveCopySourcePolicyPaths(params: {
-    filePath: string;
-    cwd?: string;
-    signal?: AbortSignal;
-  }): Promise<[string, ...string[]]> {
+  async prepareDirectoryListing(
+    params: Parameters<NonNullable<SandboxFsBridge["prepareDirectoryListing"]>>[0],
+  ): ReturnType<NonNullable<SandboxFsBridge["prepareDirectoryListing"]>> {
+    const { guestPath, policyPaths } = await this.resolveReadPaths(params, "directory");
+    const requestedPath = this.resolveTarget(params).containerPath;
+    return {
+      policyPaths,
+      readEntries: () =>
+        listVerifiedDirectory({
+          run: (command) => this.runtime.runRemoteShellScript(command),
+          requestedPath,
+          guestPath,
+          identityPaths: new Set([guestPath, ...policyPaths]),
+          signal: params.signal,
+        }),
+    };
+  }
+
+  private async resolveReadPaths(
+    params: {
+      filePath: string;
+      cwd?: string;
+      signal?: AbortSignal;
+    },
+    mode: "copy" | "directory",
+  ): Promise<{ guestPath: string; policyPaths: [string, ...string[]] }> {
     const target = this.resolveTarget(params);
     const mounts = this.getMounts();
     const sourcePath = target.containerPath;
@@ -178,7 +200,9 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     };
     const script = [
       "set -eu",
-      "# openclaw-remote-copy-admission",
+      mode === "directory"
+        ? "# openclaw-remote-directory-admission"
+        : "# openclaw-remote-copy-admission",
       'source_path="$1"',
       'selected_root="$2"',
       "shift 2",
@@ -239,6 +263,9 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       '  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do p=${p%/}; done',
       '  printf "%s." "${p##*/}"',
       "}",
+      ...(mode === "directory"
+        ? ['[ -d "$source_path" ] || LC_ALL=C stat -L -- "$source_path/" >/dev/null']
+        : []),
       'if [ -d "$source_path" ]; then',
       "  kind=dir",
       '  probe_path="$source_path"',
@@ -253,6 +280,12 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       "fi",
       'probe_raw=$(canon_with_suffix "$probe_path") || fatal "Sandbox path canonicalization failed; cannot authorize file reads: $source_path"',
       "probe_canon=${probe_raw%.}",
+      ...(mode === "directory"
+        ? [
+            '[ "$kind" = dir ] || fatal "Directory changed after authorization"',
+            'printf "%s\\0" "$probe_canon"',
+          ]
+        : []),
       'selected_raw=$(readlink -n -f -- "$selected_root" && printf .) || fatal "Sandbox path canonicalization failed; cannot authorize file reads: $source_path"',
       "selected_canon=${selected_raw%.}",
       'endpoint=$(path_status "$source_path")',
@@ -403,6 +436,10 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     if (fatalIndex >= 0) {
       throw new Error(tokens[fatalIndex + 1] ?? canonicalizationError().message);
     }
+    const guestPath = mode === "directory" ? tokens.shift() : sourcePath;
+    if (!guestPath || !path.posix.isAbsolute(guestPath)) {
+      throw canonicalizationError();
+    }
     const paths: string[] = [];
     for (const token of tokens) {
       if (!token) {
@@ -417,7 +454,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       throw canonicalizationError();
     }
     // SAFETY: the guard above establishes paths has at least one element.
-    return paths as [string, ...string[]];
+    return { guestPath, policyPaths: paths as [string, ...string[]] };
   }
 
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {

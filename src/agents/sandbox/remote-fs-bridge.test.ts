@@ -475,6 +475,20 @@ describe("remote sandbox fs bridge", () => {
         }),
         runtime,
       });
+      await fixture.put("team/openclaw-id/note.txt", "ok");
+      await fs.symlink("team", path.join(fixture.workspaceDir, "alias-team"));
+      const listing = await bridge.prepareDirectoryListing!({
+        filePath: path.join(agentRoot, "alias-team/openclaw-id"),
+      });
+
+      expect(listing.policyPaths).toEqual([
+        path.join(agentRoot, "team/openclaw-id"),
+        path.join(fixture.workspaceDir, "team/openclaw-id"),
+      ]);
+      await fixture.put("team/openclaw-id/gateway.key", "protected");
+      await expect(listing.readEntries()).resolves.toEqual([
+        { name: "note.txt", isFile: true, isDirectory: false },
+      ]);
       await expect(
         bridge.copySourceAdmission!.resolvePolicyPaths({ filePath: "team/inbox" }),
       ).resolves.toEqual(

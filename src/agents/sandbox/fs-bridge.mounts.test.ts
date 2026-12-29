@@ -54,16 +54,42 @@ describe("sandbox effective filesystem mounts", () => {
           sandbox: mountedSandbox(workspace, { binds: [`${keys}:/workspace/cache:ro`] }),
         });
         mockContainerCanonicalPaths({ "/workspace/alias": "/workspace/cache" });
-        const run = mockedExecDockerRaw.getMockImplementation()!;
-        const ordinary = { name: "status.json", isDirectory: false };
-        mockedExecDockerRaw.mockImplementation(async (args, options) =>
-          getDockerArg(args, 1) === "readdir"
-            ? dockerExecResult(
-                JSON.stringify([ordinary, { name: "gateway-v2.key", isDirectory: false }]),
-              )
-            : run(args, options),
+        const listing = await bridge.prepareDirectoryListing!({ filePath: "alias" });
+        expect(listing.policyPaths).toContain("/workspace/cache");
+        expectOnlyCanonicalPathCommands();
+        mockedExecDockerRaw.mockResolvedValueOnce({
+          ...dockerExecResult(""),
+          stdout: Buffer.concat([
+            Buffer.from("fgateway-v2.key\0"),
+            Buffer.from([102, 255, 0]),
+            Buffer.from("fstatus.json\0"),
+          ]),
+        });
+        await expect(listing.readEntries()).resolves.toEqual([
+          { name: "status.json", isFile: true, isDirectory: false },
+        ]);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "checks the guest directory spelling alongside its host aliases without listing for copy",
+    async () => {
+      await withTempDir("openclaw-directory-policy-", async (workspace) => {
+        const actual = path.join(workspace, "actual");
+        await fs.mkdir(actual);
+        await fs.symlink("actual", path.join(workspace, "guest"));
+        const bridge = createSandboxFsBridge({
+          sandbox: mountedSandbox(workspace, { binds: [`${actual}:/data:ro`] }),
+        });
+        mockContainerCanonicalPaths({ "/workspace/alias": "/workspace/guest" });
+        const listing = await bridge.prepareDirectoryListing!({ filePath: "alias" });
+
+        expect(listing.policyPaths).toEqual(
+          expect.arrayContaining(["/workspace/actual", "/data", "/workspace/guest"]),
         );
-        await expect(bridge.readDirectory!({ filePath: "alias" })).resolves.toEqual([ordinary]);
+        expect(mockedExecDockerRaw).toHaveBeenCalledTimes(1);
+        expectOnlyCanonicalPathCommands();
       });
     },
   );

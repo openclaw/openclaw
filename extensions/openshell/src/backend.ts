@@ -769,6 +769,20 @@ class OpenShellSandboxBackendImpl {
         return bridge.pathMappings;
       },
       resolvePath: (params) => bridge.resolvePath(params),
+      prepareDirectoryListing: async ({ filePath, signal }) => {
+        const guest = createRemoteShellSandboxFsBridge({
+          sandbox,
+          runtime: this.asHandle(),
+          mirrorListing: true,
+        });
+        if (!guest.prepareDirectoryListing) {
+          throw new Error("OpenShell guest directory admission is unavailable");
+        }
+        return guest.prepareDirectoryListing({
+          filePath: bridge.resolvePath({ filePath }).containerPath,
+          signal,
+        });
+      },
       readFile: (params) =>
         this.runWorkspaceOperation(() => bridge.readFile(params), params.signal),
       readDirectory: (params) =>

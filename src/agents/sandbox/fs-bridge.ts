@@ -17,6 +17,7 @@ import type {
   SandboxBackendCommandResult,
   SandboxFsBridgeContext,
 } from "./backend-handle.types.js";
+import { listVerifiedDirectory } from "./directory-listing.js";
 import { SANDBOX_FILE_IDENTITY } from "./file-mutation-identity.js";
 import {
   buildPinnedMutationPlan,
@@ -134,6 +135,33 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       this.resolveResolvedPath(params),
       params.signal,
     );
+  }
+
+  async prepareDirectoryListing(
+    params: Parameters<NonNullable<SandboxFsBridge["prepareDirectoryListing"]>>[0],
+  ) {
+    const { target, canonicalHostPath, policyPaths } =
+      await this.pathGuard.resolveReadPolicyPathsWithTarget(
+        this.resolveResolvedPath(params),
+        params.signal,
+      );
+    // Host spelling can differ from the physical path the guest will pin.
+    const guestPath = target.containerPath;
+    if (!policyPaths.includes(guestPath)) {
+      policyPaths.push(guestPath);
+    }
+    const requestedPath = this.resolveResolvedPath(params).containerPath;
+    return {
+      policyPaths,
+      readEntries: () =>
+        listVerifiedDirectory({
+          run: (command) => this.sandbox.backend.runShellCommand(command),
+          requestedPath,
+          guestPath,
+          identityPaths: [canonicalHostPath],
+          signal: params.signal,
+        }),
+    };
   }
 
   async resolvePinnedMutationTarget(
