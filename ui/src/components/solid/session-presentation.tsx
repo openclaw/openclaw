@@ -82,6 +82,7 @@ function SessionAttentionIcon(props: { attention: SidebarSessionAttention; size:
     </Show>
   );
 }
+const PAIR_TRACE_PATH = "M0 -9.165A10 10 0 1 1 0 9.165A10 10 0 1 1 0 -9.165Z";
 export function SessionGlyph(props: {
   content: JSX.Element;
   running: boolean;
@@ -126,14 +127,11 @@ export function SessionGlyph(props: {
             aria-label={label()}
           >
             <svg viewBox="-16 -11 32 22" aria-hidden="true">
-              <path
-                class="session-glyph__trace-track"
-                d="M0 -9.165A10 10 0 1 1 0 9.165A10 10 0 1 1 0 -9.165Z"
-              />
+              <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
               <Show when={props.queued}>
                 <path
                   class="session-glyph__trace-run"
-                  d="M0 -9.165A10 10 0 1 1 0 9.165A10 10 0 1 1 0 -9.165Z"
+                  d={PAIR_TRACE_PATH}
                   pathLength="100"
                   stroke-dasharray="42 58"
                   stroke-linecap="round"

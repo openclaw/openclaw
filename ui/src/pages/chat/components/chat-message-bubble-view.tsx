@@ -16,8 +16,6 @@ import {
 } from "solid-js";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
-import { SanitizedHtml } from "../../../components/solid/sanitized-html.tsx";
-import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
@@ -411,13 +409,6 @@ function VideoPreview(
 function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messageKey">) {
   const disclosureId = () => `reasoning:${props.messageKey}`;
   const open = () => props.options.isUserMessageExpanded?.(disclosureId()) ?? false;
-  const thinking = () => props.options.isStreaming && !props.state().bodyMarkdown;
-  const lit = () => thinking() && !open();
-  const html = createMemo(() =>
-    toSanitizedMarkdownHtml(props.state().reasoningMarkdown ?? "", {
-      codeBlockInteraction: "interactive",
-    }),
-  );
   return (
     <div class="chat-reasoning">
       <button
@@ -435,18 +426,13 @@ function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messa
           <Icon name="chevronRight" />
         </span>
       </button>
-      <div
-        class={["chat-thinking", { "chat-thinking--closed": !open(), "text-shimmer": lit() }]}
+      <MarkdownText
+        class={open() ? "chat-thinking" : "chat-thinking chat-thinking--preview"}
         inert={!open()}
-      >
-        <MarkdownText class={open() ? "" : "chat-thinking--preview"} content={html()} />
-        <ShimmerLight active={lit()}>
-          <SanitizedHtml
-            class="chat-thinking--preview"
-            html={html().split("</p>", 2).join("</p>")}
-          />
-        </ShimmerLight>
-      </div>
+        content={toSanitizedMarkdownHtml(props.state().reasoningMarkdown ?? "", {
+          codeBlockInteraction: "interactive",
+        })}
+      />
     </div>
   );
 }

@@ -14,13 +14,9 @@
   grid-column: 2 / -1;
 }
 
-.chat-thinking--closed {
-  grid-area: 1 / 2;
-  min-width: 0;
-}
-
 .chat-thinking--preview {
   display: -webkit-box;
+  grid-area: 1 / 2;
   margin-top: -1em;
   overflow: hidden;
   -webkit-box-orient: vertical;
