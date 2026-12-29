@@ -31,6 +31,7 @@ type ThreadBindingsGlobalState = {
   loadedBindings: boolean;
   loadingBindings?: Promise<void>;
   loadedPersistentBindings: boolean;
+  restoredBindings?: boolean;
   persistenceAvailable: boolean;
   lastPersistedAtMs: number;
   mutationTail: Promise<void>;
@@ -96,6 +97,13 @@ export function shouldDefaultPersist(): boolean {
 
 export function getThreadBindingsRuntime() {
   return getOptionalDiscordRuntime() ?? THREAD_BINDINGS_STATE.ownerRuntime ?? getDiscordRuntime();
+}
+
+export function markThreadBindingPersistenceUnavailable(): void {
+  const owner = THREAD_BINDINGS_STATE.ownerRuntime;
+  if (!owner || (getOptionalDiscordRuntime() ?? owner) === owner) {
+    THREAD_BINDINGS_STATE.persistenceAvailable = false;
+  }
 }
 
 export function openThreadBindingsStore() {
@@ -334,10 +342,12 @@ function beginBindingsLoad() {
   BINDINGS_BY_SESSION_KEY.clear();
   REUSABLE_WEBHOOKS_BY_ACCOUNT_CHANNEL.clear();
   THREAD_BINDINGS_STATE.loadedPersistentBindings = false;
+  THREAD_BINDINGS_STATE.restoredBindings = false;
 }
 
 function restoreBindings(entries: PluginStateEntry<ThreadBindingRecord>[]) {
   THREAD_BINDINGS_STATE.persistenceAvailable = true;
+  THREAD_BINDINGS_STATE.restoredBindings = true;
   THREAD_BINDINGS_STATE.loadedPersistentBindings = entries.length > 0;
   for (const entry of entries) {
     const normalized = normalizePersistedBinding(entry.key, entry.value);
@@ -356,7 +366,7 @@ export function ensureBindingsLoaded() {
   try {
     entries = openThreadBindingsStore().entries();
   } catch {
-    THREAD_BINDINGS_STATE.persistenceAvailable = false;
+    markThreadBindingPersistenceUnavailable();
     return;
   }
   restoreBindings(entries);
@@ -369,7 +379,7 @@ async function loadBindingsAsync() {
   } catch {
     if (!THREAD_BINDINGS_STATE.loadedBindings) {
       beginBindingsLoad();
-      THREAD_BINDINGS_STATE.persistenceAvailable = false;
+      markThreadBindingPersistenceUnavailable();
       logVerbose("discord thread binding persistence unavailable; keeping bindings in memory");
     }
     return;
@@ -379,6 +389,21 @@ async function loadBindingsAsync() {
   }
   beginBindingsLoad();
   restoreBindings(entries);
+}
+
+export async function retryRefusedBindingsLoad(): Promise<void> {
+  const runtime = getOptionalDiscordRuntime();
+  const owner = THREAD_BINDINGS_STATE.ownerRuntime;
+  const refused = THREAD_BINDINGS_STATE.restoredBindings === false;
+  if (!runtime || !owner || runtime === owner || !refused) {
+    return;
+  }
+  const kept = [...BINDINGS_BY_THREAD_ID.values()];
+  THREAD_BINDINGS_STATE.loadedBindings = false;
+  await ensureBindingsLoadedAsync();
+  for (const record of kept) {
+    setBindingRecord(record);
+  }
 }
 
 export async function ensureBindingsLoadedAsync(): Promise<void> {

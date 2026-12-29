@@ -31,6 +31,7 @@ type SentMessageBucket = {
 
 type SentMessageState = {
   bucketsByScope: Map<string, Promise<SentMessageBucket>>;
+  unhydrated?: Map<string, SentMessageBucket>;
 };
 
 function openSentMessageStore(): SentMessagePersistentStore {
@@ -56,7 +57,7 @@ function cleanupExpired(
   }
 }
 
-async function readPersistedSentMessages(scopeKey: string): Promise<SentMessageStore> {
+async function readPersistedSentMessages(scopeKey: string): Promise<SentMessageStore | undefined> {
   const now = Date.now();
   const store: SentMessageStore = new Map();
   try {
@@ -70,6 +71,7 @@ async function readPersistedSentMessages(scopeKey: string): Promise<SentMessageS
     }
   } catch (error) {
     logVerbose(`telegram: failed to read sent-message cache: ${String(error)}`);
+    return undefined;
   }
   return store;
 }
@@ -93,14 +95,34 @@ function getSentMessageBucket(scopeKey: string): Promise<SentMessageBucket> {
   const state = resolveGlobalSingleton<SentMessageState>(TELEGRAM_SENT_MESSAGES_STATE_KEY, () => ({
     bucketsByScope: new Map(),
   }));
-  const existing = state.bucketsByScope.get(scopeKey);
-  if (existing) {
-    return existing;
-  }
-  const bucket = readPersistedSentMessages(scopeKey).then((store) => ({
-    store,
-    nextCleanupAt: Date.now() + CLEANUP_INTERVAL_MS,
-  }));
+  return state.bucketsByScope.get(scopeKey) ?? loadSentMessageBucket(state, scopeKey);
+}
+
+function loadSentMessageBucket(
+  state: SentMessageState,
+  scopeKey: string,
+): Promise<SentMessageBucket> {
+  const unhydrated = (state.unhydrated ??= new Map());
+  const kept = unhydrated.get(scopeKey);
+  unhydrated.delete(scopeKey);
+  const bucket: Promise<SentMessageBucket> = readPersistedSentMessages(scopeKey).then((store) => {
+    if (!store) {
+      const retry = kept ?? { store: new Map(), nextCleanupAt: Date.now() + CLEANUP_INTERVAL_MS };
+      if (state.bucketsByScope.get(scopeKey) === bucket) {
+        state.bucketsByScope.delete(scopeKey);
+        unhydrated.set(scopeKey, retry);
+      }
+      return retry;
+    }
+    for (const [chatId, ids] of kept?.store ?? []) {
+      const messages = store.get(chatId) ?? new Map<string, number>();
+      store.set(chatId, messages);
+      for (const [id, at] of ids) {
+        messages.set(id, Math.max(messages.get(id) ?? 0, at));
+      }
+    }
+    return { store, nextCleanupAt: Date.now() + CLEANUP_INTERVAL_MS };
+  });
   state.bucketsByScope.set(scopeKey, bucket);
   return bucket;
 }

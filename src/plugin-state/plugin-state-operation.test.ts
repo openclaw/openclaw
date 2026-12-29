@@ -187,6 +187,35 @@ const afterExecute = (
     });
 };
 
+it("stops runtime reads, receipts and empty batch lookups once the plugin is replaced", async () => {
+  let live = true;
+  const runtime = createPluginStateRuntimeStores(
+    "operation-test",
+    () => {
+      if (!live) {
+        throw new Error('Plugin "operation-test" runtime is no longer active.');
+      }
+    },
+    () => ({ resolve: () => moduleSource }),
+  );
+  const store = runtime.openKeyedStoreV2<string>(options("runtime-receipt"));
+  await store.register("key", "original");
+  const operation = store.createOperation<FixtureOperations>([store], handler);
+  const receipt = await read(operation);
+  receipt.assertCurrent();
+  sqliteWorkerOwnerProbe.command(
+    stateWorkerStore,
+    async (command, executeOptions, scope) => {
+      live = false;
+      return await scope.execute(command, executeOptions);
+    },
+    { once: true },
+  );
+  await expect(read(operation)).rejects.toThrow();
+  expect(receipt.assertCurrent).toThrow(/runtime is no longer active/u);
+  await expect(store.lookupMany([])).rejects.toThrow(/runtime is no longer active/u);
+});
+
 it("releases completed conversation namespaces while their plugin store rows stay readable", async () => {
   const env = { ...state().env, OPENCLAW_STATE_DIR: state().path("conversation-epochs") };
   const runtime = createPluginStateRuntimeStores("conversation-retention", () => {});

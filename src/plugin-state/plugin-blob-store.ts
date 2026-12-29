@@ -108,7 +108,9 @@ function createPluginBlobStoreInternal<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
   env?: NodeJS.ProcessEnv,
+  admit?: () => void,
 ): PluginBlobStoreWithReceipts<TMetadata> {
+  admit?.();
   if (pluginId.startsWith("core:")) {
     throw invalidInput("Plugin ids starting with 'core:' are reserved for core consumers.", "open");
   }
@@ -141,7 +143,7 @@ function createPluginBlobStoreInternal<TMetadata>(
     defaultTtlMs,
   });
 
-  const scope = { pluginId, namespace, ...(env ? { env } : {}) };
+  const scope = { pluginId, namespace, admit, ...(env ? { env } : {}) };
   const prepareWrite = (
     key: string,
     bytes: Uint8Array,
@@ -219,8 +221,9 @@ function createPluginBlobStoreInternal<TMetadata>(
 export function createPluginBlobStore<TMetadata>(
   pluginId: string,
   options: OpenBlobStoreOptions,
+  admit?: () => void,
 ): PluginBlobStoreWithReceipts<TMetadata> {
-  return createPluginBlobStoreInternal<TMetadata>(pluginId, options);
+  return createPluginBlobStoreInternal<TMetadata>(pluginId, options, undefined, admit);
 }
 
 export function createPluginBlobStoreForTests<TMetadata>(

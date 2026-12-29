@@ -303,7 +303,7 @@ Plugin worker stores using `configureSqliteConnectionPragmas` from
 
     `openChannelIngressDrain(...)` processes that queue (or creates one). It handles stale-claim recovery, one claim at a time per lane, completion, retry and dead-letter, optional pre-adoption supersede, and a claim-to-adoption stall timeout. Connect it to reply generation with `turnAdoptionLifecycle` (via `bindIngressLifecycleToReplyOptions` from `plugin-sdk/channel-outbound`). Your channel plugin handles enqueueing, lane keys, non-retryable classification, and supersede authorization.
 
-    `openBlobStore`, `openKeyedStoreV2`, `openChannelIngressQueue`, `openChannelIngressDrain`, and the older `openKeyedStore` and `openSyncKeyedStore` are available to every loaded plugin. Each handle is bound to the calling plugin's namespace. Hook agent turns and Gateway scope elevation need a trusted plugin; see [Plugin runtime trust refused](/tools/plugin#plugin-runtime-trust-refused).
+    `openBlobStore`, `openKeyedStoreV2`, `openChannelIngressQueue`, `openChannelIngressDrain`, and the older `openKeyedStore` and `openSyncKeyedStore` are available to every loaded plugin. Each handle is bound to the calling plugin's namespace. After a plugin is replaced, its old keyed, V2, sync and Blob store handles refuse new calls. Queued work is refused when it starts: a keyed write at its transaction, a Blob write at handoff to the Blob worker, so one already there still runs. Started work finishes. Ingress queues keep their own checks. Hook agent turns and Gateway scope elevation need a trusted plugin; see [Plugin runtime trust refused](/tools/plugin#plugin-runtime-trust-refused).
 
   </Accordion>
 </AccordionGroup>

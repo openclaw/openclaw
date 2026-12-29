@@ -517,6 +517,24 @@ describe("Telegram outbound history over HTTP and SQLite", () => {
     expect(await wasSentByBot(123, 2, cfg)).toBe(true);
   });
 
+  it("retries ownership hydration after a refused first read", async () => {
+    await recordSentMessage(123, 1, cfg);
+    resetTelegramSentMessageCacheForTest();
+    let refused = true;
+    mockStore((store) => ({
+      ...store,
+      entries: async () => {
+        if (refused) {
+          refused = false;
+          throw new Error('Plugin "telegram" runtime is no longer active.');
+        }
+        return await store.entries();
+      },
+    }));
+    expect(await wasSentByBot(123, 1, cfg)).toBe(false);
+    expect(await wasSentByBot(123, 1, cfg)).toBe(true);
+  });
+
   it("keeps ownership best-effort when its backing store is unavailable", async () => {
     mockStore((store) => ({
       ...store,

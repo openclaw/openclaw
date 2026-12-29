@@ -8,6 +8,7 @@ import {
   PERSIST_BY_ACCOUNT_ID,
   THREAD_BINDINGS_STATE,
   getThreadBindingsRuntime,
+  markThreadBindingPersistenceUnavailable,
   openThreadBindingsStore,
   openThreadBindingsStoreAsync,
   removeBindingRecord,
@@ -150,7 +151,7 @@ export async function commitBindingRecord(params: {
           );
         }
       } else {
-        THREAD_BINDINGS_STATE.persistenceAvailable = false;
+        markThreadBindingPersistenceUnavailable();
         logVerbose("discord thread binding persistence unavailable; keeping bindings in memory");
       }
     }
@@ -220,7 +221,7 @@ export function updateBindingRecordSync(params: {
       const updated = persistBindingsSync(params);
       return updated ?? null;
     } catch {
-      THREAD_BINDINGS_STATE.persistenceAvailable = false;
+      markThreadBindingPersistenceUnavailable();
       logVerbose("discord thread binding persistence unavailable; keeping bindings in memory");
     }
   }
@@ -249,7 +250,7 @@ export function removeBindingRecordSync(bindingKey: string): ThreadBindingRecord
     persistBindingsSync();
     return removed;
   } catch {
-    THREAD_BINDINGS_STATE.persistenceAvailable = false;
+    markThreadBindingPersistenceUnavailable();
     return removed ?? removeBindingRecord(bindingKey);
   }
 }

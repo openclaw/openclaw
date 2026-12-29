@@ -29,6 +29,7 @@ export async function capturePluginStateNativeBindingFacts(
   assertValueCurrent?: (value: unknown) => void,
 ): Promise<PluginStatePinnedEntry> {
   const { options } = store;
+  store.admit?.();
   const context = captureOpenClawStateWorkerContext({ env: options.env });
   const identity = () => context.admission.identity.key;
   const scope = { pluginId: options.pluginId, namespace: options.namespace, key };
@@ -76,6 +77,7 @@ export async function capturePluginStateNativeBindingFacts(
       ...scope,
       env: options.env,
       context,
+      admit: store.admit,
       assertActive: store.assertCurrent,
       sessionEntryCurrent: store.sessionEntryCurrent,
     });
@@ -110,6 +112,7 @@ export async function capturePluginStateNativeBindingFacts(
           throw new Error("Native binding committed state is unavailable");
         }
         if (authority) {
+          store.admit?.();
           assertPublicationCurrent();
           store.assertCurrent?.();
         }
