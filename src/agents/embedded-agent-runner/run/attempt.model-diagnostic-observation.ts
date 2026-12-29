@@ -61,6 +61,9 @@ function earlierOutput(current: OutputArrival | undefined, next: OutputArrival):
   if (next.order !== undefined && current.order !== undefined && next.order !== current.order) {
     return next.order < current.order ? next : current;
   }
+  if (next.delivery !== undefined && next.delivery === current.delivery && next.buffered) {
+    return next;
+  }
   return (next.delivery ?? Infinity) < (current.delivery ?? Infinity) ? next : current;
 }
 
@@ -446,29 +449,33 @@ function observeModelResponse(
                 ? partial.content[toolIndex]
                 : undefined;
         const identity = !implicit && isNormalizedToolCall(block) ? block : undefined;
+        const candidate = {
+          acceptance: decision,
+          elapsed: arrival,
+          order: timing?.order,
+          delivery: state.delivery,
+          buffered:
+            toolSnapshot !== undefined ||
+            value.type !== "toolcall_delta" ||
+            value.buffered === true,
+          snapshotsSeen: timing?.snapshotsSeen,
+          contentIndex: toolIndex,
+          implicit,
+          id: identity?.id,
+          name: identity?.name,
+        };
         if (
-          !previous ||
-          previous.acceptance !== decision ||
-          previous.contentIndex !== toolIndex ||
-          previous.id !== identity?.id ||
-          previous.name !== identity?.name ||
-          arrival < previous.elapsed
+          previous &&
+          previous.acceptance === decision &&
+          previous.contentIndex === toolIndex &&
+          previous.id === candidate.id &&
+          previous.name === candidate.name
         ) {
-          tools.push({
-            acceptance: decision,
-            elapsed: arrival,
-            order: timing?.order,
-            delivery: state.delivery,
-            buffered:
-              toolSnapshot !== undefined ||
-              value.type !== "toolcall_delta" ||
-              value.buffered === true,
-            snapshotsSeen: timing?.snapshotsSeen,
-            contentIndex: toolIndex,
-            implicit,
-            id: identity?.id,
-            name: identity?.name,
-          });
+          if (earlierOutput(previous, candidate) === candidate) {
+            tools[tools.length - 1] = candidate;
+          }
+        } else {
+          tools.push(candidate);
         }
       }
     } else if (timing?.pendingOutput && isRecord(value)) {

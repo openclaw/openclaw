@@ -4323,6 +4323,87 @@ it.each(terminalToolCases)(
 );
 
 it.each(
+  ["snapshot", "provisional", "live first", "buffered first"].flatMap((mode) =>
+    [false, true].map((reverse) => ({ mode, reverse })),
+  ),
+)("same-source timing tie: $mode / reversed=$reverse", async ({ mode, reverse }) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const tool: ToolCall = { type: "toolCall", name: "read", id: "same", arguments: { q: "ready" } };
+  const isTool = mode.endsWith(" first");
+  const reason = isTool ? "toolUse" : "stop";
+  const message = makeAssistantMessageFixture({
+    stopReason: reason,
+    content: isTool ? [tool] : [{ type: "text", text: "answer" }],
+  });
+  const source = createAssistantMessageEventStream();
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    () => ({
+      result: () => source.result(),
+      async *[Symbol.asyncIterator]() {
+        const events: AssistantMessageEvent[] = [];
+        for await (const event of source) {
+          events.push(event);
+        }
+        const last = events.pop();
+        yield* reverse ? events.toReversed() : events;
+        if (last) {
+          yield last;
+        }
+      },
+    }),
+    {
+      runId: "tie",
+      provider: openRouterModel.provider,
+      api: openRouterModel.api,
+      model: openRouterModel.id,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "tie",
+    },
+  )(openRouterModel, { messages: [] });
+  clock.mockReturnValue(start + 60);
+  if (isTool) {
+    const timing = { toolAcceptance: { confirmed: true } };
+    const flags = mode === "live first" ? [false, true] : [true, false];
+    for (const [i, buffered] of flags.entries()) {
+      source.push(
+        {
+          type: "toolcall_delta",
+          contentIndex: 0,
+          partial: message,
+          delta: i === 0 ? '{"q":"' : 'ready"}',
+          ...(buffered ? { buffered: true as const } : {}),
+        },
+        timing,
+      );
+    }
+  } else {
+    source.push(
+      { type: "text_delta", contentIndex: 0, delta: "answer" },
+      { snapshotAt: start + 60, ...(mode === "provisional" ? { provisional: true as const } : {}) },
+    );
+  }
+  clock.mockReturnValue(start + 100);
+  source.push({ type: "done", reason, message });
+  source.end(message);
+  const seen = [];
+  for await (const event of stream) {
+    if (event.type === "toolcall_delta" || event.type === "text_delta") {
+      seen.push(event.delta);
+    }
+  }
+  const parts = isTool ? ['{"q":"', 'ready"}'] : ["answer"];
+  expect(seen).toEqual(reverse ? parts.toReversed() : parts);
+  expect(await stream.result()).toBe(message);
+  const exact = mode === "provisional" || mode === "live first";
+  expect(await exportedTiming()).toEqual({
+    first: exact ? 60 : undefined,
+    bound: exact ? undefined : 60,
+    generation: exact ? 40 : undefined,
+  });
+});
+
+it.each(
   ["live", "buffered", "replayed", "promoted"].flatMap((kind) =>
     ["earlier", "tie first", "tie second", "later"].flatMap((order) =>
       [true, false].map((reverse) => ({ kind, order, reverse })),
