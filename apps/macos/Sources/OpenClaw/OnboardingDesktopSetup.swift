@@ -369,11 +369,13 @@ struct OnboardingDesktopSetupView: View {
 
     @ViewBuilder
     private func result(_ outcome: String) -> some View {
-        if self.model.operationFailed, outcome != "unknown" {
+        if self.model.operationFailed, outcome != "unknown", outcome != "cleared",
+           outcome != "off" || self.model.canTurnOff
+        {
             Text("The Gateway couldn’t complete this operation.").font(.headline)
             if self.model.turnOffFailed {
                 Text("Couldn’t turn off Gateway computer control. Refresh Computer Control and try again.")
-            } else {
+            } else if outcome != "off" {
                 Text("Try again or review access in Settings → Gateway → Computer Control.")
             }
         }

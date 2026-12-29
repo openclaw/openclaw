@@ -581,6 +581,9 @@ await runWithFailedTrailer("macos-native", async () => {
                 "onboarding-desktop-off",
                 "onboarding-desktop-off-interrupted",
                 "onboarding-desktop-off-failed",
+                "onboarding-desktop-off-pending",
+                "onboarding-desktop-off-incomplete",
+                "onboarding-desktop-cleared",
               ]
             : ["thread-reasoning", "thread-tool-activity", "model-initial", "thread-restored"];
         const allowed = new RegExp(
