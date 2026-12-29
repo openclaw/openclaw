@@ -84,6 +84,27 @@ describe("OpenRouter failover classification", () => {
     }
   });
 
+  it("ends the turn for a content filter block without treating key failures the same way", () => {
+    const blocked = "Request blocked by content filter: [BLOCKED]";
+    const copy = (errorMessage: string, providerId = "openrouter", status = 403) =>
+      provider.formatUserFacingError?.({ provider: providerId, errorMessage, status });
+    for (const errorMessage of [
+      `403 ${blocked}`,
+      JSON.stringify({ code: 403, message: blocked, metadata: { provider_name: null } }),
+    ]) {
+      expect(classifyOpenRouterFailure(errorMessage, "openrouter", 403)).toBe("format");
+      expect(classifyOpenRouterFailure(errorMessage, "openrouter", 401)).toBeUndefined();
+      expect(classifyOpenRouterFailure(errorMessage, "custom-openrouter", 403)).toBeUndefined();
+    }
+    expect(copy(`403 ${blocked}`)).toMatch(/content filter blocked text in this chat/);
+    expect(copy(`403 ${blocked}`, "custom-openrouter")).toBeUndefined();
+    expect(copy(`401 ${blocked}`, "openrouter", 401)).toBeUndefined();
+    for (const errorMessage of ["403 Invalid API key", `403 User not found. ${blocked}`]) {
+      expect(classifyOpenRouterFailure(errorMessage, "openrouter", 403)).toBeUndefined();
+      expect(copy(errorMessage)).toBeUndefined();
+    }
+  });
+
   it.each([undefined, "anthropic", "custom-openrouter"])(
     "does not apply OpenRouter policy to provider %s",
     (providerId) => {

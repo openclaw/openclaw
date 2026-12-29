@@ -75,6 +75,10 @@ OpenClaw sends no tools to a model whose `supported_parameters` omits `tools`. T
 
 HTTP 403 can mean that a guardrail, workspace, or API-key spending budget is used up. OpenClaw reports this as a billing problem; signing in again does not help. Wait for the reported reset time or ask your administrator to raise the limit. Lifetime workspace budgets do not reset. See OpenRouter's [budget errors](https://openrouter.ai/docs/api_reference/errors-and-debugging#budget-errors) and [workspace budgets](https://openrouter.ai/docs/guides/features/workspaces/workspace-budgets).
 
+## Content filter blocks
+
+A content filter in an OpenRouter [guardrail](https://openrouter.ai/docs/guides/features/guardrails) can block a request with HTTP 403. The turn ends, and OpenClaw does not send the blocked text to another key or [fallback model](/concepts/model-failover). Your other chats keep working. The filter also reads earlier messages, so start a new chat with `/new` and leave the blocked text out, or change the guardrail in OpenRouter.
+
 ## Typed decisions
 
 Set a [decision model](/concepts/decision-models) with your existing OpenRouter key. It does not change your primary or utility model:

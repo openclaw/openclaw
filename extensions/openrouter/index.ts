@@ -291,6 +291,10 @@ function normalizeOpenRouterResolvedModel<T extends ProviderRuntimeModel>(model:
   };
 }
 
+function isOpenRouterContentFilterBlock(message: string): boolean {
+  return /^(?:(?:HTTP\s+)?403[:\s]+)*request blocked by content filter\b/i.test(message.trim());
+}
+
 function sanitizePromptModelId(value: unknown): string | undefined {
   if (typeof value !== "string") {
     return undefined;
@@ -488,6 +492,9 @@ export default defineSingleProviderPluginEntry({
           ) {
             return "billing";
           }
+          if (isOpenRouterContentFilterBlock(message)) {
+            return "format";
+          }
         }
         if (
           /\b(?:api\s+key\s+budget|key)\s+limit\s*(?:exceeded|reached|hit)\b/i.test(errorMessage)
@@ -500,6 +507,12 @@ export default defineSingleProviderPluginEntry({
         }
         return /provider returned error/i.test(errorMessage) ? "timeout" : undefined;
       },
+      formatUserFacingError: ({ provider, errorMessage, status }) =>
+        provider?.trim().toLowerCase() === PROVIDER_ID &&
+        status === 403 &&
+        isOpenRouterContentFilterBlock(errorMessage)
+          ? "An OpenRouter content filter blocked text in this chat. Start a new chat with /new and leave that text out, or change the guardrail in your OpenRouter settings."
+          : undefined,
       buildReplayPolicy: ({ modelId }) => ({
         ...buildPassthroughGeminiSanitizingReplayPolicy(modelId),
         ...(isOpenRouterMistralModelId(modelId)
