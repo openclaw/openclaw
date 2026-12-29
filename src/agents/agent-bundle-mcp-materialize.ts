@@ -225,7 +225,7 @@ export function buildBundleMcpToolsFromCatalog(params: {
         : {}),
       mcp: {
         [MCP_LISTED_INPUT_SCHEMA]:
-          getPublishedRuntimeToolInputSchema(tool.inputSchema) &&
+          (tool.oauthConnectBootstrap || getPublishedRuntimeToolInputSchema(tool.inputSchema)) &&
           !wasToolSchemaTruncated(tool.inputSchema)
             ? tool.inputSchema
             : null,
