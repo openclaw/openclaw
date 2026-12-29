@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { setDiscordTranscriptsVoiceManager } from "./transcripts-source.js";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
@@ -37,6 +38,22 @@ defineDiscordVoiceTests(
     updateVoiceState,
   }) => {
     type Manager = ReturnType<typeof createManager>;
+
+    it("joins a transcript capture in the voice manager's context, not the caller's", async () => {
+      const scope = new AsyncLocalStorage<string>();
+      const manager = scope.run("discord", () => createAgentProxyManager());
+      let joinScope: string | undefined;
+      joinVoiceChannelMock.mockImplementationOnce(() => {
+        joinScope = scope.getStore();
+        return createConnectionMock();
+      });
+      expect(await scope.run("auto-start", () => startTranscripts(manager, vi.fn()))).toMatchObject(
+        {
+          ok: true,
+        },
+      );
+      expect(joinScope).toBe("discord");
+    });
 
     function pauseVoiceJoin() {
       const connection = createConnectionMock();
