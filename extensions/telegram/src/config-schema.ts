@@ -174,7 +174,14 @@ const validateTelegramCustomCommands = (
 const { accountShape, rootPolicyShape } = buildChannelAccountSchemaParts({
   capabilities: TelegramCapabilitiesSchema.optional(),
   defaultTo: z.union([z.string(), z.number()]).optional(),
-  streaming: ChannelPreviewStreamingConfigSchema.optional(),
+  streaming: ChannelPreviewStreamingConfigSchema.extend({
+    progress: ChannelPreviewStreamingConfigSchema.shape.progress
+      .unwrap()
+      .extend({
+        toolTiming: z.boolean().optional(),
+      })
+      .optional(),
+  }).optional(),
 });
 
 const TelegramAccountSchemaBase = z

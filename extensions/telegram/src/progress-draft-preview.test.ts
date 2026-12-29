@@ -1,11 +1,52 @@
 import { buildChannelProgressDraftLineForEntry as lineFor } from "openclaw/plugin-sdk/channel-outbound";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderTelegramProgressDraftPreview as renderPreview } from "./progress-draft-preview.js";
+import { createTelegramToolTiming } from "./progress-timing.js";
 
 describe.each([false, true])("progress draft item labels (rich=%s)", (richMessages) => {
   function render(snapshot: Parameters<typeof renderPreview>[0], maxLineChars = 40) {
     return renderPreview(snapshot, { richMessages, toolProgress: true, maxLines: 8, maxLineChars });
   }
+
+  it("preserves failures and omits timing for hidden, grouped and unmatched items", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-01T18:17:00Z"));
+      const toolTiming = createTelegramToolTiming("UTC");
+      const item = { itemId: "read-1", kind: "tool", name: "read" };
+      const line = {
+        id: item.itemId,
+        kind: "tool",
+        toolName: "read",
+        label: "Read",
+        detail: "file",
+        status: "failed",
+        text: "Read",
+      } as const;
+      const preview = (label: string, maxLineChars = 80) =>
+        renderPreview(
+          { lines: [{ ...line, label }] },
+          { richMessages, toolTiming, toolProgress: true, maxLines: 5, maxLineChars },
+        ).text;
+      const normal = preview("Read");
+      toolTiming.capture({ ...item, phase: "end" })?.();
+      expect(preview("Read")).toBe(normal);
+      toolTiming.capture({ ...item, phase: "start" })?.();
+      vi.advanceTimersByTime(4000);
+      toolTiming.capture({ ...item, phase: "end", status: "failed" })?.();
+      expect(preview("Read")).toBe(
+        richMessages
+          ? "[18:17] Read · file failed · 4s"
+          : "<b>[18:17]</b> <b>Read</b> · file <i>failed</i> · 4s",
+      );
+      expect(preview("Read ×2")).not.toContain("[18:17]");
+      expect(preview("Read", 12)).toBe(render({ lines: [line] }, 12).text);
+      toolTiming.capture({ ...item, hideFromChannelProgress: true })?.();
+      expect(preview("Read")).toBe(normal);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("renders plain notes as literal prose", () => {
     for (const label of [undefined, "Working"]) {

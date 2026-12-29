@@ -61,10 +61,13 @@ See [Inbound debouncing](/concepts/messages#inbound-debouncing).
     | Key under `channels.telegram.streaming`       | Default  | Description                                                       |
     | --------------------------------------------- | -------- | ----------------------------------------------------------------- |
     | `progress.toolProgress`                       | `false`  | Add a rolling tool log, including failures, to the progress draft |
+    | `progress.toolTiming`                         | `false`  | Show start times and durations when `progress.toolProgress` is on |
     | `progress.commentary`                         | `false`  | Show the model's commentary as rows instead of a headline         |
     | `preview.toolProgress`                        | `true`   | Show tool lines in `partial` and `block` previews                 |
     | `preview.commandText`, `progress.commandText` | `status` | `status` shows only the tool label; `raw` shows the command text  |
     | `block.enabled`                               | unset    | `true` uses block streaming instead of previews                   |
+
+    With timing on, a row such as `🛠 [18:17] Exec · Read system log · ⏳` ends in `4s` when the call finishes. Start times use `agents.defaults.userTimezone` or the host time zone. Durations measure elapsed time between observed events, not CPU time. Grouped rows and calls without an observed start keep their usual format.
 
     In `progress` mode, `/verbose on` sends separate tool summaries and `/verbose full` adds tool output. An explicit `toolProgress: false` or `mode: "off"` suppresses both.
 

@@ -30,6 +30,63 @@ import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js"
 import type * as TelegramEditModule from "./send-edit.js";
 
 describeTelegramDispatch("dispatchTelegramMessage progress cards", () => {
+  it.each([true, false])(
+    "keeps tool start times and measures concurrent calls (toolTiming=%s)",
+    async (toolTiming) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-01-01T16:17:58Z"));
+      try {
+        const { answerDraftStream } = setupDraftStreams();
+        const previews: string[] = [];
+        dispatchReplyWithBufferedBlockDispatcher.mockImplementation(async ({ replyOptions }) => {
+          const emit = async (name: string, phase: "start" | "end") => {
+            await replyOptions?.onItemEvent?.({
+              itemId: `tool:${name}`,
+              kind: "tool",
+              name,
+              phase,
+              status: phase === "start" ? "running" : "completed",
+            });
+            await answerDraftStream.flush();
+            previews.push(answerDraftStream.updatePreview.mock.lastCall?.[0].text ?? "");
+          };
+          await emit("read", "start");
+          await vi.advanceTimersByTimeAsync(3000);
+          await emit("exec", "start");
+          await vi.advanceTimersByTimeAsync(200);
+          await emit("exec", "end");
+          await vi.advanceTimersByTimeAsync(800);
+          await emit("read", "end");
+          return { queuedFinal: false };
+        });
+        await dispatchWithContext({
+          context: createContext({
+            ctxPayload: createDirectSessionPayload(),
+            threadSpec: { id: undefined, scope: "none" },
+            replyThreadId: undefined,
+          }),
+          cfg: { agents: { defaults: { userTimezone: "Europe/Athens" } } },
+          streamMode: "progress",
+          telegramCfg: {
+            streaming: { mode: "progress", progress: { toolProgress: true, toolTiming } },
+          },
+        });
+        const last = previews.at(-1);
+        if (toolTiming) {
+          expect(previews[0]).toContain("<b>[18:17]</b> <b>Read</b> · ⏳");
+          expect(last).toContain("<b>[18:17]</b> <b>Read</b> · 4s");
+          expect(last).toContain("<b>[18:18]</b> <b>Exec</b> · &lt;1s");
+        } else {
+          expect(last).toContain("<b>Read</b>");
+          expect(last).not.toContain("[18:");
+          expect(last).not.toContain("4s");
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each([false, true, undefined])(
     "renders named work only when allowed (toolProgress=%s)",
     async (toolProgress) => {
