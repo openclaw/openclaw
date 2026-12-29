@@ -755,7 +755,11 @@ export function applyToolCatalogCompaction(
     catalogRef.clientToolNames?.has(normalizeToolPolicyName(tool.name)) === true &&
     isRoutineKnowledgeTool(tool);
   let promoted: ReadonlySet<string> | undefined;
-  if (params.selectDirectTools && !catalogRef.hasSessionToolListing) {
+  if (
+    params.selectDirectTools &&
+    !catalogRef.hasSessionToolListing &&
+    tools.some(isRoutineKnowledgeTool)
+  ) {
     const executionAllowed = params.toolExecutionAllow
       ? createToolExecutionMatcher(params.toolExecutionAllow)
       : undefined;
