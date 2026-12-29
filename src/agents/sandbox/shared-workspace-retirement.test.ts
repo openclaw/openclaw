@@ -505,6 +505,30 @@ it.each(["docker", "podman"] as const)(
   },
 );
 
+it("keeps an unavailable private-only engine out of another sandbox's admission", async () => {
+  listed = false;
+  config.agents!.entries = {
+    main: {},
+    workflow: { sandbox: { backend: "podman", scope: "session" } },
+  };
+  setRuntimeConfigSnapshot(config);
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.id === "podman") {
+      throw new Error("Podman unavailable");
+    }
+    return original(engine, args, options);
+  });
+  await expect(prepare()).resolves.toBeDefined();
+  expect(vi.mocked(execContainer).mock.calls.some(([engine]) => engine.id === "podman")).toBe(
+    false,
+  );
+  await expectSandboxWorkspaceRecovery(prepare("agent:workflow:private"), /Podman unavailable/u);
+  config.agents!.entries.workflow!.sandbox!.scope = "shared";
+  setRuntimeConfigSnapshot(config);
+  await expectSandboxWorkspaceRecovery(prepare(), /Podman unavailable/u);
+});
+
 it.each([
   { previous: false, failure: "engine" },
   { previous: true, failure: "engine" },

@@ -1,5 +1,7 @@
+import type { DirectoryIdentity } from "@openclaw/fs-safe/advanced";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { LruCache } from "../../infra/lru-cache.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import type { SqliteWorkerCommand } from "../../infra/sqlite-worker-contract.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -41,6 +43,7 @@ type RuntimeSlot = {
   idle?: Deferred;
 };
 type EngineId = SandboxContainerEngine["id"];
+type PreparedDirectory = { geometry: string; identity: DirectoryIdentity };
 
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const key = admission.identity.canonicalPath;
@@ -48,6 +51,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const slots = new Map<string, RuntimeSlot>();
   const pruneCursor: SandboxPruneCursor = {};
   let workspaceChecks = new Set<EngineId>();
+  let workspaceDirectories: LruCache<PreparedDirectory> | undefined;
   let workspaceInventoryComplete = false;
   let workspaceSelection = "";
   let workspaceCheck:
@@ -65,6 +69,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     workspaceController.abort();
     workspaceController = new AbortController();
     workspaceChecks = new Set();
+    workspaceDirectories = undefined;
     workspaceInventoryComplete = false;
     workspaceSelection = "";
   };
@@ -142,6 +147,11 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         return Promise.reject(new Error("Sandbox registry admission is closed"));
       }
       return work.scope.track(run);
+    },
+    preparedDirectories() {
+      return work.hasGateways && !work.isClosing
+        ? (workspaceDirectories ??= new LruCache<PreparedDirectory>(256))
+        : undefined;
     },
     async prepareWorkspaces(
       config: SandboxWorkspaceAdmissionConfig,
@@ -491,6 +501,15 @@ export function prepareSandboxWorkspaceAdmission(
   const context = captureOpenClawStateReadWorkerContext();
   context.admission.assertCurrent();
   return lifetime(context).prepareWorkspaces(config, assertCurrent, signal, maintenance);
+}
+
+export function getSandboxWorkspaceDirectoryCache() {
+  if (lifetimes.size === 0) {
+    return undefined;
+  }
+  const context = captureOpenClawStateReadWorkerContext();
+  context.admission.assertCurrent();
+  return lifetimes.get(context.admission.identity.canonicalPath)?.preparedDirectories();
 }
 
 export async function acquireSandboxRuntimeUse(

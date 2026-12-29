@@ -76,11 +76,10 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
     : 0;
   for (let offset = 0; offset < params.entries.length; offset++) {
     const entry = params.entries[(start + offset) % params.entries.length]!;
-    if (
-      params.retainShared &&
+    const nativeShared =
       entry.sessionKey === "shared" &&
-      (!entry.backendId || entry.backendId === "docker" || entry.backendId === "podman")
-    ) {
+      (!entry.backendId || entry.backendId === "docker" || entry.backendId === "podman");
+    if (params.retainShared && nativeShared) {
       continue;
     }
     const prune = {
@@ -99,6 +98,17 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
       continue;
     }
     try {
+      if (
+        nativeShared &&
+        (await prepareSandboxWorkspaceAdmission(
+          resolveSandboxWorkspaceAdmissionConfig(params.config, entry.backendId ?? "docker"),
+          params.assertCurrent ?? (() => {}),
+          undefined,
+          true,
+        )) !== true
+      ) {
+        continue;
+      }
       phases.mark("attempt.setup.sandbox.prune.retire");
       await withSandboxRuntimePrune(entry, (assertPruneCurrent) =>
         retire(entry, prune, assertPruneCurrent),

@@ -8,6 +8,7 @@ import * as engine from "../../agents/sandbox/container-engine.js";
 import * as sourceNamespace from "../../agents/sandbox/docker-mount-source.js";
 import { hashTextSha256 } from "../../agents/sandbox/hash.js";
 import { mockStoppedWorkspaceContainer } from "../../agents/sandbox/mount-plan.test-helpers.js";
+import { prepareSandboxRegistryClose } from "../../agents/sandbox/registry-lifecycle.js";
 import { removeRegistryEntry } from "../../agents/sandbox/registry.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
@@ -43,7 +44,9 @@ it("keeps real guest file requests in their session's private sandbox", async ()
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
     async (state) => {
-      vi.spyOn(engine, "execContainer").mockImplementation(execEmptySandboxContainerInventory);
+      using inventory = vi
+        .spyOn(engine, "execContainer")
+        .mockImplementation(execEmptySandboxContainerInventory);
       const cfg: OpenClawConfig = {
         ...rolePolicyConfig(),
         agents: {
@@ -59,6 +62,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       cfg.gateway!.roles!.definitions!.write!.scopes = ["operator.admin"];
       setRuntimeConfigSnapshot(cfg);
       const connection = new AbortController();
+      let gateway: ReturnType<typeof prepareSandboxRegistryClose> | undefined;
       const owner = roleClient("none", "files-owner");
       owner.connect.scopes = ["operator.sessions.write"];
       owner.connId = "files-owner";
@@ -281,10 +285,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         {
           const sandboxConfig = cfg.agents!.defaults!.sandbox!;
           sandboxConfig.docker = { workdir: "/task/work" };
-          using commands = vi
-            .spyOn(engine, "execContainer")
-            .mockClear()
-            .mockRejectedValue(new Error("No runtime"));
+          const commands = inventory.mockClear().mockRejectedValue(new Error("No runtime"));
           using _ = vi.spyOn(sourceNamespace, "resolveDockerSourceNamespace");
           const mounts: Array<{ Type: string; Source: string; Destination: string; RW: boolean }> =
             [];
@@ -370,6 +371,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           expect((await openSessionFileDownload(owner, retired.url)).status).toBe(404);
           await expectContent("guest.txt", "guest work");
           sandboxConfig.docker = undefined;
+          commands.mockImplementation(execEmptySandboxContainerInventory);
         }
         const externalRepo = await initializeManagedWorktreeTestRepository(
           state.path("external-diff-source"),
@@ -467,6 +469,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             workspaceDir: state.workspaceDir,
           });
           await fs.mkdir(shared.sandboxWorkspaceDir, { recursive: true });
+          gateway = prepareSandboxRegistryClose();
           const stat = fs.stat.bind(fs);
           const workspaceOwnerStat = vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
             const result = await stat(...args);
@@ -483,6 +486,61 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             );
           } finally {
             workspaceOwnerStat.mockRestore();
+          }
+          try {
+            await write(shared.sandboxWorkspaceDir, "shared.txt", "shared bytes");
+            await expectContent("shared.txt", "shared bytes", admin, adminKey);
+            await save(key, libraryEntry);
+            await expectContent("library.txt", "library session work");
+            const reservedSibling = path.join(
+              path.dirname(await fs.realpath(shared.workspaceRoot)),
+              "shared-a4d26868",
+            );
+            using layoutRead = vi.spyOn(fs, "lstat");
+            layoutRead.mockClear();
+            await ok("list", { sessionKey: adminKey }, admin);
+            await expectContent("library.txt", "library session work");
+            defaults.sandbox.workspaceAccess = "ro";
+            await expectContent("host-only.txt", "host private bytes", admin, adminKey);
+            defaults.sandbox.workspaceAccess = "none";
+            await expectContent("shared.txt", "shared bytes", admin, adminKey);
+            await expectContent("library.txt", "library session work");
+            expect(layoutRead.mock.calls.filter(([file]) => file === reservedSibling)).toHaveLength(
+              0,
+            );
+            const saved = `${shared.sandboxWorkspaceDir}-saved`;
+            await fs.rename(shared.sandboxWorkspaceDir, saved);
+            await fs.symlink(state.workspaceDir, shared.sandboxWorkspaceDir, "dir");
+            try {
+              await expect(
+                request("get", { sessionKey: adminKey, path: "host-only.txt" }, admin),
+              ).rejects.toThrow(/must be a real directory/u);
+            } finally {
+              await fs.unlink(shared.sandboxWorkspaceDir);
+              await fs.rename(saved, shared.sandboxWorkspaceDir);
+            }
+            await expectContent("shared.txt", "shared bytes", admin, adminKey);
+            const checkout = state.path("alternate-checkout");
+            await fs.symlink(state.workspaceDir, checkout, "dir");
+            cfg.agents!.entries!.other = { workspace: shared.sandboxWorkspaceDir };
+            setRuntimeConfigSnapshot(cfg);
+            await expect(request("list", { sessionKey: adminKey }, admin)).rejects.toThrow(
+              /overlaps an agent workspace/u,
+            );
+            cfg.agents!.entries!.other.workspace = checkout;
+            setRuntimeConfigSnapshot(cfg);
+            await expectContent("shared.txt", "shared bytes", admin, adminKey);
+            await gateway.drain();
+            await fs.unlink(checkout);
+            await fs.symlink(shared.sandboxWorkspaceDir, checkout, "dir");
+            gateway = prepareSandboxRegistryClose();
+            await expect(request("list", { sessionKey: adminKey }, admin)).rejects.toThrow(
+              /overlaps an agent workspace/u,
+            );
+            delete cfg.agents!.entries!.other;
+            setRuntimeConfigSnapshot(cfg);
+            await expectContent("shared.txt", "shared bytes", admin, adminKey);
+          } finally {
             defaults.sandbox = previous;
           }
         }
@@ -548,21 +606,19 @@ it("keeps real guest file requests in their session's private sandbox", async ()
           spawnedCwd: guestManaged.path,
           worktree: { id: guestManaged.id, branch: guestManaged.branch, repoRoot: repo },
         });
-        using diffInventory = vi.spyOn(engine, "execContainer");
-        diffInventory.mockImplementation(execEmptySandboxContainerInventory);
         await withEnvAsync({ DOCKER_HOST: "unix:///tmp/sandbox-diff-recovery.sock" }, async () => {
-          diffInventory.mockRejectedValueOnce(new Error(recovery));
+          inventory.mockRejectedValueOnce(new Error(recovery));
           await expect(
             request("diff", { sessionKey: guestManagedKey }, admin),
           ).rejects.toMatchObject({
             code: "sandbox_provisioning",
             message: expect.stringContaining(recovery),
           });
-          diffInventory.mockRejectedValueOnce(new Error(recovery));
+          inventory.mockRejectedValueOnce(new Error(recovery));
           await expect(request("diff", { sessionKey: guestManagedKey }, viewer)).rejects.toThrow(
             "Ask a Gateway administrator to check Files or the Gateway log for recovery details.",
           );
-          diffInventory.mockRejectedValueOnce(
+          inventory.mockRejectedValueOnce(
             new SqliteWorkerError("private database path", "unavailable"),
           );
           await expectStorageFailure(
@@ -577,6 +633,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
         expect((await openSessionFileDownload(readOnly, readableDownload.url)).status).toBe(404);
       } finally {
         connection.abort();
+        await gateway?.drain();
       }
     },
   );

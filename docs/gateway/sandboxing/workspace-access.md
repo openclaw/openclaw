@@ -27,6 +27,9 @@ from earlier configurations. The name is reserved regardless of case. OpenClaw c
 configured paths, symbolic links, and alternate spellings that the filesystem treats as the
 same directory. If a configured sandbox root is inside the shared workspace, move any private files to a separate
 root before updating the configuration and using either workspace.
+Stop the Gateway before manually moving or repointing a sandbox root or agent workspace that it
+has opened, or changing host mounts for those directories. Restart it after the change so it can
+check the new layout.
 
 ### Recover a previous shared workspace
 
@@ -46,10 +49,10 @@ the previous sandboxes. Give the new directory the same owner and group as the s
 `agents.defaults.sandbox.docker.user` and give that account the required access. You can
 prepare the directory before upgrading, including any custom permissions needed for shared files.
 
-The Gateway checks the configured Docker and Podman engines and the recorded original engines of
-previous shared sandboxes. The first sandboxed reply can wait for this check, even
-if it needs no tools or uses a remote backend that prepares files on the Gateway. The Gateway
-waits for active work in previous shared sandboxes, then stops those sandboxes, including
+The Gateway checks the engine serving the request, Docker and Podman engines configured for shared
+sandboxes, and the recorded original engines of previous shared sandboxes. The first sandboxed reply
+can wait for this check, even if it needs no tools or uses a remote backend that prepares files on
+the Gateway. The Gateway waits for active work in previous shared sandboxes, then stops them, including
 shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace files stay in place.
 For Podman, select the original connection before the Gateway can stop a sandbox or disable
 automatic restart. Subsequent turns use a new sandbox for tools. A text-only reply can finish
@@ -77,11 +80,14 @@ Docker sandboxes without a recorded daemon. Save any needed files from the runti
 recreating it.
 
 If several Gateways share an engine, give each one distinct Docker and browser container prefixes
-and nonoverlapping workspace roots. Before changing engines or prefixes, retire any unregistered
-shared sandboxes through the original engine. Do the same before removing the last registration
-for an earlier engine. Stop the Gateway before restoring old containers or changing the selected
-engine connection. Restore containers with their original identities, names, and labels. Retire
-previous shared containers that you recreated, renamed, or relabeled outside OpenClaw through
+and nonoverlapping workspace roots. Retire any unregistered shared sandboxes through their original
+engine before changing engines or prefixes, switching the last shared agent on that engine to a
+private scope, or removing the last registration for an earlier engine. If you already made one of
+these changes, retire those sandboxes before upgrading. Stop the Gateway before restoring old
+containers or changing the selected engine connection. Restore containers with their original
+identities, names, and labels. Before restarting, retire any restored previous shared runtime whose
+original engine OpenClaw can no longer identify from a matching registration or shared configuration.
+Retire previous shared containers that you recreated, renamed, or relabeled outside OpenClaw through
 their original engine.
 If a registered Podman sandbox is missing, restore the original Podman
 account and storage configuration before running the recovery command. If the connection

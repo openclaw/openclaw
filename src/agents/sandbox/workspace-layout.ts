@@ -1,6 +1,13 @@
+import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { readDirectoryIdentity, sameFileIdentity } from "@openclaw/fs-safe/advanced";
+import {
+  assertDirectoryIdentitySync,
+  type DirectoryIdentity,
+  readDirectoryIdentity,
+  sameFileIdentity,
+} from "@openclaw/fs-safe/advanced";
+import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
@@ -27,7 +34,10 @@ import { DEFAULT_SANDBOX_WORKSPACE_ROOT } from "./constants.js";
 import { sandboxDockerUserForWorkspaceOwner } from "./docker-user.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { SandboxWorkspaceRecoveryError } from "./provisioning-error.js";
-import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
+import {
+  acquireSandboxRuntimeUse,
+  getSandboxWorkspaceDirectoryCache,
+} from "./registry-lifecycle.js";
 import type { resolveSandboxSession } from "./session-selection.js";
 import { resolveSandboxWorkspaceLayoutPaths, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
@@ -98,6 +108,7 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
   assertCurrent?: () => void;
   guard?: WorkspaceStateGuard;
   create?: boolean;
+  fileAccess?: "refresh" | "reuse";
   shared?: { config?: OpenClawConfig; agentWorkspaceDir: string; sandbox: SandboxConfig };
 }): Promise<void> {
   const assertCurrent = () => {
@@ -106,6 +117,72 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
   };
   assertCurrent();
   try {
+    const agentWorkspaces = new Set<string>();
+    const sandboxRoots = new Set<string>();
+    if (params.shared) {
+      const { config, agentWorkspaceDir } = params.shared;
+      agentWorkspaces.add(agentWorkspaceDir);
+      if (config) {
+        sandboxRoots.add(
+          config.agents?.defaults?.sandbox?.workspaceRoot ?? DEFAULT_SANDBOX_WORKSPACE_ROOT,
+        );
+        withAgentRosterFactsBatch(config, () => {
+          for (const agentId of listAgentIds(config)) {
+            agentWorkspaces.add(resolveAgentWorkspaceDir(config, agentId));
+            const root = readAgentConfigEntry(config, agentId)?.sandbox?.workspaceRoot;
+            if (root) {
+              sandboxRoots.add(root);
+            }
+          }
+        });
+      }
+    }
+    const configuredRoots = [...sandboxRoots]
+      .map((root) => resolveUserPath(root))
+      .filter((root) => root !== params.rootDir);
+    const directories = params.fileAccess ? getSandboxWorkspaceDirectoryCache() : undefined;
+    const geometry = directories
+      ? JSON.stringify([
+          getRuntimeConfigSnapshotMetadata()?.revision,
+          params.rootDir,
+          [...agentWorkspaces],
+          configuredRoots,
+        ])
+      : "";
+    const assertAccount = async (existing?: Stats) => {
+      const sandbox = params.shared?.sandbox;
+      if (
+        params.create !== false &&
+        sandbox &&
+        (sandbox.backend === "docker" || sandbox.backend === "podman") &&
+        !sandbox.docker.user?.trim()
+      ) {
+        const workspace = existing ?? (await fs.lstat(params.workspaceDir));
+        const parent = await fs.stat(params.rootDir);
+        if (
+          sandboxDockerUserForWorkspaceOwner(sandbox.backend, workspace) !==
+          sandboxDockerUserForWorkspaceOwner(sandbox.backend, parent)
+        ) {
+          throw new Error(
+            `Shared sandbox workspace ${params.workspaceDir} would change the container user. Set its owner and group to match ${params.rootDir}, or set agents.defaults.sandbox.docker.user and give that account access to the workspace.`,
+          );
+        }
+      }
+    };
+    const prepared = directories?.get(params.workspaceDir);
+    if (params.fileAccess === "reuse" && prepared?.geometry === geometry) {
+      try {
+        assertDirectoryIdentitySync(params.workspaceDir, prepared.identity);
+      } catch {
+        directories?.delete(params.workspaceDir);
+      }
+      if (directories?.peek(params.workspaceDir) === prepared) {
+        await assertAccount();
+        assertCurrent();
+        return;
+      }
+    }
+    directories?.delete(params.workspaceDir);
     const assertRoot = async (resolved: string) => {
       if (
         containsReservedSharedWorkspace(params.rootDir) ||
@@ -135,30 +212,11 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
         `Managed sandbox workspace ${params.workspaceDir} must be a real directory. Fix the path or choose another sandbox workspace root.`,
       );
     }
+    let identity: DirectoryIdentity | undefined;
     let assertSharedRoots: ((leafExists: boolean) => Promise<void>) | undefined;
     if (params.shared) {
-      const { config, agentWorkspaceDir } = params.shared;
-      const agentWorkspaces = new Set([agentWorkspaceDir]);
-      const sandboxRoots = new Set<string>();
-      if (config) {
-        sandboxRoots.add(
-          config.agents?.defaults?.sandbox?.workspaceRoot ?? DEFAULT_SANDBOX_WORKSPACE_ROOT,
-        );
-        withAgentRosterFactsBatch(config, () => {
-          for (const agentId of listAgentIds(config)) {
-            agentWorkspaces.add(resolveAgentWorkspaceDir(config, agentId));
-            const root = readAgentConfigEntry(config, agentId)?.sandbox?.workspaceRoot;
-            if (root) {
-              sandboxRoots.add(root);
-            }
-          }
-        });
-      }
-      const configuredRoots = [...sandboxRoots]
-        .map((root) => resolveUserPath(root))
-        .filter((root) => root !== params.rootDir);
       assertSharedRoots = async (leafExists) => {
-        const identity = leafExists ? await readDirectoryIdentity(params.workspaceDir) : undefined;
+        identity = leafExists ? await readDirectoryIdentity(params.workspaceDir) : undefined;
         const leaf = identity?.realPath ?? resolvePathViaExistingAncestorSync(params.workspaceDir);
         const inspected = new Set<string>();
         const contains = async (pathname: string) => {
@@ -211,24 +269,19 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
       await root.mkdir(path.relative(params.rootDir, params.workspaceDir));
       await assertSharedRoots?.(true);
     }
-    const sandbox = params.shared?.sandbox;
-    if (
-      params.create !== false &&
-      sandbox &&
-      (sandbox.backend === "docker" || sandbox.backend === "podman") &&
-      !sandbox.docker.user?.trim()
-    ) {
-      const workspace = existing ?? (await fs.lstat(params.workspaceDir));
-      const parent = await fs.stat(params.rootDir);
-      if (
-        sandboxDockerUserForWorkspaceOwner(sandbox.backend, workspace) !==
-        sandboxDockerUserForWorkspaceOwner(sandbox.backend, parent)
-      ) {
-        throw new Error(
-          `Shared sandbox workspace ${params.workspaceDir} would change the container user. Set its owner and group to match ${params.rootDir}, or set agents.defaults.sandbox.docker.user and give that account access to the workspace.`,
-        );
+    if (directories && (existing || params.create !== false)) {
+      identity ??=
+        params.fileAccess === "reuse"
+          ? await readDirectoryIdentity(params.workspaceDir)
+          : prepared?.geometry === geometry
+            ? prepared.identity
+            : undefined;
+      if (identity) {
+        assertCurrent();
+        directories.set(params.workspaceDir, { geometry, identity });
       }
     }
+    await assertAccount(existing);
   } catch (error) {
     assertCurrent();
     if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
@@ -300,6 +353,7 @@ export async function ensureSandboxWorkspaceLayout(
       workspaceDir: sandboxWorkspaceDir,
       assertCurrent,
       guard,
+      fileAccess: "refresh",
       ...(scopeKey === "shared"
         ? { shared: { config: params.config, agentWorkspaceDir, sandbox: cfg } }
         : {}),

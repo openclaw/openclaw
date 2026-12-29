@@ -295,7 +295,8 @@ export function resolveSandboxWorkspaceAdmissionConfig(
     withAgentRosterFactsBatch(cfg, () => {
       for (const agentId of listAgentIds(cfg)) {
         const sandbox = readAgentConfigEntry(cfg, agentId)?.sandbox;
-        if (resolveSandboxSelection(defaults, sandbox).mode !== "off") {
+        const selection = resolveSandboxSelection(defaults, sandbox);
+        if (selection.mode !== "off" && selection.scope === "shared") {
           add(
             resolveSandboxBackendId({
               agentBackend: sandbox?.backend,
