@@ -213,7 +213,10 @@ async function startSuite() {
             });
             response.end(
               JSON.stringify({
-                error: { message: "Synthetic overload", code: "server_is_overloaded" },
+                error: {
+                  message: "Synthetic servers are overloaded",
+                  code: "server_is_overloaded",
+                },
               }),
             );
             return;
@@ -794,6 +797,7 @@ it.each<[string, Omit<Scenario, "route">]>([
     });
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual([OVERLOADED_PRIMARY, OVERLOADED_PRIMARY]);
+    expect(outcome.shown).toContain('"failoverReason":"overloaded"');
     expect(outcome.shown).toMatch(OVERLOAD_NOTICE);
   },
 );
