@@ -96,6 +96,7 @@ import {
 } from "./prompt-cache-idle-compaction.js";
 import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
 import {
+  cancelSummaries,
   clearPromptCacheKeepWarmState,
   MAX_WARM_TTL_MS,
   MIN_WARM_TTL_MS,
@@ -155,6 +156,7 @@ const MAX_EARLY_SUMMARIES = 4;
 const KEEP_WARM_OWNER = "core:prompt-cache-keep-warm";
 // Summaries take minutes and pings must be on time, so they never share a queue.
 const EARLY_SUMMARY_OWNER = "core:early-compaction-summary";
+const IDLE_SUMMARY_OWNER = "core:idle-compaction-summary";
 const EARLY_SUMMARY_RECHECK_MS = 15_000;
 
 const NOTED_SKIPS = new Set([
@@ -452,7 +454,7 @@ async function readPlan(
   const inputAt = turnInput?.type === "message" ? turnInput.message.timestamp : undefined;
   let turnStartedAt = typeof inputAt === "number" ? inputAt : anchorAt;
   let interactionAt = entry.lastInteractionAt;
-  if (handoff) {
+  if (handoff && settledWindow === undefined) {
     const origin = await readHandoffOrigin(branch, settled.index, candidate);
     if (!origin) {
       return "not interactive";
@@ -468,10 +470,11 @@ async function readPlan(
     entry.forkSource.entryId === undefined &&
     isExplicitChatFork(candidate.sessionKey, entry.createdVia, entry.spawnDepth);
   // A handoff's next turn is its children's results, which an idle summary must not compact.
+  // An early summary keeps everything after its reply, so those results stay in full.
   const summaryCandidate =
-    !handoff &&
     idleEnabled &&
-    (settledWindow !== undefined || promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS);
+    (settledWindow !== undefined ||
+      (!handoff && promptTokens >= IDLE_COMPACTION_MIN_PROMPT_TOKENS));
   // The plan reads a bounded suffix. Where a switch view it missed would make every ping
   // ineligible (a copied chat's, or an automation session's on its way to a summary), the
   // whole history is checked before the first ping.
@@ -832,6 +835,37 @@ async function prepareWarmFork(
   return prepared && { model, requester, workspaceDir: prepared.workspaceDir };
 }
 
+async function readSummarySource(
+  source: NonNullable<Plan["source"]>,
+  compaction: NonNullable<Series["compaction"]>,
+  series: Pick<Series, "nextView" | "windowCovers">,
+  signal: AbortSignal,
+) {
+  const manager = await SessionManager.openModelContextAsync(source, {
+    through: source,
+    signal,
+    forkRead: "history",
+  });
+  const limits = resolveEmbeddedSessionContextLimits({
+    contextTokenBudget: compaction.contextWindow,
+  });
+  if (manager.getHistoryGuardPressure(limits).shouldCompact) {
+    const error = "history guard requires compaction";
+    return { manager, refusal: { ok: false as const, error, cancelled: true } };
+  }
+  // The plan reads a bounded suffix; another model's reply before it still makes this route's
+  // requests a switch view, whose turns are not this route's to compact, and older turns before
+  // it can fall outside the window the summary request reads.
+  const sourceMessages = manager.buildSessionContext().messages;
+  const view = await series.nextView(sourceMessages);
+  if (view?.kind === "switch" || !(await series.windowCovers(sourceMessages))) {
+    const error = "the history uses a switch view or its window leaves out messages";
+    const refusal = { ok: false as const, error, cancelled: true, refusedOnSource: true as const };
+    return { manager, refusal };
+  }
+  return { manager, view };
+}
+
 async function summarizeIdleSession(params: {
   cfg: OpenClawConfig;
   source: NonNullable<Plan["source"]>;
@@ -851,38 +885,11 @@ async function summarizeIdleSession(params: {
   onUsage?: (usage: HistoryUsage) => void;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
-  const manager = await SessionManager.openModelContextAsync(source, {
-    through: source,
-    signal,
-    forkRead: "history",
-  });
-  const limits = resolveEmbeddedSessionContextLimits({
-    contextTokenBudget: compaction.contextWindow,
-  });
-  if (manager.getHistoryGuardPressure(limits).shouldCompact) {
-    return { ok: false, error: "history guard requires compaction", cancelled: true };
+  const read = await readSummarySource(source, compaction, params.series, signal);
+  if (read.refusal) {
+    return read.refusal;
   }
-  // The plan reads a bounded suffix; another model's reply before it still makes this route's
-  // requests a switch view, whose turns are not this route's to compact, and older turns before
-  // it can fall outside the window the summary request reads.
-  const sourceMessages = manager.buildSessionContext().messages;
-  const view = await params.series.nextView(sourceMessages);
-  if (view?.kind === "switch") {
-    return {
-      ok: false,
-      error: "the history uses a switch view",
-      cancelled: true,
-      refusedOnSource: true,
-    };
-  }
-  if (!(await params.series.windowCovers(sourceMessages))) {
-    return {
-      ok: false,
-      error: "the history window leaves out messages the summary would replace",
-      cancelled: true,
-      refusedOnSource: true,
-    };
-  }
+  const { manager, view } = read;
   const pin = await readSessionForkPin(manager, source, model, signal);
   const pathEntries = manager.getBranch();
   const entryByMessage = new Map<AgentMessage, { id: string }>();
@@ -970,7 +977,7 @@ async function summarizeIdleSession(params: {
           prompt: instruction,
           tools: [],
           runId: `prompt-cache-keep-warm-${randomUUID()}`,
-          owner: params.owner ?? KEEP_WARM_OWNER,
+          owner: params.owner ?? IDLE_SUMMARY_OWNER,
           model,
           workspaceDir: params.workspaceDir,
           requester: params.requester,
@@ -1155,6 +1162,7 @@ async function processCandidate(
   cfg: OpenClawConfig,
   candidate: Candidate,
   signal: AbortSignal,
+  onSummary: () => void,
 ): Promise<number | undefined> {
   const session = await readCandidateSession(candidate, signal);
   if (!session) {
@@ -1266,6 +1274,21 @@ async function processCandidate(
   if (early?.sent) {
     return now + EARLY_SUMMARY_RECHECK_MS;
   }
+  // Looks at the chat again instead of queueing, so a summary never starts from a stale plan.
+  if (summarize && [...state.summaries.values()].some(({ idle }) => idle !== undefined)) {
+    const planned = JSON.stringify([source.entryId, series.route]);
+    const read =
+      candidate.waitsWith !== planned &&
+      series.interactive &&
+      !series.copiedChat &&
+      (await readSummarySource(source, summarize, series, signal));
+    if (!read || !read.refusal || !("refusedOnSource" in read.refusal)) {
+      candidate.waitsWith = planned;
+      const lastLookAt = dueAt + leadMs / 2 - 2_000;
+      return Math.max(now + 1_000, Math.min(now + EARLY_SUMMARY_RECHECK_MS, lastLookAt));
+    }
+    summarize = undefined;
+  }
   // The cache would expire before a queued summary starts.
   early?.cancel();
   using preparation = summarize
@@ -1312,6 +1335,9 @@ async function processCandidate(
           : guard.failure(settled),
     );
   };
+  if (summarize) {
+    onSummary();
+  }
   let outcome: SlotOutcome = summarize
     ? await summarizeIdleSession({
         cfg,
@@ -1908,6 +1934,9 @@ export async function takeCompactionSummary(params: {
 
 export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<number> {
   const cfg = getRuntimeConfig();
+  if (isIdleSummaryDisabled(cfg)) {
+    cancelSummaries();
+  }
   if (cfg.agents?.defaults?.promptCacheKeepWarm === false) {
     clearPromptCacheKeepWarmState();
     return Infinity;
@@ -1927,31 +1956,50 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
     if (candidate.dueAtMs > Date.now()) {
       continue;
     }
-    let next: number | undefined;
-    let retryAtMs = Infinity;
-    try {
-      next = await runWithGatewayIndependentRootWorkAdmission(
-        () => processCandidate(cfg, candidate, signal),
-        "prompt-cache-keep-warm",
-        signal,
-      );
-    } catch (error) {
-      if (signal.aborted || isGatewayRestartDraining()) {
-        return Date.now() + RECOVERY_RETRY_MS;
-      }
-      log.debug(
-        `Prompt cache keep-warm skipped ${candidate.sessionKey}: ${formatErrorMessage(error)}`,
-      );
-      if (candidate.dueAtMs !== Infinity) {
-        retryAtMs = Date.now() + RECOVERY_RETRY_MS;
-      }
-    }
-    if (state.candidates.get(key) !== candidate) {
+    const recheck = () => {
+      candidate.dueAtMs = Date.now() + EARLY_SUMMARY_RECHECK_MS;
+    };
+    if (state.summaries.get(key)?.idle) {
+      recheck();
       continue;
     }
-    candidate.forgetAtMs =
-      next === undefined ? (candidate.forgetAtMs ?? Date.now() + MAX_WARM_TTL_MS) : undefined;
-    candidate.dueAtMs = next ?? retryAtMs;
+    const settle = (next?: number, retryAtMs = Infinity) => {
+      if (state.candidates.get(key) !== candidate) {
+        return;
+      }
+      candidate.forgetAtMs =
+        next === undefined ? (candidate.forgetAtMs ?? Date.now() + MAX_WARM_TTL_MS) : undefined;
+      candidate.dueAtMs = next ?? retryAtMs;
+    };
+    const { promise: summarizing, resolve } = Promise.withResolvers<void>();
+    const work = runWithGatewayIndependentRootWorkAdmission(
+      () =>
+        processCandidate(cfg, candidate, signal, () => {
+          recheck();
+          resolve();
+        }),
+      "prompt-cache-keep-warm",
+      signal,
+    ).then(
+      (next) => settle(next),
+      (error: unknown) => {
+        if (signal.aborted || isGatewayRestartDraining()) {
+          return "stopped";
+        }
+        log.debug(
+          `Prompt cache keep-warm skipped ${candidate.sessionKey}: ${formatErrorMessage(error)}`,
+        );
+        settle(
+          undefined,
+          candidate.dueAtMs === Infinity ? undefined : Date.now() + RECOVERY_RETRY_MS,
+        );
+        return undefined;
+      },
+    );
+    // A summary goes on beside the other chats' pings.
+    if ((await Promise.race([work, summarizing])) === "stopped") {
+      return Date.now() + RECOVERY_RETRY_MS;
+    }
   }
   if (state.recoverAtMs <= Date.now()) {
     if (state.recoverAtMs === 0) {

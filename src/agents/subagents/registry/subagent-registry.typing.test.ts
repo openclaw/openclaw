@@ -41,6 +41,70 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+type SendTyping = NonNullable<ChannelHeartbeatAdapter["sendTypingGuarded"]>;
+
+function configureTyping(store: string, typingMode: "instant" | "never") {
+  const cfg = {
+    session: { store },
+    agents: { defaults: { typingIntervalSeconds: 1, typingMode } },
+  } satisfies OpenClawConfig;
+  setRuntimeConfigSnapshot(cfg);
+  vi.mocked(callGateway).mockResolvedValue({ status: "pending" });
+  vi.mocked(bindGatewayLifecycleRequest).mockReturnValue(callGateway);
+  vi.mocked(onAgentEvent).mockReturnValue(() => {});
+  return cfg;
+}
+
+function createTypingFixture(
+  cfg: OpenClawConfig,
+  profile: string,
+  channel: string,
+  heartbeat: ChannelHeartbeatAdapter,
+) {
+  setActivePluginRegistry(
+    createTestRegistry([
+      {
+        pluginId: channel,
+        source: "test",
+        plugin: { ...createChannelTestPluginBase({ id: channel }), heartbeat },
+      },
+    ]),
+  );
+  const typing = createLifecycleTypingManager({
+    getConfig: () => cfg,
+    isAvailable: () => true,
+    resolveAdapter: async (resolved) => getLoadedChannelPluginById(resolved)?.heartbeat,
+  });
+  const context = createContext();
+  context.lifecycleRuntime = createMockGatewayLifecycleRuntime({
+    startTyping: (params) => typing.start(params),
+  });
+  return { typing, fixture: operatorFixture(profile, true, context) };
+}
+
+function finishRun(runId: string, outcome: { status: "ok" } | { status: "error"; error: string }) {
+  return mutateSubagentRuns([runId], (rows) => {
+    const row = rows.get(runId)!;
+    return {
+      value: undefined,
+      postimages: new Map([
+        [
+          runId,
+          {
+            ...row,
+            execution: {
+              ...row.execution,
+              status: "terminal",
+              endedAt: Date.now(),
+              outcome,
+            },
+          },
+        ],
+      ]),
+    };
+  });
+}
+
 it.each([
   "terminal",
   "reset",
@@ -53,28 +117,16 @@ it.each([
   "no typing",
 ] as const)("scopes detached typing through %s", async (scenario) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const cfg = {
-      session: { store: state.path("sessions.json") },
-      agents: {
-        defaults: {
-          typingIntervalSeconds: 1,
-          typingMode: scenario === "policy" ? "never" : "instant",
-        },
-      },
-    } satisfies OpenClawConfig;
-    setRuntimeConfigSnapshot(cfg);
-    vi.mocked(callGateway).mockResolvedValue({ status: "pending" });
-    vi.mocked(bindGatewayLifecycleRequest).mockReturnValue(callGateway);
-    vi.mocked(onAgentEvent).mockReturnValue(() => {});
-    const sends: Array<Parameters<NonNullable<ChannelHeartbeatAdapter["sendTypingGuarded"]>>[0]> =
-      [];
+    const cfg = configureTyping(
+      state.path("sessions.json"),
+      scenario === "policy" ? "never" : "instant",
+    );
+    const sends: Array<Parameters<SendTyping>[0]> = [];
     let pendingSend: Promise<void> | undefined;
     const enteredSend = createDeferredCore();
     const channel =
       scenario === "other channel" ? "discord" : scenario === "no typing" ? "plain" : "telegram";
-    const sendTypingGuarded: NonNullable<ChannelHeartbeatAdapter["sendTypingGuarded"]> = async (
-      target,
-    ) => {
+    const sendTypingGuarded: SendTyping = async (target) => {
       if (pendingSend) {
         enteredSend.resolve();
         await pendingSend;
@@ -82,28 +134,12 @@ it.each([
       target.assertPlatformSendAuthorized?.();
       sends.push(target);
     };
-    setActivePluginRegistry(
-      createTestRegistry([
-        {
-          pluginId: channel,
-          source: "test",
-          plugin: {
-            ...createChannelTestPluginBase({ id: channel }),
-            heartbeat: channel === "plain" ? {} : { sendTypingGuarded },
-          },
-        },
-      ]),
+    const { typing, fixture } = createTypingFixture(
+      cfg,
+      "typing-source",
+      channel,
+      channel === "plain" ? {} : { sendTypingGuarded },
     );
-    const typing = createLifecycleTypingManager({
-      getConfig: () => cfg,
-      isAvailable: () => true,
-      resolveAdapter: async (resolved) => getLoadedChannelPluginById(resolved)?.heartbeat,
-    });
-    const context = createContext();
-    context.lifecycleRuntime = createMockGatewayLifecycleRuntime({
-      startTyping: (params) => typing.start(params),
-    });
-    const fixture = operatorFixture("typing-source", true, context);
     const source = { channel, accountId: "work", to: "-100123", threadId: 7 };
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
@@ -217,26 +253,7 @@ it.each([
         ["one", { status: "ok" }],
         ["two", { status: "error", error: "failed" }],
       ] as const) {
-        await mutateSubagentRuns([runId], (rows) => {
-          const row = rows.get(runId)!;
-          return {
-            value: undefined,
-            postimages: new Map([
-              [
-                runId,
-                {
-                  ...row,
-                  execution: {
-                    ...row.execution,
-                    status: "terminal",
-                    endedAt: Date.now(),
-                    outcome,
-                  },
-                },
-              ],
-            ]),
-          };
-        });
+        await finishRun(runId, outcome);
         sends.length = 0;
         await vi.advanceTimersByTimeAsync(1000);
         expect(sends.map(({ to }) => to)).toEqual(runId === "one" ? ["-100123", "456"] : ["456"]);
@@ -265,45 +282,15 @@ it.each(["adopted", "yielded", "spawned after rebind"] as const)(
   "starts requester wait typing when a %s worker owes the requester",
   async (trigger) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-      const cfg = {
-        session: { store: state.path("sessions.json") },
-        agents: {
-          defaults: { typingIntervalSeconds: 1, typingMode: "instant" as "instant" | "never" },
-        },
-      } satisfies OpenClawConfig;
-      setRuntimeConfigSnapshot(cfg);
-      vi.mocked(callGateway).mockResolvedValue({ status: "pending" });
-      vi.mocked(bindGatewayLifecycleRequest).mockReturnValue(callGateway);
-      vi.mocked(onAgentEvent).mockReturnValue(() => {});
+      const cfg = configureTyping(state.path("sessions.json"), "instant");
       const sends: string[] = [];
-      const sendTypingGuarded: NonNullable<ChannelHeartbeatAdapter["sendTypingGuarded"]> = async (
-        target,
-      ) => {
+      const sendTypingGuarded: SendTyping = async (target) => {
         target.assertPlatformSendAuthorized?.();
         sends.push(target.to);
       };
-      setActivePluginRegistry(
-        createTestRegistry([
-          {
-            pluginId: "telegram",
-            source: "test",
-            plugin: {
-              ...createChannelTestPluginBase({ id: "telegram" }),
-              heartbeat: { sendTypingGuarded },
-            },
-          },
-        ]),
-      );
-      const typing = createLifecycleTypingManager({
-        getConfig: () => cfg,
-        isAvailable: () => true,
-        resolveAdapter: async (resolved) => getLoadedChannelPluginById(resolved)?.heartbeat,
+      const { typing, fixture } = createTypingFixture(cfg, "typing-wait", "telegram", {
+        sendTypingGuarded,
       });
-      const context = createContext();
-      context.lifecycleRuntime = createMockGatewayLifecycleRuntime({
-        startTyping: (params) => typing.start(params),
-      });
-      const fixture = operatorFixture("typing-wait", true, context);
       const origin = { channel: "telegram", accountId: "work", to: "-100123", threadId: 7 };
       const requesterSessionKey = "agent:main:telegram:parent";
       const scope = {
@@ -394,26 +381,7 @@ it.each(["adopted", "yielded", "spawned after rebind"] as const)(
         await vi.waitFor(() => expect(sends).toEqual([target]), { timeout: 10_000 });
 
         const settling = trigger === "spawned after rebind" ? "new-worker" : "worker";
-        await mutateSubagentRuns([settling], (rows) => {
-          const row = rows.get(settling)!;
-          return {
-            value: undefined,
-            postimages: new Map([
-              [
-                settling,
-                {
-                  ...row,
-                  execution: {
-                    ...row.execution,
-                    status: "terminal",
-                    endedAt: Date.now(),
-                    outcome: { status: "ok" },
-                  },
-                },
-              ],
-            ]),
-          };
-        });
+        await finishRun(settling, { status: "ok" });
         sends.length = 0;
         await vi.advanceTimersByTimeAsync(3000);
         expect(sends).toEqual([]);
