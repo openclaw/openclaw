@@ -23,10 +23,10 @@ class ChatTimelineTest {
   fun toolPreambleDoesNotReplaceTheFinishedReply() {
     val answer = "Take the train."
     val preamble = textMessage("work", "assistant", "Checking trains.").copy(runId = "a", toolUse = true)
-    assertFalse(preamble.replacesPreview("a", answer))
-    assertTrue(preamble.copy(phase = "final_answer").replacesPreview("a", answer))
-    assertTrue(preamble.replacesPreview("a", "Checking trains."))
-    assertFalse(preamble.copy(phase = "commentary").replacesPreview("a", "Checking trains."))
+    assertFalse(preamble.isAssistantAnswer(answer))
+    assertTrue(preamble.copy(phase = "final_answer").isAssistantAnswer(answer))
+    assertTrue(preamble.isAssistantAnswer("Checking trains."))
+    assertFalse(preamble.copy(phase = "commentary").isAssistantAnswer("Checking trains."))
   }
 
   @Test
@@ -54,6 +54,12 @@ class ChatTimelineTest {
     assertEquals(listOf("stream", "message:b", "thinking"), order(listOf(next), restoredPrompt))
     val old = textMessage("old", "assistant", "Earlier answer")
     assertEquals(listOf("message:a", "message:old", "stream", "message:b", "thinking"), order(listOf(original.copy(runId = "old"), old, next)))
+    val work = textMessage("lookup", "assistant", "Checking ticket prices").copy(runId = "run-b", toolUse = true)
+    assertEquals(listOf("stream", "message:b", "message:lookup", "thinking"), order(listOf(next, work)))
+    val earlier = listOf(original.copy(runId = "old"), old)
+    val commentary = work.copy(toolUse = false, phase = "commentary")
+    assertEquals(listOf("message:a", "message:old", "stream", "message:b", "message:lookup", "thinking"), order(earlier + next + commentary))
+    assertEquals(listOf("message:b", "message:lookup", "stream", "thinking"), order(listOf(next, work.copy(toolUse = false, phase = "final_answer"))))
     assertEquals(listOf("stream", "thinking"), order(emptyList()))
   }
 

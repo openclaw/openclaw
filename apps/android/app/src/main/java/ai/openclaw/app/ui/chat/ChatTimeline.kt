@@ -264,6 +264,13 @@ internal fun PreparedChatHistory.buildTimeline(
   )
 }
 
+internal fun ChatMessage.isAssistantAnswer(preview: String? = null): Boolean {
+  if (role != "assistant" || isSyntheticDisplay || isForwardedBoundary() || phase == "commentary") return false
+  if (phase == "final_answer") return true
+  if (content.any { it.toolActivity != null }) return false
+  return !toolUse || (preview != null && content.singleOrNull()?.text?.trim() == preview.trim())
+}
+
 private fun List<ChatTimelineItem>.finishedReplyIndex(
   historyStart: Int,
   prompt: ChatMessage?,
@@ -272,16 +279,20 @@ private fun List<ChatTimelineItem>.finishedReplyIndex(
   val sendKey = prompt?.idempotencyKey?.trim()?.takeIf { it.isNotEmpty() }
   var endOfTurn = historyStart
   var fallback = historyStart
+  var unanswered = prompt == null
   for (index in historyStart until size) {
     val item = this[index]
     if (runId != null && item.continuesRun(runId)) return endOfTurn
+    val startsTurn = item.startsTurn()
     val message = (item as? ChatTimelineItem.Message)?.message
     if (message?.role == "user") {
       val sameSend = sendKey != null && message.idempotencyKey?.trim() == sendKey
-      if (prompt == null && index == fallback) fallback = index + 1
+      if (unanswered) fallback = index + 1
       if (message.id == prompt?.id || sameSend) fallback = endOfTurn
+    } else if (startsTurn || message?.isAssistantAnswer() == true) {
+      unanswered = false
     }
-    if (item.startsTurn()) endOfTurn = index + 1
+    if (startsTurn) endOfTurn = index + 1
   }
   return fallback
 }

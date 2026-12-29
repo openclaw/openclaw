@@ -250,7 +250,7 @@ class ChatUnifiedToolActivityTest {
     assertTrue(bridge.update("next-turn", emptyList()).isEmpty())
   }
 
-  @Test fun retainedReplyStaysBetweenItsToolAndTheSubagentWait() {
+  @Test fun retainedReplyStaysBetweenItsToolAndTheWaitingIndicator() {
     val prompt = user.copy(runId = "run")
     val history = prepareChatHistory(listOf(prompt), "agent:main:reader", "main")
     val bridge = LiveToolActivityBridge()
@@ -264,6 +264,8 @@ class ChatUnifiedToolActivityTest {
     val saved = prepareChatHistory(listOf(prompt, result("read"), answer), "agent:main:reader", "main")
     val timeline = saved.buildTimeline(0, retired, null, subagentRunning = true)
     assertEquals(listOf("message:user", key, "message:answer", "subagent-wait"), timeline.items.asReversed().map(::chatTimelineItemKey))
+    val other = history.buildTimeline(1, retired, "Done", activeRunId = "other", streamLive = false, replyPrompt = prompt, replyRunId = "run")
+    assertEquals(listOf("message:user", key, "stream", "thinking"), other.items.asReversed().map(::chatTimelineItemKey))
   }
 
   @Test fun completedWorkDoesNotReappearAsALiveDuplicate() {

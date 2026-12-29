@@ -34,16 +34,6 @@ import kotlin.math.roundToInt
 
 private const val REPLY_HANDOFF_TIMEOUT_MS = 2_000L
 
-internal fun ChatMessage.replacesPreview(
-  replyRunId: String,
-  preview: String,
-): Boolean {
-  if (role != "assistant" || runId != replyRunId || isSyntheticDisplay || isForwardedBoundary() || phase == "commentary") return false
-  if (phase == "final_answer") return true
-  if (content.any { it.toolActivity != null }) return false
-  return !toolUse || content.singleOrNull()?.text?.trim() == preview.trim()
-}
-
 internal class ChatReaderAnchors(
   val listState: LazyListState?,
 ) {
@@ -113,7 +103,7 @@ internal class ChatReaderAnchors(
     val saved =
       history.rows.asReversed().firstNotNullOfOrNull { item ->
         val message = (item as? ChatTimelineItem.Message)?.message ?: return@firstNotNullOfOrNull null
-        item.takeIf { message.replacesPreview(run.runId, last.text) }
+        item.takeIf { message.runId == run.runId && message.isAssistantAnswer(last.text) }
       }
     if (saved != null) {
       SideEffect {

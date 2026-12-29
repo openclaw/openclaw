@@ -119,11 +119,12 @@ internal fun PreparedChatHistory.projectToolActivity(
   val anchors = items.filterIsInstance<ChatTimelineItem.Message>().map { it.message.toolScopeKey() }.toSet()
   val edgeScopes = groups.keys.filter { it !in visibleScopes && (groups.getValue(it).toolScope == toolScope || groups.getValue(it).toolScope !in anchors) }
   val prefix =
-    items.takeWhile {
-      it is ChatTimelineItem.StreamingAssistant || it is ChatTimelineItem.SubagentWait ||
-        it is ChatTimelineItem.QuestionPrompt || it is ChatTimelineItem.OutboxCommand ||
-        it is ChatTimelineItem.RecoveryOutboxCommand || it is ChatTimelineItem.OutboxRecoveryHeader
-    }
+    items
+      .takeWhile {
+        it is ChatTimelineItem.StreamingAssistant || it is ChatTimelineItem.SubagentWait || it is ChatTimelineItem.Thinking ||
+          it is ChatTimelineItem.QuestionPrompt || it is ChatTimelineItem.OutboxCommand ||
+          it is ChatTimelineItem.RecoveryOutboxCommand || it is ChatTimelineItem.OutboxRecoveryHeader
+      }.dropLastWhile { it is ChatTimelineItem.Thinking }
   return buildList {
     addAll(prefix)
     edgeScopes.forEach { scope ->
