@@ -53,6 +53,7 @@ final class OnboardingDesktopSetup {
     private var lease: GatewayConnection.ServerLease
     private var sessionID: String?
     private var terminalReceipt: String?
+    private var savedGrant = false
     private var generation = 0
     private var closed = false
     private(set) var desktop: Desktop?
@@ -91,18 +92,30 @@ final class OnboardingDesktopSetup {
     var offConfirmed: Bool {
         guard let desktop = self.desktop else { return false }
         return desktop.selection == "off" && desktop.target == "none" &&
-            desktop.availability == "unavailable" && !desktop.actions.contains("off")
+            desktop.approval == "missing" && desktop.availability == "unavailable" && !desktop.actions.contains("off")
     }
 
     var canTurnOff: Bool {
+        guard !self.closed, self.gateway.serverLeaseMatchesCurrentState(self.lease) else { return false }
         let offered = self.desktop?.actions.contains("off") == true
         if self.outcome == "off" { return self.desktop?.selection == "off" && offered }
-        return self.terminalReceipt == "saved" || offered
+        return self.savedGrant || offered
     }
 
     func start(_ action: String) async {
         let offered = action == "off" ? self.canTurnOff : self.desktop?.actions.contains(action) == true
         guard !self.closed, !self.busy, self.sessionID == nil, offered else { return }
+        self.busy = true
+        let attempt = self.generation
+        let authorized = await self.gateway.supportsDesktopSetup(on: self.lease)
+        guard !self.closed, attempt == self.generation else { return }
+        guard authorized else {
+            self.savedGrant = false
+            self.desktop = nil
+            self.outcome = "unknown"
+            self.busy = false
+            return
+        }
         self.operationFailed = false
         self.terminalReceipt = nil
         self.outcome = nil
@@ -195,13 +208,25 @@ final class OnboardingDesktopSetup {
         }
         let current = try? await self.readStatus()
         guard !self.closed, attempt == self.generation else { return }
-        self.desktop = current
+        let authorized = await self.gateway.supportsDesktopSetup(on: self.lease)
+        guard !self.closed, attempt == self.generation else { return }
+        self.desktop = authorized ? current : nil
         self.step = nil
         self.busy = false
+        guard authorized else {
+            self.savedGrant = false
+            self.outcome = "unknown"
+            return
+        }
         if current?.selection == "off" || self.terminalReceipt == "off" {
+            self.savedGrant = false
             self.outcome = "off"
-        } else if self.terminalReceipt == "saved" || (current?.selection == "on" && current?.approval == "valid") {
+        } else if self.savedGrant || self.terminalReceipt == "saved" ||
+            (current?.selection == "on" && current?.approval == "valid")
+        {
+            self.savedGrant = true
             self.outcome = "saved"
+            if current?.lastTest?.outcome == "failed" { self.operationFailed = true }
         } else {
             self.outcome = self.terminalReceipt ?? "unknown"
         }
@@ -321,6 +346,8 @@ struct OnboardingDesktopSetupView: View {
             }
         case "off" where self.model.offConfirmed:
             Text("Gateway computer control is off. macOS permissions are unchanged.")
+        case "off" where self.model.desktop?.approval == "unknown":
+            Text("Couldn’t verify local approval cleanup. Check Settings → Gateway → Computer Control.")
         case "off" where self.model.canTurnOff:
             Text("Off was saved, but the previous approval still needs to be cleared.")
         case "off" where self.model.desktop?.target == "managed":

@@ -4654,6 +4654,7 @@
     {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.c81b1c4da43da35d","source":"Confirm"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.e2f15b7e6e12a7ed","source":"Continue"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.a876c02feb307393","source":"Could not confirm computer access. Check Settings → Gateway → Computer Control before trying again."},
+    {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.9a59dd7394411198","source":"Couldn’t verify local approval cleanup. Check Settings → Gateway → Computer Control."},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.04f20cceba0c7d90","source":"Desktop control has not been verified."},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.8d7dd5f47cb1eacf","source":"Finish clearing approval"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingDesktopSetup.swift","kind":"ui-call","surface":"apple","id":"native.apple.56ab0fe4d4d276e8","source":"Finish computer setup in Settings → Gateway → Computer Control."},

@@ -20,6 +20,7 @@ private actor OnboardingMethodRecorder {
 
 private actor DesktopWizardFixture {
     private var selection = "unset"
+    private var followUpFailed = false
 
     private func failure(_ receipt: String) -> String {
         """
@@ -43,7 +44,7 @@ private actor DesktopWizardFixture {
             if self.selection == "on" {
                 switch scenario {
                 case "cancel-stale", "continue-stale", "inline-off-error": visible = "unset"
-                case "cancel-unavailable": return #"{"desktop":{}}"#
+                case "follow-up-cancel", "follow-up-error", "cancel-unavailable": return #"{"desktop":{}}"#
                 case "newer-off": visible = "off"
                 default: break
                 }
@@ -55,15 +56,25 @@ private actor DesktopWizardFixture {
             let pending = visible == "off" && scenario == "off-manual"
             let target = pending ? "manual" : (visible == "on" ? "interactive" : "none")
             let availability = pending ? "available" : "unavailable"
-            let approval = visible == "on" ? "valid" : "missing"
+            let lastTest = self.followUpFailed && visible == "on" ? #"{"outcome":"failed"}"# : "null"
+            var approval = visible == "on" ? "valid" : "missing"
+            if visible == "off", scenario == "off-unknown" { approval = "unknown" }
             return """
             {"desktop":{"hostName":"Fixture Mac","platform":"darwin","target":"\(target)",
             "availability":"\(availability)","selection":"\(visible)","approval":"\(approval)",
-            "actions":\(actions),"lastTest":null}}
+            "actions":\(actions),"lastTest":\(lastTest)}}
             """
         case "wizard.start":
             #expect(params["flow"] as? String == "desktop")
             if self.selection == "on" {
+                if params["desktopAction"] as? String == "test" {
+                    #expect(scenario == "model-failed")
+                    self.followUpFailed = true
+                    return """
+                    {"sessionId":"test","done":false,"step":{"id":"model","type":"note","executor":"client",
+                    "message":"Choose a permitted model with vision and tool support in Model Setup, then retry."}}
+                    """
+                }
                 if params["desktopAction"] as? String == "repair" {
                     #expect(scenario == "repair-error")
                     return """
@@ -77,6 +88,10 @@ private actor DesktopWizardFixture {
             #expect(params["desktopAction"] as? String == "setup")
             return #"{"sessionId":"setup","done":false,"step":{"id":"review","type":"note","executor":"client"}}"#
         case "wizard.cancel":
+            if scenario == "follow-up-cancel" {
+                #expect(params["sessionId"] as? String == "disable")
+                return #"{"status":"cancelled","desktopOutcome":"unchanged"}"#
+            }
             #expect(params["sessionId"] as? String == "setup")
             return self.selection == "on"
                 ? #"{"status":"cancelled","desktopOutcome":"saved"}"#
@@ -104,6 +119,9 @@ private actor DesktopWizardFixture {
                 {"value":"allow","label":"Allow and test on Fixture Mac"}]}}
                 """
             }
+            if answer["stepId"] as? String == "model" {
+                return #"{"done":true,"desktopOutcome":"unchanged"}"#
+            }
             if answer["stepId"] as? String == "repair" {
                 #expect(params["sessionId"] as? String == "repair")
                 #expect(answer["value"] as? String == "repair")
@@ -121,6 +139,10 @@ private actor DesktopWizardFixture {
                 return #"{"done":true,"desktopOutcome":"saved"}"#
             }
             if answer["stepId"] as? String == "review-off" {
+                if scenario == "follow-up-error", !self.followUpFailed {
+                    self.followUpFailed = true
+                    return self.failure("unchanged")
+                }
                 #expect(answer["value"] == nil)
                 return """
                 {"done":false,"step":{"id":"off","type":"select","executor":"client",
@@ -344,7 +366,7 @@ struct OnboardingDashboardHandoffTests {
         "skip", "cancel", "off", "remote", "returning", "close", "read-only",
         "cancel-stale", "cancel-unavailable", "continue-stale", "newer-off", "inline-off",
         "grant-error", "repair-error", "inline-off-error", "off-incomplete", "off-unavailable",
-        "off-stale", "off-manual",
+        "off-stale", "off-manual", "off-unknown", "follow-up-cancel", "follow-up-error", "model-failed",
     ])
     func `desktop wizard preserves the verified destination`(scenario: String) async throws {
         try await self.freshActivation(utility: scenario == "cancel", scenario: scenario)
@@ -573,6 +595,31 @@ struct OnboardingDashboardHandoffTests {
                             try await self.checkDesktopView(setup, recovery: "Repair and test")
                             expectedMethods += ["wizard.start", "wizard.next", "computer.status"]
                         }
+                        if scenario == "model-failed" {
+                            await setup.start("test")
+                            let model = try #require(setup.step)
+                            await setup.answer(model)
+                            #expect(setup.operationFailed)
+                            #expect(setup.canTurnOff)
+                            try await self.checkDesktopView(setup, recovery: "Test again")
+                            expectedMethods += ["wizard.start", "wizard.next", "computer.status"]
+                        }
+                        if scenario.hasPrefix("follow-up-") {
+                            await setup.start("off")
+                            let review = try #require(setup.step)
+                            if scenario == "follow-up-cancel" {
+                                await setup.cancel()
+                                expectedMethods += ["wizard.start", "wizard.cancel", "computer.status"]
+                            } else {
+                                await setup.answer(review)
+                                expectedMethods += ["wizard.start", "wizard.next", "computer.status"]
+                                try await self.checkDesktopView(setup, recovery: "Turn off Gateway computer control")
+                            }
+                            #expect(setup.desktop == nil)
+                            #expect(setup.canTurnOff)
+                            #expect(setup.outcome == "saved")
+                            #expect(setup.operationFailed == (scenario == "follow-up-error"))
+                        }
                         await setup.start("off")
                         let reviewOff = try #require(setup.step)
                         await setup.answer(reviewOff)
@@ -590,7 +637,7 @@ struct OnboardingDashboardHandoffTests {
                     }
                 }
                 #expect(setup.outcome == "off")
-                let uncertain = ["off-stale", "off-manual", "off-incomplete", "off-unavailable"]
+                let uncertain = ["off-stale", "off-manual", "off-incomplete", "off-unavailable", "off-unknown"]
                 #expect(setup.offConfirmed == !uncertain.contains(scenario))
                 #expect(setup.operationFailed == (scenario == "off-incomplete"))
                 #expect(setup.canTurnOff == (scenario == "off-incomplete"))
