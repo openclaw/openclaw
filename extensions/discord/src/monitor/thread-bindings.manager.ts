@@ -15,10 +15,7 @@ import {
   normalizeOptionalString,
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import {
-  isSessionBindingAdapterCurrent,
-  registerSessionBindingAdapterV2,
-} from "openclaw/plugin-sdk/thread-bindings-runtime";
+import { registerSessionBindingAdapterV2 } from "openclaw/plugin-sdk/thread-bindings-runtime";
 import { warnPluginSdkDeprecation } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
 import { createDiscordRestClient } from "../client.js";
 import { getChannel } from "../internal/discord.js";
@@ -35,6 +32,8 @@ import {
 } from "./thread-bindings.discord-api.js";
 import {
   commitBindingRecord,
+  inheritsThreadBindingWindow,
+  preserveThreadBindingWindows,
   updateBindingRecordSync,
   runThreadBindingMutation,
   runThreadBindingAccountOperation,
@@ -120,37 +119,68 @@ export async function createThreadBindingManager(
     ),
     maxAgeMs: normalizeThreadBindingDurationMs(params.maxAgeMs, DEFAULT_THREAD_BINDING_MAX_AGE_MS),
   };
+  const policy = {
+    persist: params.persist ?? shouldDefaultPersist(),
+    enableSweeper: params.enableSweeper !== false,
+  };
   await ensureBindingsLoadedAsync();
   for (;;) {
-    const result = await runThreadBindingMutation(async () => {
-      if (provider?.abortSignal?.aborted) {
-        return undefined;
-      }
-      const current = MANAGERS_BY_ACCOUNT_ID.get(accountId);
-      if (current?.isStopping()) {
-        return { retiring: current };
-      }
-      rememberThreadBindingToken({ accountId, token: params.token });
-      const owner = current ?? createLoadedThreadBindingManager(params, accountId, defaults);
-      return {
-        lease: owner.acquireLease(provider && { defaults, abortSignal: provider.abortSignal }),
-      };
-    });
-    if (!result?.retiring) {
-      return result?.lease;
+    if (provider?.abortSignal?.aborted) {
+      return undefined;
     }
-    await result.retiring.stop();
+    const current = MANAGERS_BY_ACCOUNT_ID.get(accountId);
+    if (current?.isStopping()) {
+      await current.stop();
+      continue;
+    }
+    // Only inherited bindings need the account queue: a native bind can hold
+    // such a row while awaiting a webhook. Normal restarts must not wait on REST.
+    const pin = provider && (!current || current.listBindings().some(inheritsThreadBindingWindow));
+    const result = await runThreadBindingAccountOperation(pin && current ? [current] : [], () =>
+      runThreadBindingMutation(async () => {
+        const isCurrent = () =>
+          !provider?.abortSignal?.aborted &&
+          MANAGERS_BY_ACCOUNT_ID.get(accountId) === current &&
+          !current?.isStopping();
+        if (!isCurrent()) {
+          return undefined;
+        }
+        if (pin) {
+          const preserved = await preserveThreadBindingWindows({
+            accountId,
+            defaults: current
+              ? { idleTimeoutMs: current.getIdleTimeoutMs(), maxAgeMs: current.getMaxAgeMs() }
+              : defaults,
+            persist: policy.persist,
+            isCurrent,
+          });
+          if (!preserved || !isCurrent()) {
+            return undefined;
+          }
+        }
+        rememberThreadBindingToken({ accountId, token: params.token });
+        const owner =
+          current ??
+          createLoadedThreadBindingManager({ ...params, ...policy }, accountId, defaults);
+        return owner.acquireLease(
+          provider && { defaults, ...policy, abortSignal: provider.abortSignal },
+        );
+      }),
+    );
+    if (result) {
+      return result;
+    }
   }
 }
 
 function createLoadedThreadBindingManager(
-  params: ThreadBindingManagerInput,
+  params: ThreadBindingManagerInput & { persist: boolean; enableSweeper: boolean },
   accountId: string,
   defaults: ThreadBindingDefaults,
 ): ThreadBindingOwner {
   THREAD_BINDINGS_STATE.ownerRuntime =
     getOptionalDiscordRuntime() ?? THREAD_BINDINGS_STATE.ownerRuntime;
-  const persist = params.persist ?? shouldDefaultPersist();
+  let persist = params.persist;
   PERSIST_BY_ACCOUNT_ID.set(accountId, persist);
   const resolveCurrentCfg = () => getRuntimeConfigSnapshot() ?? params.cfg;
   const resolveCurrentToken = () => getThreadBindingToken(accountId) ?? params.token;
@@ -329,6 +359,10 @@ function createLoadedThreadBindingManager(
         providerAdapter = registration;
         // All adapter projections share these defaults. Stored binding windows take precedence.
         Object.assign(defaults, provider.defaults);
+        // An auxiliary first lease owns neither durable saves nor expiry sweeps.
+        persist = provider.persist;
+        PERSIST_BY_ACCOUNT_ID.set(accountId, persist);
+        setSweeper(provider.enableSweeper);
       }
       leases++;
       let released: Promise<void> | undefined;
@@ -393,13 +427,14 @@ function createLoadedThreadBindingManager(
       if (stopping) {
         throw new Error("Discord thread binding manager is stopping");
       }
-      const key = resolveBindingRecordKey({ accountId, threadId: input.threadId });
-      if (!key) {
+      const binding = getBinding(input.threadId);
+      if (!binding) {
         return null;
       }
+      input.assertCurrent?.();
       const at = normalizeTouchTimestamp(input.at);
       return updateBindingRecordSync({
-        bindingKey: key,
+        bindingKey: binding.bindingKey,
         transform: (record) => touchBindingRecord(record, at),
         persist: (input.persist ?? persist) && shouldPersistAnyBindingState(),
         minIntervalMs: THREAD_BINDING_TOUCH_PERSIST_MIN_INTERVAL_MS,
@@ -634,10 +669,7 @@ function createLoadedThreadBindingManager(
         return stopPromise;
       }
       stopping = true;
-      if (sweepTimer) {
-        clearInterval(sweepTimer);
-        sweepTimer = null;
-      }
+      setSweeper(false);
       stopPromise = (async () => {
         await sweepPromise;
         await drainThreadBindingAccountOperations(manager);
@@ -653,7 +685,14 @@ function createLoadedThreadBindingManager(
     },
   };
 
-  if (params.enableSweeper !== false) {
+  function setSweeper(enabled: boolean) {
+    if (!enabled && sweepTimer) {
+      clearInterval(sweepTimer);
+      sweepTimer = null;
+    }
+    if (!enabled || sweepTimer) {
+      return;
+    }
     sweepTimer = setInterval(() => {
       if (stopping || sweepPromise) {
         return;
@@ -671,6 +710,8 @@ function createLoadedThreadBindingManager(
     }
   }
 
+  setSweeper(params.enableSweeper);
+
   function unregisterAdapter(adapter: Adapter) {
     unregisterSessionBindingAdapter({ channel: "discord", accountId, adapter });
   }
@@ -682,13 +723,8 @@ function createLoadedThreadBindingManager(
       defaults,
       resolveCurrentCfg,
       resolveCurrentToken,
-      assertCurrent: () => {
-        assertManagerCurrent();
-        // A disabled provider stacks its own adapter without acquiring a manager lease.
-        if (abortSignal?.aborted || !isSessionBindingAdapterCurrent(adapter)) {
-          throw new Error("Discord thread binding operation requires the active account adapter");
-        }
-      },
+      abortSignal,
+      assertCurrent: assertManagerCurrent,
     });
     registerSessionBindingAdapterV2(adapter);
     return adapter;

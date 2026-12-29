@@ -23,7 +23,7 @@ export {
   type AccountScopedConversationBindingRecord,
 } from "../infra/outbound/account-scoped-conversation-bindings.js";
 export {
-  isSessionBindingAdapterCurrent,
+  assertSessionBindingAdapterSelected,
   registerSessionBindingAdapter,
   registerSessionBindingAdapterV2,
   unregisterSessionBindingAdapter,

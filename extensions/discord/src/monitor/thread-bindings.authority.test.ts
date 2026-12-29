@@ -201,9 +201,10 @@ it.each(["parent lookup", "pre-POST lookup", "child creation"] as const)(
       resume.resolve();
       if (!creating) {
         if (resolvingParent) {
-          await expect(binding).rejects.toThrow(
-            "Discord thread binding operation requires the active account adapter",
-          );
+          await expect(binding).rejects.toMatchObject({
+            name: "SessionBindingError",
+            code: "BINDING_ADAPTER_UNAVAILABLE",
+          });
         } else {
           await expect(binding).rejects.toMatchObject({ code: "BINDING_CREATE_FAILED" });
         }
@@ -286,9 +287,10 @@ it.each(["touch", "unbind thread", "unbind session"] as const)(
     try {
       await Promise.race([entered.promise, binding]);
       expect(fixture.get.mock.calls.at(-1)?.[0]).toBe(`/channels/${CHILD}`);
-      const rejected = expect(write()).rejects.toThrow(
-        "Discord thread binding operation requires the active account adapter",
-      );
+      const rejected = expect(write()).rejects.toMatchObject({
+        name: "SessionBindingError",
+        code: "BINDING_ADAPTER_UNAVAILABLE",
+      });
       await provider.stop();
       resume.resolve();
       const [completed] = await Promise.all([binding, rejected]);
@@ -325,14 +327,86 @@ it("keeps a binding when a disabled provider replaces the account before a queue
   const pending = service.unbind({ scope, bindingId: `default:${THREAD}`, reason: "manual" });
   const disabled = createNoopThreadBindingManager(scope.accountId);
   try {
-    await expect(pending).rejects.toThrow(
-      "Discord thread binding operation requires the active account adapter",
-    );
+    await expect(pending).rejects.toMatchObject({
+      name: "SessionBindingError",
+      code: "BINDING_ADAPTER_UNAVAILABLE",
+    });
     expect(service.getCapabilities(scope).unbindSupported).toBe(false);
     expect(manager.getByThreadId(THREAD)).toBe(original);
     expect(fixture.bot).not.toHaveBeenCalled();
   } finally {
     await disabled.stop();
+  }
+});
+
+it("hands off inherited expiry behind a rebind already creating its webhook", async () => {
+  await resetThreadBindingsForTests();
+  const store = createPluginStateSyncKeyedStoreForTests<ThreadBindingRecord>("discord", {
+    namespace: "thread-bindings",
+    maxEntries: 10_000,
+  });
+  const key = "default:" + THREAD;
+  const row: ThreadBindingRecord = {
+    accountId: "default",
+    threadId: THREAD,
+    channelId: PARENT,
+    targetKind: "subagent",
+    targetSessionKey: "agent:main:subagent:original",
+    agentId: "main",
+    boundBy: "system",
+    boundAt: 100,
+    lastActivityAt: 100,
+  };
+  store.register(key, row);
+  const auxiliary = await createManager({ persist: true, maxAgeMs: 0 });
+  const entered = createDeferred<void>();
+  const created = createDeferred<void>();
+  fixture.post.mockImplementationOnce(async () => {
+    entered.resolve();
+    await created.promise;
+    return webhook;
+  });
+  const targetSessionKey = "agent:main:subagent:replacement";
+  const binding = auxiliary.bindTarget({ ...row, targetSessionKey });
+  try {
+    await Promise.race([
+      entered.promise,
+      binding.then(() => {
+        throw new Error("webhook not requested");
+      }),
+    ]);
+    const replacement = createThreadBindingManager(
+      {
+        cfg: EMPTY_DISCORD_TEST_CONFIG,
+        persist: true,
+        enableSweeper: false,
+        maxAgeMs: 3_600_000,
+      },
+      {},
+    );
+    try {
+      // A separate account can take the shared mutation queue while this one waits.
+      const other = await createManager({ accountId: "independent" });
+      await other.stop();
+      expect(store.lookup(key)).toEqual(row);
+    } finally {
+      created.resolve();
+      await Promise.allSettled([binding, replacement]);
+    }
+    const provider = await replacement;
+    assert(provider);
+    await expect(binding).resolves.toMatchObject({ targetSessionKey, maxAgeMs: 0 });
+    expect(store.lookup(key)).toMatchObject({
+      targetSessionKey,
+      webhookId: webhook.id,
+      maxAgeMs: 0,
+    });
+    expect(provider.getByThreadId(THREAD)).toEqual(store.lookup(key));
+    expect(provider.getMaxAgeMs()).toBe(3_600_000);
+    await provider.stop();
+  } finally {
+    created.resolve();
+    await Promise.allSettled([binding, auxiliary.stop()]);
   }
 });
 

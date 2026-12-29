@@ -26,6 +26,8 @@ export type ThreadBindingDefaults = { idleTimeoutMs: number; maxAgeMs: number };
 export type ThreadBindingOwner = ThreadBindingManager & {
   acquireLease: (provider?: {
     defaults: ThreadBindingDefaults;
+    persist: boolean;
+    enableSweeper: boolean;
     abortSignal?: AbortSignal;
   }) => ThreadBindingManager;
 };

@@ -1,13 +1,24 @@
+import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import {
+  type BindingTargetKind,
+  createAccountScopedConversationBindingManagerV2,
+  resetAccountScopedConversationBindingsForTests,
+} from "openclaw/plugin-sdk/thread-bindings-runtime";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { GatewayCloseCodes, type GatewayPlugin } from "../internal/gateway.js";
+import { EMPTY_DISCORD_TEST_CONFIG } from "../test-support/config.js";
 import {
   DISCORD_GATEWAY_TRANSPORT_ACTIVITY_EVENT,
   type MutableDiscordGateway,
 } from "./gateway-handle.js";
 import type { DiscordGatewayEvent } from "./gateway-supervisor.js";
+import { createThreadBindingManager } from "./thread-bindings.manager.js";
+import { resetThreadBindingsForTests } from "./thread-bindings.test-support.js";
 
 type LifecycleParams = Parameters<
   typeof import("./provider.lifecycle.js").runDiscordGatewayLifecycle
@@ -160,18 +171,93 @@ describe("runDiscordGatewayLifecycle", () => {
     expect(h.runtime.log).not.toHaveBeenCalled();
   });
 
+  function installVoice(h: ReturnType<typeof createHarness>, destroy: () => Promise<void>) {
+    const autoJoin = vi.fn(async () => undefined);
+    const voiceManager = { autoJoin, destroy } as unknown as NonNullable<
+      LifecycleParams["voiceManager"]
+    >;
+    h.params.voiceManager = h.params.voiceManagerRef.current = voiceManager;
+    return { autoJoin, voiceManager };
+  }
+
+  it("keeps other channels readable but fences writes while voice shutdown holds Discord", async () => {
+    await withOpenClawTestState({ label: "discord-voice-binding-shutdown" }, async () => {
+      const h = createHarness();
+      const entered = createDeferred<void>();
+      const finish = createDeferred<void>();
+      installVoice(h, async () => {
+        entered.resolve();
+        await finish.promise;
+      });
+      const cfg = EMPTY_DISCORD_TEST_CONFIG;
+      const stateKey = Symbol("sibling-channel");
+      const sibling = createAccountScopedConversationBindingManagerV2<BindingTargetKind>({
+        channel: "sibling",
+        stateKey,
+        cfg,
+        toStoredTargetKind: (kind) => kind,
+        toSessionBindingTargetKind: (kind) => kind,
+      });
+      const targetSessionKey = "agent:main:sibling";
+      const service = getSessionBindingService();
+      const scope = { channel: "discord", accountId: "default" };
+      const reason = new Error("provider stopping");
+      let lifecycle: ReturnType<typeof runDiscordGatewayLifecycle> | undefined;
+      try {
+        const bindings = await createThreadBindingManager(
+          { cfg, persist: false, enableSweeper: false },
+          { abortSignal: h.abort.signal },
+        );
+        assert(bindings);
+        h.threadStop.mockImplementation(() => bindings.stop());
+        lifecycle = runDiscordGatewayLifecycle(h.params);
+        await Promise.race([h.listening, lifecycle]);
+        await sibling.bindConversationAsync({
+          targetSessionKey,
+          targetKind: "session",
+          conversationId: "other",
+        });
+        const threadId = "user:123";
+        const record = await bindings.bindTarget({
+          threadId,
+          targetSessionKey: "agent:main:discord",
+          targetKind: "session",
+        });
+        assert(record);
+        h.abort.abort(reason);
+        await Promise.race([entered.promise, lifecycle]);
+        expect(h.threadStop).not.toHaveBeenCalled();
+        await expect(service.listBySessionAsync(targetSessionKey)).resolves.toMatchObject([
+          { conversation: { channel: "sibling", conversationId: "other" } },
+        ]);
+        const bindingId = "default:user:123";
+        await expect(service.touchAsync(bindingId, record.lastActivityAt + 1, scope)).rejects.toBe(
+          reason,
+        );
+        await expect(service.unbind({ scope, bindingId, reason: "manual" })).rejects.toBe(reason);
+        expect(bindings.getByThreadId(threadId)).toBe(record);
+      } finally {
+        h.abort.abort();
+        finish.resolve();
+        try {
+          await lifecycle;
+        } finally {
+          resetAccountScopedConversationBindingsForTests({ stateKey });
+          await resetThreadBindingsForTests();
+        }
+      }
+      expect(h.threadStop).toHaveBeenCalledOnce();
+    });
+  });
+
   it.each([false, true])("joins bindings after voice cleanup fails=%s", async (fails) => {
     const h = createHarness();
-    const autoJoin = vi.fn(async () => undefined);
     const destroy = vi.fn(async () => {
       if (fails) {
         throw new Error("voice destroy failed");
       }
     });
-    const voiceManager = { autoJoin, destroy } as unknown as NonNullable<
-      LifecycleParams["voiceManager"]
-    >;
-    h.params.voiceManager = h.params.voiceManagerRef.current = voiceManager;
+    const { autoJoin, voiceManager } = installVoice(h, destroy);
     const entered = createDeferred<void>();
     const ready = createDeferred<void>();
     h.threadStop.mockImplementationOnce(async () => {

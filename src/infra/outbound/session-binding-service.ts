@@ -184,8 +184,7 @@ function resolveAdapterForChannelAccount(
 }
 
 export function isSessionBindingAdapterCurrent(adapter: SessionBindingAdapter): boolean {
-  const registration = ADAPTERS_BY_CHANNEL_ACCOUNT.get(buildChannelAccountKey(adapter))?.at(-1);
-  return registration?.adapter === adapter;
+  return resolveAdapterForChannelAccount(adapter) === adapter;
 }
 
 function assertAdapterRegistrationCurrent(
@@ -195,6 +194,15 @@ function assertAdapterRegistrationCurrent(
   if (adapter && isAsyncAdapter(adapter)) {
     adapter.assertCurrent();
   }
+  assertSessionBindingAdapterSelected(ref, adapter);
+}
+
+// Adapters use the same owner-change error as the service. Checking the
+// registry alone avoids recursing through the adapter's own assertCurrent.
+export function assertSessionBindingAdapterSelected(
+  ref: SessionBindingScope,
+  adapter: SessionBindingAdapter | null,
+): void {
   if (resolveAdapterForChannelAccount(ref) !== adapter) {
     throw new SessionBindingError(
       "BINDING_ADAPTER_UNAVAILABLE",

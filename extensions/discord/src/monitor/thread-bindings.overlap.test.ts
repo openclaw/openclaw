@@ -4,7 +4,7 @@ import {
   testing as sessionBindingTesting,
 } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EMPTY_DISCORD_TEST_CONFIG } from "../test-support/config.js";
 import {
   createTestThreadBindingManager,
@@ -86,6 +86,24 @@ it.each([false, true])(
   },
 );
 
+it("reports a typed owner change when Discord is disabled across a binding read", async () => {
+  const active = await createTestThreadBindingManager();
+  await expectLiveAdapter();
+  const read = service.resolveByConversationAsync({ ...scope, conversationId: "user:123" });
+  const rejected = expect(read).rejects.toMatchObject({
+    name: "SessionBindingError",
+    code: "BINDING_ADAPTER_UNAVAILABLE",
+  });
+  // Disable synchronously between the adapter lookup and its awaited projection.
+  const disabled = createNoopThreadBindingManager(scope.accountId);
+  try {
+    await rejected;
+  } finally {
+    await disabled.stop();
+    await active.stop();
+  }
+});
+
 it("rejects a bind paused before the provider was disabled and re-enabled", async () => {
   const first = await createTestThreadBindingManager();
   const classification = createDeferred<"session">();
@@ -101,9 +119,10 @@ it("rejects a bind paused before the provider was disabled and re-enabled", asyn
   assert(replacement);
   await first.stop();
   classification.resolve("session");
-  await expect(pending).rejects.toThrow(
-    "Discord thread binding operation requires the active account adapter",
-  );
+  await expect(pending).rejects.toMatchObject({
+    name: "SessionBindingError",
+    code: "BINDING_ADAPTER_UNAVAILABLE",
+  });
   expect(replacement.getByThreadId("user:123")).toBeUndefined();
   expect(hoisted.restPost).not.toHaveBeenCalled();
   await expectLiveAdapter();
@@ -147,9 +166,14 @@ it.each(["release", "disabled", "abort", "restart"] as const)(
       }
     } finally {
       classification.resolve("session");
-      await expect(pending).rejects.toThrow(
-        "Discord thread binding operation requires the active account adapter",
-      );
+      if (boundary === "abort") {
+        await expect(pending).rejects.toBe(abort.signal.reason);
+      } else {
+        await expect(pending).rejects.toMatchObject({
+          name: "SessionBindingError",
+          code: "BINDING_ADAPTER_UNAVAILABLE",
+        });
+      }
     }
     expect(auxiliary.getByThreadId("user:123")).toBeUndefined();
     expect(hoisted.restPost).not.toHaveBeenCalled();
@@ -191,6 +215,27 @@ it("uses replacement timeouts only for new bindings across an auxiliary lease", 
   await extra.stop();
   await replacement.stop();
   await auxiliary.stop();
+});
+
+it("promotes an auxiliary owner to exactly one sweeper until the last lease stops", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const options = { cfg: EMPTY_DISCORD_TEST_CONFIG, persist: false };
+    const auxiliary = await createThreadBindingManager({ ...options, enableSweeper: false });
+    expect(vi.getTimerCount()).toBe(0);
+    const first = await createThreadBindingManager(options, {});
+    const second = await createThreadBindingManager(options, {});
+    assert(first && second);
+    expect(vi.getTimerCount()).toBe(1);
+    await first.stop();
+    await auxiliary.stop();
+    expect(vi.getTimerCount()).toBe(1);
+    await second.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    await resetThreadBindingsForTests();
+    vi.useRealTimers();
+  }
 });
 
 it("starts a fresh manager once every overlapping lifetime has stopped", async () => {
