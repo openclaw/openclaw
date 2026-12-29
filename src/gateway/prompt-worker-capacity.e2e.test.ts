@@ -3,11 +3,16 @@ import { channel } from "node:diagnostics_channel";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Worker } from "node:worker_threads";
+import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  PromptPreparationResult,
-  PromptPreparationTask,
+import {
+  getProviderPromptState,
+  wrapStreamFnWithProviderPromptState,
+  type PromptPreparationResult,
+  type PromptPreparationTask,
 } from "../agents/embedded-agent-runner/provider-prompt-state.js";
+import { streamWithIdleTimeout } from "../agents/embedded-agent-runner/run/llm-idle-timeout.js";
+import { createZeroUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { findTrackedWorker } from "../infra/worker-cpu.js";
 import { workerScriptName } from "../infra/worker-diagnostic-script.js";
@@ -21,6 +26,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
+import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
 
 type WorkerComputePermit = NonNullable<
   ReturnType<ReturnType<typeof getWorkerComputeCapacity>["acquire"]>
@@ -382,8 +388,15 @@ describe("gateway prompt worker capacity behavior", () => {
           },
         },
       }),
-      respond: async () => {
+      respond: async (body) => {
         counters.providerRequests++;
+        if (body.includes("watchdog-budget-loopback")) {
+          traceEvent("watchdog_loopback_request", { replyDelayMs: 400 });
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 400);
+          });
+          return "Watchdog budget loopback reply.";
+        }
         traceEvent("provider_request", {
           count: counters.providerRequests,
           replyDelayMs: providerResponseDelayMs,
@@ -960,6 +973,99 @@ describe("gateway prompt worker capacity behavior", () => {
           }
         } finally {
           holders.release();
+        }
+      }, 60_000);
+
+      it("J: live first-event watchdog deadline bounds capacity waiting after pre-wrapper work", async () => {
+        const config = await fixture.client.request<{
+          config: { models?: { providers?: Record<string, { baseUrl?: string }> } };
+        }>("config.get", {});
+        const baseUrl = config.config?.models?.providers?.["mock-openai"]?.baseUrl;
+        if (!baseUrl) {
+          throw new Error("Expected loopback provider baseUrl in the Gateway fixture");
+        }
+        const model = {
+          ...buildOpenAiResponsesTestModel("prompt-worker-capacity-fixture"),
+          provider: "mock-openai",
+          baseUrl,
+          apiKey: "test",
+        } as unknown as Model;
+        const context = { messages: [] };
+        const wrapped = wrapStreamFnWithProviderPromptState({
+          state: getProviderPromptState(`watchdog-proof-${randomUUID()}`),
+          effectiveContextTokenBudget: 128_000,
+          streamFn: async (_m, _c, options) => {
+            const payload = await options?.onPayload?.(
+              { input: "watchdog-budget-loopback" },
+              model,
+            );
+            const response = await fetch(`${baseUrl}/responses`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ ...(payload as object), stream: true }),
+            });
+            const text = await response.text();
+            traceEvent("watchdog_loopback_response", {
+              status: response.status,
+              bytes: text.length,
+            });
+            expect(response.status).toBe(200);
+            const stream = createAssistantMessageEventStream();
+            stream.end({
+              role: "assistant",
+              content: [],
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              usage: createZeroUsageFixture(),
+              stopReason: "stop",
+              timestamp: Date.now(),
+            });
+            return stream;
+          },
+        });
+        const guarded = streamWithIdleTimeout(async (m, c, o) => {
+          traceEvent("pre_wrapper_start");
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 3_000);
+          });
+          traceEvent("pre_wrapper_done", { elapsedMs: 3_000 });
+          return wrapped(m, c, o);
+        }, 5_000);
+
+        resetCounters();
+        beginScenario("J", {
+          firstEventTimeoutMs: 5_000,
+          preWrapperMs: 3_000,
+          providerReplyDelayMs: 400,
+        });
+        const blocker = await startBudgetBlocker();
+        try {
+          const startedAt = performance.now();
+          const stream = await guarded(model, context, {
+            firstEventTimeoutMs: 5_000,
+          } as unknown as Parameters<typeof guarded>[2]);
+          await stream.result();
+          const elapsed = roundedMs(performance.now() - startedAt);
+          traceEvent("watchdog_settled", {
+            elapsedMs: elapsed,
+            providerRequests: counters.providerRequests,
+            inlineProvider: counters.inlineProvider,
+            workerFailed: counters.workerFailed,
+            submissions: promptSubmissions.map((entry) => ({
+              kind: entry.kind,
+              timeoutMs: entry.timeoutMs,
+              tMs: entry.tMs,
+            })),
+          });
+          expect(elapsed).toBeLessThan(5_000);
+          expect(counters.workerFailed).toBe(1);
+          expect(counters.inlineProvider).toBe(1);
+          expect(counters.providerRequests).toBe(1);
+          expect(promptSubmissions).toHaveLength(1);
+          expect(promptSubmissions[0]!.timeoutMs).toBeUndefined();
+        } finally {
+          blocker.release();
         }
       }, 60_000);
     });

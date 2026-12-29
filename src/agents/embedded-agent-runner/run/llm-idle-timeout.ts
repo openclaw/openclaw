@@ -33,6 +33,7 @@ import type { EmbeddedRunTrigger } from "../../run-trigger.js";
 import type { StreamFn } from "../../runtime/index.js";
 import type { MutableAssistantMessageEventStream } from "../../stream-compat.js";
 import { createStreamIteratorWrapper } from "../../stream-iterator-wrapper.js";
+import { activeFirstEventWatchdog } from "../provider-prompt-state.js";
 import { abortable, createAbortableError } from "./abortable.js";
 import { EMBEDDED_ABORT_SETTLE_TIMEOUT_MS } from "./attempt-subscription-cleanup.js";
 
@@ -275,13 +276,21 @@ export function streamWithIdleTimeout(
 
     let maybeStream: ReturnType<StreamFn>;
     try {
-      maybeStream = baseFn(
-        model,
-        context,
-        withProviderAcceptanceObserver(
-          { ...options, signal: streamAbortController.signal },
-          finishCreation,
-        ),
+      maybeStream = activeFirstEventWatchdog.run(
+        {
+          get deadlineAtMs() {
+            return watchdogDeadlineAtMs;
+          },
+        },
+        () =>
+          baseFn(
+            model,
+            context,
+            withProviderAcceptanceObserver(
+              { ...options, signal: streamAbortController.signal },
+              finishCreation,
+            ),
+          ),
       );
     } catch (error) {
       cleanupSourceSignal();

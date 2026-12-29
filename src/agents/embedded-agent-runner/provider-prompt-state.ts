@@ -118,6 +118,14 @@ export type ProviderPromptState = {
 
 export const checkpointSummaryRequest = new AsyncLocalStorage<true>();
 
+// The first-event watchdog starts before the inner stream (including work such
+// as provider-review-continuation's session-store read). Its live deadline is
+// published here so optional capacity waiting never outlives time the watchdog
+// has already spent before this wrapper runs.
+export const activeFirstEventWatchdog = new AsyncLocalStorage<{
+  get deadlineAtMs(): number | undefined;
+}>();
+
 const PROVIDER_PROMPT_STATES_KEY = Symbol.for("openclaw.providerPromptStates");
 const providerPromptStates = resolveGlobalSingleton(
   PROVIDER_PROMPT_STATES_KEY,
@@ -371,12 +379,17 @@ async function recordProviderPrompt(params: {
     if (params.firstEventTimeoutMs === undefined && params.getTurnDeadlineAtMs === undefined) {
       return 0;
     }
+    const watchdog = activeFirstEventWatchdog.getStore();
     const firstEventBudget =
-      params.firstEventTimeoutMs === undefined
-        ? Number.POSITIVE_INFINITY
-        : params.firstEventTimeoutMs -
-          (performance.now() - params.requestStartedAt) -
-          PROVIDER_DISPATCH_RESERVE_MS;
+      watchdog === undefined
+        ? params.firstEventTimeoutMs === undefined
+          ? Number.POSITIVE_INFINITY
+          : params.firstEventTimeoutMs -
+            (performance.now() - params.requestStartedAt) -
+            PROVIDER_DISPATCH_RESERVE_MS
+        : watchdog.deadlineAtMs === undefined
+          ? Number.POSITIVE_INFINITY
+          : watchdog.deadlineAtMs - Date.now() - PROVIDER_DISPATCH_RESERVE_MS;
     const turnBudget =
       params.getTurnDeadlineAtMs === undefined
         ? Number.POSITIVE_INFINITY
@@ -878,7 +891,9 @@ export async function preparePromptCacheHistory(
           ? !error.capacityAvailable
             ? "[prompt-cache] history preparation input exceeds worker capacity; preparing locally"
             : budgetExpired
-              ? "[prompt-cache] history preparation worker is busy and the turn has too little time to wait; preparing locally"
+              ? checkpointSummaryRequest.getStore() === true
+                ? "[prompt-cache] history preparation worker is busy; preparing checkpoint summary history locally"
+                : "[prompt-cache] history preparation worker is busy and the turn has too little time to wait; preparing locally"
               : "[prompt-cache] history preparation worker capacity still saturated after wait; preparing locally"
           : isWorkerTaskError(error, "timeout")
             ? "[prompt-cache] history preparation worker timed out; preparing locally"

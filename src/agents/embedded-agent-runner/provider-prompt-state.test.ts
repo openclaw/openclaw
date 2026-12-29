@@ -40,6 +40,7 @@ import {
   type ProviderPromptState,
   wrapStreamFnWithProviderPromptState,
 } from "./provider-prompt-state.js";
+import { streamWithIdleTimeout } from "./run/llm-idle-timeout.js";
 import { estimateProjectedRequestTokenPressure } from "./run/preemptive-compaction.js";
 import { applySessionForkRequest } from "./session-fork-request.js";
 
@@ -1134,6 +1135,49 @@ describe("provider prompt worker capacity handling", () => {
     }
   });
 
+  it("budgets the provider capacity wait from the live first-event watchdog deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    const payload = { input: "watchdog deadline provider", model: model.id };
+    const capacity = createDeferred();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+    // The watchdog starts before the inner stream; work ahead of the prompt
+    // wrapper (such as provider-review-continuation's session-store read)
+    // consumes the same first-event window.
+    const preWrapper = createDeferred();
+    setTimeout(() => preWrapper.resolve(), 3_000);
+    const guarded = streamWithIdleTimeout(async (_model, _context, options) => {
+      await preWrapper.promise;
+      return observe(state, async (_m, _c, innerOptions) => {
+        await innerOptions?.onPayload?.(payload, model);
+        return createResultStream("stop");
+      })(model, context, options);
+    }, 5_000);
+
+    try {
+      const pending = guarded(model, context, {
+        firstEventTimeoutMs: 5_000,
+      } as unknown as Parameters<StreamFn>[2]);
+      const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
+      expect(performance.now()).toBeLessThan(5_000);
+
+      await vi.advanceTimersByTimeAsync(0);
+      await pending;
+      await settled;
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the full provider capacity wait when the remaining turn budget absorbs it", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
     const payload = { input: "affordable turn deadline provider", model: model.id };
@@ -1896,8 +1940,9 @@ describe("history prompt worker capacity handling", () => {
       expect(vi.mocked(fingerprintMessage)).toHaveBeenCalledTimes(3);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(warn.mock.calls[0]?.[0]).toMatch(
-        /worker is busy and the turn has too little time to wait/,
+        /worker is busy; preparing checkpoint summary history locally/,
       );
+      expect(warn.mock.calls[0]?.[0]).not.toMatch(/too little time/);
       expect(warn.mock.calls[0]?.[0]).not.toMatch(/capacity saturated/);
       await settled;
     } finally {
