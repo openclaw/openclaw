@@ -4204,6 +4204,131 @@ it.each(
   },
 );
 
+it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as const)(
+  "queued transform preserves only surviving evidence: %s",
+  async (mode) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const model = makeCompletionsModel();
+    const source = createAssistantMessageEventStream();
+    const snapshot = mode.endsWith("snapshot");
+    const buffered = mode === "buffered tail";
+    const queue = createAssistantMessageEventStream();
+    const transform = wrapStreamFnTextTransforms({
+      streamFn: () => source,
+      output: [{ from: /^_+/u, to: "" }],
+    });
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      snapshot ? () => queue : transform,
+      {
+        runId: "transfer",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "transfer",
+      },
+    )(model, { messages: [] });
+    for (const [ms, delta, held] of [
+      [20, "_", buffered],
+      [40, snapshot ? "_" : "answer", buffered],
+      [70, snapshot ? "answer" : "!", !snapshot && !buffered],
+    ] as const) {
+      clock.mockReturnValue(start + ms);
+      const stamp =
+        (ms === 20 && mode === "first snapshot") || (ms === 40 && mode === "tail snapshot");
+      source.push(
+        { type: "text_delta", contentIndex: 0, delta, ...(held ? { buffered: true } : {}) },
+        stamp ? { snapshotAt: start + ms } : undefined,
+      );
+    }
+    const expected = snapshot ? "answer" : "answer!";
+    if (snapshot) {
+      const inner = await transform(model, { messages: [] });
+      const first = await inner[Symbol.asyncIterator]().next();
+      if (first.done || first.value.type !== "text_delta") {
+        throw new Error("missing queued delta");
+      }
+      queue.push(first.value);
+    }
+    const message = createAssistantOutput(model);
+    message.content = [{ type: "text", text: snapshot ? expected : "_" + expected }];
+    clock.mockReturnValue(start + 100);
+    finalizeTransportStream({
+      stream: snapshot ? queue : source,
+      output: message,
+      terminalAt: start + 100,
+    });
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        seen.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    expect(seen).toEqual([[expected, buffered]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+    expect(await exportedTiming()).toEqual(
+      snapshot || buffered
+        ? { bound: snapshot ? 70 : 40, first: undefined, generation: undefined }
+        : { bound: undefined, first: 40, generation: 60 },
+    );
+  },
+);
+
+it.each(["direct", "endpoint", "traced"])(
+  "Completions keeps the live suffix of a mixed parser release: %s",
+  async (mode) => {
+    const model = makeCompletionsModel();
+    const source = createAssistantMessageEventStream();
+    const output = createAssistantOutput(model);
+    if (mode === "endpoint") {
+      setDiagnosticsEnabledForProcess(false);
+    }
+    async function* wire() {
+      yield makeCompletionsChunk({ content: "<thi" });
+      yield makeCompletionsChunk({ content: "s>answer" });
+      yield makeCompletionsChunk({}, "stop");
+    }
+    const transform = wrapStreamFnTextTransforms({
+      streamFn: async (_model, _context, options) => {
+        const terminalAt = await processCompletionsStream(wire(), output, model, source, {
+          mode: "managed",
+          trackTextAppends: providerRequestObservation.tracksTextAppends(options),
+        });
+        finalizeTransportStream({ stream: source, output, terminalAt });
+        return source;
+      },
+      output: [{ from: "<thi", to: "" }],
+    });
+    const invoke =
+      mode === "direct"
+        ? transform
+        : wrapStreamFnWithDiagnosticModelCallEvents(transform, {
+            runId: "split",
+            provider: model.provider,
+            model: model.id,
+            api: model.api,
+            trace: createDiagnosticTraceContext(),
+            nextCallId: () => "split",
+            config: {
+              diagnostics: {
+                enabled: true,
+                otel: { enabled: true, captureModelServerAddress: true },
+              },
+            },
+          });
+    const stream = await invoke(model, { messages: [] });
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        seen.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    expect(seen).toEqual([["s>answer", false]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: "s>answer" }]);
+  },
+);
+
 it.each([
   {
     name: "plain negative lookahead",

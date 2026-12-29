@@ -188,6 +188,9 @@ function rewrittenPrefixLength(
     retained += start - cursor;
     const standalone = initial?.next();
     if (start < sourceStart && end <= sourceStart) {
+      if (length < text.length && spans.length > 1 && /[$][0-9<]/u.test(to)) {
+        return 0;
+      }
       retained += replacementWidth(spans, spans, text, text.length, to).retained;
       cursor = end;
       continue;
@@ -641,7 +644,8 @@ export function wrapStreamFnTextTransforms(params: {
         } as Parameters<StreamFn>[1])
       : context;
     const output = params.output;
-    const observeTiming = providerRequestObservation.get(options)?.observeOutputTiming === true;
+    const observation = providerRequestObservation.get(options);
+    const observeTiming = observation !== undefined && observation.observeOutputTiming !== false;
     const nextOptions =
       output?.length && observeTiming
         ? providerSnapshotText.withProjection(options ?? {}, (text, partEnds, phase) =>

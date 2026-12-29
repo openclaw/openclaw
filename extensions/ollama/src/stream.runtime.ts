@@ -760,12 +760,11 @@ function createRawOllamaStreamFn(
                   ? { buffered: true }
                   : {}),
               },
-              trackTextAppends
-                ? {
-                    ...toolTiming,
-                    trackTextAppends: !buffered && held > 0 ? { held, length: delta.length } : true,
-                  }
-                : toolTiming,
+              !buffered && held > 0
+                ? { ...toolTiming, trackTextAppends: { held, length: delta.length } }
+                : trackTextAppends
+                  ? { ...toolTiming, trackTextAppends: true }
+                  : toolTiming,
             );
           };
 

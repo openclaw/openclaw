@@ -202,6 +202,34 @@ it.each(["anthropic", "anthropic-late-close", "bedrock"] as const)(
 );
 
 describe("Ollama sanitizer timing", () => {
+  it("keeps the live Ollama suffix when an unobserved transform removes held text", async () => {
+    const target = model("ollama", "ollama", "kimi-k2.6:cloud");
+    const answer = "Visible text that crosses the sanitizer window. ".repeat(14);
+    const lines = ["Hello ", answer, ""].map((content, index) =>
+      JSON.stringify({
+        model: target.id,
+        message: { role: "assistant", content },
+        done: index === 2,
+      }),
+    );
+    upstream.guardedFetch.mockResolvedValue({
+      response: new Response(lines.join("\n") + "\n"),
+      release: async () => {},
+    });
+    const invoke = wrapStreamFnTextTransforms({
+      streamFn: createOllamaStreamFn("http://127.0.0.1:11434"),
+      output: [{ from: "Hello ", to: "" }],
+    });
+    const stream = await invoke(target, context, {});
+    const seen = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        seen.push([event.delta, Boolean(event.buffered)]);
+      }
+    }
+    expect(seen).toEqual([[answer, false]]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: answer }]);
+  });
   const sdk = installRealOtelSdkTestHarness();
   it.each(
     ["immediate", "queued"].flatMap((schedule) =>

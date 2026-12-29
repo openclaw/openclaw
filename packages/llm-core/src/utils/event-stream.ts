@@ -114,12 +114,7 @@ type AssistantEventTiming = {
 const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
 let arrivalOrder = 0;
 
-function textArrivals(
-  times: AssistantEventTiming,
-  length: number,
-  buffered?: boolean,
-  untrackedBatch?: AssistantEventTiming,
-): LiveAppend {
+function textArrivals(times: AssistantEventTiming, length: number, buffered?: boolean): LiveAppend {
   const end = times.firstTextLength ?? length;
   const first = {
     first: times.first,
@@ -131,13 +126,11 @@ function textArrivals(
   };
   return end < length
     ? {
-        first: untrackedBatch?.last ?? times.last,
-        order: untrackedBatch
-          ? (untrackedBatch.lastOrder ?? untrackedBatch.order)
-          : (times.lastOrder ?? times.order),
+        first: times.last,
+        order: times.lastOrder ?? times.order,
         end: length,
         buffered: times.bufferedTail,
-        unverifiedText: untrackedBatch ? true : times.unverifiedTail,
+        unverifiedText: times.unverifiedTail,
         previous: first,
       }
     : first;
@@ -189,7 +182,13 @@ export function prepareAssistantTextProjection(
     return observeTiming ? times : undefined;
   }
   if (!observeTiming) {
-    assistantEventTimes.set(event, { ...replayTiming(times), unverifiedText: true });
+    assistantEventTimes.set(event, {
+      first: times.last,
+      last: times.last,
+      order: times.lastOrder ?? times.order,
+      snapshotsSeen: times.snapshotsSeen,
+      unverifiedText: true,
+    });
     return undefined;
   }
   const tracked = {
@@ -653,12 +652,7 @@ export class AssistantMessageEventStream
             previous.delta
           ) {
             liveAppend ??= firstTracked
-              ? textArrivals(
-                  start,
-                  previous.delta.length,
-                  previous.buffered,
-                  tracking ? undefined : end,
-                )
+              ? textArrivals(start, previous.delta.length, previous.buffered)
               : undefined;
             if (end.liveAppend || end.firstTextLength) {
               const additions: LiveAppend[] = [];

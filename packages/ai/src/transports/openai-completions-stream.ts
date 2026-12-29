@@ -255,21 +255,18 @@ export async function processCompletionsStream(
       );
     } else if (recoveredAt !== undefined) {
       recordAssistantEventSnapshot(outgoing, recoveredAt);
-    } else if (
-      outgoing.type === "text_delta" &&
-      (!directMode || held > 0) &&
-      options?.trackTextAppends !== false
-    ) {
-      recordAssistantEventSnapshot(
-        outgoing,
-        undefined,
-        false,
-        undefined,
-        undefined,
-        !bufferedOutput && held > 0 && held < outgoing.delta.length
-          ? { held, length: outgoing.delta.length }
-          : true,
-      );
+    } else if (outgoing.type === "text_delta") {
+      const mixed = !bufferedOutput && held > 0 && held < outgoing.delta.length;
+      if (mixed || ((!directMode || held > 0) && options?.trackTextAppends !== false)) {
+        recordAssistantEventSnapshot(
+          outgoing,
+          undefined,
+          false,
+          undefined,
+          undefined,
+          mixed ? { held, length: outgoing.delta.length } : true,
+        );
+      }
     }
     stream.push(outgoing);
   };
