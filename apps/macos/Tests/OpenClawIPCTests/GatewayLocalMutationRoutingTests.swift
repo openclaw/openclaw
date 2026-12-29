@@ -31,8 +31,8 @@ struct GatewayLocalMutationRoutingTests {
                 password: { nil },
                 localPort: { 49344 },
                 localUnavailableReason: { nil },
-                remoteRouteIfRunning: { nil },
-                remoteRouteIsCurrent: { _ in true },
+                remoteRouteIfRunning: { _ in nil },
+                remoteRouteIsCurrent: { _, _ in true },
                 canStartRemoteTunnel: { false },
                 ensureRemoteTunnel: { _ in throw CancellationError() },
                 liveSourceIsCurrent: { source in

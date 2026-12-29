@@ -60,8 +60,11 @@ actor RemoteTunnelManager {
         return (true, active.tunnel.localPort)
     }
 
-    func controlTunnelRouteIfRunning() async -> Route? {
-        guard !self.isShutDown, self.retirementInFlight == nil else { return nil }
+    func controlTunnelRouteIfRunning(ifCurrent: @Sendable () async -> Bool = { true }) async -> Route? {
+        let lifecycleGeneration = self.lifecycleGeneration
+        guard await ifCurrent(), !self.isShutDown, self.retirementInFlight == nil,
+              self.lifecycleGeneration == lifecycleGeneration
+        else { return nil }
         guard let configuration = try? RemotePortTunnel.configuration()
         else {
             self.beginRetirement()
@@ -70,7 +73,8 @@ actor RemoteTunnelManager {
         }
         switch await self.lookupControlTunnelRoute(
             configuration: configuration,
-            lifecycleGeneration: self.lifecycleGeneration)
+            lifecycleGeneration: lifecycleGeneration,
+            ifCurrent: ifCurrent)
         {
         case let .route(route):
             return route
@@ -92,14 +96,21 @@ actor RemoteTunnelManager {
         await self.waitForRetirement()
     }
 
-    func isCurrentRoute(_ route: Route) async -> Bool {
-        await self.controlTunnelRouteIfRunning() == route
+    func isCurrentRoute(_ route: Route, ifCurrent: @Sendable () async -> Bool = { true }) async -> Bool {
+        await self.controlTunnelRouteIfRunning {
+            await self.admitsRoute(route, ifCurrent: ifCurrent)
+        } == route
+    }
+
+    private func admitsRoute(_ route: Route, ifCurrent: @Sendable () async -> Bool) async -> Bool {
+        guard await ifCurrent() else { return false }
+        return self.controlTunnel?.route == route
     }
 
     private func lookupControlTunnelRoute(
         configuration: RemotePortTunnel.Configuration,
         lifecycleGeneration: UInt64,
-        ifCurrent: @Sendable () async -> Bool = { true }) async -> RouteLookupResult
+        ifCurrent: @Sendable () async -> Bool) async -> RouteLookupResult
     {
         await self.waitForRetirement()
         guard await ifCurrent(), self.lifecycleGeneration == lifecycleGeneration else { return .none }

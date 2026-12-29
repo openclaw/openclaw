@@ -1,4 +1,5 @@
 import AppKit
+import ConcurrencyExtras
 import Foundation
 import Testing
 @testable import OpenClaw
@@ -164,6 +165,88 @@ struct WebChatWindowLifetimeTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func `external Gateway replacement retires Primary chat only after admission`(refusedLookup: Bool) async throws {
+        let configURL = URL(fileURLWithPath: TestIsolation.tempConfigPath())
+        defer { try? FileManager.default.removeItem(at: configURL) }
+        func config(host: String) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["gateway": [
+                "mode": "remote", "remote": ["transport": "direct", "url": "ws://\(host)", "token": "synthetic-token"],
+            ]])
+        }
+        try config(host: "gateway-a.example.test").write(to: configURL)
+        let primary = GatewayConnection(
+            endpointProvider: { throw CancellationError() }, supportsSharedEndpointRecovery: false)
+        do {
+            try await withIsolatedWebChatProfile(
+                primaryConnection: primary,
+                env: [
+                    "OPENCLAW_CONFIG_PATH": configURL.path,
+                    "OPENCLAW_GATEWAY_TOKEN": nil,
+                    "OPENCLAW_GATEWAY_PASSWORD": nil,
+                ],
+                defaults: [connectionModeKey: "unconfigured"])
+            { manager, profile in
+                let state = AppState(preview: true)
+                let prepared = LockIsolated<[String?]>([])
+                let preparing = AsyncTestSignal()
+                let releasePreparation = AsyncTestGate()
+                defer { releasePreparation.open() }
+                let holdPreparation = LockIsolated(false)
+                let store = GatewayEndpointStoreTests().makeStore(
+                    sourceSnapshot: {
+                        try await GatewayEndpointStore._testLiveSourceSnapshot(state: state)
+                    },
+                    preparePrimaryGateway: { source in
+                        prepared.withValue { $0.append(source.deviceAuthGatewayID) }
+                        preparing.notify()
+                        if holdPreparation.value { await releasePreparation.wait() }
+                        manager.preparePrimaryGateway(gatewayID: source.deviceAuthGatewayID)
+                        return true
+                    })
+                let original = try await store.requireEndpoint()
+                let captured = try #require(original.sourceSelection)
+                await manager.openGatewayWindow(for: .profile(profile.id), newWindow: true).value
+                manager.show(sessionKey: "primary-on-a")
+                #expect(manager.openWindowCount(for: .primary) == 1)
+                #expect(manager.openWindowCount(for: .profile(profile.id)) == 1)
+                prepared.setValue([])
+                try config(host: "gateway-b.example.test").write(to: configURL)
+                if refusedLookup {
+                    await #expect(throws: CancellationError.self) {
+                        try await store.requireEndpoint(ifSameSourceAs: captured)
+                    }
+                    #expect(prepared.value.isEmpty)
+                    #expect(manager.activeSessionKey == "primary-on-a")
+                    #expect(manager.openWindowCount(for: .primary) == 1)
+                    #expect(store.routeRevision == original.revision)
+                }
+                holdPreparation.setValue(true)
+                let pending = Task { try await store.requireEndpoint() }
+                defer { pending.cancel() }
+                try await preparing.wait("replacement awaiting Primary retirement") { !prepared.value.isEmpty }
+                if case let .ready(_, url, _, _, _) = await store.currentState() {
+                    #expect(url.host != "gateway-b.example.test")
+                }
+                #expect(manager.openWindowCount(for: .primary) == 1)
+                releasePreparation.open()
+                let replacement = try await pending.value
+                #expect(replacement.config.url.host == "gateway-b.example.test")
+                #expect(replacement.deviceAuthGatewayID != original.deviceAuthGatewayID)
+                #expect(prepared.value == [replacement.deviceAuthGatewayID])
+                #expect(manager.openWindowCount(for: .primary) == 0)
+                #expect(manager.activeSessionKey == nil)
+                #expect(manager.openWindowCount(for: .profile(profile.id)) == 1)
+                #expect(manager.hasVisibleWindows)
+                manager.closeGatewayWindows(profileID: profile.id)
+            }
+        } catch {
+            await primary.shutdown()
+            throw error
+        }
+        await primary.shutdown()
+    }
+
     @Test func `hiding clears voice ownership and reopening restores the retained primary route`() async throws {
         try await withIsolatedWebChatProfile { manager, profile in
             manager.show(sessionKey: "first-primary")
@@ -249,10 +332,15 @@ struct WebChatWindowLifetimeTests {
 
 @MainActor
 func withIsolatedWebChatProfile(
+    primaryConnection: GatewayConnection = .shared,
+    env: [String: String?] = [:],
+    defaults: [String: Any?] = [:],
     sourceLocation: SourceLocation = #_sourceLocation,
     _ body: @MainActor (WebChatManager, MacGatewayProfile) async throws -> Void) async throws
 {
-    try await withIsolatedWebChatManager(sourceLocation: sourceLocation) { manager in
+    try await withIsolatedWebChatManager(
+        primaryConnection: primaryConnection, env: env, defaults: defaults, sourceLocation: sourceLocation)
+    { manager in
         // Window admission uses the saved profile's account owner. Keep network
         // attempts on a test-owned loopback endpoint while exercising that lookup.
         let server = try await DashboardHTTPFixture.start()
@@ -281,10 +369,11 @@ func withIsolatedWebChatProfile(
 func withIsolatedWebChatManager(
     primaryConnection: GatewayConnection = .shared,
     env: [String: String?] = [:],
+    defaults: [String: Any?] = [:],
     sourceLocation: SourceLocation = #_sourceLocation,
     _ body: (WebChatManager) async throws -> Void) async throws
 {
-    try await TestIsolation.withIsolatedState(env: env) {
+    try await TestIsolation.withIsolatedState(env: env, defaults: defaults) {
         try await withWebChatManagerLifetime(
             primaryConnection: primaryConnection, sourceLocation: sourceLocation, body)
     }

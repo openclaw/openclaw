@@ -28,6 +28,9 @@ nonisolated(unsafe) var sandboxForwardAttempts = 0
 nonisolated(unsafe) var nextPID: pid_t = 100
 nonisolated(unsafe) var creationEntered: AsyncStream<Void>.Continuation?
 nonisolated(unsafe) var creationRelease: AsyncStream<Void>?
+nonisolated(unsafe) var configurationFailure = false
+nonisolated(unsafe) var listenerEntered: AsyncStream<Void>.Continuation?
+nonisolated(unsafe) var listenerRelease: AsyncStream<Void>?
 
 actor SourceAdmission {
     var current = true
@@ -95,7 +98,8 @@ final class RemotePortTunnel: @unchecked Sendable {
     }
 
     static func configuration() throws -> Configuration {
-        Configuration(remotePort: 18789, reservedLocalPorts: [])
+        if configurationFailure { throw POSIXError(.EINVAL) }
+        return Configuration(remotePort: 18789, reservedLocalPorts: [])
     }
 
     static func create(configuration _: Configuration) async throws -> RemotePortTunnel {
@@ -140,8 +144,14 @@ final class RemotePortTunnel: @unchecked Sendable {
 
 actor PortGuardian {
     static let shared = PortGuardian()
-    func isListening(port _: Int, pid: Int32? = nil) -> Bool {
-        (controlTunnels + sandboxForwards).first { $0.processIdentifier == pid }?.isRunning == true
+    func isListening(port _: Int, pid: Int32? = nil) async -> Bool {
+        listenerEntered?.yield(())
+        if let listenerRelease {
+            for await _ in listenerRelease {
+                break
+            }
+        }
+        return (controlTunnels + sandboxForwards).first { $0.processIdentifier == pid }?.isRunning == true
     }
 }
 
@@ -154,6 +164,11 @@ enum RemoteTunnelManagerFixture {
         await self.sandboxForwardRunsBesideTheGatewayTunnel()
         await self.quitDuringSandboxStartupEndsBothTunnelsPromptly()
         await self.sourceAdmissionCannotStopASuccessor()
+        await self.staleRouteCheckLeavesSuccessorUntouched()
+        await self.refusedObservationLeavesRouteUntouched(entrypoint: "running")
+        await self.refusedObservationLeavesRouteUntouched(entrypoint: "current")
+        await self.refusedObservationLeavesRouteUntouched(entrypoint: "invalid")
+        await self.routeReplacedDuringObservationAdmission()
         await self.refusedCompletedCreationSettlesItsProcess()
         await self.refusedCompletionPreservesAnAdmittedJoiner()
         await self.refusedCreatorBeforeJoinerPublication(joinerCurrent: true)
@@ -186,6 +201,9 @@ enum RemoteTunnelManagerFixture {
         sandboxForwardAttempts = 0
         creationEntered = nil
         creationRelease = nil
+        configurationFailure = false
+        listenerEntered = nil
+        listenerRelease = nil
     }
 
     private static func refusedCompletionPreservesAnAdmittedJoiner() async {
@@ -296,6 +314,113 @@ enum RemoteTunnelManagerFixture {
         creationRelease = nil
         let fresh = try? await manager.ensureControlTunnelRoute()
         self.expect(fresh != nil && controlTunnels.count == 2, "fresh request reused a refused creation slot")
+        await manager.shutdown()
+    }
+
+    private static func refusedObservationLeavesRouteUntouched(entrypoint: String) async {
+        self.reset()
+        let manager = RemoteTunnelManager()
+        guard let route = try? await manager.ensureControlTunnelRoute() else {
+            self.expect(false, "observation fixture failed to establish its route")
+            return
+        }
+        let admission = SourceAdmission()
+        sandboxPortAvailable = true
+        sandboxForwardSucceeds = true
+        if entrypoint == "invalid" {
+            configurationFailure = true
+            await admission.revoke()
+            let observed = await manager.controlTunnelRouteIfRunning(ifCurrent: { await admission.permits() })
+            let current = await manager.isCurrentRoute(route, ifCurrent: { await admission.permits() })
+            self.expect(observed == nil && !current, "refused invalid-config observation returned a route")
+            configurationFailure = false
+        } else {
+            let entered = AsyncStream<Void>.makeStream()
+            let released = AsyncStream<Void>.makeStream()
+            listenerEntered = entered.continuation
+            listenerRelease = released.stream
+            let pending = Task {
+                if entrypoint == "current" {
+                    return await manager.isCurrentRoute(route, ifCurrent: { await admission.permits() })
+                }
+                return await manager.controlTunnelRouteIfRunning(ifCurrent: { await admission.permits() }) != nil
+            }
+            for await _ in entered.stream {
+                break
+            }
+            await admission.revoke()
+            released.continuation.yield(())
+            released.continuation.finish()
+            await self.expect(!pending.value, "source retired during the probe still received a route")
+            listenerEntered = nil
+            listenerRelease = nil
+        }
+        await self.settle()
+        self.expect(controlTunnels.first?.isRunning == true, "refused observation retired the selected process")
+        self.expect(sandboxForwardAttempts == 0, "refused observation started the selected widget forward")
+        let fresh = await manager.controlTunnelRouteIfRunning()
+        await self.settle()
+        self.expect(fresh == route, "fresh admitted observation lost the route")
+        self.expect(sandboxForwardAttempts == 1, "fresh admitted observation lost sandbox retry behavior")
+        await manager.shutdown()
+    }
+
+    private static func routeReplacedDuringObservationAdmission() async {
+        self.reset()
+        let manager = RemoteTunnelManager()
+        guard let original = try? await manager.ensureControlTunnelRoute() else {
+            self.expect(false, "queued observation fixture failed to establish its route")
+            return
+        }
+        let entered = AsyncStream<Void>.makeStream()
+        let released = AsyncStream<Void>.makeStream()
+        let pending = Task {
+            await manager.isCurrentRoute(original, ifCurrent: {
+                entered.continuation.yield(())
+                for await _ in released.stream {
+                    break
+                }
+                return true
+            })
+        }
+        for await _ in entered.stream {
+            break
+        }
+        await manager.stopAll()
+        let successor = try? await manager.ensureControlTunnelRoute()
+        sandboxPortAvailable = true
+        sandboxForwardSucceeds = true
+        released.continuation.yield(())
+        released.continuation.finish()
+        await self.expect(!pending.value, "queued observation accepted a retired physical route")
+        await self.settle()
+        self.expect(sandboxForwardAttempts == 0, "queued observation affected the successor widget forward")
+        self.expect(controlTunnels.last?.isRunning == true, "queued observation stopped its successor")
+        let fresh = try? await manager.ensureControlTunnelRoute()
+        self.expect(fresh != nil && fresh == successor, "successor could not be reused after stale observation")
+        await manager.shutdown()
+    }
+
+    private static func staleRouteCheckLeavesSuccessorUntouched() async {
+        self.reset()
+        let manager = RemoteTunnelManager()
+        let original = try? await manager.ensureControlTunnelRoute()
+        await manager.stopAll()
+        let successor = try? await manager.ensureControlTunnelRoute()
+        sandboxPortAvailable = true
+        sandboxForwardSucceeds = true
+        if let original {
+            await self.expect(!manager.isCurrentRoute(original), "stale route was accepted as current")
+        } else {
+            self.expect(false, "observation fixture failed to establish the original route")
+        }
+        await self.settle()
+        self.expect(sandboxForwardAttempts == 0, "stale route observation started the successor's widget forward")
+        self.expect(controlTunnels.last?.isRunning == true, "stale route observation terminated the successor")
+        let admitted = try? await manager.ensureControlTunnelRoute()
+        await self.settle()
+        self.expect(admitted != nil && admitted == successor, "admitted reuse lost the successor route")
+        self.expect(sandboxForwardAttempts == 1, "admitted reuse did not retry the widget forward")
         await manager.shutdown()
     }
 

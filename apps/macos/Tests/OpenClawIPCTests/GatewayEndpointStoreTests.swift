@@ -335,6 +335,10 @@ struct GatewayEndpointStoreTests {
         stopRemoteTunnel: @escaping @Sendable (@escaping @Sendable () async -> Bool) async -> Void = { _ in
             Issue.record("Unexpected tunnel stop")
         },
+        preparePrimaryGateway: @escaping @MainActor @Sendable (GatewayEndpointStore.SourceSnapshot) async
+            -> Bool = { _ in
+                true
+            },
         liveSourceIsCurrent: @escaping @Sendable (GatewayEndpointStore.SourceSnapshot) async -> Bool = { _ in true })
         -> GatewayEndpointStore
     {
@@ -343,14 +347,21 @@ struct GatewayEndpointStoreTests {
             password: { nil },
             localPort: { 18789 },
             localUnavailableReason: { nil },
-            remoteRouteIfRunning: remoteRouteIfRunning,
-            remoteRouteIsCurrent: remoteRouteIsCurrent,
+            remoteRouteIfRunning: { admitted in
+                guard await admitted() else { return nil }
+                return await remoteRouteIfRunning()
+            },
+            remoteRouteIsCurrent: { route, admitted in
+                guard await admitted() else { return false }
+                return await remoteRouteIsCurrent(route)
+            },
             canStartRemoteTunnel: canStartRemoteTunnel,
             ensureRemoteTunnel: { admitted in
                 guard await admitted() else { throw CancellationError() }
                 return try await ensureRemoteTunnel()
             },
             stopRemoteTunnel: stopRemoteTunnel,
+            preparePrimaryGateway: preparePrimaryGateway,
             liveSourceIsCurrent: liveSourceIsCurrent,
             sourceSnapshot: sourceSnapshot))
     }
@@ -1263,6 +1274,61 @@ extension GatewayEndpointStoreTests {
 
             #expect(fallback.config.url.host == "100.64.1.8")
             #expect(fallback.revision != loopback.revision)
+        }
+    }
+
+    @Test func `refused chat preparation cannot return an earlier ready endpoint`() async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let source = self.source(mode: .local)
+            let admitted = LockIsolated(true)
+            let store = self.makeStore(
+                sourceSnapshot: { source },
+                preparePrimaryGateway: { _ in admitted.value })
+            let original = try await store.requireEndpoint()
+            admitted.setValue(false)
+            await #expect(throws: CancellationError.self) { try await store.requireEndpoint() }
+            #expect(store.routeRevision == original.revision)
+        }
+    }
+
+    @Test(arguments: ["observation", "verification"])
+    func `retired sources cannot authorize tunnel observation effects`(entrypoint: String) async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let sourceGate = GatewayEndpointSourceGate(self.source(mode: .remote, token: "original-token"))
+            let replacement = self.source(mode: .remote, token: "replacement-token")
+            let effects = LockIsolated<[String]>([])
+            let route = RemoteTunnelManager.Route(localPort: 49218, generation: 7)
+            let store = GatewayEndpointStore(deps: .init(
+                token: { nil },
+                password: { nil },
+                localPort: { 18789 },
+                localUnavailableReason: { nil },
+                remoteRouteIfRunning: { admitted in
+                    if entrypoint == "observation" { await sourceGate.update(replacement) }
+                    guard await admitted() else { return nil }
+                    return nil
+                },
+                remoteRouteIsCurrent: { observed, admitted in
+                    #expect(observed == route)
+                    await sourceGate.update(replacement)
+                    guard await admitted() else { return false }
+                    effects.withValue { $0.append("verify") }
+                    return true
+                },
+                canStartRemoteTunnel: { true },
+                ensureRemoteTunnel: { admitted in
+                    guard await admitted() else { throw CancellationError() }
+                    effects.withValue { $0.append("ensure") }
+                    return route
+                },
+                preparePrimaryGateway: { _ in
+                    effects.withValue { $0.append("prepare-chat") }
+                    return true
+                },
+                liveSourceIsCurrent: { _ in true },
+                sourceSnapshot: { await sourceGate.snapshot() }))
+            await #expect(throws: CancellationError.self) { try await store.requireEndpoint() }
+            #expect(effects.value == (entrypoint == "observation" ? [] : ["ensure"]))
         }
     }
 
