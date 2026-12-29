@@ -59,22 +59,36 @@ it("saves a tab changed while offline when the connection returns, then clears i
 });
 
 it("saves the last tab chosen offline, including a return to the saved one", () => {
+  let connectionGeneration = 1;
   let connected = true;
   const saved = new Map<string, string>();
-  const getStorage = (): ControlUiHost["recoveryStorage"] =>
-    connected
-      ? {
-          version: 1,
-          assertCurrent: () => {},
-          getItem: (key) => saved.get(key) ?? null,
-          setItem: (key, value) => {
-            saved.set(key, value);
-          },
-          removeItem: (key) => {
-            saved.delete(key);
-          },
-        }
-      : null;
+  const getStorage = (): ControlUiHost["recoveryStorage"] => {
+    if (!connected) {
+      return null;
+    }
+    const issued = connectionGeneration;
+    const assertCurrent = () => {
+      if (!connected || connectionGeneration !== issued) {
+        throw new Error("The plugin recovery account has changed. Reopen this view.");
+      }
+    };
+    return {
+      version: 1,
+      assertCurrent,
+      getItem: (key) => {
+        assertCurrent();
+        return saved.get(key) ?? null;
+      },
+      setItem: (key, value) => {
+        assertCurrent();
+        saved.set(key, value);
+      },
+      removeItem: (key) => {
+        assertCurrent();
+        saved.delete(key);
+      },
+    };
+  };
   const body = document.createElement("div");
   document.body.append(body);
   Object.defineProperty(body, "clientHeight", { value: 400 });
@@ -88,6 +102,7 @@ it("saves the last tab chosen offline, including a return to the saved one", () 
   const savedTab = () => JSON.parse(saved.get("card-reading-position") ?? "{}").tab;
   reading.update(body, undefined, "overview", "todo");
   connected = false;
+  connectionGeneration += 1;
   reading.update(body, undefined, "activity", "todo");
   reading.update(body, undefined, "overview", "todo");
   connected = true;
@@ -95,9 +110,11 @@ it("saves the last tab chosen offline, including a return to the saved one", () 
   expect(savedTab()).toBe("overview");
 
   connected = false;
+  connectionGeneration += 1;
   reading.update(body, undefined, "activity", "todo");
   connected = true;
   settleWorkboardBookmark(workboard, getStorage());
+  expect(savedTab()).toBe("activity");
   reading.update(body, undefined, "overview", "todo");
   expect(savedTab()).toBe("overview");
   body.remove();
