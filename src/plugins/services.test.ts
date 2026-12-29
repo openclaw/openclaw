@@ -16,7 +16,7 @@ vi.mock("../logging/subsystem.js", () => ({
   createSubsystemLogger: () => mockedLogger,
 }));
 
-import { answerFastModeSupport, getFastModeSupportRevision } from "../agents/fast-mode-support.js";
+import { answerFastModeSupport } from "../agents/fast-mode-support.js";
 import { registerPreparedModelRuntimePublicationListener } from "../agents/prepared-model-runtime.publication-events.js";
 import {
   emitTrustedDiagnosticEvent,
@@ -263,20 +263,17 @@ describe("startPluginServices", () => {
     const published = vi.fn();
     onTestFinished(registerPreparedModelRuntimePublicationListener(published));
     let supported: boolean | undefined;
-    const provider = {
+    const createProvider = () => ({
       id: "fixture",
       label: "Fixture",
       auth: [],
-      resolveFastModeSupport: () => supported,
-    };
-    const retired = vi.fn(() => supported);
-    const answer = (key = "fixture") =>
-      answerFastModeSupport({
-        key,
-        pluginIds: ["plugin:test"],
-        resolve: retired,
-        context: { provider: "fixture" } as never,
-      });
+      resolveFastModeSupport: vi.fn(() => supported),
+    });
+    const provider = createProvider();
+    const replaced = createProvider();
+    const config = {};
+    const answer = (modelId = "fixture", asked = provider) =>
+      answerFastModeSupport(asked, config, { provider: "fixture", modelId } as never);
     let runJob: (job?: () => void) => Promise<void> = async () => {};
     const registry = createRegistry([
       {
@@ -299,7 +296,8 @@ describe("startPluginServices", () => {
     ]);
     registry.providers.push({ pluginId: "plugin:test", source: "test", provider });
     const handle = await start(registry);
-    answer();
+    const listed = answer();
+    answer("fixture", replaced);
     await runJob();
     expect(published).not.toHaveBeenCalled();
 
@@ -313,19 +311,24 @@ describe("startPluginServices", () => {
     await runJob();
     expect(published).toHaveBeenCalledOnce();
 
+    expect(listed.support).toBe(true);
+
     supported = false;
     answer();
     await runJob();
     expect(published).toHaveBeenCalledTimes(2);
-    expect(retired).toHaveBeenCalledTimes(2);
+    expect(replaced.resolveFastModeSupport).toHaveBeenCalledOnce();
 
-    const revision = getFastModeSupportRevision(["plugin:test"]);
-    for (let index = 0; index < 1_024; index++) {
+    for (let index = 0; index < 1_100; index++) {
       answer(`other-${index}`);
     }
     await runJob();
+    expect(published).toHaveBeenCalledTimes(2);
+    await runJob(() => {
+      supported = true;
+    });
     expect(published).toHaveBeenCalledTimes(3);
-    expect(getFastModeSupportRevision(["plugin:test"])).toBe(revision + 1);
+    expect(listed.support).toBe(true);
     await handle.stop();
   });
 

@@ -9,7 +9,7 @@ import { resolveProviderPolicySurface } from "../plugins/provider-public-artifac
 import { matchesProviderPluginRef } from "../plugins/provider-registry-shared.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 import type { UltrafastFallback } from "../shared/fast-mode.js";
-import { answerFastModeSupport, getFastModeSupportRevision } from "./fast-mode-support.js";
+import { answerFastModeSupport } from "./fast-mode-support.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { resolveModelExtraParamSources } from "./model-extra-params.js";
@@ -40,20 +40,17 @@ export function createModelSpeedPolicyResolver(params: {
           (provider) => {
             const registered = params.pluginRegistry?.providers.find(({ provider: candidate }) =>
               matchesProviderPluginRef(candidate, provider),
-            );
+            )?.provider;
             const policy = resolveProviderPolicySurface(provider, {
               manifestRegistry: params.metadataSnapshot.manifestRegistry,
             });
             return [
               provider,
               {
-                pluginIds: registered
-                  ? [registered.pluginId]
-                  : (params.metadataSnapshot.owners.providers.get(provider) ?? []),
+                fastModeProvider: registered?.resolveFastModeSupport ? registered : undefined,
                 resolveFastModeSupport:
-                  registered?.provider.resolveFastModeSupport ?? policy?.resolveFastModeSupport,
-                resolveServiceTiers:
-                  registered?.provider.resolveServiceTiers ?? policy?.resolveServiceTiers,
+                  registered?.resolveFastModeSupport ?? policy?.resolveFastModeSupport,
+                resolveServiceTiers: registered?.resolveServiceTiers ?? policy?.resolveServiceTiers,
               },
             ] as const;
           },
@@ -118,24 +115,10 @@ export function createModelSpeedPolicyResolver(params: {
           baseUrl: route.baseUrl,
         }),
     };
-    let current: ModelSpeedPolicy = { supportsFastMode: undefined, ...stable };
-    const { pluginIds, resolveFastModeSupport: resolve } = policy;
-    if (!resolve) {
-      return () => current;
-    }
-    const key = JSON.stringify([params.agentId, context]);
-    let revision: number | undefined;
-    return () => {
-      const latest = getFastModeSupportRevision(pluginIds);
-      if (revision !== latest) {
-        current = {
-          supportsFastMode: answerFastModeSupport({ key, pluginIds, resolve, context }),
-          ...stable,
-        };
-        revision = latest;
-      }
-      return current;
-    };
+    const answer = policy.fastModeProvider
+      ? answerFastModeSupport(policy.fastModeProvider, params.cfg, context)
+      : { support: policy.resolveFastModeSupport?.(context) };
+    return () => ({ supportsFastMode: answer.support, ...stable });
   };
   const prepared = new WeakMap<
     ModelCatalogEntry,

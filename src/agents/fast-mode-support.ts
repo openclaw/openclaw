@@ -1,70 +1,58 @@
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderFastModePolicyContext } from "../plugin-sdk/provider-model-types.js";
+import type { ProviderPlugin } from "../plugins/provider-plugin.types.js";
 import { notifyPreparedModelRuntimePublication } from "./prepared-model-runtime.publication-events.js";
 
-type ResolveFastModeSupport = (context: ProviderFastModePolicyContext) => boolean | undefined;
-type PluginAnswers = {
-  given: Map<string, { context: ProviderFastModePolicyContext; support: boolean | undefined }>;
-  incomplete: boolean;
+type FastModeAnswer = { context: ProviderFastModePolicyContext; support: boolean | undefined };
+type ProviderAnswers = {
   changed: boolean;
-  revision: number;
+  configs: Array<{ config: WeakRef<OpenClawConfig>; given: Map<string, FastModeAnswer> }>;
 };
 
-const MAX_ANSWERS_PER_PLUGIN = 1_024;
-const plugins = new Map<string, PluginAnswers>();
+const answersByProvider = new WeakMap<ProviderPlugin, ProviderAnswers>();
 
-export const getFastModeSupportRevision = (pluginIds: readonly string[]) =>
-  pluginIds.reduce((sum, pluginId) => sum + (plugins.get(pluginId)?.revision ?? 0), 0);
-
-export function answerFastModeSupport(question: {
-  key: string;
-  pluginIds: readonly string[];
-  resolve: ResolveFastModeSupport;
-  context: ProviderFastModePolicyContext;
-}): boolean | undefined {
-  const { key, context } = question;
-  const support = question.resolve(context);
-  for (const pluginId of question.pluginIds) {
-    const answers = plugins.get(pluginId) ?? {
-      given: new Map(),
-      incomplete: false,
-      changed: false,
-      revision: 0,
-    };
-    plugins.set(pluginId, answers);
-    const previous = answers.given.get(key);
-    answers.changed ||= previous !== undefined && previous.support !== support;
-    if (previous || answers.given.size < MAX_ANSWERS_PER_PLUGIN) {
-      answers.given.set(key, { context, support });
-    } else {
-      answers.incomplete = true;
-    }
-  }
-  return support;
+function readLiveAnswers(provider: ProviderPlugin): ProviderAnswers {
+  const answers = answersByProvider.get(provider) ?? { changed: false, configs: [] };
+  answers.configs = answers.configs.filter(({ config }) => config.deref());
+  answersByProvider.set(provider, answers);
+  return answers;
 }
 
-export function publishChangedFastModeSupport(
-  pluginId: string,
-  resolve: ResolveFastModeSupport,
-): void {
-  const answers = plugins.get(pluginId);
-  if (!answers) {
-    return;
+export function answerFastModeSupport(
+  provider: ProviderPlugin,
+  config: OpenClawConfig,
+  context: ProviderFastModePolicyContext,
+): Readonly<FastModeAnswer> {
+  const support = provider.resolveFastModeSupport?.(context);
+  const answers = readLiveAnswers(provider);
+  let live = answers.configs.find((entry) => entry.config.deref() === config);
+  if (!live) {
+    live = { config: new WeakRef(config), given: new Map() };
+    answers.configs.push(live);
   }
-  for (const [key, { context, support }] of answers.given) {
-    try {
-      const current = resolve(context);
-      if (current !== support) {
-        answers.given.set(key, { context, support: current });
-        answers.changed = true;
+  const key = JSON.stringify(context);
+  const answer = live.given.get(key) ?? { context, support };
+  answers.changed ||= answer.support !== support;
+  answer.support = support;
+  live.given.set(key, answer);
+  return answer;
+}
+
+export function publishChangedFastModeSupport(provider: ProviderPlugin): void {
+  const answers = readLiveAnswers(provider);
+  for (const { given } of answers.configs) {
+    for (const answer of given.values()) {
+      try {
+        const support = provider.resolveFastModeSupport?.(answer.context);
+        answers.changed ||= answer.support !== support;
+        answer.support = support;
+      } catch {
+        continue;
       }
-    } catch {
-      answers.given.delete(key);
-      answers.changed = true;
     }
   }
-  if (answers.changed || answers.incomplete) {
+  if (answers.changed) {
     answers.changed = false;
-    answers.revision++;
     notifyPreparedModelRuntimePublication({
       phase: "catalog-observation",
       modelFactsChanged: false,
