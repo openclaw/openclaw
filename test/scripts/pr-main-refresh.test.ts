@@ -1318,7 +1318,7 @@ echo UNEXPECTED_SUCCESS
     const phases = Array.from(
       result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
       ([, phase]) => phase,
-    );
+    ).filter((phase): phase is string => phase !== undefined);
     const expected = [
       "workflow-selection",
       "dependency-collection",

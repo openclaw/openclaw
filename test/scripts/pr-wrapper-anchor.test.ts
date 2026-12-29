@@ -238,7 +238,7 @@ exec "$anchor/scripts/pr" "$@"
     const phases = Array.from(
       result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
       ([, phase]) => phase,
-    );
+    ).filter((phase): phase is string => phase !== undefined);
     const expected = ["workflow-selection", "wrapper-verify", "dependency-handoff"];
     expect([...new Set(phases)].filter((phase) => expected.includes(phase))).toEqual(expected);
     expect(result.stdout).toContain("canonical v2 executed");
@@ -734,7 +734,7 @@ echo "canonical wrapper executed";`,
     const phases = Array.from(
       result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
       ([, phase]) => phase,
-    );
+    ).filter((phase): phase is string => phase !== undefined);
     expect(phases).toContain("wrapper-bootstrap");
     expect(phases).toContain("dependency-reentry");
     expect(phases).toContain("dependency-collection");
