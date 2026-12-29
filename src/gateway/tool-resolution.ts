@@ -76,7 +76,7 @@ import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.ty
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readScheduledRequesterCeiling } from "../cron/execution-context-registry.js";
+import { readSignedInRequester } from "../cron/execution-context-registry.js";
 import { resolveEventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import { loadExecApprovalsReadOnlyAsync } from "../infra/exec-approvals-store.js";
 import { resolveExactExecModeFromPolicy } from "../infra/exec-approvals.js";
@@ -258,7 +258,7 @@ export async function resolveGatewayScopedTools(
     ...scheduledTools.ownerOnlyDeny(senderIsOwner, sessionPortalTarget !== undefined),
     ...resolveOperatorScopedToolDenylist(
       senderIsOwner,
-      sessionControlAuthority ?? readScheduledRequesterCeiling(params.admittedRunContext),
+      sessionControlAuthority ?? readSignedInRequester(params.admittedRunContext)?.requesterCeiling,
     ),
     ...(senderIsOwner !== true &&
     !assignmentAdmitted &&

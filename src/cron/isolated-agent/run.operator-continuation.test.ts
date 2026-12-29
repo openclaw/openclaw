@@ -41,7 +41,7 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
-import { readScheduledRequesterAccess } from "../execution-context-registry.js";
+import { readSignedInRequester } from "../execution-context-registry.js";
 import type { CronEvent } from "../service.js";
 import { resolveCronRequesterExecutionRevision } from "../service/jobs-tool-policy.js";
 import { onTimer } from "../service/timer.test-support.js";
@@ -484,7 +484,7 @@ it.each([
             ),
           ).toBe(nextCheckDefinition);
         }
-        const access = readScheduledRequesterAccess(admitted);
+        const access = readSignedInRequester(admitted)?.requesterAccess;
         if (original) {
           expect(access?.profileId).toBe(profile.id);
         }

@@ -25,7 +25,7 @@ import { readRecordingDestination } from "../../sessions/user-turn-transcript-ad
 import { projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import {
   assertRunAccessProgramAllowed,
-  assertOperatorModelAllowed,
+  assertRunModelAllowed,
   bindOperatorModelExecution,
   readRunExecutionGrant,
   readRunAccessProgramPolicy,
@@ -248,7 +248,7 @@ export async function runAgentHarnessAttempt(
   if (nativeSessionRuntime) {
     await nativeSessionRuntime.assertCurrent();
   } else {
-    assertOperatorModelAllowed(readRunOperatorAuthority(params), {
+    assertRunModelAllowed(params, {
       provider: params.provider,
       model: params.modelId,
     });
@@ -410,7 +410,7 @@ export async function runAgentHarnessAttempt(
     if (nativeSessionRuntime) {
       await nativeSessionRuntime.assertCurrent();
     } else {
-      assertOperatorModelAllowed(readRunOperatorAuthority(params), {
+      assertRunModelAllowed(params, {
         provider: params.provider,
         model: params.modelId,
       });

@@ -19,7 +19,7 @@ import {
   matchesSessionParticipationTarget,
 } from "../config/sessions/session-participation-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { readScheduledRequesterAccess } from "../cron/execution-context-registry.js";
+import { readSignedInRequester } from "../cron/execution-context-registry.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
@@ -279,7 +279,7 @@ export async function admitGitHubPublicationRequester(
       ) {
         throw new GitHubPublicationRequesterUnavailableError();
       }
-      const person = authority ?? readScheduledRequesterAccess(caller);
+      const person = authority ?? readSignedInRequester(caller)?.requesterAccess;
       const actor = person
         ? { kind: "operator" as const, profileId: person.profileId }
         : resolveGatewayOperatorRoleActor(request.client);

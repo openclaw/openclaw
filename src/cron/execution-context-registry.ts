@@ -185,11 +185,12 @@ export function readScheduledScriptSenderBit(
   return context ? senderBitOf(context, false) : undefined;
 }
 
-export function readScheduledRequesterAccess(
+export function readSignedInRequester(
   owner: Readonly<{ operationalRunInstance?: OperationalRunInstanceRef }> | undefined,
 ) {
   const run = owner?.operationalRunInstance;
-  return run ? contextsByRun.get(run)?.requesterAccess : undefined;
+  const context = run && contextsByRun.get(run);
+  return context?.signedIn ? context : undefined;
 }
 
 export function isScheduledOwnerChecked(

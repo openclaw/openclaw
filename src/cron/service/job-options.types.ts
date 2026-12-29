@@ -15,6 +15,7 @@ export type CronSaver = {
   profileId: string;
   scopeLimit?: string[];
   accessSource?: CronStoredJob["accessSource"];
+  unsigned?: boolean;
   guestLimit?: CronStoredJob["guestLimit"];
 };
 

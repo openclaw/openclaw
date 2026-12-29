@@ -1005,6 +1005,7 @@ export async function admitScheduledRequesterGrant(
   | {
       grant: TurnGrant;
       gatewayAccessGrant: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
+      modelPolicy?: AdmittedRunOperatorAuthority["modelPolicy"];
       principal: { kind: "profile"; profileId: string } | { kind: "channel-owner" };
       ceiling?: ScheduledRequesterCeiling;
       rolePolicy?: AdmittedRunOperatorAuthority["rolePolicy"];
@@ -1101,6 +1102,7 @@ export async function admitScheduledRequesterGrant(
     const access = {
       grant,
       gatewayAccessGrant,
+      modelPolicy: admitted.authority.modelPolicy,
       principal: { kind: "profile" as const, profileId },
       rolePolicy: admitted.authority.rolePolicy,
       ...(admitted.authority.rolePolicy?.sandboxRequired ? { sandboxRequired: true as const } : {}),

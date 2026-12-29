@@ -43,12 +43,13 @@ import {
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { isIncognitoSessionKey, normalizeAgentId } from "../../routing/session-key.js";
 import {
   AGENT_HARNESS_SESSION_ID_LOCKED_MESSAGE,
   AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE,
   isAgentHarnessSessionKey,
 } from "../../sessions/agent-harness-session-key.js";
+import { isAcpSessionKey, isCronSessionKey } from "../../sessions/session-key-utils.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserChannelIdentityAuthority } from "../../state/user-channel-identity-operations.js";
 import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
@@ -446,6 +447,35 @@ export async function captureCronCreatorSession(
       saver.profileId =
         (await resolveLinkedCronPerson(saver.profileId, caller.callerScope ?? creatorScope)) ??
         saver.profileId;
+      const current = caller.currentJob?.accessSource;
+      const chat = creatorSession && sourceConversation?.sessionKey;
+      const ordinaryChat =
+        chat &&
+        (!job.sessionTarget.startsWith("session:") || job.sessionTarget === `session:${chat}`) &&
+        !(
+          creatorSession.incognito ||
+          creatorSession.acp ||
+          creatorSession.pluginOwnerId ||
+          creatorSession.cronRunContinuation
+        ) &&
+        ![
+          isIncognitoSessionKey,
+          isCronSessionKey,
+          isAcpSessionKey,
+          isAgentHarnessSessionKey,
+        ].some((special) => special(chat));
+      const signed =
+        operatorAuthority?.recoverySnapshot &&
+        operatorScopeSatisfied("operator.cron", operatorAuthority.scopes) &&
+        (direct ||
+          operatorAuthority.participationCeiling ||
+          saver.accessSource ||
+          (job.payload.kind !== "agentTurn"
+            ? current && !current.unsigned
+            : creatorScope
+              ? ordinaryChat
+              : client?.internal?.agentToolCaller && !client.internal.agentRuntimeIdentity));
+      saver.unsigned = !signed;
     }
     return {
       saver,

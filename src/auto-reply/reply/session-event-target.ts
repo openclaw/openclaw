@@ -161,7 +161,7 @@ const targetScopes = resolveGlobalSingleton(
         };
         interaction?: CapturedSessionEventInteraction;
         scheduledRequester?: SessionEventScheduledRequester;
-        scheduledFollowup?: true;
+        scheduledFollowup?: boolean;
         deletion?: { agentId: string; isBlocked: () => boolean };
       }
     >(),
@@ -268,7 +268,7 @@ export async function captureSessionEventTargetForHost(
     retainRequesterOwner?: true;
     retainScheduledOrigin?: true;
     scheduledRequester?: SessionEventScheduledRequester["requester"];
-    scheduledFollowup?: true;
+    scheduledFollowup?: boolean;
   } = {},
 ): Promise<SessionEventTarget> {
   const operatorAuthority = options.operatorAuthority;
@@ -690,6 +690,7 @@ export async function prepareSessionEventTargetForHost(
         target.agentId,
         requester,
         options.recoveryGrant,
+        scope.scheduledFollowup === false ? null : "operator.cron",
       ).catch((error: unknown) => {
         if (options.scheduledRun && error instanceof GatewayOperatorAccessUnavailableError) {
           throw new Error(error.message, { cause: error });

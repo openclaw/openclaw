@@ -23,6 +23,7 @@ export type ScheduledExecutionContext = ScheduledExecutionFacts &
     requesterCeiling?: ScheduledRequesterCeiling;
     requesterAccess?: ScheduledRequesterAccess;
     ownerChecked?: boolean;
+    signedIn?: boolean;
     requesterProfileId?: string;
     assertCurrent: () => void;
     assertOwnerCurrent?: () => void;

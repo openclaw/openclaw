@@ -11,7 +11,7 @@ type OperatorModelExecutionPolicy = Pick<AdmittedRunOperatorAuthority, "modelPol
 
 export type OperatorAccessProgramPolicy = Pick<
   OperatorModelExecutionPolicy,
-  "scopes" | "rolePolicy"
+  "scopes" | "rolePolicy" | "modelPolicy"
 >;
 
 export function isOperatorAccessProgramAllowed(

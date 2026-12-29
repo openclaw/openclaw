@@ -1,6 +1,6 @@
 import {
-  readScheduledRequesterCeiling,
   readScheduledToolTargets,
+  readSignedInRequester,
 } from "../../cron/execution-context-registry.js";
 import { getSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { captureSessionPortalTarget } from "../../gateway/worker-environments/session-portal-target.js";
@@ -64,7 +64,7 @@ export function prepareSessionPortalToolAccess(input: {
       ...ownerOnly,
       ...resolveOperatorScopedToolDenylist(
         input.senderIsOwner,
-        operatorAuthority ?? readScheduledRequesterCeiling(input),
+        operatorAuthority ?? readSignedInRequester(input)?.requesterCeiling,
       ),
     ].filter((name) => !hasIndependentAuthority(name));
   const ownerOnlyCoreToolDenylist = withoutIndependentAuthority(

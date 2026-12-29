@@ -1,7 +1,7 @@
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
-import { resolveScheduledRequester } from "../cron/execution-context.js";
+import { checksCronOwnerAtStart, resolveScheduledRequester } from "../cron/execution-context.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
@@ -48,6 +48,6 @@ export async function captureCronJobTurnTarget(params: {
   }
   return await capture({
     scheduledRequester: requester,
-    ...(params.purpose === "notice" ? {} : { scheduledFollowup: true }),
+    ...(params.purpose === "notice" ? {} : { scheduledFollowup: checksCronOwnerAtStart(job) }),
   });
 }

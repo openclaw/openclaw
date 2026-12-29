@@ -330,12 +330,14 @@ export async function admitScheduledOccurrence(
               : undefined;
         requesterProfileId = requesterAdmission ? profileId : undefined;
         ownerChecked = requesterAdmission !== undefined && checksCronOwnerAtStart(job);
+        const signedIn = job.accessSource !== undefined && !job.accessSource.unsigned;
         if (ownerChecked && profileId && profileId !== GATEWAY_OWNER_PROFILE_ID) {
           requesterAccess = {
             profileId,
             scopes: requesterCeiling?.scopes ?? ["operator.admin"],
             gatewayAccessGrant: requesterAdmission?.gatewayAccessGrant,
             rolePolicy: requesterAdmission?.rolePolicy,
+            modelPolicy: signedIn ? requesterAdmission?.modelPolicy : undefined,
           };
         }
         result = buildScheduledExecutionContext(
@@ -393,6 +395,7 @@ export async function admitScheduledOccurrence(
             ...(requesterCeiling ? { requesterCeiling } : {}),
             ...(requesterAccess ? { requesterAccess } : {}),
             ownerChecked,
+            signedIn: job.accessSource !== undefined && !job.accessSource.unsigned,
             requesterProfileId,
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),

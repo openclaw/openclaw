@@ -160,6 +160,12 @@ export function applyCronSaver(params: {
   if (!changed) {
     return;
   }
+  if (saver.unsigned) {
+    job.accessSource &&= { ...job.accessSource, unsigned: true };
+  } else {
+    const { unsigned: _unsigned, ...signed } = job.accessSource ?? { kind: "gateway" };
+    job.accessSource = signed;
+  }
   if (saver.scopeLimit) {
     job.scopeLimit = saver.scopeLimit;
   } else {

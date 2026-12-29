@@ -435,6 +435,7 @@ export type CronAccessSource = {
   lineage?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage;
   watcher?: "owner" | CronAuthenticatedChannelRequester;
   ownerScript?: true;
+  unsigned?: true;
 };
 
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
