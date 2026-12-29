@@ -85,6 +85,18 @@ describe("buildWorkspaceSkillCommandSpecs", () => {
     expect(specs[0]).not.toHaveProperty("skillFileHost");
   });
 
+  it("keeps filtered workspace shortcuts bound to their existing skills", () => {
+    const specs = buildWorkspaceSkillCommandSpecs("/workspace", {
+      entries: ["foo-bar", "foo_bar", "foo_bar_2"].map((name) => createFixtureSkillEntry(name)),
+      skillFilter: ["foo_bar", "foo_bar_2"],
+    });
+
+    expect(specs.map(({ name, skillName }) => [name, skillName])).toEqual([
+      ["foo_bar", "foo_bar"],
+      ["foo_bar_2", "foo_bar_2"],
+    ]);
+  });
+
   it("preserves bundle command descriptions for provider-specific limits", async () => {
     const description = `${"a".repeat(98)}😀 extra text beyond the limit`;
     const workspaceDir = tempDirs.make("openclaw-command-specs-");
