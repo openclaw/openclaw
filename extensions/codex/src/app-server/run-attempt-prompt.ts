@@ -569,8 +569,10 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     if (newerVisibleMessages.length === 0) {
       return false;
     }
+    const { signal } = connection.runAbortController;
+    const options = { timeoutMs: connection.appServer.requestTimeoutMs, signal };
     await applyContinuityProjection(
-      await omitCodexAcceptedMessages(newerVisibleMessages, binding.threadId, connection, client),
+      await omitCodexAcceptedMessages(newerVisibleMessages, binding.threadId, options, client),
     );
     return true;
   };

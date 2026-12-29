@@ -152,7 +152,7 @@ export function selectCodexStaleBindingDelta(
 export async function omitCodexAcceptedMessages(
   messages: AgentMessage[],
   threadId: string,
-  connection: { appServer: { requestTimeoutMs: number }; runAbortController: AbortController },
+  options: { timeoutMs: number; signal?: AbortSignal },
   client?: Pick<CodexAppServerClient, "request">,
 ) {
   const readKey = (message: AgentMessage) =>
@@ -160,8 +160,6 @@ export async function omitCodexAcceptedMessages(
   if (!client || !messages.some(readKey)) {
     return messages;
   }
-  const { signal } = connection.runAbortController;
-  const options = { timeoutMs: connection.appServer.requestTimeoutMs, signal };
   const list = async (itemsView: "summary" | "full", limit: number) => {
     const query = { threadId, sortDirection: "desc", itemsView, limit } as const;
     const page = await client.request("thread/turns/list", query, options).catch(() => undefined);
