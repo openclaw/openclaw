@@ -384,7 +384,15 @@ describe("printDaemonStatus", () => {
 
   it("keeps startup evidence out of gateway status JSON", () => {
     printDaemonStatus(
-      { gateway, rpc: { ...refusedRpc, requestDispatched: false, startupVersion: "2099.1.1" } },
+      {
+        gateway,
+        rpc: {
+          ...refusedRpc,
+          requestDispatched: false,
+          startupVersion: "2099.1.1",
+          startupRecovery: "config details",
+        },
+      },
       { json: true },
     );
     expect(runtime.writeJson).toHaveBeenCalledWith(
@@ -476,6 +484,34 @@ describe("printDaemonStatus", () => {
       });
       expect(output(runtime.error)).toContain("Run the newer openclaw binary");
       expect(output(runtime.error)).not.toContain("Start it with");
+    });
+  });
+
+  it("keeps a startup validation error actionable without printing a command", () => {
+    printDaemonStatus({
+      gateway,
+      service: { targetRole: "target", runtime: { status: "stopped" } },
+      rpc: { ...refusedRpc, startupRecovery: "channels.telegram.allowFrom: must be array" },
+    });
+    expect(output(runtime.error)).toContain("channels.telegram.allowFrom: must be array");
+    expect(output(runtime.error)).not.toContain("Start it with");
+  });
+
+  it("retains explicit default for both service and foreground startup", () => {
+    withEnv({ OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined }, () => {
+      printDaemonStatus({
+        gateway,
+        service: { targetRole: "target", runtime: { status: "stopped" } },
+        rpc: refusedRpc,
+      });
+      expect(output(runtime.error)).toContain("openclaw --profile default gateway start");
+      printDaemonStatus({
+        gateway: { ...gateway, portSource: "cli", port: 19001 },
+        rpc: refusedRpc,
+      });
+      expect(output(runtime.error)).toContain(
+        "openclaw --profile default gateway run --port 19001",
+      );
     });
   });
 

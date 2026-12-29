@@ -50,7 +50,8 @@ import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.
 import { VERSION } from "../../version.js";
 import { resolveGatewayLocalPortOverride } from "../gateway-port-option.js";
 import {
-  isGatewayServiceStartupEligible,
+  checkGatewayForegroundStartup,
+  checkGatewayServiceStartup,
   isLoopbackGatewayStartupEligible,
   isStoppedGatewayServiceTarget,
 } from "../gateway-start-hint.js";
@@ -89,7 +90,6 @@ async function loadDaemonConfigContext(
     mergedDaemonEnv,
     cliCfg: cliConfigRead.cfg,
     daemonCfg: daemonConfigRead.cfg,
-    staticDaemonConfig: daemonConfigRead.mode === "fast" ? daemonConfigRead.cfg : undefined,
     cliConfigSummary: cliConfigRead.summary,
     daemonConfigSummary: daemonConfigRead.summary,
     configMismatch: cliConfigRead.summary.path !== daemonConfigRead.summary.path,
@@ -263,7 +263,6 @@ async function gatherDaemonStatusImpl(
     mergedDaemonEnv,
     cliCfg,
     daemonCfg,
-    staticDaemonConfig,
     cliConfigSummary,
     daemonConfigSummary,
     configMismatch,
@@ -452,17 +451,22 @@ async function gatherDaemonStatusImpl(
       return false;
     }
     if (!stoppedService) {
-      return isLoopbackGatewayStartupEligible(cliCfg);
+      return opts.deep
+        ? isLoopbackGatewayStartupEligible(cliCfg)
+        : checkGatewayForegroundStartup({
+            env: process.env,
+            configPath: cliConfigSummary.path,
+          }).catch(() => false);
     }
-    return Boolean(
-      targetServiceCommand &&
-      (await isGatewayServiceStartupEligible({
-        command: targetServiceCommand,
-        port: daemonPort,
-        configPath: daemonConfigSummary.path,
-        staticConfig: staticDaemonConfig,
-      }).catch(() => false)),
-    );
+    if (!targetServiceCommand) {
+      return false;
+    }
+    return checkGatewayServiceStartup({
+      command: targetServiceCommand,
+      port: daemonPort,
+      configPath: daemonConfigSummary.path,
+      serviceVersion: serviceLayout?.packageVersion,
+    }).catch(() => false);
   };
   const rpc = shouldProbe
     ? await import("./probe.js").then(({ probeGatewayStatus }) =>

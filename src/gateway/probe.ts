@@ -81,6 +81,7 @@ export type GatewayProbeResult = {
   connectErrorDetails?: unknown;
   connectSocketCode?: string;
   startupCommand?: "run" | "start";
+  startupRecovery?: string;
   missingScopeErrorDetails?: MissingScopeErrorDetails;
   close: GatewayProbeClose | null;
   auth: GatewayProbeAuthSummary;

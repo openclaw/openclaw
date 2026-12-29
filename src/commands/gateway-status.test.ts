@@ -411,6 +411,12 @@ describe("gateway-status command", () => {
       undefined,
       "18997",
     ],
+    [
+      "openclaw --profile default gateway status --deep --require-rpc --port 18997",
+      "default",
+      undefined,
+      "18997",
+    ],
     ["openclaw --profile dev gateway status --deep --require-rpc", "dev", undefined, undefined],
     ["openclaw --container demo gateway status --deep --require-rpc", undefined, "demo", undefined],
   ])("suggests `%s` when no gateway answers", async (command, profile, container, port) => {
@@ -601,6 +607,65 @@ describe("gateway-status command", () => {
       expect(text).not.toContain("Start it with");
     }
   });
+
+  it.each([
+    ["default", undefined, "--profile default"],
+    ["rescue", undefined, "--profile rescue"],
+    [undefined, "demo", "--container demo"],
+  ] as const)(
+    "preserves selected profile %s or container %s and port on startup",
+    async (profile, container, selected) => {
+      await withEnvAsync(
+        { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container },
+        async () => {
+          readBestEffortConfig.mockResolvedValueOnce(localGatewayConfig());
+          probeGateway.mockImplementation(async ({ url }) => ({
+            ...createUnreachableGatewayProbe(url, "connection refused"),
+            connectSocketCode: "ECONNREFUSED",
+          }));
+          await expect(run({ json: false, port: "18997" })).rejects.toThrow("__exit__:1");
+          expect(capture.runtimeLogs.join("\n")).toContain(
+            "Start it with `openclaw " + selected + " gateway run --port 18997`.",
+          );
+        },
+      );
+    },
+  );
+
+  it.each([70, 100])(
+    "gives lock inspection only the remaining probe time after %d ms",
+    async (elapsed) => {
+      vi.useFakeTimers();
+      readBestEffortConfig.mockResolvedValueOnce(localGatewayConfig());
+      probeGateway.mockImplementation(async ({ url }) => {
+        vi.advanceTimersByTime(elapsed);
+        return {
+          ...createUnreachableGatewayProbe(url, "connection refused"),
+          connectSocketCode: "ECONNREFUSED",
+        };
+      });
+      readLock.mockImplementation(async () => {
+        vi.advanceTimersByTime(31);
+      });
+      try {
+        await expect(run({ json: false, timeout: "100" })).rejects.toThrow("__exit__:1");
+        if (elapsed === 100) {
+          expect(readLock).not.toHaveBeenCalled();
+        } else {
+          expect(readLock).toHaveBeenCalledWith(
+            expect.objectContaining({
+              timeoutMs: 30,
+              signal: expect.any(AbortSignal),
+            }),
+          );
+          expect(readLock.mock.calls[0]?.[0].signal.aborted).toBe(true);
+        }
+        expect(capture.runtimeLogs.join("\n")).not.toContain("Start it with");
+      } finally {
+        readLock.mockReset();
+      }
+    },
+  );
 
   it("does not replace an unresolved local token SecretRef with OPENCLAW_GATEWAY_TOKEN", async () => {
     await withEnvAsync(

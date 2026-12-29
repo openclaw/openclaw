@@ -38,6 +38,7 @@ type StatusGatewayProbe = {
   connectLatencyMs?: number | null;
   error?: string | null;
   startupCommand?: "run" | "start";
+  startupRecovery?: string;
   startupPhase?: string;
 } | null;
 
@@ -193,22 +194,26 @@ export function buildStatusOverviewSurfaceRows(params: {
     ? `auth ${formatGatewayAuthUsed(params.gatewayProbeAuth)}`
     : "";
   const startupCommand = params.gatewayProbe?.startupCommand;
-  const startHint =
+  const canShowStartupAdvice =
     !params.gatewayReachable &&
     !params.remoteUrlMissing &&
     !params.configDiagnostics &&
     !params.gatewayProbe?.startupPhase &&
-    params.gatewayConnection.urlSource === "local loopback" &&
-    startupCommand &&
-    (startupCommand === "start"
-      ? params.cfg.gateway?.mode === "local" &&
-        (!params.cfg.gateway.bind || params.cfg.gateway.bind === "loopback")
-      : isLoopbackGatewayStartupEligible(params.cfg))
-      ? formatLocalGatewayStartHint({
-          stoppedService: startupCommand === "start",
-          lastTouchedVersion: params.cfg.meta?.lastTouchedVersion,
-        })
-      : null;
+    params.gatewayConnection.urlSource === "local loopback";
+  const startHint =
+    canShowStartupAdvice && params.gatewayProbe?.startupRecovery
+      ? params.gatewayProbe.startupRecovery
+      : canShowStartupAdvice &&
+          startupCommand &&
+          (startupCommand === "start"
+            ? params.cfg.gateway?.mode === "local" &&
+              (!params.cfg.gateway.bind || params.cfg.gateway.bind === "loopback")
+            : isLoopbackGatewayStartupEligible(params.cfg))
+        ? formatLocalGatewayStartHint({
+            stoppedService: startupCommand === "start",
+            lastTouchedVersion: params.cfg.meta?.lastTouchedVersion,
+          })
+        : null;
   const modeLabel = `${params.gatewayMode}${params.remoteUrlMissing ? " (remote.url missing)" : ""}`;
   const gatewaySelfValue = formatGatewaySelfSummary(params.gatewaySelf);
   const gatewayValue =

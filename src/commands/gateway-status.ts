@@ -4,7 +4,7 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { parseGatewayClientPortOption } from "../cli/gateway-port-option.js";
 import {
   canSuggestGatewayStartup,
@@ -56,6 +56,7 @@ type GatewayStatusProbedTarget = {
   configSummary: GatewayConfigSummary | null;
   self: ReturnType<typeof pickGatewaySelfPresence>;
   authDiagnostics: string[];
+  suggestStartup?: boolean;
 };
 
 function buildSshTarget(input: { user?: string; host?: string; port?: number }): string | null {
@@ -229,9 +230,21 @@ export async function gatewayStatusCommand(
             if (timedOut && probe.error === "aborted") {
               probe.error = "timeout";
             }
+            const suggestStartup =
+              !opts.json &&
+              !hasExplicitUrl &&
+              !opts.ssh &&
+              (portOverride !== undefined || !process.env.OPENCLAW_GATEWAY_URL?.trim()) &&
+              !configDiagnostics &&
+              target.kind === "localLoopback" &&
+              !isProbeReachable(probe) &&
+              probe.connectSocketCode === "ECONNREFUSED" &&
+              isLoopbackGatewayStartupEligible(cfg) &&
+              (await canSuggestGatewayStartup({ deadlineMs, signal: controller.signal }));
             return {
               target,
               probe,
+              ...(suggestStartup ? { suggestStartup } : {}),
               configSummary: probe.configSnapshot
                 ? extractConfigSummary(probe.configSnapshot)
                 : null,
@@ -403,7 +416,7 @@ export async function gatewayStatusCommand(
   }
   if (reachable.length === 0 && probePass.discovery.length === 0) {
     const portFlag = portOverride === undefined ? "" : ` --port ${portOverride}`;
-    const statusCommand = formatCliCommand(
+    const statusCommand = formatRecoveryCommand(
       `openclaw gateway status --deep --require-rpc${portFlag}`,
     );
     const portNote = portOverride === undefined ? " for the configured port" : "";
@@ -574,17 +587,7 @@ export async function gatewayStatusCommand(
       `${colorize(rich, theme.heading, kindLabel)} ${colorize(rich, theme.muted, target.url)}`,
     );
     runtime.log(`  ${renderProbeSummaryLine(result.probe, rich)}`);
-    if (
-      !hasExplicitUrl &&
-      !opts.ssh &&
-      (portOverride !== undefined || !process.env.OPENCLAW_GATEWAY_URL?.trim()) &&
-      !configDiagnostics &&
-      target.kind === "localLoopback" &&
-      isLoopbackGatewayStartupEligible(cfg) &&
-      !isProbeReachable(result.probe) &&
-      result.probe.connectSocketCode === "ECONNREFUSED" &&
-      (await canSuggestGatewayStartup())
-    ) {
+    if (result.suggestStartup) {
       runtime.log(
         `  ${colorize(rich, theme.info, formatLocalGatewayStartHint({ port: portOverride, lastTouchedVersion: cfg.meta?.lastTouchedVersion }))}`,
       );

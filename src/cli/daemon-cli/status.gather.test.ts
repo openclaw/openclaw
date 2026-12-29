@@ -182,6 +182,7 @@ const loadConfigCalls = vi.fn((configPath: string) => configPath);
 let daemonConfigWarnings: Array<{ path: string; message: string }> = [];
 let cliConfigWarnings: Array<{ path: string; message: string }> = [];
 let configIssues: Array<{ path: string; message: string }> = [];
+let pluginIssues: typeof configIssues = [];
 let daemonLoadedConfig: Record<string, unknown>;
 let cliLoadedConfig: Record<string, unknown>;
 
@@ -224,11 +225,13 @@ vi.mock("../../config/io.runtime.js", () => ({
     return {
       readConfigFileSnapshot: async () => {
         readConfigFileSnapshotCalls(configPath);
+        const issues =
+          pluginValidation === "full" ? [...configIssues, ...pluginIssues] : configIssues;
         return {
           path: configPath,
           exists: true,
-          valid: configIssues.length === 0,
-          issues: configIssues,
+          valid: issues.length === 0,
+          issues,
           warnings: pluginValidation === "full" ? warnings : [],
           runtimeConfig,
           config: runtimeConfig,
@@ -463,6 +466,7 @@ describe("gatherDaemonStatus", () => {
     daemonConfigWarnings = [];
     cliConfigWarnings = [];
     configIssues = [];
+    pluginIssues = [];
     daemonLoadedConfig = {
       gateway: {
         bind: "lan",
@@ -667,6 +671,30 @@ describe("gatherDaemonStatus", () => {
       expect(await probeInput().checkLocalStartup?.()).toBe(mode === "local");
     },
   );
+  it.each([true, false])(
+    "checks channel schemas before startup (service=%s)",
+    async (installed) => {
+      setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+      setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+      daemonLoadedConfig = cliLoadedConfig = {
+        channels: { telegram: { allowFrom: "12345" } },
+        gateway: { mode: "local", bind: "loopback" },
+      };
+      pluginIssues = [{ path: "channels.telegram.allowFrom", message: "must be array" }];
+      serviceIsLoaded.mockResolvedValueOnce(installed);
+      serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+      serviceReadCommand.mockResolvedValueOnce(
+        installed
+          ? { programArguments: ["gateway", "--port", "18789"], environment: daemonEnvironment }
+          : null,
+      );
+      await gatherStatus();
+      expect(await probeInput().checkLocalStartup?.()).toEqual({
+        recovery: expect.stringContaining("channels.telegram.allowFrom"),
+      });
+    },
+  );
+
   it("withholds startup for a different service state directory sharing the config", async () => {
     setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
     daemonLoadedConfig = cliLoadedConfig = { gateway: { mode: "local", bind: "loopback" } };

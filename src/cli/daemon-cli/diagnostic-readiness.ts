@@ -17,7 +17,7 @@ import { LOOPBACK_PORT_PROBE_HOSTS } from "../../infra/ports-probe.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { ignoreNonCleanupCommandError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
-import { isGatewayServiceStartupEligible } from "../gateway-start-hint.js";
+import { checkGatewayServiceStartup } from "../gateway-start-hint.js";
 import { createCliProgress } from "../progress.js";
 import {
   createGatewayRestartDeadline,
@@ -60,7 +60,9 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
   serviceMode?: "native" | "external";
   onProgress?: (phase: string) => void;
   signal?: AbortSignal;
-}): Promise<(GatewayRestartSnapshot & { canStartService?: boolean }) | undefined> {
+}): Promise<
+  (GatewayRestartSnapshot & { canStartService?: boolean; startupRecovery?: string }) | undefined
+> {
   opts.signal?.throwIfAborted();
   if (!(await isImplicitLocalGatewayTarget(opts))) {
     return undefined;
@@ -222,7 +224,7 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
             return false;
           }
           deadline.signal.throwIfAborted();
-          return isGatewayServiceStartupEligible({
+          return checkGatewayServiceStartup({
             command,
             configPath: resolveConfigPath(process.env),
             port,
@@ -230,8 +232,11 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
         })
         .catch(ignoreNonCleanupCommandError);
       opts.signal?.throwIfAborted();
-      if (eligible) {
+      if (eligible === true) {
         return { ...snapshot, canStartService: true };
+      }
+      if (eligible) {
+        return { ...snapshot, startupRecovery: eligible.recovery };
       }
     }
     return snapshot;

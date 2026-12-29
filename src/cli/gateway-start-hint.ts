@@ -1,5 +1,6 @@
 import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
 import { resolveFutureConfigActionBlock } from "../config/future-version-guard.js";
+import { formatConfigIssueLine } from "../config/issue-format.js";
 import { resolveGatewayPort } from "../config/paths.js";
 import { resolveConfigSecretRef } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -9,6 +10,7 @@ import { hasAmbiguousGatewayAuthModeConfig } from "../gateway/auth-mode-policy.j
 import { resolveGatewayAuthForConfig } from "../gateway/auth-resolve.js";
 import { assertGatewayAuthNotKnownWeak } from "../gateway/known-weak-gateway-secrets.js";
 import { defaultGatewayBindMode } from "../gateway/net.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   formatExternalSupervisorActionRequired,
   isGatewayExternallySupervised,
@@ -17,7 +19,9 @@ import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { isBuiltInDefaultSecretProviderRef } from "../secrets/ref-contract.js";
 import { isUnsafeGatewayTailscaleNoAuth } from "../shared/gateway-tailscale-auth-policy.js";
-import { formatCliCommand } from "./command-format.js";
+import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
+import { VERSION } from "../version.js";
+import { formatRecoveryCommand } from "./command-format.js";
 
 export function isStoppedGatewayServiceTarget(params: {
   target: boolean;
@@ -34,12 +38,49 @@ export function isStoppedGatewayServiceTarget(params: {
   );
 }
 
-export async function isGatewayServiceStartupEligible(params: {
+export type GatewayStartupCheck = boolean | { recovery: string };
+
+async function readLaunchConfig(
+  env: NodeJS.ProcessEnv,
+  configPath: string,
+): Promise<{ cfg: OpenClawConfig } | { recovery: string }> {
+  const { readDaemonStatusConfig } = await import("./daemon-cli/status.config.js");
+  const { cfg, summary } = await readDaemonStatusConfig({
+    env: { ...env },
+    configPath,
+    deep: true,
+  });
+  if (!summary.valid) {
+    const issue = summary.issues?.[0];
+    const detail = issue ? " " + formatConfigIssueLine(issue, "", { normalizeRoot: true }) : "";
+    const validate = formatRecoveryCommand("openclaw config validate");
+    return {
+      recovery: "Invalid Gateway configuration." + detail + " Run `" + validate + "` for details.",
+    };
+  }
+  return { cfg };
+}
+
+export async function checkGatewayForegroundStartup(params: {
+  env: NodeJS.ProcessEnv;
+  configPath: string;
+}): Promise<GatewayStartupCheck> {
+  const result = await readLaunchConfig(params.env, params.configPath);
+  if ("recovery" in result) {
+    return result;
+  }
+  return isLoopbackGatewayStartupEligible(
+    result.cfg,
+    createConfigRuntimeEnv(result.cfg, params.env),
+  );
+}
+
+export async function checkGatewayServiceStartup(params: {
   command: GatewayServiceCommandConfig;
   configPath: string;
   port: number;
-  staticConfig?: OpenClawConfig;
-}): Promise<boolean> {
+  serviceVersion?: string;
+}): Promise<GatewayStartupCheck> {
   const { command, configPath, port } = params;
   if (
     command.foreignServiceAccount !== undefined ||
@@ -51,14 +92,31 @@ export async function isGatewayServiceStartupEligible(params: {
   ) {
     return false;
   }
-  let cfg = params.staticConfig;
-  if (!cfg) {
-    const { readDaemonStatusConfig } = await import("./daemon-cli/status.config.js");
-    const resolved = await readDaemonStatusConfig({ env: { ...command.environment }, configPath });
-    if (!resolved.summary.valid) {
-      return false;
+  const result = await readLaunchConfig(command.environment ?? {}, configPath);
+  if ("recovery" in result) {
+    return result;
+  }
+  const { cfg } = result;
+  if (cfg.meta?.lastTouchedVersion) {
+    let serviceVersion = params.serviceVersion;
+    if (!serviceVersion) {
+      const { summarizeGatewayServiceLayout } = await import("../daemon/service-layout.js");
+      serviceVersion = (await summarizeGatewayServiceLayout(command))?.packageVersion;
     }
-    cfg = resolved.cfg;
+    if (serviceVersion && serviceVersion !== VERSION) {
+      const block = resolveFutureConfigActionBlock({
+        currentVersion: serviceVersion,
+        config: cfg,
+        action: "start the gateway service",
+        env: {},
+        serviceMode: true,
+      });
+      if (block) {
+        return {
+          recovery: `The installed Gateway (${block.currentVersion}) is older than the config written by OpenClaw ${block.touchedVersion}. ${block.hints[0]}`,
+        };
+      }
+    }
   }
   const env = createConfigRuntimeEnv(cfg, command.environment ?? {});
   const launchPort = parseTcpPortFromArgs(command.programArguments) ?? resolveGatewayPort(cfg, env);
@@ -122,25 +180,55 @@ export function isLoopbackGatewayStartupEligible(
     : tailscale?.mode !== "funnel";
 }
 
-export async function canSuggestGatewayStartup(
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<boolean> {
+export async function canSuggestGatewayStartup(params: {
+  deadlineMs: number;
+  env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
+}): Promise<boolean> {
+  const { deadlineMs, env = process.env } = params;
+  const remainingMs = () => Math.ceil(deadlineMs - performance.now());
+  if (params.signal?.aborted || remainingMs() <= 0) {
+    return false;
+  }
+  const controller = new AbortController();
+  const signal = params.signal
+    ? AbortSignal.any([params.signal, controller.signal])
+    : controller.signal;
+  const cancel = scheduleAbsoluteDeadline(
+    deadlineMs,
+    () => controller.abort(),
+    () => performance.now(),
+  );
   try {
     const { readGatewayOwnerLease } = await import("../infra/gateway-owner-lease.js");
+    if (signal.aborted || remainingMs() <= 0) {
+      return false;
+    }
     const owner = readGatewayOwnerLease({ env });
     if (owner && owner.state !== "dead") {
       return false;
     }
     const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
-    const lock = await readActiveGatewayLockIdentity({
-      env,
-      requireInspection: true,
-      includeEmbedded: true,
-      includeMaintenance: true,
-    });
-    return lock === undefined;
+    const timeoutMs = remainingMs();
+    if (signal.aborted || timeoutMs <= 0) {
+      return false;
+    }
+    const lock = await racePromiseWithAbortSignal(
+      readActiveGatewayLockIdentity({
+        env,
+        timeoutMs,
+        signal,
+        requireInspection: true,
+        includeEmbedded: true,
+        includeMaintenance: true,
+      }),
+      signal,
+    );
+    return lock === undefined && !signal.aborted && remainingMs() > 0;
   } catch {
     return false;
+  } finally {
+    cancel();
   }
 }
 
@@ -168,5 +256,5 @@ export function formatLocalGatewayStartHint(params: {
     : port === undefined
       ? "openclaw gateway run"
       : `openclaw gateway run --port ${port}`;
-  return "Start it with `" + formatCliCommand(command) + "`.";
+  return "Start it with `" + formatRecoveryCommand(command) + "`.";
 }

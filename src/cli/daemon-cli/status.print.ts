@@ -65,6 +65,7 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
     const {
       localTarget: _local,
       startupVersion: _startupVersion,
+      startupRecovery: _startupRecovery,
       connectSocketCode: _code,
       requestDispatched: _sent,
       ...publicRpc
@@ -430,9 +431,14 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           portSource,
         });
         const checkPort = portSource !== "env/config" ? port : undefined;
-        defaultRuntime.error(
-          `  ${infoText(formatLocalGatewayStartHint({ port: checkPort, stoppedService, lastTouchedVersion: rpc.startupVersion }))}`,
-        );
+        const hint =
+          rpc.startupRecovery ??
+          formatLocalGatewayStartHint({
+            port: checkPort,
+            stoppedService,
+            lastTouchedVersion: rpc.startupVersion,
+          });
+        defaultRuntime.error(`  ${infoText(hint)}`);
       }
     }
     if (rpc.authWarning) {

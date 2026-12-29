@@ -221,6 +221,15 @@ describe("status-all format", () => {
     }).toContain("Start it with `openclaw gateway start`.");
   });
 
+  it("shows service recovery instead of startup on a refused connection", () => {
+    const params = {
+      ...refusedLocalGateway,
+      gatewayProbe: { startupRecovery: "Run the newer openclaw binary" },
+    };
+    row("Gateway", params).toContain("Run the newer openclaw binary");
+    row("Gateway", params).not.toContain("Start it with");
+  });
+
   it("uses the verified service credentials only for the service command", () => {
     const params = {
       ...refusedLocalGateway,

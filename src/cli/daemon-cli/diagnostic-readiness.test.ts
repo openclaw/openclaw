@@ -36,10 +36,14 @@ vi.mock("../../config/paths.js", async (importOriginal) => ({
 vi.mock("../../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readRuntime, readCommand, isAbsent, isLoaded }),
 }));
+vi.mock("../../daemon/service-layout.js", () => ({
+  summarizeGatewayServiceLayout: async () => ({ packageVersion: "2025.1.1" }),
+}));
 vi.mock("./status.config.js", () => ({
   readDaemonStatusConfig: async ({ env }: { env: NodeJS.ProcessEnv }) => ({
     summary: { valid: true },
     cfg: {
+      meta: { lastTouchedVersion: env.TEST_TOUCHED_VERSION },
       gateway: { mode: env.GATEWAY_MODE, bind: "loopback", auth: { mode: env.GATEWAY_AUTH_MODE } },
     },
   }),
@@ -187,6 +191,17 @@ it.each([true, false])(
     expectNoCalls(callGateway, requestStartupProbe);
   },
 );
+
+it("uses the installed binary version when the service predates the config", async () => {
+  readCommand.mockResolvedValue({
+    ...nativeCommand,
+    environment: { GATEWAY_MODE: "local", TEST_TOUCHED_VERSION: "2026.1.1" },
+  });
+  const result = await waitForReadiness({ checkServiceStart: true, timeoutMs: 60_000 });
+  expect(result?.canStartService).not.toBe(true);
+  expect(result?.startupRecovery).toContain("2025.1.1");
+  expect(result?.startupRecovery).toContain("Run the newer openclaw binary");
+});
 
 it("skips unauthenticated readiness probes for a running password-protected service", async () => {
   readRuntime.mockResolvedValue({ status: "running" });

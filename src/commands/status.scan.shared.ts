@@ -4,7 +4,10 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { listAgentEntries } from "../agents/agent-scope-config.js";
-import { canSuggestGatewayStartup } from "../cli/gateway-start-hint.js";
+import {
+  canSuggestGatewayStartup,
+  checkGatewayForegroundStartup,
+} from "../cli/gateway-start-hint.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { buildGatewayConnectionDetailsWithResolvers } from "../gateway/connection-details.js";
 import { normalizeControlUiBasePath } from "../gateway/control-ui-shared.js";
@@ -234,7 +237,7 @@ export async function resolveGatewayProbeSnapshot(params: {
   const gatewayReachable = gatewayProbe ? isProbeReachable(gatewayProbe) : false;
   const stoppedService =
     readiness?.waitOutcome === "stopped-free" &&
-    readiness.canStartService &&
+    (readiness.canStartService || readiness.startupRecovery) &&
     readiness.runtime.status === "stopped" &&
     readiness.portUsage.status === "free";
   if (
@@ -242,9 +245,29 @@ export async function resolveGatewayProbeSnapshot(params: {
     gatewayProbe &&
     gatewayConnection.urlSource === "local loopback" &&
     (stoppedService || gatewayProbe.connectSocketCode === "ECONNREFUSED") &&
-    (await canSuggestGatewayStartup(params.env))
+    (await canSuggestGatewayStartup({
+      env: params.env,
+      signal,
+      deadlineMs: params.opts.gatewayProbeDeadlineMs,
+    }))
   ) {
-    gatewayProbe = { ...gatewayProbe, startupCommand: stoppedService ? "start" : "run" };
+    if (stoppedService) {
+      gatewayProbe = readiness.startupRecovery
+        ? { ...gatewayProbe, startupRecovery: readiness.startupRecovery }
+        : { ...gatewayProbe, startupCommand: "start" };
+    } else if (params.cfg.gateway?.mode === "local") {
+      const checked = await checkGatewayForegroundStartup({
+        configPath: params.configPath,
+        env: params.env,
+      }).catch(() => false);
+      signal?.throwIfAborted();
+      if (checked && remainingTimeoutMs() > 0) {
+        gatewayProbe =
+          checked === true
+            ? { ...gatewayProbe, startupCommand: "run" }
+            : { ...gatewayProbe, startupRecovery: checked.recovery };
+      }
+    }
   }
   const gatewaySelf = gatewayProbe?.presence
     ? pickGatewaySelfPresence(gatewayProbe.presence)
