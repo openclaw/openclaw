@@ -4,6 +4,7 @@ enum ChatTranscriptRow: Hashable, Identifiable {
     enum SystemNoticeKind: Hashable {
         case restartRecovery
         case gatewayRestarted
+        case hook
         case disclosure(label: String)
         case generic
     }
@@ -20,6 +21,8 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                 String(localized: "System · restart recovery")
             case .gatewayRestarted:
                 String(localized: "System · gateway restarted")
+            case .hook:
+                String(localized: "System · hook")
             case let .disclosure(label):
                 label
             case .generic:
@@ -34,6 +37,23 @@ enum ChatTranscriptRow: Hashable, Identifiable {
         var collapsesBody: Bool {
             if case .disclosure = self.kind { return true }
             return false
+        }
+
+        /// Hook summaries are authored Markdown; every other notice is plain system text.
+        var rendersMarkdown: Bool {
+            if case .hook = self.kind { return true }
+            return false
+        }
+
+        /// The hook producer prefixes its summary with `Hook <name>: `. Put the summary on its own
+        /// block so a leading Markdown heading or list renders instead of staying a literal line.
+        var markdownBody: String {
+            guard self.rendersMarkdown, self.body.hasPrefix("Hook "),
+                  let separator = self.body.range(of: ": ")
+            else { return self.body }
+            let summary = self.body[separator.upperBound...]
+            guard let first = summary.first, !first.isWhitespace else { return self.body }
+            return "\(self.body[..<separator.lowerBound]):\n\n\(summary)"
         }
     }
 
@@ -210,6 +230,9 @@ enum ChatTranscriptRow: Hashable, Identifiable {
                         """)
             case "restart-sentinel":
                 kind = .gatewayRestarted
+                body = Self.strippingSystemPrefix(from: ChatMessageVisibleText.visibleText(in: message))
+            case "hook":
+                kind = .hook
                 body = Self.strippingSystemPrefix(from: ChatMessageVisibleText.visibleText(in: message))
             case "cli_harness_context":
                 #if os(iOS)

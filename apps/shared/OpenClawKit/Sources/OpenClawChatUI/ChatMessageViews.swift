@@ -30,6 +30,8 @@ struct ChatSystemNoticeRow: View {
                 Text("Background task")
             }
             .disclosureGroupStyle(ChatInlineDisclosureStyle(header: .systemNotice))
+        } else if self.notice.rendersMarkdown {
+            self.markdownNotice
         } else if self.notice.kind == .generic {
             self.systemNotice
         } else {
@@ -38,6 +40,24 @@ struct ChatSystemNoticeRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private var markdownNotice: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ChatToolRowLabel(symbol: self.notice.systemImage) {
+                Text(verbatim: self.notice.label)
+            }
+            ChatMarkdownRenderer(
+                text: self.notice.markdownBody,
+                context: .assistant,
+                variant: .compact,
+                typography: .response,
+                textColor: OpenClawChatTheme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, self.column.width + self.column.spacing)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
     }
 
     private var noticeText: Text {
@@ -66,9 +86,28 @@ struct ChatSystemNoticeRow: View {
             .foregroundStyle(.secondary)
             .tint(.secondary)
             .padding(.vertical, 4)
+        } else if self.notice.rendersMarkdown {
+            self.markdownNotice
         } else {
             self.systemNotice
         }
+    }
+
+    private var markdownNotice: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ChatSystemLine(
+                systemImage: self.notice.systemImage,
+                label: self.notice.label,
+                metric: nil)
+            ChatMarkdownRenderer(
+                text: self.notice.markdownBody,
+                context: .assistant,
+                variant: .compact,
+                typography: .response,
+                textColor: OpenClawChatTheme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 4)
     }
     #endif
 

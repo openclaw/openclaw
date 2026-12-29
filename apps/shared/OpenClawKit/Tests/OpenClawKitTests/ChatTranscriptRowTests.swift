@@ -10,7 +10,7 @@ struct ChatTranscriptRowTests {
     }
 
     private enum Expected: Sendable {
-        case notice(label: String, body: String, collapsed: Bool = false)
+        case notice(label: String, body: String, collapsed: Bool = false, markdown: Bool = false)
         case divider(label: String, metric: String?, description: String?)
         case hidden
     }
@@ -53,6 +53,15 @@ struct ChatTranscriptRowTests {
                 sourceTool: "cli_harness_context",
                 text: "This session is being continued from a previous conversation."),
             expected: harnessContext),
+        Case(
+            name: "hook completion keeps its markdown in a readable notice",
+            input: .notice(
+                sourceTool: "hook",
+                text: "Hook Deploy: ### Result\n- **Reachable commit SHA:** `abc123`\n- [Log](https://example.com)"),
+            expected: .notice(
+                label: "System · hook",
+                body: "Hook Deploy: ### Result\n- **Reachable commit SHA:** `abc123`\n- [Log](https://example.com)",
+                markdown: true)),
         Case(
             name: "background task notification folds its payload behind the label",
             input: .notice(
@@ -120,10 +129,11 @@ struct ChatTranscriptRowTests {
         switch (testCase.expected, row) {
         case (.hidden, nil):
             break
-        case let (.notice(expectedLabel, expectedBody, expectedCollapsed), .systemNotice(notice)):
+        case let (.notice(expectedLabel, expectedBody, expectedCollapsed, expectedMarkdown), .systemNotice(notice)):
             #expect(notice.label == expectedLabel)
             #expect(notice.body == expectedBody)
             #expect(notice.collapsesBody == expectedCollapsed)
+            #expect(notice.rendersMarkdown == expectedMarkdown)
         case let (.divider(expectedLabel, expectedMetric, expectedDescription), .historyDivider(divider)):
             #expect(divider.label == expectedLabel)
             #expect(divider.metric == expectedMetric)
@@ -131,6 +141,43 @@ struct ChatTranscriptRowTests {
         default:
             Issue.record("Unexpected row classification for \(testCase.name)")
         }
+    }
+
+    @Test @MainActor func `hook completion markdown parses through the transcript renderer`() throws {
+        let body = "Hook Deploy: ### Result\n- **Reachable commit SHA:** `abc123`\n- [Log](https://example.com)"
+        let message = OpenClawChatMessage(
+            role: "user",
+            content: [OpenClawChatMessageContent(
+                type: "text",
+                text: body,
+                mimeType: nil,
+                fileName: nil,
+                content: nil)],
+            timestamp: 1,
+            provenance: OpenClawChatInputProvenance(
+                kind: "internal_system",
+                sourceTool: "hook"))
+
+        guard case let .systemNotice(notice) = try #require(ChatTranscriptRow(message)) else {
+            Issue.record("Expected a hook system notice")
+            return
+        }
+        #expect(notice.rendersMarkdown)
+        #expect(notice.body == body)
+        let expected = "Hook Deploy:\n\n### Result\n"
+            + "- **Reachable commit SHA:** `abc123`\n- [Log](https://example.com)"
+        #expect(notice.markdownBody == expected)
+        let snapshot = ChatMarkdownRenderSnapshot(
+            text: notice.markdownBody,
+            isComplete: true)
+        #expect(snapshot.blocks.contains { block in
+            if case .heading = block { return true }
+            return false
+        })
+        #expect(snapshot.blocks.contains { block in
+            if case .list = block { return true }
+            return false
+        })
     }
 
     @Test(arguments: [

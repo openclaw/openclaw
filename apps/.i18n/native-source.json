@@ -5246,6 +5246,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatTranscriptRows.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.b6941600b58a6b43","source":"System"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatTranscriptRows.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.b5a600fa870850f6","source":"System · background task"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatTranscriptRows.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.c9c7f1f210a199c3","source":"System · gateway restarted"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatTranscriptRows.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4e89b5de90037bb1","source":"System · hook"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatTranscriptRows.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.220f1788ae677b1a","source":"System · injected context"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatTranscriptRows.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.05e539df5265b57a","source":"System · restart recovery"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatTranscriptRows.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.1382cae7852e77a7","source":"The earlier conversation was cleared."},
