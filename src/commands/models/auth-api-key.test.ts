@@ -47,6 +47,7 @@ import {
 } from "../../state/user-model-account-authority.js";
 import { saveModelProviderApiKey } from "./auth-api-key.js";
 import { removeModelAuthCredentials } from "./auth-logout.js";
+import type { TokenPasteSurface } from "./auth-manual-input.js";
 import * as configWriter from "./shared.js";
 
 const tempDirs = createTempDirTracker();
@@ -1022,7 +1023,7 @@ it("does not retry a pending credential write when its cleanup also failed", asy
   }
 });
 
-it.each([
+it.each<{ label: string; surface?: TokenPasteSurface; expected: RegExp }>([
   {
     label: "local CLI path",
     surface: undefined,
