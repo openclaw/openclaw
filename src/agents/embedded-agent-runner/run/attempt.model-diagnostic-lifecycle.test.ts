@@ -8,7 +8,7 @@ import {
   type ProviderRequestObservation,
 } from "@openclaw/ai/internal/shared";
 import { notifyProviderStreamOpened } from "@openclaw/ai/transports";
-import { getAssistantEventTimes } from "@openclaw/llm-core/event-stream";
+import { getAssistantEventTimes, setStreamTimingInterest } from "@openclaw/llm-core/event-stream";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
   createAssistantMessageEventStream,
@@ -1913,6 +1913,56 @@ describe("model diagnostic lifecycle", () => {
     expect(events[1]).toMatchObject({ type: "mark", runId: "run-1", spanId: "call-1" });
     expect(JSON.stringify(events)).not.toContain("private preparation fixture");
   });
+
+  it.each(["lazy", "pre-bound", "mixed"])(
+    "preserves stream interest through %s delivery",
+    async (mode) => {
+      setDiagnosticsEnabledForProcess(false);
+      const text = "x".repeat(1000);
+      const expected = mode === "mixed" ? "held" + text : text;
+      const reply = makeAssistantMessageFixture({
+        stopReason: "stop",
+        content: [{ type: "text", text: expected }],
+      });
+      const source = createAssistantMessageEventStream();
+      if (mode === "pre-bound") {
+        setStreamTimingInterest(source, true);
+      }
+      const produce = (target: typeof source) => {
+        if (mode === "mixed") {
+          target.push({ type: "text_delta", contentIndex: 0, delta: "held", buffered: true });
+        }
+        target.push({ type: "text_delta", contentIndex: 0, delta: "x" });
+        const clock = vi.spyOn(Date, "now");
+        try {
+          for (let i = 1; i < text.length; i++) {
+            target.push({ type: "text_delta", contentIndex: 0, delta: "x" });
+          }
+          expect(clock).toHaveBeenCalledTimes(mode === "pre-bound" ? 999 : 0);
+        } finally {
+          clock.mockRestore();
+        }
+        target.push({ type: "done", reason: "stop", message: reply });
+      };
+      const lazy: StreamFn = () => ({
+        result: async () => reply,
+        async *[Symbol.asyncIterator]() {
+          const inner = createAssistantMessageEventStream();
+          produce(inner);
+          yield* inner;
+        },
+      });
+      const stream = await wrap(mode === "lazy" ? lazy : () => source)(responsesModel(), {
+        messages: [],
+      });
+      if (mode !== "lazy") {
+        produce(source);
+      }
+      const events = await collectStream(stream);
+      expect(events[0]).toMatchObject({ type: "text_delta", delta: expected });
+      expect(await stream.result()).toBe(reply);
+    },
+  );
 
   it.each(["disabled", "hook", "traced"])(
     "queues 1000 deltas with producer work only for a timing consumer: %s",

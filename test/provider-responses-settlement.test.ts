@@ -1803,6 +1803,37 @@ it.each(
   },
 );
 
+it("retains both producer times for queued reasoning without tool timing", async () => {
+  const source = createAssistantMessageEventStream();
+  const stream = await wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"]))(
+    openRouterModel,
+    { messages: [] },
+  );
+  const marker = "<function=read><parameter=path>pending";
+  const message = makeAssistantMessageFixture({
+    stopReason: "stop",
+    content: [
+      { type: "text", text: marker },
+      { type: "thinking", thinking: "checking" },
+    ],
+  });
+  source.push({ type: "text_delta", contentIndex: 0, delta: marker }, 10);
+  source.push({ type: "thinking_delta", contentIndex: 1, partial: message, delta: "check" }, 20);
+  source.push({ type: "thinking_delta", contentIndex: 1, partial: message, delta: "ing" }, 60);
+  source.push({ type: "done", reason: "stop", message }, 100);
+  const seen = [];
+  for await (const event of stream) {
+    if (event.type === "thinking_delta") {
+      const times = getAssistantEventTimes(event);
+      seen.push([event.delta, times?.first, times?.last]);
+    }
+  }
+  expect(seen).toEqual([["checking", 20, 60]]);
+  expect((await stream.result()).content).toMatchObject([
+    { type: "thinking", thinking: "checking" },
+  ]);
+});
+
 it.each(
   ["sdk", "runner"].flatMap((wrapper) =>
     [false, true].map((timingEnabled) => ({ wrapper, timingEnabled })),

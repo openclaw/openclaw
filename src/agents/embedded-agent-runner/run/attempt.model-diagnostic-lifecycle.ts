@@ -4,6 +4,7 @@ import {
 } from "@openclaw/ai/internal/model-request-body";
 import { providerRequestObservation } from "@openclaw/ai/internal/shared";
 import { withProviderAcceptanceObserver } from "@openclaw/ai/transports";
+import { withStreamTimingInterest } from "@openclaw/llm-core/event-stream";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -623,7 +624,12 @@ export function createModelLifecycle(params: {
     observeCompletion,
     propagatedOptions,
     runInTransportContext<T>(run: () => T): T {
-      return withModelTransportContext(transportContext, run);
+      return withStreamTimingInterest(
+        observeCompletion,
+        withModelTransportContext,
+        transportContext,
+        run,
+      );
     },
     startedAt,
     observeChunk(chunk: unknown) {

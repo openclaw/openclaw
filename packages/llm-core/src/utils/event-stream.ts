@@ -29,18 +29,25 @@ const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
 const streamInterest = new WeakMap<object, boolean>();
 let timingScope: import("node:async_hooks").AsyncLocalStorage<boolean> | undefined;
 
-export function withStreamTimingInterest<T>(enabled: boolean, run: () => T): T {
+export function withStreamTimingInterest<T, C>(
+  enabled: boolean,
+  enter: (context: C, run: () => T) => T,
+  context: C,
+  run: () => T,
+): T {
   if (!timingScope && typeof process !== "undefined") {
     const hooks = process.getBuiltinModule?.("node:async_hooks");
     if (hooks) {
       timingScope = new hooks.AsyncLocalStorage<boolean>();
     }
   }
-  return timingScope ? timingScope.run(enabled, run) : run();
+  return timingScope ? timingScope.run(enabled, enter, context, run) : enter(context, run);
 }
 
 export function setStreamTimingInterest(stream: object, enabled: boolean) {
-  streamInterest.set(stream, enabled);
+  if (enabled || !streamInterest.has(stream)) {
+    streamInterest.set(stream, enabled);
+  }
 }
 
 export function getStreamTimingInterest(stream: object) {
@@ -796,11 +803,13 @@ export function copyAssistantEventTimes(
   source: object,
   target: Record<string, unknown>,
   replayed = false,
-  projection?: ((tool: ToolCall) => void) | { last: object },
+  projection?: ((tool: ToolCall) => void) | { last: object; observed?: boolean },
 ): void {
   const times = assistantEventTimes.get(source);
   const queued = typeof projection === "object" ? projection : undefined;
-  const buffered = (replayed || (queued && !times)) && typeof target.delta === "string";
+  const buffered =
+    (replayed || (queued && queued.observed !== false && !times)) &&
+    typeof target.delta === "string";
   if (
     buffered ||
     target.buffered === true ||
@@ -889,6 +898,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
   private queueHead = 0;
   private waiting: ((value: IteratorResult<T>) => void)[] = [];
   protected done = false;
+  protected beforeDequeue?(event: T): void;
   private resultSettled = false;
   private finalResultPromise: Promise<R>;
   private resolveFinalResult!: (result: R) => void;
@@ -947,6 +957,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
     while (true) {
       if (this.queueHead < this.queue.length) {
         const event = this.queue[this.queueHead] as T;
+        this.beforeDequeue?.(event);
         this.queue[this.queueHead] = undefined;
         this.queueHead += 1;
         if (this.queueHead >= 1024 && this.queueHead * 2 >= this.queue.length) {
@@ -978,6 +989,15 @@ export class AssistantMessageEventStream
   implements AssistantMessageEventStreamContract
 {
   private activeThinkingBlocks?: Set<ThinkingContent>;
+  private delivery?: { event: AssistantMessageEvent; times: AssistantEventTiming };
+
+  protected override beforeDequeue(event: AssistantMessageEvent) {
+    if (event === this.delivery?.event) {
+      assistantEventTimes.set(event, this.delivery.times);
+      this.delivery = undefined;
+    }
+  }
+
   override push(
     input: AssistantMessageEvent,
     timing?:
@@ -1055,12 +1075,28 @@ export class AssistantMessageEventStream
         previous.contentIndex === event.contentIndex
       ) {
         const first = previous.delta ? previous : event;
-        let start = assistantEventTimes.get(first);
-        let end = assistantEventTimes.get(event);
         const combined = { ...event, delta: previous.delta + event.delta };
         if (first.buffered) {
           markBuffered(combined);
         }
+        this.queue[this.queue.length - 1] = combined;
+        const delivery = this.delivery;
+        let start = delivery?.times ?? assistantEventTimes.get(first);
+        let end = assistantEventTimes.get(event);
+        if (delivery) {
+          const tail = delivery.times.textAppends;
+          if (
+            !end &&
+            tail &&
+            (!event.delta || Boolean(tail.buffered) === Boolean(event.buffered))
+          ) {
+            tail.end += event.delta.length;
+            delivery.event = combined;
+            return;
+          }
+          this.delivery = undefined;
+        }
+        const onlyDelivery = interested === false && !end && event.delta.length > 0;
         if (
           (!start || !end) &&
           (start?.textAppends ||
@@ -1078,21 +1114,25 @@ export class AssistantMessageEventStream
           end ??= boundary;
         }
         if (start && end) {
-          assistantEventTimes.set(
-            combined,
-            combineTextTiming(
-              start,
-              end,
-              previous.delta,
-              event.delta.length,
-              previous.buffered,
-              event.buffered,
-            ),
+          const times = combineTextTiming(
+            start,
+            end,
+            previous.delta,
+            event.delta.length,
+            previous.buffered,
+            event.buffered,
           );
+          if (onlyDelivery) {
+            this.delivery = { event: combined, times };
+          } else {
+            assistantEventTimes.set(combined, times);
+          }
         }
-        this.queue[this.queue.length - 1] = combined;
         return;
       }
+    }
+    if (this.delivery && !this.done) {
+      this.beforeDequeue(this.delivery.event);
     }
     if (event.type === "thinking_delta" || event.type === "thinking_end") {
       const block = event.partial.content[event.contentIndex];

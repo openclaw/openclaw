@@ -6,7 +6,7 @@ import type {
   SimpleStreamOptions,
   StreamFn,
 } from "@openclaw/llm-core";
-import { setStreamTimingInterest } from "@openclaw/llm-core/event-stream";
+import { getStreamTimingInterest, setStreamTimingInterest } from "@openclaw/llm-core/event-stream";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type OpenAI from "openai";
 import type { ChatCompletion, ChatCompletionChunk } from "openai/resources/chat/completions.js";
@@ -220,6 +220,10 @@ function createDirectCompletionsEventStream(
       stream.push(event);
     },
   };
+  const interest = getStreamTimingInterest(stream);
+  if (interest !== undefined) {
+    setStreamTimingInterest(eventStream, interest);
+  }
   return {
     stream: eventStream,
     beforeContentBlock: (nextType: "text" | "thinking" | "toolCall") => {
@@ -325,6 +329,10 @@ export function streamOpenAICompletionsRequest(
   const mode = entry === "simple" ? "direct" : entry;
   const noTools = entry !== "direct" && !supportsModelTools(model);
   const { eventStream, stream } = createWritableTransportEventStream();
+  const requestObservation = providerRequestObservation.get(options);
+  if (requestObservation?.observeOutputTiming !== undefined) {
+    setStreamTimingInterest(stream, requestObservation.observeOutputTiming);
+  }
   void (async () => {
     const output: MutableAssistantOutput = createAssistantOutput(model);
     let discardCandidate = false;
@@ -481,10 +489,6 @@ export function streamOpenAICompletionsRequest(
                 getDoneAt: doneDetector.getDoneAt,
               };
             })();
-      const requestObservation = providerRequestObservation.get(options);
-      if (requestObservation?.observeOutputTiming !== undefined) {
-        setStreamTimingInterest(stream, requestObservation.observeOutputTiming);
-      }
       requestObservation?.onEndpoint?.(client.baseURL);
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       let params = builtParams;

@@ -47,7 +47,7 @@ export type PlainTextToolCallStreamNormalizerOptions = {
     source: object,
     target: Record<string, unknown>,
     replayed: boolean,
-    queued?: { last: object },
+    queued?: { last: object; observed?: boolean },
   ) => void;
   createPromotedToolCallEvents(message: Record<string, unknown>): Iterable<unknown>;
   matcher: PlainTextToolCallNameMatcher;
@@ -497,7 +497,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
     return projected ? { ...projected, partial: projection.message } : undefined;
   };
   const auxiliarySources = options.projectEventTiming
-    ? new WeakMap<object, { first: object; last: object }>()
+    ? new WeakMap<object, { first: object; last: object; observed: boolean }>()
     : undefined;
   const projectPendingAuxEvent = (
     event: Record<string, unknown>,
@@ -659,12 +659,7 @@ export async function* normalizePlainTextToolCallStreamEvents(
     if (record && projectionSource && record !== projectionSource) {
       const original = auxiliarySources?.get(record);
       if (original) {
-        options.projectEventTiming?.(
-          original.first,
-          record,
-          false,
-          options.queueToolTiming ? original : undefined,
-        );
+        options.projectEventTiming?.(original.first, record, false, original);
       } else {
         options.projectEventTiming?.(projectionSource, record, replayed);
       }
@@ -1186,7 +1181,11 @@ export async function* normalizePlainTextToolCallStreamEvents(
       if (tail) {
         let timing = auxiliarySources.get(tail);
         if (!timing) {
-          timing = { first: projectionSource, last: projectionSource };
+          timing = {
+            first: projectionSource,
+            last: projectionSource,
+            observed: Boolean(options.queueToolTiming),
+          };
           auxiliarySources.set(tail, timing);
         } else {
           if (queued) {

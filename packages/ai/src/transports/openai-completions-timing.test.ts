@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { expect, it } from "vitest";
+import { getAssistantEventTimes } from "@openclaw/llm-core/event-stream";
+import { expect, it, vi } from "vitest";
 import {
   providerRequestObservation,
   type ProviderRequestObservation,
@@ -21,6 +22,37 @@ import {
   makeCompletionsModel,
   makeCompletionsToolDelta,
 } from "./openai-completions.test-support.js";
+
+it("omits direct tool timing for an address-only Completions request", async () => {
+  await withServer(
+    (_request, response) => {
+      startSse(response);
+      writeSse(
+        response,
+        makeCompletionsChunk(makeCompletionsToolDelta("call_1", "read", "{}"), "tool_calls"),
+      );
+      response.end("data: [DONE]\n\n");
+    },
+    async (baseUrl) => {
+      const onEndpoint = vi.fn();
+      const { events, result } = await collectStream(
+        streamSimpleOpenAICompletions(
+          makeCompletionsModel({ baseUrl }),
+          replyContext(),
+          providerRequestObservation.attach(
+            { apiKey: "synthetic" },
+            { observeOutputTiming: false, onEndpoint },
+          ),
+        ),
+      );
+      expect(onEndpoint).toHaveBeenCalledOnce();
+      expect(result.content).toMatchObject([{ type: "toolCall", name: "read", arguments: {} }]);
+      const deltas = events.filter((event) => event.type === "toolcall_delta");
+      expect(deltas.map((event) => event.delta)).toEqual(["{}"]);
+      expect(deltas.map((event) => getAssistantEventTimes(event))).toEqual([undefined]);
+    },
+  );
+});
 
 it("marks a complete message inside an SSE frame as buffered", async () => {
   await withServer(

@@ -1,5 +1,5 @@
 import { observeAsyncIterator } from "@openclaw/llm-core";
-import { setStreamTimingInterest, withStreamTimingInterest } from "@openclaw/llm-core/event-stream";
+import { setStreamTimingInterest } from "@openclaw/llm-core/event-stream";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { ProviderRuntimeModel } from "../../../plugins/provider-runtime-model.types.js";
@@ -164,9 +164,7 @@ export function wrapStreamFnWithDiagnosticModelCallEvents(
 
     try {
       const result = lifecycle.runInTransportContext(() =>
-        withStreamTimingInterest(lifecycle.observeCompletion, () =>
-          streamFn(model, streamContext, lifecycle.propagatedOptions),
-        ),
+        streamFn(model, streamContext, lifecycle.propagatedOptions),
       );
       if (isPromiseLike(result)) {
         return result
