@@ -153,7 +153,8 @@ export async function runOpenClawCliJson<T>(args: string[], env: NodeJS.ProcessE
     [process.execPath, "openclaw", ...args],
     "--timeout",
   );
-  const timeoutMs = requestedTimeoutMs ?? resolveTimeoutMs("gateway.live-probe", 30_000);
+  const timeoutMs =
+    requestedTimeoutMs ?? resolveTimeoutMs("gateway.live-probe", 30_000, undefined, childEnv);
   const cliArgs =
     requestedTimeoutMs === undefined ? [...args, "--timeout", String(timeoutMs)] : args;
   let invocation: ReturnType<typeof resolveOpenClawCliInvocation>;
@@ -177,7 +178,7 @@ export async function runOpenClawCliJson<T>(args: string[], env: NodeJS.ProcessE
     maxBuffer: 1024 * 1024,
     timeoutMs: addSafeTimeoutDelayGraceMs(
       timeoutMs,
-      resolveTimeoutMs("gateway.live-probe.child-grace", 45_000),
+      resolveTimeoutMs("gateway.live-probe.child-grace", 45_000, undefined, childEnv),
     ),
   });
   const trimmed = stdout.trim();

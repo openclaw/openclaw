@@ -17,9 +17,11 @@ it("resolves only the selected operation and follows the current published snaps
   expect(read()).toBe(55_000);
   expect(resolveTimeoutMs("provider.discovery", 5_000)).toBe(5_000);
   expect(resolveTimeoutMs("session-title", 15_000, {})).toBe(12_000);
-  expect(resolveTimeoutMs("session-title", 15_000, { timeouts: { "session-title": 777 } })).toBe(
-    777,
-  );
+  const env = { OPENCLAW_TIMEOUTS: '{"session-title":9000}' };
+  expect(resolveTimeoutMs("session-title", 15_000, {}, env)).toBe(9_000);
+  expect(
+    resolveTimeoutMs("session-title", 15_000, { timeouts: { "session-title": 777 } }, env),
+  ).toBe(777);
   setRuntimeConfigSnapshot({ timeouts: { "session-title": 1_001 } });
   expect(read()).toBe(1_001);
   expect(resolveTimeoutSeconds("session-title", 15)).toBe(2);

@@ -51,8 +51,7 @@ function publishedTimeouts() {
   return runtimeTimeouts;
 }
 
-function environmentTimeoutMs(key: string): number | undefined {
-  const raw = typeof process !== "undefined" ? process.env?.OPENCLAW_TIMEOUTS : undefined;
+function environmentTimeoutMs(key: string, raw: string | undefined): number | undefined {
   if (raw !== previousTimeoutEnv) {
     previousTimeoutEnv = raw;
     environmentTimeouts = undefined;
@@ -75,18 +74,23 @@ function environmentTimeoutMs(key: string): number | undefined {
   return environmentTimeouts?.get(key);
 }
 
-function configuredTimeoutMs(key: string, cfg: TimeoutSettings | undefined) {
+function configuredTimeoutMs(
+  key: string,
+  cfg: TimeoutSettings | undefined,
+  env = typeof process !== "undefined" ? process.env : undefined,
+) {
   const values = cfg === undefined ? publishedTimeouts() : cfg.timeouts;
   const value = values && Object.hasOwn(values, key) ? values[key] : undefined;
-  return timeoutMilliseconds(value) ?? environmentTimeoutMs(key);
+  return timeoutMilliseconds(value) ?? environmentTimeoutMs(key, env?.OPENCLAW_TIMEOUTS);
 }
 
 export function resolvePackageTimeoutMs(
   key: string,
   fallbackMs: number,
   cfg?: TimeoutSettings,
+  env?: NodeJS.ProcessEnv,
 ): number {
-  return configuredTimeoutMs(key, cfg) ?? fallbackMs;
+  return configuredTimeoutMs(key, cfg, env) ?? fallbackMs;
 }
 
 export function resolvePackageTimeoutSeconds(

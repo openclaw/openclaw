@@ -238,9 +238,52 @@ it("compares options by the operations that consume each fixed field", async () 
   const copy = "fetch(new Request(new Request(url, {signal})));";
   const undici = "u.fetch(new u.Request(new u.Request(url, {signal})));";
   const signalHit = "2 fixed AbortSignal.timeout: 5000";
+  const terminating =
+    'import http from "node:http"; const opts={timeout:5000}; const a=http.get(opts); a.on("timeout",()=>a.destroy());';
   const defaults = setup + "const client=axios.create({...opts,signal:AbortSignal.timeout(6000)});";
   const cases = [
     ["signal-added", signal + fetch, signal + fetch + subprocess + subprocess, [signalHit]],
+    ["signal-repeated", signal + fetch, signal + fetch + fetch, [signalHit]],
+    ["signal-fewer", signal + fetch + fetch, signal + fetch, []],
+    [
+      "signal-composed",
+      signal + fetch,
+      signal + "const alias=signal; fetch(url,{signal:AbortSignal.any([alias,signal])});",
+      [],
+    ],
+    [
+      "request-reused",
+      signal + copy,
+      signal + "const r=new Request(url,{signal}); fetch(r); fetch(new Request(r));",
+      [signalHit],
+    ],
+    [
+      "inherited-repeated",
+      defaults + "client.get(url);",
+      defaults + "const child=client.create(); child.get(url); client.get(url);",
+      ["2 fixed timeout: 5000", "3 fixed AbortSignal.timeout: 6000"],
+    ],
+    [
+      "default-source-moved",
+      defaults + "client.get(url);",
+      imports +
+        "\nconst client=axios.create(); client.defaults.timeout=5000; client.defaults.signal=AbortSignal.timeout(6000); client.get(url);",
+      [],
+    ],
+    [
+      "equal-signals",
+      signal + fetch,
+      signal +
+        "const other=AbortSignal.timeout(5000); fetch(url,{signal:AbortSignal.any([signal,other])});",
+      [],
+    ],
+    ["equal-options", setup + get, setup + "axios.get(url,flag ? opts : {timeout:5000});", []],
+    [
+      "additional-advisory",
+      terminating,
+      terminating + 'const b=http.get(opts); b.on("timeout",notify);',
+      [],
+    ],
     ["signal-moved", signal + subprocess, signal + copy, [signalHit]],
     ["signal-transport", signal + copy, signal + undici, [signalHit]],
     [
@@ -278,7 +321,7 @@ it("compares options by the operations that consume each fixed field", async () 
       "occurrences",
       setup + get,
       setup + get + get + "\naxios.get(url, {timeout: 5000});",
-      ["4 fixed timeout: 5000"],
+      ["2 fixed timeout: 5000", "4 fixed timeout: 5000"],
     ],
     [
       "severity",
@@ -313,7 +356,7 @@ it("compares options by the operations that consume each fixed field", async () 
   expect(
     await findNewFixedTimeouts(root, ["--base", "HEAD^"], (message) => warnings.push(message)),
   ).toEqual(cases.flatMap((row) => row[3].map((hit) => `src/${row[0]}.ts:${hit}`)).toSorted());
-  expect(warnings).toEqual([]);
+  expect(warnings).toEqual(["src/additional-advisory.ts:1 fixed timeout: 5000"]);
 });
 
 it("checks registered deadline consumers even without a timeout keyword", async () => {
@@ -1133,6 +1176,65 @@ it("attributes Axios defaults to requests that inherit each field", async () => 
   expect(warnings.toSorted()).toEqual(expected.advisory.toSorted());
 });
 
+it("reads the last proven Axios defaults writes at each request or derived instance creation", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const setup = 'import axios from "axios"; const client=axios.create({timeout:1000});';
+  const set = "client.defaults.timeout=2500; client.defaults.signal=AbortSignal.timeout(3500);";
+  const get = "client.get(url);";
+  const cases = [
+    ["unused", set, []],
+    ["prior", get + set, [1000]],
+    ["inherits", set + get, [2500, 3500]],
+    ["before-after", get + set + get, [1000, 2500, 3500]],
+    ["overridden", set + "client.get(url,{timeout:0,signal:null});", []],
+    [
+      "undefined-request",
+      set + "client.get(url,{timeout:undefined,signal:undefined});",
+      [2500, 3500],
+    ],
+    ["reset", set + "client.defaults.timeout=undefined; client.defaults.signal=null;" + get, []],
+    ["last", set + "client.defaults.timeout=4200; client.defaults.signal=caller;" + get, [4200]],
+    [
+      "aliased",
+      "const other=client; const d=other.defaults; d.timeout=4000; d.signal=AbortSignal.timeout(4100); const send=client.get; send(url);",
+      [4000, 4100],
+    ],
+    ["child-snapshot", "const child=client.create();" + set + "child.get(url);", [1000]],
+    [
+      "child-inherits",
+      set + "const child=client.create(); client.defaults.timeout=4200; child.get(url);",
+      [2500, 3500],
+    ],
+    ["other", set + "const client2=axios.create(); client2.get(url);", []],
+    ["conditional", set + "if(flag){client.defaults.timeout=9;}" + get, [3500]],
+    ["opaque", set + "Object.assign(client.defaults, options);" + get, []],
+    ["opaque-after", set + get + "Object.assign(client.defaults, options);", [2500, 3500]],
+    ["escaped", set + "configure(client.defaults);" + get, []],
+    ["restored", set + "configure(client.defaults); client.defaults.timeout=4500;" + get, [4500]],
+    [
+      "shadowed",
+      "function f(client){client.defaults.timeout=2500; client.get(url);}" + get,
+      [1000],
+    ],
+  ] as const;
+  for (const [name, body] of cases) {
+    write(`src/${name}.ts`, setup + "\n" + body);
+  }
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"]);
+  for (const [name, , expected] of cases) {
+    expect
+      .soft(
+        findings
+          .filter((hit) => hit.startsWith(`src/${name}.ts:`))
+          .map((hit) => Number(hit.split(" ").at(-1)))
+          .toSorted((a, b) => a - b),
+        name,
+      )
+      .toEqual(expected);
+  }
+});
+
 it("compares staged and working signal debt by severity, amount and occurrence", async () => {
   const { root, write, git } = timeoutFixture();
   const file = "src/probe.ts";
@@ -1149,7 +1251,9 @@ it("compares staged and working signal debt by severity, amount and occurrence",
   expect
     .soft(await findNewFixedTimeouts(root, ["--staged"], warn))
     .toEqual([`${file}:1 fixed AbortSignal.timeout: 5000`]);
-  expect.soft(await findNewFixedTimeouts(root, ["--base", "HEAD"], warn)).toEqual([]);
+  expect
+    .soft(await findNewFixedTimeouts(root, ["--base", "HEAD"], warn))
+    .toEqual([`${file}:1 fixed AbortSignal.timeout: 5000`]);
   expect(warnings).toEqual([]);
 });
 

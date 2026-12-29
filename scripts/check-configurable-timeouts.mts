@@ -19,7 +19,7 @@ type TimeoutHit = {
   label: string;
   amount?: string;
   api?: string;
-  consumers?: ReadonlySet<string>;
+  consumers?: { api: string; advisory: boolean }[];
   line: number;
   advisory?: boolean;
 };
@@ -1703,20 +1703,31 @@ function fixedTimeouts(
   }
   const replacedResolverGroups = new Set<ts.Expression>();
   type FieldWrite = { node: ts.Expression; value?: ts.Expression };
-  const writes = new Map<ts.Expression, Map<string, FieldWrite[]>>();
+  type FieldWrites = Map<ts.Node, Map<string, FieldWrite[]>>;
+  const writes: FieldWrites = new Map();
+  const defaultsWrites: FieldWrites = new Map();
+  function appendWrite(history: FieldWrites, owner: ts.Node, field: string, write: FieldWrite) {
+    const fields = history.get(owner) ?? new Map<string, FieldWrite[]>();
+    const assignments = fields.get(field) ?? [];
+    assignments.push(write);
+    fields.set(field, assignments);
+    history.set(owner, fields);
+  }
   const changedMembers = new Map<ts.Expression, Set<string | undefined>>();
   function changedMember(owner: ts.Expression, member: string) {
     const changes = changedMembers.get(owner);
     return changes?.has(member) || changes?.has(undefined);
   }
   const observedOptions = new Map<ts.Node, string>();
-  const optionConsumers = new Map<ts.Node, { blocking: Set<string>; advisory: Set<string> }>();
-  function acceptOption(node: ts.Node, consumer: string, blocking: boolean) {
-    const uses = optionConsumers.get(node) ?? {
-      blocking: new Set<string>(),
-      advisory: new Set<string>(),
-    };
-    uses[blocking ? "blocking" : "advisory"].add(consumer);
+  type Consumer = {
+    call: ts.CallExpression | ts.NewExpression;
+    api: string;
+    counted?: Set<string>;
+  };
+  const optionConsumers = new Map<ts.Node, Map<Consumer, boolean>>();
+  function acceptOption(node: ts.Node, consumer: Consumer, blocking: boolean) {
+    const uses = optionConsumers.get(node) ?? new Map<Consumer, boolean>();
+    uses.set(consumer, blocking || uses.get(consumer) === true);
     optionConsumers.set(node, uses);
   }
   function blockOf(node: ts.Node) {
@@ -1821,7 +1832,12 @@ function fixedTimeouts(
     if (hasAxios && (key === undefined || key === "signal" || key === "timeout")) {
       const defaults = optionMember(owner);
       if (defaults?.api === "axios.defaults") {
-        replaceMember(key ? { ...defaults, api: defaults.api + "." + key } : defaults);
+        for (const field of key ? [key] : ["timeout", "signal"]) {
+          appendWrite(defaultsWrites, defaults.owner, field, {
+            node,
+            value: key ? value : undefined,
+          });
+        }
       }
     }
     if (!ts.isIdentifier(owner)) {
@@ -1898,13 +1914,12 @@ function fixedTimeouts(
       }
     }
     for (const writeTarget of targets) {
-      const fields = writes.get(writeTarget) ?? new Map<string, FieldWrite[]>();
       for (const field of key === undefined ? mutableFields : [key]) {
-        const assignments = fields.get(field) ?? [];
-        assignments.push({ node, value: key && writeTarget === object ? value : undefined });
-        fields.set(field, assignments);
+        appendWrite(writes, writeTarget, field, {
+          node,
+          value: key && writeTarget === object ? value : undefined,
+        });
       }
-      writes.set(writeTarget, fields);
     }
   }
   function entryLiteral(
@@ -3622,7 +3637,7 @@ function fixedTimeouts(
   }
   function consumeSignal(
     expression: ts.Expression,
-    consumer: string,
+    consumer: Consumer,
     seen = new Set<ts.Expression>(),
   ) {
     for (const value of spreadResults(expression)) {
@@ -3638,7 +3653,7 @@ function fixedTimeouts(
       }
     }
   }
-  function consumeSignalList(input: ts.Expression, consumer: string, seen: Set<ts.Expression>) {
+  function consumeSignalList(input: ts.Expression, consumer: Consumer, seen: Set<ts.Expression>) {
     const value = unwrapExpression(input);
     for (const list of listArrays(value)) {
       if (seen.has(list) || (value !== list && !unescaped(list))) {
@@ -3662,7 +3677,7 @@ function fixedTimeouts(
     }
     return false;
   }
-  function consumeSignals(claim: OptionClaim | undefined, consumer: string) {
+  function consumeSignals(claim: OptionClaim | undefined, consumer: Consumer) {
     for (const value of claimValues(claim)) {
       if (value) {
         consumeSignal(value, consumer);
@@ -3790,7 +3805,10 @@ function fixedTimeouts(
       } else {
         const bags = node.arguments.filter((arg) => {
           const init = ts.isIdentifier(arg) && resolveObjectInitializer(arg);
-          return init && (ts.isObjectLiteralExpression(init) || optionAlternative(init));
+          return (
+            (init && (ts.isObjectLiteralExpression(init) || optionAlternative(init))) ||
+            (hasAxios && optionMember(arg)?.api === "axios.defaults")
+          );
         });
         if (
           bags.length &&
@@ -3836,8 +3854,8 @@ function fixedTimeouts(
       uninterrupted(statement, declaration.end)
     );
   }
-  const consumedRequests = new Set<ts.NewExpression>();
-  function consumeRequestInput(first: ts.Expression, fetch: "fetch" | "undici.fetch") {
+  function consumeRequestInput(first: ts.Expression, consumer: Consumer) {
+    const consumedRequests = new Set<ts.NewExpression>();
     const pending = [first];
     while (pending.length) {
       const { value } = reference(pending.pop()!, true, "request");
@@ -3850,7 +3868,7 @@ function fixedTimeouts(
           typeof part !== "object" ||
           !ts.isNewExpression(part) ||
           consumedRequests.has(part) ||
-          requestFetch(part.expression) !== fetch ||
+          requestFetch(part.expression) !== consumer.api ||
           !part.arguments?.[0] ||
           part.arguments.some(ts.isSpreadElement)
         ) {
@@ -3866,21 +3884,21 @@ function fixedTimeouts(
           });
         }
         const signal = claimed.get("signal");
-        consumeSignals(signal, fetch);
+        consumeSignals(signal, consumer);
         if (inheritsClaim(signal)) {
           pending.push(part.arguments[0]);
         }
       }
     }
   }
-  const requestOptions: [ts.CallExpression | ts.NewExpression, ts.Node, string][] = [];
+  const requestOptions: [Consumer, ts.Node][] = [];
   const instanceDefaults = new Map<ts.Node, { parent: ts.Node; options?: OptionsArgument }>();
-  const inheritedOptions: { owner: ts.Node; key: string; consumer: string }[] = [];
+  const inheritedOptions: { owner: ts.Node; key: string; consumer: Consumer }[] = [];
   function consumeOption(
     options: OptionsArgument,
     key: string,
-    consumer: string,
-    request?: ts.CallExpression | ts.NewExpression,
+    consumer: Consumer,
+    request = false,
   ) {
     const claim = options.claimed.get(key);
     if (isSignalField(key)) {
@@ -3889,7 +3907,7 @@ function fixedTimeouts(
         const part = memberOrigin(claim.value);
         const controller = part?.name === "signal" && abortController(part.owner);
         if (controller && !changedMember(controller, "signal")) {
-          requestControllers.set(request, controller);
+          requestControllers.set(consumer.call, controller);
         }
       }
     } else {
@@ -3899,7 +3917,7 @@ function fixedTimeouts(
         }
         const fixed = claim?.fixed?.has(candidate) === true;
         if (request && fixed) {
-          requestOptions.push([request, candidate, consumer]);
+          requestOptions.push([consumer, candidate]);
         } else {
           acceptOption(candidate, consumer, fixed);
         }
@@ -3915,7 +3933,7 @@ function fixedTimeouts(
       const { mode, fields = ["timeout"] } = signature ?? {};
       const request = mode === "request";
       const fetch = mode === "fetch" || mode === "undici.fetch" ? mode : undefined;
-      const consumer = signature?.consumer ?? fetch ?? api;
+      const consumer = { call: node, api: signature?.consumer ?? fetch ?? api };
       const factory = api === "axios.create";
       const signalKey = !node.arguments?.some(ts.isSpreadElement) && signature?.signal;
       const options: OptionsArgument[] = [];
@@ -3955,14 +3973,14 @@ function fixedTimeouts(
         const instance = signalKey && member && ts.isCallExpression(member.owner) && member.owner;
         for (const key of signalKey ? [...fields, signalKey] : fields) {
           for (const option of selected) {
-            consumeOption(option, key, consumer, request ? node : undefined);
+            consumeOption(option, key, consumer, request);
           }
           if (
             (fetch || instance) &&
             selected.every((option) => inheritsClaim(option.claimed.get(key)))
           ) {
             if (fetch && node.arguments?.[0]) {
-              consumeRequestInput(node.arguments[0], fetch);
+              consumeRequestInput(node.arguments[0], consumer);
             } else if (instance) {
               inheritedOptions.push({ owner: instance, key, consumer });
             }
@@ -4000,12 +4018,45 @@ function fixedTimeouts(
     }
   }
   collectRequestObjects(source);
+  function defaultsWriteAt(owner: ts.Node, key: string, read: ts.Node) {
+    const history = defaultsWrites.get(owner)?.get(key);
+    if (!history) {
+      return undefined;
+    }
+    const scope = functionOwner(read);
+    let last: FieldWrite | undefined;
+    for (const write of history) {
+      if (functionOwner(write.node) !== scope) {
+        return { node: write.node };
+      }
+      if (write.node.end <= read.pos) {
+        const block = write.node.parent.parent;
+        last =
+          (ts.isBlock(block) || ts.isSourceFile(block)) &&
+          block.pos <= read.pos &&
+          block.end >= read.end
+            ? write
+            : { node: write.node };
+      }
+    }
+    return last;
+  }
   for (const use of inheritedOptions) {
     let owner = use.owner;
-    while (
-      !replaced.get("axios.defaults")?.has(owner) &&
-      !replaced.get("axios.defaults." + use.key)?.has(owner)
-    ) {
+    let read: ts.Node = use.consumer.call;
+    while (!replaced.get("axios.defaults")?.has(owner)) {
+      const write = defaultsWriteAt(owner, use.key, read);
+      if (write) {
+        if (write.value) {
+          if (isSignalField(use.key)) {
+            consumeSignal(write.value, use.consumer);
+          } else {
+            observedOptions.set(write.node, use.key);
+            acceptOption(write.node, use.consumer, true);
+          }
+        }
+        break;
+      }
       const defaults = instanceDefaults.get(owner);
       if (!defaults) {
         break;
@@ -4016,11 +4067,12 @@ function fixedTimeouts(
           break;
         }
       }
+      read = owner;
       owner = defaults.parent;
     }
   }
-  for (const [request, field, consumer] of requestOptions) {
-    acceptOption(field, consumer, enforcesDeadline(request, request));
+  for (const [consumer, field] of requestOptions) {
+    acceptOption(field, consumer, enforcesDeadline(consumer.call, consumer.call));
   }
   function fixedValue(value: ts.Expression, resolveName = true): string | undefined {
     const node = unwrapExpression(value);
@@ -4044,12 +4096,35 @@ function fixedTimeouts(
     value: ts.Expression | undefined,
     advisory = false,
     api?: string,
-    consumers?: ReadonlySet<string>,
+    uses?: ReadonlyMap<Consumer, boolean>,
   ) {
     const fixed = value && fixedValue(value);
-    if (value && fixed) {
-      hits.push({ label, amount: fixed, api, consumers, line: toLine(source, value), advisory });
+    if (!value || !fixed) {
+      return;
     }
+    const consumers: TimeoutHit["consumers"] = [];
+    if (uses) {
+      for (const [use, blocking] of uses) {
+        const soft = advisory || !blocking;
+        const key = JSON.stringify([api ?? label, fixed, soft]);
+        const counted = (use.counted ??= new Set());
+        if (!counted.has(key)) {
+          counted.add(key);
+          consumers.push({ api: use.api, advisory: soft });
+        }
+      }
+      if (!consumers.length) {
+        return;
+      }
+    }
+    hits.push({
+      label,
+      amount: fixed,
+      api,
+      consumers: uses ? consumers : undefined,
+      line: toLine(source, value),
+      advisory,
+    });
   }
   function visit(node: ts.Node) {
     const key = observedOptions.get(node);
@@ -4057,14 +4132,7 @@ function fixedTimeouts(
       const field = ts.isBinaryExpression(node) ? node.right : optionValue(node);
       const uses = optionConsumers.get(node);
       for (const [value, independent] of field ? optionAmounts(field) : []) {
-        const blocking = independent && Boolean(uses?.blocking.size);
-        check(
-          key,
-          value,
-          !blocking,
-          undefined,
-          blocking ? uses?.blocking : union(uses?.advisory, uses?.blocking),
-        );
+        check(key, value, !independent || !uses, undefined, uses);
       }
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(source);
@@ -4081,8 +4149,8 @@ function fixedTimeouts(
       ) {
         checkArgument(0, true, "timers/promises.setTimeout");
       } else if (callee === "AbortSignal.timeout" || signalMethod(node.expression) === "timeout") {
-        const consumers = optionConsumers.get(node)?.blocking;
-        check(callee, node.arguments[0], !consumers?.size, "AbortSignal.timeout", consumers);
+        const uses = optionConsumers.get(node);
+        check(callee, node.arguments[0], !uses, "AbortSignal.timeout", uses);
       } else if (
         ts.isPropertyAccessExpression(node.expression) &&
         node.expression.name.text === "waitForTimeout" &&
@@ -4314,30 +4382,34 @@ export async function findNewFixedTimeouts(
     const existing = previous && prior ? await scan(previous, prior) : [];
     const allowances = new Map<string, number>();
     function identities(hit: TimeoutHit) {
-      const owners = hit.consumers?.size ? [...hit.consumers] : [undefined];
-      return owners.map((owner) =>
-        JSON.stringify([hit.advisory, hit.amount, hit.api, hit.api ? undefined : hit.label, owner]),
+      const owners = hit.consumers ?? [{ api: undefined, advisory: Boolean(hit.advisory) }];
+      return owners.map(
+        ({ api: owner, advisory }) =>
+          [
+            JSON.stringify([advisory, hit.amount, hit.api, hit.api ? undefined : hit.label, owner]),
+            advisory,
+          ] as const,
       );
     }
     for (const priorHit of existing) {
-      for (const key of identities(priorHit)) {
+      for (const [key] of identities(priorHit)) {
         allowances.set(key, (allowances.get(key) ?? 0) + 1);
       }
     }
     for (const hit of hits) {
-      let added = false;
-      for (const key of identities(hit)) {
+      let advisory: boolean | undefined;
+      for (const [key, soft] of identities(hit)) {
         const remaining = allowances.get(key) ?? 0;
         if (remaining) {
           allowances.set(key, remaining - 1);
         } else {
-          added = true;
+          advisory = (advisory ?? true) && soft;
         }
       }
-      if (added) {
+      if (advisory !== undefined) {
         const value = hit.amount === undefined ? hit.label : hit.label + ": " + hit.amount;
         const message = file + ":" + hit.line + " fixed " + value;
-        if (hit.advisory) {
+        if (advisory) {
           onAdvisory?.(message);
         } else {
           findings.push(message);

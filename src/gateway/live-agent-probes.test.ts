@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { setRuntimeTimeoutDefaults } from "../../packages/normalization-core/src/timeout-defaults.js";
 
 const runExecMock = vi.hoisted(() => vi.fn());
 // mock-isolation: Child execution is the external I/O boundary; this fixture must not spawn a CLI.
@@ -16,37 +17,60 @@ import {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
-it("runs CLI probes through standalone identity without a loose entry", async () => {
-  vi.stubGlobal("__openclawStandaloneRootUrl", "file:///standalone/runtime/");
-  runExecMock.mockResolvedValueOnce({ stdout: '{"ok":true}', stderr: "" });
+const childTimeouts = '{"gateway.live-probe":90000,"gateway.live-probe.child-grace":2000}';
+const publishedMain = { "gateway.live-probe": 4_000 };
+const splitFlag = ["--timeout", "60000"];
+const joinedFlag = ["--timeout=60000"];
 
-  await expect(runOpenClawCliJson(["cron", "list"], {})).resolves.toEqual({ ok: true });
-  expect(runExecMock).toHaveBeenCalledExactlyOnceWith(
-    process.execPath,
-    ["cron", "list", "--timeout", "30000"],
-    expect.objectContaining({ cwd: process.cwd(), baseEnv: {} }),
-  );
-});
-
-it.each([["--timeout", "60000"], ["--timeout=60000"]])(
-  "keeps explicit %s ahead of the probe preference in the child and parent",
-  async (...flags) => {
+it.each([
+  ["absent child settings", undefined, undefined, [], ["--timeout", "30000"], 75_000],
+  ["invalid child settings", "not JSON", undefined, [], ["--timeout", "30000"], 75_000],
+  ["child main and grace", childTimeouts, undefined, [], ["--timeout", "90000"], 92_000],
+  ["published main", childTimeouts, publishedMain, [], ["--timeout", "4000"], 6_000],
+  [
+    "published grace",
+    childTimeouts,
+    { "gateway.live-probe.child-grace": 3_000 },
+    [],
+    ["--timeout", "90000"],
+    93_000,
+  ],
+  ["explicit split flag", childTimeouts, publishedMain, splitFlag, splitFlag, 62_000],
+  ["explicit joined flag", childTimeouts, publishedMain, joinedFlag, joinedFlag, 62_000],
+  [
+    "maximum child settings",
+    '{"gateway.live-probe":2147000000,"gateway.live-probe.child-grace":2147000000}',
+    undefined,
+    [],
+    ["--timeout", "2147000000"],
+    2_147_483_647,
+  ],
+] as const)(
+  "runs standalone CLI probes with %s",
+  async (_label, raw, published, flags, expectedFlags, timeoutMs) => {
     vi.stubGlobal("__openclawStandaloneRootUrl", "file:///standalone/runtime/");
-    vi.stubEnv("OPENCLAW_TIMEOUTS", '{"gateway.live-probe":1000}');
-    const args = ["cron", "list", ...flags];
-    runExecMock.mockResolvedValueOnce({ stdout: "{}", stderr: "" });
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      '{"gateway.live-probe":1000,"gateway.live-probe.child-grace":750}',
+    );
+    setRuntimeTimeoutDefaults(published);
+    runExecMock.mockClear().mockResolvedValueOnce({ stdout: '{"ok":true}', stderr: "" });
+    const baseEnv = raw === undefined ? {} : { OPENCLAW_TIMEOUTS: raw };
     try {
-      await runOpenClawCliJson(args, {});
-      expect(runExecMock).toHaveBeenLastCalledWith(
+      await expect(
+        runOpenClawCliJson(["cron", "list", ...flags], { ...baseEnv, VITEST: "true" }),
+      ).resolves.toEqual({ ok: true });
+      expect(runExecMock).toHaveBeenCalledExactlyOnceWith(
         process.execPath,
-        args,
-        expect.objectContaining({ timeoutMs: 105_000 }),
+        ["cron", "list", ...expectedFlags],
+        expect.objectContaining({ cwd: process.cwd(), baseEnv, timeoutMs }),
       );
     } finally {
-      vi.unstubAllEnvs();
+      setRuntimeTimeoutDefaults(undefined);
     }
   },
 );
