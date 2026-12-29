@@ -168,14 +168,18 @@ it("pins age eligibility across pages and immediately revisits the next due boun
   expect(loadSessionEntry({ storePath, sessionKey: key(64) })?.archiveReason).toBe("age-retention");
 });
 
-it("prunes a cron base session only after its last activity crosses the cutoff", async () => {
+it.each([
+  "agent:main:cron:daily",
+  "agent:main: cron:daily",
+  "agent:main:\t\u3000cron:daily",
+  "agent:main:cron:daily:other:run:child",
+])("prunes %s only after its last activity crosses the cutoff", async (sessionKey) => {
   const now = Date.now();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(now);
   const { database, options, storePath } = createStore(0);
   const operation = await createPlanningOperation(options, { forceMaintenance: true });
   const { maintenance } = operation.input;
-  const sessionKey = "agent:main:cron:daily";
   const entry = {
     sessionId: "daily",
     updatedAt: now - 31 * DAY_MS,
@@ -185,6 +189,9 @@ it("prunes a cron base session only after its last activity crosses the cutoff",
   ageFacts.recordSessionEntryMaintenanceAgeFact(database, maintenance, now);
   writeSessionEntry(database, sessionKey, entry);
   expect(ageFacts.readSessionEntryMaintenanceNextAgeAt(database, maintenance)).toBe(now + 1);
+  expect(ageFacts.recordSessionEntryMaintenanceAgeFact(database, maintenance, now).next.at).toBe(
+    now + 1,
+  );
   expect(reclaimSessionMaintenanceInTransaction(operation, {})).toMatchObject({
     value: { entryRemovals: [] },
     nextAt: now + 1,

@@ -44,12 +44,15 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
     { name: "short-protected", protectedCount: 129 },
     { name: "empty", protectedCount: 0 },
     { name: "cutoff", protectedCount: 0 },
+    { name: "runs", protectedCount: 0 },
   ])("bounds lazy age traversal for $name", ({ name, protectedCount }) => {
     const options = { agentId: `after-${name}`, env: process.env };
     const plannedAt = Date.UTC(2026, 10, 4, 12);
     const minimum = plannedAt - 30 * DAY_MS - 1;
     const tiedAt = plannedAt - 28 * DAY_MS;
-    const eligible = name === "alias" || name === "synthetic";
+    const runs = name === "runs";
+    const eligible = name === "alias" || name === "synthetic" || runs;
+    const base = `agent:${options.agentId}:cron:daily`;
     admit(() =>
       runOpenClawAgentWriteTransaction((writer) => {
         const write = (key: string, updatedAt: number, alias = false) =>
@@ -67,7 +70,16 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
         for (const key of protectedKeys) {
           write(key, tiedAt);
         }
-        if (eligible) {
+        if (runs) {
+          writeSessionEntry(writer, base, {
+            sessionId: "daily",
+            updatedAt: minimum,
+            lastInteractionAt: tiedAt,
+          });
+          for (let index = 0; index < 128; index++) {
+            write(`${base}:run:${index}`, plannedAt - DAY_MS);
+          }
+        } else if (eligible) {
           write(
             name === "alias"
               ? `AGENT:${options.agentId.toUpperCase()}:ORDINARY`
@@ -143,10 +155,15 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
         } finally {
           queried.mockRestore();
         }
-        expect(cronPages.map((page) => page.length)).toEqual(name === "cutoff" ? [64, 1] : [0]);
-        expect(new Set(cronPages.flat()).size).toBe(name === "cutoff" ? 65 : 0);
+        if (runs) {
+          expect(cronPages).toEqual([[base]]);
+        } else {
+          expect(cronPages.map((page) => page.length)).toEqual(name === "cutoff" ? [64, 1] : [0]);
+          expect(new Set(cronPages.flat()).size).toBe(name === "cutoff" ? 65 : 0);
+        }
         const returned = pages.flat();
-        const candidates = protectedCount + (eligible ? 130 : name === "cutoff" ? 1 : 0);
+        const candidates =
+          protectedCount + (runs ? 128 : eligible ? 130 : name === "cutoff" ? 1 : 0);
         expect(pages.length).toBeGreaterThan(0);
         expect(pages.length).toBeLessThanOrEqual(Math.ceil(candidates / 64) + 1);
         expect(pages.every((page) => page.length <= 64)).toBe(true);

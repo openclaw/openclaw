@@ -7,12 +7,14 @@ import {
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import { SESSION_ID_TRIM_CHARACTERS } from "./session-accessor.sqlite-entry-read.js";
 
 export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database) => {
   const postgres = isPostgresSqlConnection(database);
+  const positionName = postgres ? "strpos" : "instr";
   const position =
     /* kysely-allow-raw: Closed engine choice of equivalent substring-position functions. */ sql.raw(
-      postgres ? "strpos" : "instr",
+      positionName,
     );
   const db =
     getNodeSqliteKysely<Pick<DB, "session_nodes" | "session_canonical_validation_pending">>(
@@ -21,7 +23,6 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
   const projection = db
     .selectFrom("session_nodes")
     .select(["session_key", "updated_at", "archived_at"])
-    // Compare activity as JS numbers without decoding retained int64 values in integer mode.
     .select((eb) => [
       eb.cast<number | null>("last_activity_at", "double precision").as("last_activity_at"),
       eb.cast<number | null>("last_interaction_at", "double precision").as("last_interaction_at"),
@@ -70,20 +71,22 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
     )
     .selectFrom("age_namespaces")
     .crossJoin(projection.as("age_rows"));
+  const bound = (suffix: string) =>
+    /* kysely-allow-raw: append a range bound for the namespace or a leading whitespace character. */
+    sql<string>`substr(first_key, 1, 6 + ${position}(substr(first_key, 7), ':')) || ${suffix}`;
   const namespaceRows = (name: "dashboard" | "cron") =>
     namespaces
-      .where(
-        "age_rows.session_key",
-        ">=",
-        /* kysely-allow-raw: this range is a coarse selector; the canonical key decoder still decides eligibility. */
-        sql<string>`substr(first_key, 1, 6 + ${position}(substr(first_key, 7), ':')) || ${name + ":"}`,
-      )
-      .where(
-        "age_rows.session_key",
-        "<",
-        /* kysely-allow-raw: exclusive upper bound for the same namespace. */
-        sql<string>`substr(first_key, 1, 6 + ${position}(substr(first_key, 7), ':')) || ${name + ";"}`,
-      )
+      .where((eb) => {
+        const range = (start: string, end: string) =>
+          eb.and([
+            eb("age_rows.session_key", ">=", bound(start)),
+            eb("age_rows.session_key", "<", bound(end)),
+          ]);
+        const exact = range(name + ":", name + ";");
+        return name === "cron"
+          ? eb.or([exact, range("\t", "!"), range("\u00a0", "\uff00")])
+          : exact;
+      })
       .where("archived_at", "is", null)
       .selectAll("age_rows");
   const dashboards = namespaceRows("dashboard");
@@ -130,7 +133,29 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
         .selectFrom(source.as("cron_rows"))
         .selectAll()
         .where("archived_at", "is", null)
-        .where((eb) => eb(eb.fn<string>("lower", ["session_key"]), "like", "%cron:%"));
+        .where((eb) => {
+          const whitespace = eb.val(SESSION_ID_TRIM_CHARACTERS);
+          const key = eb.fn<string>("lower", [
+            eb.fn<string>(postgres ? "btrim" : "trim", ["session_key", whitespace]),
+          ]);
+          const rest =
+            /* kysely-allow-raw: skip agent:<id>: without trimming the run prefix. */
+            sql<string>`substr(${key}, 7 + ${position}(substr(${key}, 7), ':'))`;
+          const jobAndScope = eb.fn<string>("substr", [rest, eb.val(6)]);
+          const separator = eb.fn<number>(positionName, [jobAndScope, eb.val(":")]);
+          const suffix = eb.fn<string>("substr", [jobAndScope, separator]);
+          return eb.and([
+            eb(eb.fn<string>("ltrim", [rest, whitespace]), "like", "cron:%"),
+            eb.not(
+              eb.and([
+                eb(rest, "like", "cron:%"),
+                eb(separator, ">", 1),
+                eb(suffix, "like", ":run:_%"),
+                eb(suffix, "not like", ":run::%"),
+              ]),
+            ),
+          ]);
+        });
       return postgres
         ? query
             .where(
