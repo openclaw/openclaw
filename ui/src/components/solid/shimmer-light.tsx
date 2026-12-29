@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 
-export function ShimmerLight(props: { active: boolean; text?: string; children?: JSX.Element }) {
+export function ShimmerLight(props: { active?: boolean; text?: string; children?: JSX.Element }) {
   return (
     <Show when={props.active}>
       <span class="shimmer-light" aria-hidden="true">

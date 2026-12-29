@@ -159,7 +159,7 @@ function ToolRowContent(props: {
       fallback={
         <span class={["chat-tool-row__title", { "text-shimmer": props.running }]}>
           {props.label}
-          <ShimmerLight active={props.running} text={props.label} />
+          <ShimmerLight active={props.running}>{props.label}</ShimmerLight>
         </span>
       }
     >
