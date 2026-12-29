@@ -283,20 +283,23 @@ async function refresh(providers: Record<string, ModelProviderConfig>, selected:
   );
 }
 
+const regional = "https://region.example/v1";
+const createRegionalMetadata = () =>
+  createPluginMetadataSnapshotFixture({
+    plugins: [
+      {
+        ...catalogOwner,
+        providerEndpoints: [
+          { endpointClass: "modelstudio-native", baseUrls: [native.baseUrl, regional] },
+        ],
+      },
+    ],
+  });
+
 it.each(["configured", "saved"] as const)(
   "keeps discovered models but not serving limits on a %s regional endpoint",
   async (source) => {
-    const regional = "https://region.example/v1";
-    metadata = createPluginMetadataSnapshotFixture({
-      plugins: [
-        {
-          ...catalogOwner,
-          providerEndpoints: [
-            { endpointClass: "modelstudio-native", baseUrls: [native.baseUrl, regional] },
-          ],
-        },
-      ],
-    });
+    metadata = createRegionalMetadata();
     const facts = { parameterCount: 4_000_000_000, family: "meta" };
     const observed = {
       headers: { "X-Region": "catalog-only" },
@@ -357,6 +360,71 @@ it.each(["configured", "saved"] as const)(
     expect(other?.family).toBeUndefined();
   },
 );
+
+it("keeps regional discovery off models pinned to another endpoint", async () => {
+  metadata = createRegionalMetadata();
+  const facts = {
+    input: ["text", "image"],
+    maxTokens: 7777,
+    inference: { chat: false },
+  } satisfies Partial<ModelProviderConfig["models"][number]>;
+  const discovered = ["pinned", "late"].map((id) => modelDefinition(id, facts));
+  const withPins = (...pins: string[]) => ({
+    fixture: {
+      ...native,
+      baseUrl: regional,
+      models: pins.map((id) =>
+        modelDefinition(id, {
+          baseUrl: manualProvider.baseUrl,
+          input: undefined,
+          maxTokens: undefined,
+        }),
+      ),
+    },
+    custom: manualProvider,
+  });
+  const find = (providers: ReturnType<typeof withPins>, id: string) =>
+    readCatalog(providers).find("fixture", id);
+  const expectOwnRoute = (id: string, ...pins: string[]) => {
+    const model = find(withPins(...pins), id);
+    expect(model).toMatchObject({ baseUrl: manualProvider.baseUrl, input: ["text"] });
+    expect(model?.maxTokens).not.toBe(facts.maxTokens);
+    expect(model).not.toHaveProperty("inference");
+  };
+
+  for (const selected of ["fixture", "custom"]) {
+    discoverProviders.mockResolvedValue(
+      selected === "fixture" ? [discovery({ ...native, models: discovered })] : [],
+    );
+    await refresh(withPins("pinned"), selected);
+    expectOwnRoute("pinned", "pinned");
+    expect(find(withPins("pinned"), "late")).toMatchObject({ baseUrl: regional, ...facts });
+    expectOwnRoute("late", "pinned", "late");
+    expect(find(withPins(), "pinned")).toMatchObject({ baseUrl: regional, ...facts });
+  }
+});
+
+it("keeps regional discovery for a model that selects the discovered API", async () => {
+  metadata = createRegionalMetadata();
+  const facts = { parameterCount: 4_000_000_000, inference: { chat: false } };
+  discoverProviders.mockResolvedValue([
+    discovery({ ...native, models: [modelDefinition("selected", facts)] }),
+  ]);
+  const providers = {
+    fixture: {
+      ...native,
+      baseUrl: regional,
+      api: "openai-responses" as const,
+      models: [modelDefinition("selected", { api: native.api })],
+    },
+  };
+  await refresh(providers, "fixture");
+  expect(readCatalog(providers).find("fixture", "selected")).toMatchObject({
+    api: native.api,
+    baseUrl: regional,
+    ...facts,
+  });
+});
 
 it.each([
   ["retained URL", manualProvider.baseUrl, native.api],

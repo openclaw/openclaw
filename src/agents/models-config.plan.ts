@@ -369,6 +369,7 @@ function reconcilePluginModels(
     if (inherited?.baseUrl) {
       delete row.baseUrl;
     }
+    const inheritedRoute = { api: !row.api, baseUrl: !row.baseUrl };
     const matches = (target: ProviderConfig["models"][number], provider = current) =>
       modelTransportRoutesPhysicallyMatch(route, {
         api: target.api ?? provider.api,
@@ -384,43 +385,47 @@ function reconcilePluginModels(
       if (!fresh) {
         return [];
       }
-      const regional = modelTransportRoutesMatch(
-        route,
-        { api: row.api ?? current.api, baseUrl: row.baseUrl ?? current.baseUrl },
-        owners,
+      const routeOf = (target: ProviderConfig["models"][number]) => ({
+        api: target.api ?? current.api,
+        baseUrl: target.baseUrl ?? current.baseUrl,
+      });
+      const direct = matches(row, fresh.config);
+      const regional = [model ?? row, direct ? undefined : row].find(
+        (target) => target && modelTransportRoutesMatch(route, routeOf(target), owners),
       );
-      if (!regional && !matches(row, fresh.config)) {
+      if (!regional && !direct) {
         return [];
       }
       const {
         contextWindow: _window,
         contextTokens: _tokens,
         ...inventory
-      } = modelForChangedRoute(row, undefined, regional ? row : undefined);
+      } = modelForChangedRoute(row, undefined, regional && row);
       if (regional) {
         delete inventory.headers;
-      }
-      if (model) {
+        originals?.set(row.id, { ...inventory, ...routeOf(regional), inheritedRoute });
+      } else if (model) {
         originals?.set(row.id, inventory);
-        return regional ? [inventory] : [];
       }
+      if (!model) {
+        return [inventory];
+      }
+      if (regional !== model) {
+        return [];
+      }
+      configured.set(row.id, model);
       return [inventory];
     }
+    const original = originalMatches && !inherited ? row : { ...row, ...route, inheritedRoute };
     if (!model) {
+      if (inherited) {
+        originals?.set(row.id, original);
+      }
       return [row];
     }
     configured.set(row.id, model);
     if (originals?.get(row.id) === null) {
-      originals.set(
-        row.id,
-        originalMatches
-          ? row
-          : {
-              ...row,
-              ...route,
-              inheritedRoute: { api: !row.api, baseUrl: !row.baseUrl },
-            },
-      );
+      originals.set(row.id, original);
     }
     return modelMatches ? [row] : [];
   });
@@ -534,9 +539,7 @@ export async function planOpenClawModelsJson(params: {
       if (!current) {
         continue;
       }
-      if (config.models?.length) {
-        configuredModelSources.set(id, new Map(config.models.map((model) => [model.id, null])));
-      }
+      configuredModelSources.set(id, new Map(config.models?.map((model) => [model.id, null])));
       const retained = unavailable?.get(id) ? generatedCatalogProviders[id] : undefined;
       const fresh = retained ? undefined : discoveredCatalogs.get(id)?.provider;
       const saved =

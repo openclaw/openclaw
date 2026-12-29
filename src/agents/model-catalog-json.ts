@@ -53,12 +53,14 @@ export function restorePluginModelSources(
         return [source];
       }
       const { inheritedRoute: _flags, ...model } = source;
+      const baseUrl = api === provider.api ? provider.baseUrl : current?.baseUrl;
       if (
         flags.baseUrl &&
         !modelTransportRoutesPhysicallyMatch(model, {
-          baseUrl: api === provider.api ? provider.baseUrl : current?.baseUrl,
+          api: override?.api,
+          baseUrl: override?.baseUrl ?? baseUrl,
         }) &&
-        (!override?.baseUrl || !modelTransportRoutesPhysicallyMatch(model, override))
+        !(inheritedRoutes && modelTransportRoutesPhysicallyMatch(model, { baseUrl }))
       ) {
         return [];
       }
