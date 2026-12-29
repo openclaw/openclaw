@@ -16,6 +16,7 @@ import { buildSpawnAuthorityReceipt } from "../config/sessions/session-entry-lin
 import {
   buildSessionCreationStamp,
   inheritSessionCreationPolicy,
+  resolveSessionLimitSource,
 } from "../config/sessions/session-entry-provenance.js";
 import type { SessionWorkTargetOptions } from "../config/sessions/session-work-start.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -536,6 +537,7 @@ async function runRealtimeVoiceAgentConsult(
             agentId,
             config: cfg,
             sessionKey,
+            signal: lifecycleAbortController.signal,
             fallbackEntry: {
               ...creationStamp,
               sessionId: "",
@@ -682,7 +684,7 @@ async function runRealtimeVoiceAgentConsult(
               sessionKey: params.sessionKey,
               storePath,
             },
-            spawnedBy: sessionEntry.spawnedBy,
+            spawnedBy: resolveSessionLimitSource(sessionEntry).sessionKey,
             sandboxSessionKey: resolveRealtimeVoiceAgentSandboxSessionKey(
               agentId,
               params.sessionKey,

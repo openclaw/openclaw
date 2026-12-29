@@ -103,7 +103,6 @@ export type SqliteSessionReclamationDiagnostics = {
     | "maintenance-finalize"
     | "maintenance-statistics"
     | "maintenance-age"
-    | "maintenance-pages"
     | "cold-batch"
     | "cold-maintain"
     | "cold-detach"

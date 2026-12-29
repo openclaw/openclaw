@@ -5,7 +5,6 @@ import {
   CODE_MODE_STORE_CUSTOM_TYPE,
   collectCodeModeStoreWrites,
 } from "../../agents/code-mode-session-store-replay.js";
-import { projectChatWorkContextForDisplay } from "../../chat/work-context.js";
 import {
   buildSessionPreviewItems,
   projectSessionDisplayMessage,
@@ -442,7 +441,7 @@ export function readSessionActorMemoryHistoryFacts(
         if (message?.excludeFromContext === true) {
           continue;
         }
-        const projected = projectSessionDisplayMessage(projectChatWorkContextForDisplay(message), {
+        const projected = projectSessionDisplayMessage(message, {
           maxChars: SESSION_TITLE_OPENING_MAX_CHARS,
         });
         if (

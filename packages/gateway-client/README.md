@@ -129,6 +129,8 @@ The client waits for the Gateway's `connect.challenge` event before sending its
 does not fall back to a pre-challenge handshake. `onHelloOk` fires only after the
 Gateway accepts a compatible connection, so requests should wait for that callback.
 
+For distributed tracing, the Node client accepts an optional `traceRequest(method)` callback. Return `undefined` to skip a frame, or return `{ traceparent, end }` with a valid W3C header and a function that receives the request timing at settlement. Skip `connect`: the Gateway accepts trace context on authenticated requests only. The package does not read `TRACEPARENT` itself. The OpenClaw CLI supplies the callback, including when it uses backend authentication.
+
 This loopback example uses the default `gateway-client` / `backend` identity.
 It is not a device-pairing example. UI clients should declare their actual `mode`
 and supply the device-auth host callbacks described above; see

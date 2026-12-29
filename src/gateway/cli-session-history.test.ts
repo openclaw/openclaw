@@ -315,6 +315,72 @@ describe("cli session history", () => {
     expectDeduped(localMessage, importedMessage);
   });
 
+  it("merges an image turn whose local row does not mention the image", () => {
+    const timestamp = Date.parse("2026-12-01T01:00:00.000Z");
+    const localEntryId = "local-inline-image";
+    const localMessage = user("describe this", timestamp, { id: localEntryId });
+    const importedMessage = user(
+      `describe this\n\n${imagePrompt(localEntryId)}`,
+      timestamp + 1_500,
+      cliMeta("inline-image"),
+    );
+    const before = structuredClone({ localMessage, importedMessage });
+    for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+      expect(
+        mergeImportedChatHistoryMessages(
+          { localMessages: [localMessage], importedMessages: [importedMessage] },
+          new Index(),
+        ),
+      ).toEqual([
+        {
+          ...localMessage,
+          __openclaw: { ...localMessage["__openclaw"], ...importedMessage["__openclaw"] },
+        },
+      ]);
+    }
+    expect({ localMessage, importedMessage }).toEqual(before);
+  });
+
+  it.each([true, false])(
+    "keeps separate sends with the same caption apart (secondHasImage=%s)",
+    async (secondHasImage) => {
+      const uploadCaption = "Same caption";
+      const ids = ["first-inline", "second-send"];
+      const local = ids.map((id, index) => user(uploadCaption, 1_000 + index, { id }));
+      const entries = ids.map((id, index) => {
+        const hasImage = index === 0 || secondHasImage;
+        return claudeUser(
+          hasImage
+            ? [
+                {
+                  type: "text",
+                  text: `${uploadCaption}\n\n${formatCliImageTurnContext(hashCliImageTurnEntryId(id))}`,
+                },
+                nativeImage,
+              ]
+            : uploadCaption,
+          { uuid: `native-${id}` },
+        );
+      });
+      await withClaudeProjectsDir(async ({ filePath, readMessages }) => {
+        await writeClaudeEntries(filePath, entries);
+        const imported = await readMessages({ localSessionId: "openclaw-session" });
+        for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+          expect(
+            mergeImportedChatHistoryMessages(
+              { localMessages: local, importedMessages: imported },
+              new Index(),
+            ),
+          ).toMatchObject(
+            ids.map((id, index) =>
+              user(uploadCaption, 1_000 + index, { id, externalId: `native-${id}` }),
+            ),
+          );
+        }
+      });
+    },
+  );
+
   it.each([
     {
       name: "recovers the current user text from legacy reseed envelopes",
@@ -643,9 +709,12 @@ describe("cli session history", () => {
     },
   );
 
-  it("does not claim a native media turn with only a positional placeholder", () => {
+  it.each([
+    ["positional placeholder", [null]],
+    ["empty media list", []],
+  ])("does not claim a native media turn with only a %s", (_label, media) => {
     const id = "text-row";
-    const local = user("text only", 1, { id, media: [null] });
+    const local = user("text only", 1, { id, media });
     const imported = user(imagePrompt(id), 2, cliMeta("actual-image"));
     for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
       expect(
@@ -779,7 +848,10 @@ describe("cli session history", () => {
     }
   });
 
-  it("gives native rows the run of the local turn whose prompt they answer", async () => {
+  it.each([
+    ["started", { idempotencyKey: "run-1:user" }],
+    ["joined", { idempotencyKey: "joined-run:user", steerTargetRunId: "run-1" }],
+  ])("gives native rows the run their local prompt %s", async (_name, promptMeta) => {
     const toolTurn = (id: string) => [
       {
         type: "assistant",
@@ -809,10 +881,10 @@ describe("cli session history", () => {
         { type: "user", uuid: "wake", isMeta: true, message: { role: "user", content: "Woke" } },
         ...toolTurn("woken"),
       ],
-      [user("Spawn and yield", undefined, { idempotencyKey: "run-1:user" })],
+      [user("Spawn and yield", undefined, promptMeta)],
     );
     expect(messages.map((message) => readRecord(message)["__openclaw"])).toEqual([
-      expect.objectContaining({ idempotencyKey: "run-1:user", externalId: "prompt" }),
+      expect.objectContaining({ ...promptMeta, externalId: "prompt" }),
       expect.objectContaining({ externalId: "asked-call", runId: "run-1" }),
       expect.not.objectContaining({ runId: expect.anything() }),
     ]);

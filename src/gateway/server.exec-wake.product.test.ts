@@ -7,8 +7,9 @@ import { isCompletionCheckRequest } from "../../test/helpers/openai-responses-ss
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { compareSessionProviderReview } from "../config/sessions/provider-review-store.js";
-import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
+import type { SessionConfig } from "../config/types.base.js";
 import { recordSessionProviderReview } from "../sessions/provider-review.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createChatFixture } from "./gateway-chat-fixture.test-support.js";
@@ -103,11 +104,14 @@ async function withBackgroundCommands(
     results: () => Promise<Array<{ state: string; endCause?: string }>>;
     blockTurns: (blocked: boolean) => void;
     startOver: () => Promise<unknown>;
+    /** Lets the chat expire and sends the message that resets it automatically. */
+    expire: () => Promise<void>;
     /** Starts over with a chat message instead of the button. */
     typeNew: () => Promise<unknown>;
     shown: () => Promise<unknown[]>;
     pause: () => Promise<() => Promise<unknown>>;
   }) => Promise<void>,
+  session?: SessionConfig,
 ) {
   await withOpenClawTestState(kernelGatewayTestStateOptions(name), async (state) => {
     const nonce = randomUUID().slice(0, 8);
@@ -137,6 +141,7 @@ async function withBackgroundCommands(
         workspace = config.agents?.defaults?.workspace ?? "";
         return {
           ...config,
+          ...(session ? { session } : {}),
           agents: { defaults: { ...config.agents?.defaults, utilityModel: "" } },
           plugins: { slots: { memory: "none" } },
           tools: { profile: "coding", toolSearch: false, exec: { host: "gateway", mode: "full" } },
@@ -233,6 +238,17 @@ async function withBackgroundCommands(
           blockTurns,
           startOver: () =>
             fixture.client.request("sessions.reset", { key: sessionKey, reason: "new" }),
+          expire: async () => {
+            const past = Date.now() - 48 * 60 * 60_000;
+            const before = loadSessionEntry(scope)?.lifecycleRevision;
+            await patchSessionEntryCore(
+              scope,
+              () => ({ sessionStartedAt: past, lastInteractionAt: past }),
+              { skipMaintenance: true },
+            );
+            await ask("Good morning.");
+            expect(loadSessionEntry(scope)?.lifecycleRevision).not.toBe(before);
+          },
           typeNew: async () => {
             const { runId } = await fixture.client.request<{ runId: string }>("chat.send", {
               sessionKey,
@@ -449,9 +465,33 @@ it.skipIf(process.platform === "win32").each([
       await expect(chat.startOver()).rejects.toThrow();
       chat.provider("answer");
       await eventually(() => expect(chat.wakes()).toHaveLength(1));
-      expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
       await quiet(3_000);
-      expect(chat.wakes().every((body) => chat.seen(body)[0] === 1)).toBe(true);
+      expect(chat.wakes()).toHaveLength(1);
+      expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
+      expect(await chat.waiting()).toBe(0);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps a result when a reset is refused while the result is being handed over",
+  { timeout: 300_000 },
+  () =>
+    withBackgroundCommands("exec-wake-refused-handover", 1, async (chat) => {
+      const refused = Promise.withResolvers<unknown>();
+      beforeResetSaved.run = async () => {
+        throw new Error("the reset was refused");
+      };
+      beforeTurnStart.run = () =>
+        chat.startOver().then(
+          () => refused.resolve(undefined),
+          (error: unknown) => refused.resolve(error),
+        );
+      chat.finish(1);
+      expect(await refused.promise).toBeInstanceOf(Error);
+      await eventually(() => expect(chat.wakes()).toHaveLength(1));
+      await quiet(3_000);
+      expect(chat.wakes()).toHaveLength(1);
+      expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
       expect(await chat.waiting()).toBe(0);
     }),
 );
@@ -572,4 +612,58 @@ it.skipIf(process.platform === "win32").each([
       expect(chat.wakes()).toHaveLength(1);
     }
   }),
+);
+
+it.skipIf(process.platform === "win32").each([
+  { mode: "idle", idleMinutes: 60 },
+  { mode: "daily", atHour: 0 },
+] as const)(
+  "delivers a result to a chat that was reset automatically ($mode)",
+  { timeout: 300_000 },
+  (reset) =>
+    withBackgroundCommands(
+      `exec-wake-${reset.mode}`,
+      1,
+      async (chat) => {
+        await chat.expire();
+        chat.finish(1);
+        await eventually(() => expect(chat.wakes()).toHaveLength(1), 30_000);
+        expect(chat.seen(await chat.ask("Did the command finish?"))).toEqual([1]);
+        expect(await chat.waiting()).toBe(0);
+      },
+      { reset },
+    ),
+);
+
+it.skipIf(process.platform === "win32").each([
+  { name: "delivers two results when", startOver: false },
+  { name: "closes two results when a person starts over after", startOver: true },
+])("$name an automatic reset comes at that moment", { timeout: 300_000 }, ({ startOver }) =>
+  withBackgroundCommands(
+    `exec-wake-expired-${startOver}`,
+    2,
+    async (chat) => {
+      const reset = Promise.withResolvers<void>();
+      beforeTurnStart.run = async () => {
+        await chat.expire();
+        if (startOver) {
+          await chat.startOver();
+        }
+        reset.resolve();
+      };
+      chat.finish(1, 2);
+      await reset.promise;
+      if (startOver) {
+        expect(await chat.waiting()).toBe(0);
+        expect(chat.seen(await chat.ask("Something new."))).toEqual([0, 0]);
+        await quiet(5_000);
+        expect(chat.wakes()).toEqual([]);
+      } else {
+        await eventually(() => expect(chat.wakes()).toHaveLength(1));
+        expect(chat.seen(await chat.ask("Did the commands finish?"))).toEqual([1, 1]);
+        expect(await chat.waiting()).toBe(0);
+      }
+    },
+    { reset: { mode: "idle", idleMinutes: 60 } },
+  ),
 );

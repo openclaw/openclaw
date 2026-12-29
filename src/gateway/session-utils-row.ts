@@ -619,11 +619,13 @@ export function readSessionRowYieldWait(
   background = readBackgroundProcessActivity(source.backgroundProcessScope),
   now = Date.now(),
   active = false,
+  includeChildCount = true,
 ) {
   const { entry, storePath, agentId, goalTarget } = source;
   const target = { sessionKey: row.key, agentId, storePath, entry, goalTarget };
   const subagent = readLiveSessionSubagentYieldWait(target);
   let goalRunState: GatewaySessionRow["goalRunState"];
+  let goalWaitingChildren: number | undefined;
   if (entry?.goal?.status === "active") {
     if (
       active ||
@@ -631,6 +633,11 @@ export function readSessionRowYieldWait(
       (goalTarget && hasQueuedSessionControllerTurn(row.key, goalTarget))
     ) {
       goalRunState = "continuing";
+    } else if (includeChildCount) {
+      const children = new Set<string>();
+      hasLiveRequesterChildWait(target, { now }, children);
+      goalWaitingChildren = children.size || undefined;
+      goalRunState = background.waiting || subagent || goalWaitingChildren ? "waiting" : "idle";
     } else {
       goalRunState =
         background.waiting || subagent || hasLiveRequesterChildWait(target, { now })
@@ -638,7 +645,7 @@ export function readSessionRowYieldWait(
           : "idle";
     }
   }
-  return { background, subagent, goalRunState };
+  return { background, subagent, goalRunState, goalWaitingChildren };
 }
 
 export function presentSessionRow(
@@ -691,6 +698,8 @@ export function presentSessionRow(
   });
   if (row.goal?.status === "active") {
     row.goalRunState = options.active || row.hasActiveRun ? "continuing" : yieldWait.goalRunState;
+    row.goalWaitingChildren =
+      row.goalRunState === "waiting" ? yieldWait.goalWaitingChildren : undefined;
   }
   row.estimatedCostUsd =
     source.estimatedCostUsd ??

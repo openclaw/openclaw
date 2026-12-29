@@ -25,6 +25,7 @@ function createRuntime(
     stopAfterPollSuccesses?: number;
     timeoutSeconds?: number;
     acknowledge?: () => Promise<number>;
+    rejectAdmission?: string;
     initialUpdateId?: number;
   } = {},
 ) {
@@ -48,7 +49,13 @@ function createRuntime(
             requestId: message.requestId,
             result: { ok: true, updateId },
           });
-        if (options.acknowledge) {
+        if (options.rejectAdmission) {
+          sendCommand({
+            type: "spool-ack",
+            requestId: message.requestId,
+            result: { ok: false, message: options.rejectAdmission },
+          });
+        } else if (options.acknowledge) {
           void options.acknowledge().then(acknowledge);
         } else {
           acknowledge(42);
@@ -179,6 +186,23 @@ it("advances getUpdates offset only after the whole response is acknowledged", a
   ]);
   expect(pollBodies[1]?.offset).toBe(45);
   expect(pollBodies.map((body) => body.timeout)).toEqual([0, 1]);
+});
+
+it("does not advance the offset when a batch spool has an unknown outcome", async () => {
+  const error = "PostgreSQL connection lost outcome unknown";
+  const runtime = createRuntime(
+    [jsonResponse(200, { ok: true, result: [{ update_id: 42 }, { update_id: 44 }] })],
+    { initialUpdateId: 40, rejectAdmission: error },
+  );
+  const workerExit = expect(runtime.done).rejects.toThrow(error);
+
+  await flushRuntime();
+  await workerExit;
+
+  expect(runtime.pollBodies.map((body) => body.offset)).toEqual([41]);
+  expect(runtime.messages.some((message) => message.type === "spooled")).toBe(false);
+  expect(runtime.messages.some((message) => message.type === "poll-success")).toBe(false);
+  expectMessage(runtime.messages, { type: "poll-error", message: error });
 });
 
 it("confirms a response whose update ids restarted below the previous offset", async () => {

@@ -27,9 +27,11 @@ import {
   getPluginCommandEntrySpecs,
   getPluginCommandEntrySpecsFromRegistrations,
 } from "../../plugins/command-specs.js";
+import { matchRegisteredPluginCommand } from "../../plugins/plugin-command-matcher.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-commands.js";
 import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-skill-roots.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 
 export async function buildCommandsListResult(params: {
   sessionEntry?: Parameters<typeof prepareSkillCommandsForAgents>[0]["sessionEntry"];
@@ -55,6 +57,10 @@ export async function buildCommandsListResult(params: {
   });
   const chatCommands = listChatCommandsForConfig(params.cfg, { skillCommands });
   const skillsByName = new Map(skillCommands.map((skill) => [skill.name, skill]));
+  const gatewayRegistry = getPluginRegistryForContext();
+  const textPluginCommands =
+    nameSurface === "text" ? (gatewayRegistry?.commands ?? []).map(({ command }) => command) : [];
+  const textChannel = provider ?? INTERNAL_MESSAGE_CHANNEL;
 
   const commands: CommandEntry[] = [];
 
@@ -72,6 +78,17 @@ export async function buildCommandsListResult(params: {
     }
     const skill =
       cmd.nativeName && cmd.key.startsWith("skill:") ? skillsByName.get(cmd.nativeName) : undefined;
+    if (
+      skill?.promptTemplate &&
+      matchRegisteredPluginCommand({
+        commands: textPluginCommands,
+        commandBody: `/${skill.name} input`,
+        channel: textChannel,
+        aliasScope: { kind: "provider", provider: textChannel },
+      })
+    ) {
+      continue;
+    }
     const baseName = cmd.nativeName ?? cmd.key;
     const nativeName =
       cmd.scope === "text"
@@ -158,7 +175,6 @@ export async function buildCommandsListResult(params: {
     });
   }
 
-  const gatewayRegistry = getPluginRegistryForContext();
   const pluginSpecs = gatewayRegistry
     ? getPluginCommandEntrySpecsFromRegistrations(gatewayRegistry.commands, provider, {
         config: params.cfg,
