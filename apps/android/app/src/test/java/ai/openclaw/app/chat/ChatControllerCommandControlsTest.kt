@@ -833,12 +833,12 @@ class ChatControllerCommandControlsTest {
       assertEquals(listOf(null, "agent:main:project", false), placement())
       event(""""category":null,"sidebarParentKey":"agent:main:other",""", ""","sidebarRoot":false,"sidebarParentKey":"agent:main:other"""")
       assertEquals(listOf(null, "agent:main:other", false), placement())
-      event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":true""")
-      assertEquals(listOf(null, null, true), placement())
       event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":false,"sidebarParentHidden":true""")
       assertEquals(listOf(null, null, true), placement())
       event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":false""")
       assertEquals(listOf(null, null, false), placement())
+      event(""""category":null,"sidebarParentKey":null,""", ""","sidebarRoot":true""")
+      assertEquals(listOf(null, null, true), placement())
     }
 
   @Test
