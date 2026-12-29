@@ -132,6 +132,7 @@ async function syncWorkboardLifecycleEvent(params: {
   store: WorkboardStore;
   source: { sessionKey?: string; runId?: string };
   observation: WorkboardLifecycleObservation;
+  subagentEnded?: boolean;
   now: number;
   onMatched?: WorkboardLifecycleMatchHandler;
   isCurrent?: () => boolean;
@@ -153,8 +154,15 @@ async function syncWorkboardLifecycleEvent(params: {
   }
   const updates = Promise.all(
     cards.map(async (card) => {
+      const { runId } = params.source;
+      const { state } = params.observation;
+      const endedDispatch =
+        params.subagentEnded &&
+        state === "turnEnded" &&
+        runId &&
+        runId === card.metadata?.automation?.launch?.provisionalRunId;
       return await params.store.syncLifecycle(card.id, {
-        ...LIFECYCLE_TARGETS[params.observation.state],
+        ...LIFECYCLE_TARGETS[endedDispatch ? "succeeded" : state],
         sourceUpdatedAt: params.observation.sourceUpdatedAt,
         stale: params.observation.stale,
         now: params.now,
@@ -202,6 +210,7 @@ export async function syncWorkboardSubagentEnded(params: {
   const synced = await syncWorkboardLifecycleEvent({
     store: params.store,
     source: { sessionKey: params.event.targetSessionKey, runId: params.event.runId },
+    subagentEnded: true,
     observation: {
       state:
         params.event.outcome !== "ok"
