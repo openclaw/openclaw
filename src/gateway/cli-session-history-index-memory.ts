@@ -183,6 +183,17 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
       }));
   }
 
+  *prefixRows(count: number) {
+    for (let i = 0; i < count; i++) {
+      const { local_seq, metadata, import_ref } = this.order[i]!;
+      yield {
+        local_seq,
+        metadata,
+        payload: import_ref === null ? null : this.imports[import_ref]!.payload,
+      };
+    }
+  }
+
   message(id: number): unknown {
     const reference = this.messages.get(id)?.import_ref;
     const payload = reference == null ? undefined : this.imports[reference]?.payload;

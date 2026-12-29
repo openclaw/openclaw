@@ -512,6 +512,7 @@ export type CliHistoryIndex = {
     start: number,
     end: number,
   ) => Pick<HistoryRow, "id" | "local_seq" | "metadata" | "ordinal" | "bytes">[];
+  prefixRows: (count: number) => Iterable<Pick<HistoryRow, "local_seq" | "metadata" | "payload">>;
   message: (id: number) => unknown;
   localOrdinal: (seq: number) => number | undefined;
   ordinal: (messageId: string) => number | undefined;

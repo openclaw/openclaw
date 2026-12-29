@@ -602,12 +602,25 @@ it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) 
     { details: { pending, covered: [], coveredCount: 0, remaining: 0 } },
     false,
   );
-  const read = async (sessionKey: string, generation: string, offset: number) => {
+  const read = async (
+    sessionKey: string,
+    generation: string,
+    offset: number,
+    maxChars?: number,
+  ) => {
     const rows = [1, 2].map((timestamp) => ({ role: "user", timestamp, content: generation }));
+    if (sessionKey === other) {
+      rows[1].content = "x".repeat(9000);
+    }
     const source = pagedSource(rows, 1, generation);
     const { tool } = historyFixture(
       (request) => {
         const page = source(request);
+        const { maxChars: cap = 8000 } = request.params as { maxChars?: number };
+        page.messages = page.messages.map((row) => ({
+          ...row,
+          content: row.content.slice(0, cap),
+        }));
         return cursors ? page : { ...page, olderCursor: undefined, newerCursor: undefined };
       },
       {
@@ -618,19 +631,35 @@ it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) 
     const result = await tool.execute("read", {
       sessionKey,
       offset,
+      maxChars,
       limit: 1,
       conversationOnly: true,
     });
     work.observe("sessions_history", result, false);
-    return result.details;
+    return result;
   };
-  await read(other, "stable", 0);
+  expect((await read(other, "stable", 0)).details).toMatchObject({ contentTruncated: true });
+  expect((await read(other, "stable", 0, 64_000)).details).toMatchObject({
+    contentTruncated: false,
+  });
   for (const generation of ["first", "second"]) {
     await read(busy, generation, 0);
-    expect(await read(busy, "changed", 1)).toMatchObject({ windowReset: true, messages: [] });
+    const reset = await read(busy, "changed", 1);
+    expect(reset.details).toMatchObject({ windowReset: true, messages: [], offset: 0 });
+    expect(reset.content).toContainEqual({
+      type: "text",
+      text: expect.stringMatching(
+        generation === "first"
+          ? /Discard .*lessons for this chat.*Reread this chat from offset 0/
+          : /Discard .*lessons for this chat.*checkpoint unchanged and continue with other chats/,
+      ),
+    });
     expect(() => work.publicationWindow(busy, 2, true)).toThrow("No contiguous unread pages");
   }
-  await read(other, "stable", 1);
+  expect((await read(other, "stable", 1)).details).toMatchObject({
+    messages: [{ content: "stable" }],
+    hasMore: false,
+  });
   expect(work.publicationWindow(other, 2)).toBe(3);
   expect(work.check()).not.toContain(busy);
 });

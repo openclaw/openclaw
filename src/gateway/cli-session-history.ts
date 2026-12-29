@@ -73,16 +73,8 @@ const MAX_INDEXES = 8;
 
 function mergedPrefix(index: CliHistoryIndex, count: number) {
   const hash = createHash("sha256");
-  for (let start = 0; start < count; start += 256) {
-    for (const row of index.rows(start, Math.min(start + 256, count))) {
-      hash.update(
-        JSON.stringify([
-          row.local_seq,
-          row.metadata,
-          row.local_seq === null ? index.message(row.id) : null,
-        ]),
-      );
-    }
+  for (const row of index.prefixRows(count)) {
+    hash.update(JSON.stringify([row.local_seq, row.metadata])).update(row.payload ?? "null");
   }
   return hash.digest("base64url");
 }

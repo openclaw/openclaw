@@ -6,6 +6,7 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
   prepareSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../infra/kysely-sync.js";
@@ -543,6 +544,18 @@ export class CliSessionHistoryIndex {
         .where("ordinal", "<", end)
         .orderBy("ordinal"),
     ).rows;
+  }
+
+  prefixRows(count: number) {
+    return iterateSqliteQuerySync(
+      this.database,
+      this.db
+        .selectFrom("messages")
+        .leftJoin("imports", "imports.id", "messages.import_ref")
+        .select(["messages.local_seq", "messages.metadata", "imports.payload"])
+        .where("messages.ordinal", "<", count)
+        .orderBy("messages.ordinal"),
+    );
   }
 
   message(id: number): unknown {

@@ -568,6 +568,7 @@ export class ConversationScribeWork {
       conversationReadActivity.set(result, {
         scan: this.inventoryScan,
         history: window.history,
+        restarted: window.restarted,
         activity: validActivity(activity) ? activity : null,
       });
     }

@@ -273,13 +273,15 @@ async function continueConversationPage(
   ) {
     return reset;
   }
+  const sourceRows = anchored.messages.map(
+    (message) => readChatHistoryMessageSeq(message) ?? readChatHistoryMessageId(message),
+  );
   return {
     ...anchored,
     offset,
     totalMessages: history.total,
     hasMore: Boolean(anchored.olderCursor),
-    nextOffset:
-      offset + Math.max(1, new Set(anchored.messages.map(readChatHistoryMessageSeq)).size),
+    nextOffset: offset + Math.max(1, new Set(sourceRows).size),
   };
 }
 
@@ -849,6 +851,8 @@ export function createSessionsHistoryTool(opts?: {
           const requestedOffset = paginationOffset;
           let firstPageOffset: number | undefined;
           let skippedCoveredPages = 0;
+          const tracked = read && !view && !cursor ? conversationReadActivity.get(read) : undefined;
+          const projectionMaxChars = tracked ? 64_000 : maxChars;
           const fetchPage = (
             readLimit: number | undefined,
             readCursor: string | undefined,
@@ -860,8 +864,8 @@ export function createSessionsHistoryTool(opts?: {
                 sessionKey: resolvedKey,
                 ...(historyAgentId === undefined ? {} : { agentId: historyAgentId }),
                 limit: readLimit,
-                ...(maxChars !== undefined
-                  ? { maxChars: Math.max(maxChars, DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS) }
+                ...(projectionMaxChars !== undefined
+                  ? { maxChars: Math.max(projectionMaxChars, DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS) }
                   : {}),
                 ...(position !== undefined && !readCursor ? { offset: position } : {}),
                 ...(readCursor ? { cursor: readCursor } : {}),
@@ -911,7 +915,6 @@ export function createSessionsHistoryTool(opts?: {
               cursor,
             });
           }
-          const tracked = read && !view && !cursor ? conversationReadActivity.get(read) : undefined;
           let history = tracked?.history;
           for (;;) {
             const response =
@@ -1062,7 +1065,18 @@ export function createSessionsHistoryTool(opts?: {
               ) {
                 opts?.recoveryExhausted?.(displayKey, pageOffset);
               }
-              return jsonResult(read ? Object.assign(read, payload) : payload);
+              const result = jsonResult(read ? Object.assign(read, payload) : payload);
+              if (windowReset && tracked) {
+                result.content.push({
+                  type: "text",
+                  text: `Discard all earlier pages, evidence and unsaved lessons for this chat. ${
+                    tracked.restarted
+                      ? "Restart exhausted. Leave its checkpoint unchanged and continue with other chats."
+                      : "Reread this chat from offset 0 before saving any lessons."
+                  }`,
+                });
+              }
+              return result;
             };
             const bytes = measureHistoryPayload(payload, view === "files");
             const pendingBytes = pending ? jsonUtf8Bytes(pending.pendingInputs) : 0;
