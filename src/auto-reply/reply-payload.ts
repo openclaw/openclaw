@@ -146,6 +146,10 @@ export function stripReplyMediaFailureFallback(
   return text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
 }
 
+export function isReplyMediaFailureCode(value: unknown): value is ReplyMediaFailureCode {
+  return typeof value === "string" && Object.hasOwn(REPLY_MEDIA_FAILURE_MESSAGES, value);
+}
+
 function hasReplyPayloadMedia(payload: Pick<ReplyPayload, "mediaUrl" | "mediaUrls">): boolean {
   return Boolean(
     readNonBlankString(payload.mediaUrl) || payload.mediaUrls?.some(readNonBlankString),

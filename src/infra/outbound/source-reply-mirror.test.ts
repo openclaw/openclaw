@@ -371,7 +371,7 @@ it.each([
 
 it.each([
   ["with a platform receipt", { ok: true, messageId: "sent-1" }, [], true],
-  ["sent as text only", { ok: true, messageId: "sent-1" }, [{ outcome: "not_sent" }], false],
+  ["refused by the channel", { ok: true, messageId: "sent-1" }, [{ outcome: "not_sent" }], false],
   ["without a platform receipt", { ok: true }, [], false],
 ] as const)("mirrors an untrusted local document %s", (_name, deliveredPayload, outcomes, sent) =>
   withOpenClawTestState({ label: "source-reply-document" }, async ({ workspaceDir }) => {

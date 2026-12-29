@@ -180,6 +180,43 @@ it("does not duplicate a caption when a media sender returns undefined", async (
   expect(sendText).not.toHaveBeenCalled();
 });
 
+it.each([true, false])(
+  "numbers files in receipts by their place in the payload (sender reports progress: %s)",
+  async (reportsProgress) => {
+    const listed = (messageId: string, index: number) => ({
+      ...sent(messageId),
+      receipt: {
+        platformMessageIds: [messageId],
+        parts: [
+          {
+            platformMessageId: messageId,
+            kind: "media" as const,
+            index: 0,
+            media: [{ index, outcome: "sent" as const }],
+          },
+        ],
+        sentAt: 1,
+      },
+    });
+    const onDeliveryResult = vi.fn();
+    const result = await sendPayload(
+      { mediaUrls: mediaPair },
+      {
+        sendMedia: async ({ mediaUrl = "", onDeliveryResult: report }) => {
+          if (reportsProgress) {
+            await report?.(listed(mediaUrl, 0));
+          }
+          return listed(mediaUrl, 0);
+        },
+      },
+      { onDeliveryResult },
+    );
+    const [first, second] = mediaPair.map((mediaUrl, index) => listed(mediaUrl, index));
+    expect(onDeliveryResult.mock.calls).toEqual([[first], [second]]);
+    expect(result).toEqual(second);
+  },
+);
+
 it.each([
   ["empty media URLs", { mediaUrls: ["", ""] }, {}],
   ["empty chunker", {}, { textChunkLimit: 64, chunker: () => [] }],

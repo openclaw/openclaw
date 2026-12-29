@@ -140,9 +140,10 @@ async function createDiscordOutboundSendContext(
     replyToId,
     resolveReply,
     options,
-    mediaOptions: (mediaUrl: string | undefined, reply = resolveReply()) => ({
+    mediaOptions: (mediaUrl: string | undefined, reply = resolveReply(), mediaIndex = 0) => ({
       ...options(reply),
       mediaUrl,
+      mediaIndex,
       ...media,
     }),
     voiceOptions: (reply = resolveReply()) => ({ ...common, reply, ...media }),
@@ -308,12 +309,12 @@ const createDiscordOutbound = (
           );
         }
       }
-      for (const mediaUrl of mediaUrls.slice(1)) {
+      for (const [index, mediaUrl] of mediaUrls.slice(1).entries()) {
         try {
           lastResult = await sendContext.send(
             sendContext.target,
             "",
-            sendContext.mediaOptions(mediaUrl),
+            sendContext.mediaOptions(mediaUrl, undefined, index + 1),
           );
         } catch (err) {
           if (!voiceFailure) {
@@ -371,15 +372,16 @@ const createDiscordOutbound = (
               ...sendContext.options(),
               ...literalOptions,
             }),
-      send: async ({ text, mediaUrl, isFirst }) => {
+      send: async ({ text, mediaUrl, index, isFirst }) => {
+        const mediaOptions = sendContext.mediaOptions(mediaUrl, undefined, index);
         if (componentSpec && isFirst) {
           return await sendDiscordComponentMessageLazy(sendContext.target, componentSpec, {
-            ...sendContext.mediaOptions(mediaUrl),
+            ...mediaOptions,
             filename,
           });
         }
         return await sendContext.send(sendContext.target, text, {
-          ...sendContext.mediaOptions(mediaUrl),
+          ...mediaOptions,
           ...literalOptions,
           ...(!componentSpec
             ? {

@@ -366,7 +366,7 @@ it("sends a pre-sized fenced media tail once", async () => {
     receipt: { platformMessageIds: ["message-1", "message-2"] },
   });
   expect(result.receipt.parts.map(({ kind, media }) => ({ kind, media }))).toEqual([
-    { kind: "media", media: [{ outcome: "sent" }] },
+    { kind: "media", media: [{ index: 0, outcome: "sent" }] },
     { kind: "text", media: undefined },
   ]);
   expect(onDeliveryResult.mock.calls.map(([part]) => part.messageId)).toEqual([
@@ -709,7 +709,7 @@ it("reports a media-only upload rejected with HTTP 413", async () => {
   const fallback = JSON.parse(posts[1]?.body ?? "{}");
   expect(res.messageId).toBe("fallback-msg");
   expect(res.receipt.parts).toMatchObject([
-    { kind: "text", media: [{ outcome: "not_sent", code: "file-too-large" }] },
+    { kind: "text", media: [{ index: 0, outcome: "not_sent", code: "file-too-large" }] },
   ]);
   expect(fallback.content).toBe("Attachment skipped: Discord rejected the file as too large.");
   expect(fallback).not.toHaveProperty("files");

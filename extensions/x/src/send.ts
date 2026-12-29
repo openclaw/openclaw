@@ -166,7 +166,10 @@ function xReceipt(postIds: string[], replyToId: string, mediaCount = 0) {
   const [firstPost] = receipt.parts;
   if (firstPost && mediaCount > 0) {
     firstPost.kind = "media";
-    firstPost.media = Array.from({ length: mediaCount }, () => ({ outcome: "sent" }));
+    firstPost.media = Array.from({ length: mediaCount }, (_, index) => ({
+      index,
+      outcome: "sent",
+    }));
   }
   return receipt;
 }

@@ -170,7 +170,9 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
         assertDirectAdapterHandoff,
         sessionKey,
       });
-      return jsonResult({ ok: true, messageId: result.messageId });
+      const delivery = { ok: true, messageId: result.messageId };
+      const receipt = { parts: result.receipt.parts };
+      return { ...jsonResult(delivery), details: { ...delivery, receipt } };
     },
   },
   message,

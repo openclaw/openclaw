@@ -218,6 +218,10 @@ describe("Discord forum outbound payload ownership", () => {
         primaryPlatformMessageId: "starter1",
       },
     });
+    expect(result.receipt?.parts.flatMap(({ media }) => media ?? [])).toEqual([
+      { index: 0, outcome: "sent" },
+      { index: 1, outcome: "sent" },
+    ]);
     expect(
       delivery.onDeliveryResult.mock.calls.map(([progressResult]) => progressResult.messageId),
     ).toEqual(["starter1", "media1", "media2"]);

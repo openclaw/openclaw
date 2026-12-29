@@ -3,7 +3,12 @@ import path from "node:path";
 import { assert, expect, it, vi } from "vitest";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../../agents/harness/transcript-visibility.js";
 import { makeZeroUsageSnapshot } from "../../agents/usage.js";
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  addReplyPayloadMediaFailures,
+  appendReplyMediaFailures,
+  type ReplyMediaFailure,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { initSessionState } from "../../auto-reply/reply/session.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
@@ -339,11 +344,14 @@ it("tells accepted files from refused ones in a persistent session's own convers
       sendText: async () => ({ channel: "telegram", messageId: "text" }),
       sendMedia: async ({ mediaUrl = "" }) => {
         const result = { channel: "telegram", messageId: path.basename(mediaUrl) };
-        const kind = mediaUrl.includes("refused") ? "text" : "media";
-        return {
-          ...result,
-          receipt: createMessageReceiptFromOutboundResults({ results: [result], kind }),
-        };
+        const receipt = createMessageReceiptFromOutboundResults({
+          results: [result],
+          kind: "media",
+        });
+        if (mediaUrl.includes("refused")) {
+          receipt.parts[0]!.media = [{ index: 0, outcome: "not_sent" }];
+        }
+        return { ...result, receipt };
       },
     });
     const execution = await runInDestinationSession(fixture);
@@ -356,8 +364,17 @@ it("tells accepted files from refused ones in a persistent session's own convers
         mimeType: "image/gif",
       },
     };
+    const missing: ReplyMediaFailure = {
+      code: "file-not-found",
+      kind: "image",
+      label: "missing.gif",
+      mimeType: "image/gif",
+    };
     params.deliveryPayloads = [
-      { text: "Screen recordings", mediaUrls },
+      addReplyPayloadMediaFailures(
+        { text: appendReplyMediaFailures("Screen recordings", [missing]), mediaUrls },
+        [missing],
+      ),
       { mediaUrl: mediaUrls[1] },
     ];
 
@@ -365,6 +382,7 @@ it("tells accepted files from refused ones in a persistent session's own convers
     const [report] = await readConversationMessages(execution);
     expect(readAssistantDisplayContent(readTranscriptEventMessage(report))).toEqual([
       { type: "text", text: "Screen recordings" },
+      { type: "attachment_error", attachment: missing },
       refused,
       refused,
       {

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { resolveChunkMode, resolveTextChunkLimit } from "../../auto-reply/chunk.js";
 import {
   copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
   setReplyPayloadMetadata,
   type ReplyMediaDeliveryOutcome,
   type ReplyPayload,
@@ -560,12 +561,18 @@ export async function deliverOutboundPayloadsCore(
           reportedPlacement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
         });
         if (!incompleteReason) {
+          const { assistantMediaFailures, assistantMediaFailureSources } =
+            getReplyPayloadMetadata(deliveredPayload) ?? {};
           await recordDeliveredPayload(
             setReplyPayloadMetadata(
               copyReplyPayloadMetadata(deliveredPayload, { ...deliveredPayload }),
               { mediaDeliveryOutcomes },
             ),
-            setReplyPayloadMetadata(deliveredSummary, { mediaDeliveryOutcomes }),
+            setReplyPayloadMetadata(deliveredSummary, {
+              assistantMediaFailures,
+              assistantMediaFailureSources,
+              mediaDeliveryOutcomes,
+            }),
             payloadIndex,
           );
         }

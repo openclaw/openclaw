@@ -370,6 +370,7 @@ export async function sendMessageTelegram(
           );
           const textResult = await sendChunkedText(text, "voice fallback text send", {
             replyToAlreadyUsed: singleUseReplyTo && sender.parts.length > 0,
+            media: [{ index: mediaUrls.indexOf(first.mediaUrl), outcome: "not_sent" }],
           });
           recordActivity();
           mediaPlan.fileName = `${mediaLabel(first)} (only its text)`;
@@ -420,6 +421,9 @@ export async function sendMessageTelegram(
           });
           await reportDelivery({
             messageId: part.messageId,
+            acceptedReplyToMessageId:
+              resolveAcceptedReplyToMessageId(toAcceptedThreadScopedParams(part.acceptedParams)) ??
+              null,
             fallbackChatId: resolvedChatId,
             message: part.result,
             meta,

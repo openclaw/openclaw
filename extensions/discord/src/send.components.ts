@@ -243,7 +243,7 @@ async function writeDiscordComponentMessage(
       fallbackChannelId: channelId,
       kind: "card",
       ...(opts.reply ? { reply: opts.reply } : {}),
-      ...(files ? { media: [{ outcome: "sent" }] } : {}),
+      ...(files ? { media: [{ index: opts.mediaIndex ?? 0, outcome: "sent" }] } : {}),
     });
   const deliveryResult = creating ? toDeliveryResult() : undefined;
   if (deliveryResult) {

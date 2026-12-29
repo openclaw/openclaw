@@ -191,6 +191,25 @@ describe("createChannelMessageAdapterFromOutbound", () => {
     }
   });
 
+  it.each(["media", "voice"] as const)(
+    "leaves a %s file's result open when the channel returns only a message ID",
+    async (kind) => {
+      const adapter = createChannelMessageAdapterFromOutbound({
+        outbound: { sendMedia: vi.fn(async () => ({ messageId: "msg-1" })) },
+      });
+      const result = await adapter.send?.media?.({
+        cfg,
+        to: "room-1",
+        text: "caption",
+        mediaUrl: "file:///tmp/a.ogg",
+        audioAsVoice: kind === "voice",
+      });
+      expect(result?.receipt.parts).toMatchObject([
+        { platformMessageId: "msg-1", kind, media: [] },
+      ]);
+    },
+  );
+
   it("preserves an outbound receipt instead of rebuilding it", async () => {
     const receipt: MessageReceipt = {
       primaryPlatformMessageId: "receipt-1",

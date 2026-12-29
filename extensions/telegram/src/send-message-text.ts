@@ -1,5 +1,8 @@
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
-import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import {
+  createMessageReceiptFromOutboundResults,
+  type MessageReceiptPart,
+} from "openclaw/plugin-sdk/channel-outbound";
 import type { MarkdownTableMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -33,6 +36,7 @@ export type TelegramDeliveryReporter = (
 
 type SendTextOptions = {
   replyToAlreadyUsed?: boolean;
+  media?: MessageReceiptPart["media"];
   beforeFirstAccepted?: () => Promise<void>;
 };
 
@@ -177,6 +181,7 @@ export function createTelegramTextSender(config: {
           telegramHasInlineKeyboard: params.hasInlineKeyboard,
         },
         kind: "text",
+        media: deliveryResults.length === 0 ? options.media : undefined,
         onPrepared: (delivery) => deliveryResults.push(delivery),
       });
       const previousChunk = pendingChunk;

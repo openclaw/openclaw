@@ -262,6 +262,49 @@ describe("Telegram send recovery conformance over HTTP", () => {
     },
   );
 
+  it.each([
+    { topic: undefined, reply: undefined },
+    { topic: undefined, reply: 431 },
+    { topic: 47, reply: undefined },
+    { topic: 47, reply: 431 },
+  ] as const)(
+    "reports one accepted file with topic $topic and reply $reply",
+    async ({ topic, reply }) => {
+      const reported: TelegramSendResult[] = [];
+      const result = await sendMessageTelegram("-100123", "Caption", {
+        ...photoOptions(),
+        messageThreadId: topic,
+        replyToMessageId: reply,
+        onDeliveryResult: (delivery) => {
+          reported.push(structuredClone(delivery));
+        },
+      });
+      expectMethods("sendPhoto");
+      const placement = {
+        ...(topic ? { threadId: String(topic) } : {}),
+        ...(reply ? { replyToId: String(reply) } : {}),
+      };
+      expect(reported).toHaveLength(1);
+      for (const { receipt } of [...reported, result]) {
+        const { threadId, replyToId, parts } = receipt!;
+        expect({ threadId, replyToId }).toEqual({
+          threadId: undefined,
+          replyToId: undefined,
+          ...placement,
+        });
+        expect(parts.map(({ raw: _raw, ...part }) => part)).toEqual([
+          {
+            platformMessageId: "1",
+            kind: "media",
+            index: 0,
+            ...placement,
+            ...(reply ? {} : { nativeReplyAbsent: true }),
+          },
+        ]);
+      }
+    },
+  );
+
   it("keeps the accepted prefix when a later text page lands in the wrong topic", async () => {
     fixture.responseFor = () =>
       requests.length === 2
@@ -1057,11 +1100,70 @@ describe("Telegram send recovery conformance over HTTP", () => {
         mediaUrl: voicePath,
         asVoice: true,
       });
-      expect(result.receipt?.parts.map(({ kind }) => kind)).toEqual([
-        outcome === "accepted" ? "media" : "text",
+      expect(result.receipt?.parts.map(({ kind, media }) => ({ kind, media }))).toEqual([
+        outcome === "accepted"
+          ? { kind: "media" }
+          : { kind: "text", media: [{ index: 0, outcome: "not_sent" }] },
       ]);
     },
   );
+
+  it("reports a refused voice file once when its text needs two messages", async () => {
+    rejections.push(voiceForbidden);
+    const reported: TelegramSendResult[] = [];
+    const result = await sendMessageTelegram("123", "x".repeat(4001), {
+      ...mediaOptions(),
+      cfg: configWith({ richMessages: false }),
+      mediaUrls: [voicePath, photoPath],
+      asVoice: true,
+      isSpeech: true,
+      textLimit: 4000,
+      onDeliveryResult: (delivery) => {
+        reported.push(structuredClone(delivery));
+      },
+    });
+    expectMethods("sendVoice", "sendMessage", "sendMessage", "sendPhoto");
+    const expected = [
+      { kind: "text", media: [{ index: 0, outcome: "not_sent" }] },
+      { kind: "text" },
+      { kind: "media" },
+    ];
+    for (const parts of [
+      reported.flatMap(({ receipt }) => receipt!.parts),
+      result.receipt!.parts,
+    ]) {
+      expect(parts.map(({ kind, media }) => ({ kind, media }))).toEqual(expected);
+    }
+  });
+
+  it("reports the place of a refused voice file that follows a refused photo", async () => {
+    fixture.handleRequest = (method, _fields, response) => {
+      if (method === "sendMessage") {
+        return false;
+      }
+      response.statusCode = 400;
+      response.end(
+        JSON.stringify({
+          ok: false,
+          error_code: 400,
+          description: method === "sendVoice" ? voiceForbidden : documentInvalid,
+        }),
+      );
+      return true;
+    };
+    await expect(
+      sendMessageTelegram("123", "Spoken text", {
+        ...mediaOptions(),
+        mediaUrls: [photoPath, voicePath],
+        asVoice: true,
+        isSpeech: true,
+      }),
+    ).rejects.toMatchObject({
+      deliveryResult: {
+        receipt: { parts: [{ kind: "text", media: [{ index: 1, outcome: "not_sent" }] }] },
+      },
+    });
+  });
 
   it("keeps the voice error when the document is refused and there is no text", async () => {
     rejections.push(voiceForbidden, documentInvalid, voiceForbidden, documentInvalid);

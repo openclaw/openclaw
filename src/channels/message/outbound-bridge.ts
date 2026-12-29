@@ -73,6 +73,11 @@ function toMessageSendResult(
         threadId: params.threadId == null ? undefined : String(params.threadId),
         replyToId: params.replyToId ?? undefined,
       });
+  if (!result.receipt && (params.kind === "media" || params.kind === "voice")) {
+    for (const part of receipt.parts) {
+      part.media = [];
+    }
+  }
   const messageId = resolveReceiptSourceId({ ...result, receipt });
   return {
     ...(result.outcome !== undefined ? { outcome: result.outcome } : {}),

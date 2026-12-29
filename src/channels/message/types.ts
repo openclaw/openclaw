@@ -74,7 +74,7 @@ export type MessageReceiptPart = {
   threadId?: string;
   replyToId?: string;
   nativeReplyAbsent?: true;
-  media?: readonly ReplyMediaDeliveryOutcome[];
+  media?: readonly (ReplyMediaDeliveryOutcome & { index: number })[];
   raw?: MessageReceiptSourceResult;
 };
 

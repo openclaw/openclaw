@@ -240,8 +240,13 @@ it("derives upload for unnamed application/x-unknown media", async () => {
     buffer: Buffer.from("media"),
     contentType: "application/x-unknown",
   });
-  const result = await sendDiscordComponentMessage("channel:chan-1", MODAL, mediaOptions(rest));
-  expect(result.receipt.parts).toMatchObject([{ kind: "card", media: [{ outcome: "sent" }] }]);
+  const result = await sendDiscordComponentMessage("channel:chan-1", MODAL, {
+    ...mediaOptions(rest),
+    mediaIndex: 2,
+  });
+  expect(result.receipt.parts).toMatchObject([
+    { kind: "card", media: [{ index: 2, outcome: "sent" }] },
+  ]);
   expect(requestBody(postMock)).toMatchObject({
     files: [expect.objectContaining({ name: "upload" })],
   });

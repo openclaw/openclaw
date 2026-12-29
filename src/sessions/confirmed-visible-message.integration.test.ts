@@ -15,6 +15,7 @@ import {
 } from "../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
+import { createChannelMessageAdapterFromOutbound } from "../channels/message/outbound-bridge.js";
 import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
 import { createRenderedMessageBatchPlan } from "../channels/message/rendered-batch.js";
 import type { MessageReceiptPart } from "../channels/message/types.js";
@@ -240,6 +241,10 @@ describe("confirmed visible message ownership", () => {
     text: "Attachment sent to the channel. Preview unavailable in chat history.",
   };
   type SentPart = MessageReceiptPart["kind"] | Pick<MessageReceiptPart, "kind" | "media">;
+  const refusing = (...indexes: number[]): SentPart => ({
+    kind: "text",
+    media: indexes.map((index) => ({ index, outcome: "not_sent" })),
+  });
   const sentAs = (...parts: SentPart[]): OutboundDeliveryResult => {
     const results = parts.map((part, index) => {
       const { kind, media } = typeof part === "string" ? { kind: part, media: undefined } : part;
@@ -254,17 +259,28 @@ describe("confirmed visible message ownership", () => {
   };
 
   async function historyAfterSending(
-    outbound: Omit<ChannelOutboundAdapter, "deliveryMode">,
+    adapter: Omit<ChannelOutboundAdapter, "deliveryMode">,
     preparePayload: (workspaceDir: string) => Promise<ReplyPayload>,
+    usesMessageAdapter = false,
   ) {
     return await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const { params, storePath } = setup();
       await fs.mkdir(state.workspaceDir, { recursive: true });
-      const plugin = createOutboundTestPlugin({
-        id: "telegram",
-        outbound: { deliveryMode: "direct", sendText: async () => sentAs("text"), ...outbound },
-        messaging: { resolveOutboundSessionRoute: () => route },
-      });
+      const outbound: ChannelOutboundAdapter = {
+        deliveryMode: "direct",
+        sendText: async () => sentAs("text"),
+        ...adapter,
+      };
+      const plugin: ChannelPlugin = {
+        ...createOutboundTestPlugin({
+          id: "telegram",
+          outbound,
+          messaging: { resolveOutboundSessionRoute: () => route },
+        }),
+        ...(usesMessageAdapter
+          ? { message: createChannelMessageAdapterFromOutbound({ outbound }) }
+          : {}),
+      };
       const registry = captureActivePluginRegistrySnapshot();
       setActivePluginRegistry(
         createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
@@ -291,87 +307,107 @@ describe("confirmed visible message ownership", () => {
   }
 
   const historyAfterSendingLargeGifs = (
-    outbound: Omit<ChannelOutboundAdapter, "deliveryMode">,
+    adapter: Omit<ChannelOutboundAdapter, "deliveryMode">,
     preparePayload: (files: string[]) => ReplyPayload,
+    usesMessageAdapter?: boolean,
   ) =>
-    historyAfterSending(outbound, async (workspaceDir) => {
-      const files = ["first.gif", "second.gif", "third.gif"].map((name) =>
-        path.join(workspaceDir, name),
-      );
-      for (const file of files) {
-        await fs.writeFile(file, "GIF89a");
-        await fs.truncate(file, MEDIA_MAX_BYTES + 1);
-      }
-      return preparePayload(files);
-    });
+    historyAfterSending(
+      adapter,
+      async (workspaceDir) => {
+        const files = ["first.gif", "second.gif", "third.gif"].map((name) =>
+          path.join(workspaceDir, name),
+        );
+        for (const file of files) {
+          await fs.writeFile(file, "GIF89a");
+          await fs.truncate(file, MEDIA_MAX_BYTES + 1);
+        }
+        return preparePayload(files);
+      },
+      usesMessageAdapter,
+    );
 
-  it("tells files the channel accepted from files it refused or did not report", async () => {
-    const rejected = [tooLarge("first.gif").attachment];
-    const receipts = new Map<string, OutboundDeliveryResult>([
-      ["first.gif", sentAs("media")],
-      ["second.gif", sentAs("text")],
-      ["third.gif", { channel: "telegram", messageId: "unreported" }],
-    ]);
-    expect(
-      await historyAfterSendingLargeGifs(
-        { sendMedia: async ({ mediaUrl = "" }) => receipts.get(path.basename(mediaUrl))! },
-        (mediaUrls) =>
-          addReplyPayloadMediaFailures(
-            { text: appendReplyMediaFailures("Screen recordings", rejected), mediaUrls },
-            rejected,
-          ),
-      ),
-    ).toEqual([
-      { type: "text", text: "Screen recordings" },
-      tooLarge("first.gif"),
-      refused("second.gif"),
-      tooLarge("third.gif"),
-      sentWithoutPreview,
-    ]);
-  });
+  it.each([false, true])(
+    "tells files the channel accepted from files it refused or did not report (message adapter: %s)",
+    async (usesMessageAdapter) => {
+      const rejected = [tooLarge("first.gif").attachment];
+      const receipts = new Map<string, OutboundDeliveryResult>([
+        ["first.gif", sentAs("media")],
+        ["second.gif", sentAs(refusing(0))],
+        ["third.gif", { channel: "telegram", messageId: "unreported" }],
+      ]);
+      expect(
+        await historyAfterSendingLargeGifs(
+          { sendMedia: async ({ mediaUrl = "" }) => receipts.get(path.basename(mediaUrl))! },
+          (mediaUrls) =>
+            addReplyPayloadMediaFailures(
+              { text: appendReplyMediaFailures("Screen recordings", rejected), mediaUrls },
+              rejected,
+            ),
+          usesMessageAdapter,
+        ),
+      ).toEqual([
+        { type: "text", text: "Screen recordings" },
+        tooLarge("first.gif"),
+        refused("second.gif"),
+        tooLarge("third.gif"),
+        sentWithoutPreview,
+      ]);
+    },
+  );
 
   it("reads each file's result from one send of several files", async () => {
     const historyFor = (
-      support: Pick<ChannelOutboundAdapter, "sendPayloadGroupsMedia">,
+      support: Pick<ChannelOutboundAdapter, "sendPayload" | "sendPayloadGroupsMedia">,
       ...parts: SentPart[]
     ) =>
       historyAfterSendingLargeGifs(
         {
-          ...support,
           deliveryCapabilities: { durableFinal: { text: true, media: true, payload: true } },
           sendPayload: async () => sentAs(...parts),
+          ...support,
         },
-        (files) => ({
+        (mediaUrls) => ({
           text: "Screen recordings",
-          mediaUrls: files.slice(0, 2),
+          mediaUrls,
           channelData: { telegram: { linkPreview: false } },
         }),
       );
     const text = { type: "text", text: "Screen recordings" };
-    const bothArrived = [text, sentWithoutPreview];
-    const uncertain = [text, tooLarge("first.gif"), tooLarge("second.gif")];
-    const noneArrived = [text, refused("first.gif"), refused("second.gif")];
+    const names = ["first.gif", "second.gif", "third.gif"];
+    const allArrived = [text, sentWithoutPreview];
+    const uncertain = [text, ...names.map(tooLarge)];
+    const noneArrived = [text, ...names.map(refused)];
     const groups = { sendPayloadGroupsMedia: true };
-    expect(await historyFor(groups, "media", "voice")).toEqual(bothArrived);
-    expect(await historyFor(groups, "text", "media")).toEqual(uncertain);
-    expect(await historyFor(groups, "text")).toEqual(noneArrived);
-    expect(await historyFor({}, "media", "media")).toEqual(uncertain);
-    expect(await historyFor({}, "text")).toEqual(uncertain);
+    expect(await historyFor(groups, "media", "voice", "media")).toEqual(allArrived);
+    expect(await historyFor(groups, "text", "media", "media")).toEqual(uncertain);
+    expect(await historyFor({}, "media", "media", "media")).toEqual(uncertain);
+    const reportsOneMessageTwice: ChannelOutboundAdapter["sendPayload"] = async (ctx) => {
+      await ctx.onDeliveryResult?.(sentAs("media"));
+      await ctx.onDeliveryResult?.(sentAs("media"));
+      return sentAs("media", "media");
+    };
+    expect(await historyFor({ ...groups, sendPayload: reportsOneMessageTwice })).toEqual(uncertain);
+    const listing = (...indexes: number[]) => ({
+      kind: "media" as const,
+      media: indexes.map((index) => ({ index, outcome: "sent" as const })),
+    });
     for (const support of [groups, {}]) {
-      const sent = { outcome: "sent" } as const;
-      expect(await historyFor(support, { kind: "media", media: [sent, sent] }, "text")).toEqual(
-        bothArrived,
-      );
-      expect(
-        await historyFor(
-          support,
-          { kind: "media", media: [sent] },
-          { kind: "text", media: [{ outcome: "not_sent" }] },
-        ),
-      ).toEqual([text, refused("second.gif"), sentWithoutPreview]);
-      expect(await historyFor(support, { kind: "media", media: [sent] }, "text")).toEqual(
-        uncertain,
-      );
+      expect(await historyFor(support, "text")).toEqual(uncertain);
+      expect(await historyFor(support, refusing(0, 1, 2))).toEqual(noneArrived);
+      expect(await historyFor(support, listing(0, 1, 2), "text")).toEqual(allArrived);
+      expect(await historyFor(support, listing(0, 2), refusing(1))).toEqual([
+        text,
+        refused("second.gif"),
+        sentWithoutPreview,
+      ]);
+      expect(await historyFor(support, listing(0, 2), "text")).toEqual([
+        text,
+        tooLarge("second.gif"),
+        sentWithoutPreview,
+      ]);
+      expect(await historyFor(support, "voice", listing(1), listing(2))).toEqual(allArrived);
+      expect(await historyFor(support, listing(), listing(), listing())).toEqual(uncertain);
+      expect(await historyFor(support, listing(3), "text")).toEqual(uncertain);
     }
   });
 
@@ -384,20 +420,22 @@ describe("confirmed visible message ownership", () => {
         await fs.writeFile(report, "%PDF-1.4\n%%EOF\n");
         return { text: "Report", mediaUrls: [image, report, path.join(workspaceDir, "voice.ogg")] };
       });
-    expect(await historyFor("text")).toEqual([
+    expect(await historyFor(refusing(0))).toEqual([
       { type: "text", text: "Report" },
       notSent("image", "chart.png", "image/png"),
       notSent("document", "report.pdf", "application/pdf"),
       notSent("audio", "voice.ogg", "audio/ogg"),
     ]);
-    expect(await historyFor("media")).toEqual([
-      { type: "text", text: "Report\nreport.pdf, voice.ogg" },
-      expect.objectContaining({ type: "image", alt: "chart.png" }),
-      ...[
-        { kind: "document", label: "report.pdf", mimeType: "application/pdf" },
-        { kind: "audio", label: "voice.ogg", mimeType: "audio/ogg" },
-      ].map((attachment) => ({ type: "attachment", attachment })),
-    ]);
+    for (const part of ["media", "text"] as const) {
+      expect(await historyFor(part)).toEqual([
+        { type: "text", text: "Report\nreport.pdf, voice.ogg" },
+        expect.objectContaining({ type: "image", alt: "chart.png" }),
+        ...[
+          { kind: "document", label: "report.pdf", mimeType: "application/pdf" },
+          { kind: "audio", label: "voice.ogg", mimeType: "audio/ogg" },
+        ].map((attachment) => ({ type: "attachment", attachment })),
+      ]);
+    }
   });
 
   it.each([
@@ -410,7 +448,7 @@ describe("confirmed visible message ownership", () => {
       const history = await historyAfterSending(
         {
           sendMedia: async ({ mediaUrl = "" }) =>
-            sentAs(mediaUrl.endsWith(".pdf") ? "media" : "text"),
+            sentAs(mediaUrl.endsWith(".pdf") ? "media" : refusing(0)),
         },
         async (workspaceDir) => {
           const mediaUrls = files.map((name) => path.join(workspaceDir, name));
@@ -450,7 +488,7 @@ describe("confirmed visible message ownership", () => {
       expect(
         await historyFor({
           kind: "text",
-          media: [{ outcome: "not_sent", code: "file-too-large" }],
+          media: [{ index: 0, outcome: "not_sent", code: "file-too-large" }],
         }),
       ).toEqual([
         { type: "text", text: "Report" },

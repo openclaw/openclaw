@@ -342,6 +342,24 @@ export async function sendPayloadMediaSequenceAndFinalize<TMediaResult, TResult>
   return await params.finalize();
 }
 
+function offsetReceiptMedia<T extends Pick<SendPayloadResult, "receipt">>(
+  result: T,
+  offset: number,
+): T {
+  const receipt = offset > 0 ? result?.receipt : undefined;
+  if (!receipt?.parts.some(({ media }) => media?.length)) {
+    return result;
+  }
+  const parts = receipt.parts.map((part) => {
+    const media = part.media?.map(({ index, ...outcome }) => ({
+      index: index + offset,
+      ...outcome,
+    }));
+    return media ? Object.assign({}, part, { media }) : part;
+  });
+  return { ...result, receipt: { ...receipt, parts } };
+}
+
 export async function sendTextMediaPayload(params: {
   channel: string;
   ctx: SendPayloadContext;
@@ -357,12 +375,16 @@ export async function sendTextMediaPayload(params: {
     send: (
       onDeliveryResult: NonNullable<SendPayloadContext["onDeliveryResult"]>,
     ) => Promise<SendPayloadResult>,
+    mediaIndex = 0,
   ) => {
     let childReported = false;
-    const result = await send(async (deliveryResult) => {
-      childReported = true;
-      await params.ctx.onDeliveryResult?.(deliveryResult);
-    });
+    const result = offsetReceiptMedia(
+      await send(async (deliveryResult) => {
+        childReported = true;
+        await params.ctx.onDeliveryResult?.(offsetReceiptMedia(deliveryResult, mediaIndex));
+      }),
+      mediaIndex,
+    );
     if (!childReported) {
       await params.ctx.onDeliveryResult?.(result);
     }
@@ -373,16 +395,18 @@ export async function sendTextMediaPayload(params: {
     return (await sendPayloadMediaSequence({
       text,
       mediaUrls: urls,
-      send: ({ text: textLocal, mediaUrl }) =>
-        sendAndReport((onDeliveryResult) =>
-          params.adapter.sendMedia!({
-            ...params.ctx,
-            text: textLocal,
-            mediaUrl,
-            ...(audioAsVoice === undefined ? {} : { audioAsVoice }),
-            replyToId: nextReplyToId(),
-            onDeliveryResult,
-          }),
+      send: ({ text: textLocal, mediaUrl, index }) =>
+        sendAndReport(
+          (onDeliveryResult) =>
+            params.adapter.sendMedia!({
+              ...params.ctx,
+              text: textLocal,
+              mediaUrl,
+              ...(audioAsVoice === undefined ? {} : { audioAsVoice }),
+              replyToId: nextReplyToId(),
+              onDeliveryResult,
+            }),
+          index,
         ),
     }))!;
   }

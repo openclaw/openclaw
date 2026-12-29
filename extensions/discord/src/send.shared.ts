@@ -346,6 +346,7 @@ async function sendDiscordChunks(
 type DiscordMediaSendParams = DiscordTextSendParams &
   DiscordOutboundMediaOpts & {
     mediaUrl: string;
+    mediaIndex?: number;
     filename?: string;
     maxBytes?: number;
     onMissingFile: (error: MediaFetchError) => Promise<never>;
@@ -368,8 +369,9 @@ async function sendDiscordMedia(params: DiscordMediaSendParams) {
     media.fileName ||
     (media.contentType ? `upload${extensionForMime(media.contentType) ?? ""}` : "") ||
     "upload";
+  const index = params.mediaIndex ?? 0;
   return sendDiscordChunks(
-    { ...params, media: [{ outcome: "sent" }] },
+    { ...params, media: [{ index, outcome: "sent" }] },
     {
       files: [{ data: media.buffer, name: resolvedFileName, contentType: media.contentType }],
       onRejected(error) {
@@ -381,7 +383,7 @@ async function sendDiscordMedia(params: DiscordMediaSendParams) {
           text: buildDiscordUploadTooLargeFallbackText(params.text),
           components: undefined,
           embeds: undefined,
-          media: [{ outcome: "not_sent", code: "file-too-large" }],
+          media: [{ index, outcome: "not_sent", code: "file-too-large" }],
         });
       },
     },

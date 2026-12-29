@@ -1,12 +1,18 @@
 import { randomUUID } from "node:crypto";
 import {
   projectPluginMessageDeliveryFact,
+  readPluginReceiptParts,
   type EmbeddedMessageDeliveryFact,
 } from "../../agents/embedded-agent-message-delivery.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
-import { copyReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+  type ReplyMediaDeliveryOutcome,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import type { ChatType } from "../../channels/chat-type.js";
-import type { OutboundReplyFacts } from "../../channels/message/types.js";
+import type { MessageReceiptPart, OutboundReplyFacts } from "../../channels/message/types.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
@@ -28,6 +34,7 @@ import {
 } from "../../sessions/confirmed-visible-message.js";
 import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
+import { recordMediaDeliveryOutcomes } from "./deliver-payload.js";
 import type { NormalizedOutboundPayload } from "./deliver.js";
 import {
   createChannelActionContext,
@@ -38,6 +45,7 @@ import { collectActionMediaSourceHints } from "./message-action-params.js";
 import type { MessagePollResult, MessageSendResult } from "./message.js";
 import { sendMessage, sendPoll } from "./message.js";
 import type { OutboundSessionRoute } from "./outbound-session.js";
+import { resolveOutboundMediaUrls } from "./reply-payload-parts.js";
 import { buildOutboundSessionContext } from "./session-context.js";
 
 const log = createSubsystemLogger("outbound/send-service");
@@ -107,7 +115,10 @@ async function tryHandleWithPluginAction(params: {
   ctx: OutboundSendContext;
   action: "send" | "poll";
   reply?: OutboundReplyFacts;
-  onHandled?: (deliveryFact: EmbeddedMessageDeliveryFact | undefined) => Promise<void> | void;
+  onHandled?: (
+    deliveryFact: EmbeddedMessageDeliveryFact | undefined,
+    receiptParts: MessageReceiptPart[],
+  ) => Promise<void> | void;
 }): Promise<PluginHandledResult | null> {
   if (params.ctx.dryRun) {
     return null;
@@ -139,7 +150,7 @@ async function tryHandleWithPluginAction(params: {
   }
   const deliveryFact = projectPluginMessageDeliveryFact(handled);
   if (!deliveryFact || deliveryFact.status === "settled") {
-    await params.onHandled?.(deliveryFact);
+    await params.onHandled?.(deliveryFact, readPluginReceiptParts(handled));
   }
   return {
     handledBy: "plugin",
@@ -216,6 +227,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
             ...params.ctx,
             params: { ...params.ctx.params, message: pluginMessage },
           };
+    const deliveredPayload: ReplyPayload = { ...defaultPayload, text: pluginMessage };
     let pluginHandled: PluginHandledResult | null;
     try {
       pluginHandled = await runPluginActionHistoryScope(producerSession, () =>
@@ -223,7 +235,15 @@ export async function executeSendAction(params: SendActionParams): Promise<{
           ctx: pluginCtx,
           action: "send",
           reply: params.reply,
-          onHandled: async (deliveryFact) => {
+          onHandled: async (deliveryFact, parts) => {
+            const mediaDeliveryOutcomes = new Map<string, ReplyMediaDeliveryOutcome>();
+            recordMediaDeliveryOutcomes(
+              mediaDeliveryOutcomes,
+              resolveOutboundMediaUrls(defaultPayload),
+              [{ receipt: { parts } }],
+              {},
+            );
+            setReplyPayloadMetadata(deliveredPayload, { mediaDeliveryOutcomes });
             try {
               await params.ctx.onSendAccepted?.();
               if (!deliveryFact || deliveryFact.partialDelivery || pluginActionSendRecorded()) {
@@ -246,7 +266,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
                 threadId,
                 route: threadChanged ? undefined : params.ctx.transcriptRoute,
                 producer: producerSession,
-                payload: { ...defaultPayload, text: pluginMessage },
+                payload: deliveredPayload,
                 deliveryId:
                   params.ctx.input.deliveryIntentId ?? params.ctx.idempotencyKey ?? randomUUID(),
                 payloadIndex: 0,
@@ -274,7 +294,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
     if (pluginHandled) {
       return {
         ...pluginHandled,
-        deliveredPayloads: [{ ...defaultPayload, text: pluginMessage }],
+        deliveredPayloads: [deliveredPayload],
       };
     }
   }

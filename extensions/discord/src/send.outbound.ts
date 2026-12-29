@@ -46,6 +46,8 @@ import { parseAndResolveDiscordTarget } from "./target-resolver.js";
 type DiscordSendOpts = Omit<DiscordReactOpts, "timeoutMs"> &
   DiscordOutboundMediaOpts & {
     mediaUrl?: string;
+    /** @internal Position of the file in the payload, for the receipt. */
+    mediaIndex?: number;
     filename?: string;
     reply?: DiscordReplyReference;
     textLimit?: number;
@@ -150,6 +152,7 @@ export async function sendMessageDiscord(
       assertPlatformSendAuthorized: opts.assertPlatformSendAuthorized,
     };
     const mediaSendOptions = {
+      mediaIndex: opts.mediaIndex,
       filename: opts.filename,
       mediaAccess: opts.mediaAccess,
       mediaLocalRoots: opts.mediaLocalRoots,
