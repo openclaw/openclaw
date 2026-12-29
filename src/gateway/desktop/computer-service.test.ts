@@ -491,6 +491,7 @@ describe("Gateway computer service", () => {
       });
       const earlier = passive();
       await entered.promise;
+      f.service.invalidateDesktopApproval("independent-profile");
       const fresh = await passive();
       expect(fresh.desktop?.actions).not.toContain("off");
       held.resolve(previous);

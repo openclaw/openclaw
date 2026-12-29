@@ -27,6 +27,7 @@ export type DesktopSetupScope = {
   canOffer?: () => boolean;
   signal: AbortSignal;
   assertCurrent: () => void;
+  onApprovalChanged?: (configPath: string) => void;
   onDesktopCommit?: (
     result: Promise<boolean | undefined>,
     outcome: DesktopCommitOutcome,
@@ -225,6 +226,11 @@ async function readDesktopTarget(
           assertCurrent: assertSetupCurrent,
           onCommitting: (result) => {
             receipt = result;
+            void result.then((committed) => {
+              if (committed !== false) {
+                scope?.onApprovalChanged?.(configPath);
+              }
+            });
             if (binding !== null) {
               scope?.onDesktopCommit?.(result, "saved", recovery);
             } else if (cleanupOnly) {

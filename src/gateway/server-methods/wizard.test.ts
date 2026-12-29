@@ -1174,6 +1174,99 @@ it.each([
   }, manual);
 });
 
+it.each(["off", "failed publication", "cleanup", "grant", "unchanged"])(
+  "keeps delayed desktop status current across hosted %s",
+  async (scenario) => {
+    await withHostedDesktop(async ({ context, start, file, passiveStatus }) => {
+      const consent = await import("../desktop/computer-consent.js");
+      const shared = await import("../../wizard/setup.shared.js");
+      const grant = async () => {
+        const setup = await start("setup");
+        let result = await setup.next("allow");
+        while (result.step?.type === "progress") {
+          result = await setup.next();
+        }
+        expect(result.desktopOutcome).toBe("saved");
+      };
+      await grant();
+      if (scenario === "cleanup") {
+        await fs.writeFile(file, "{}");
+        (await import("../../config/io.js")).resetConfigRuntimeState();
+      } else if (scenario === "grant") {
+        const off = await start("off");
+        await off.next("off");
+        expect((await off.next()).desktopOutcome).toBe("off");
+      }
+      await passiveStatus();
+      const gate = createEnteredGate();
+      const status = await import("../desktop/computer-setup-status.js");
+      const read = status.readDesktopSetupStatus;
+      using held = vi
+        .spyOn(status, "readDesktopSetupStatus")
+        .mockImplementationOnce(async (...args) => {
+          const result = await read(...args);
+          await gate.hold();
+          return result;
+        });
+      const pending = callWizard(
+        "computer.status",
+        { probe: false, includeDesktop: true },
+        context,
+        vi.fn(),
+        undefined,
+        authorizationClient("reader", ["operator.admin"]),
+      );
+      try {
+        await gate.waitForEntry(pending, "passive desktop read not reached");
+        expect(held).toHaveBeenCalledOnce();
+        if (scenario === "grant") {
+          await grant();
+        } else if (scenario !== "unchanged") {
+          const off = await start("off");
+          if (scenario === "failed publication") {
+            const previous = await fs.readFile(file, "utf8");
+            const write = shared.writeWizardConfigFile;
+            using failure = vi
+              .spyOn(shared, "writeWizardConfigFile")
+              .mockImplementationOnce((config, options) =>
+                write(config, {
+                  ...options,
+                  writeOptions: {
+                    ...options?.writeOptions,
+                    beforeCommit: async () => {
+                      await options?.writeOptions?.beforeCommit?.();
+                      throw new Error("fixture publication refused");
+                    },
+                  },
+                }),
+              );
+            expect((await off.next("off")).status).toBe("error");
+            expect(failure).toHaveBeenCalledOnce();
+            expect(await fs.readFile(file, "utf8")).toBe(previous);
+          } else {
+            await off.next("off");
+            expect((await off.next()).desktopOutcome).toBe(
+              scenario === "cleanup" ? "cleared" : "off",
+            );
+          }
+          expect(await consent.hasStoredComputerConsent(file)).toBe(false);
+        }
+      } finally {
+        gate.release();
+      }
+      const response = await pending;
+      if (scenario === "unchanged") {
+        expect(response).toHaveBeenCalledWith(
+          true,
+          expect.objectContaining({ desktop: expect.objectContaining({ approval: "valid" }) }),
+        );
+      } else {
+        expectRpcError(response, { code: "UNAVAILABLE" });
+      }
+    });
+  },
+);
+
 it("replaces a passed desktop test when plugin policy refuses the retest", async () => {
   await withHostedDesktop(async ({ start, file, check, passiveStatus }) => {
     const setup = await start("setup");

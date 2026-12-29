@@ -90,11 +90,13 @@ export function createGatewayComputerService(options: {
   hostDesktopService?: HostDesktopService;
 }) {
   const desktopTests = createDesktopTestFacts();
-  const pendingStatus = new Set<{
+  type PendingStatus = {
     source: AcceptedGatewaySource | undefined;
     path: string;
     newer?: string;
-  }>();
+    invalidated?: boolean;
+  };
+  const pendingStatus = new Set<PendingStatus>();
   let current: HostRuntime | undefined;
   const admissions = new Map<string, Promise<void>>();
   const reload = Symbol("provider reload");
@@ -378,6 +380,13 @@ export function createGatewayComputerService(options: {
 
   return {
     desktopTests,
+    invalidateDesktopApproval(path: string) {
+      for (const pending of pendingStatus) {
+        if (pending.path === path) {
+          pending.invalidated = true;
+        }
+      }
+    },
     async provisionDesktop(signal: AbortSignal) {
       const target = configuredDesktopTarget();
       const provider = configuredProvider();
@@ -506,7 +515,7 @@ export function createGatewayComputerService(options: {
           !stopped,
         );
         const profile = source && options.getProfile?.();
-        const pending: { source: typeof source; path: string; newer?: string } = { source, path };
+        const pending: PendingStatus = { source, path };
         pendingStatus.add(pending);
         let binding: string | undefined;
         try {
@@ -539,6 +548,7 @@ export function createGatewayComputerService(options: {
             command !== configuredProvider()?.command ||
             path !== resolveConfigPath() ||
             source !== options.getAcceptedSource?.() ||
+            pending.invalidated ||
             (profile && profile !== options.getProfile?.()) ||
             (pending.newer !== undefined && pending.newer !== observation)
           ) {

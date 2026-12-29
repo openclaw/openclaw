@@ -211,6 +211,7 @@ export const wizardHandlers: GatewayRequestHandlers = {
             canOffer,
             enterDesktopPrompts: () => wizardSession.enterDesktopPrompts(),
             onTest: (target, path, result) => service?.desktopTests.record(target, path, result),
+            onApprovalChanged: (path) => service?.invalidateDesktopApproval(path),
             onDesktopCommit: (...args) => wizardSession.trackDesktopCommit(...args),
             signal: authority ? AbortSignal.any([signal, authority]) : signal,
             assertCurrent() {
