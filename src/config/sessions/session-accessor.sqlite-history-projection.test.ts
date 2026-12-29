@@ -385,7 +385,6 @@ it("recounts visible boundaries only after a rewrite that can change them", asyn
   }
   await waitForSessionTranscriptProjection(target);
   const resolved = resolveSqliteTranscriptScope(target);
-  const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
   const rewrite = (id: string, change: (json: string) => string, fail = false) =>
     runOpenClawAgentWriteTransaction((owner) => {
       const row = readTranscriptEventRows(owner, target.sessionId).find(
