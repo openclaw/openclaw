@@ -131,6 +131,15 @@ These waits have their own settings in `timeouts`. Raising `session-title` does 
 | `gateway.discussion-title-wait`  | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                   |
 | `projects.project-checkout-wait` | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out. |
 
+Sandbox maintenance uses these independent settings.
+
+| Operation key             | Default   | What it controls                                                                        |
+| ------------------------- | --------- | --------------------------------------------------------------------------------------- |
+| `sandbox.engine-command`  | 30000 ms  | Docker and Podman checks and cleanup during workspace preparation and runtime recovery. |
+| `sandbox.runtime-removal` | 120000 ms | Removing a sandbox runtime, including verification during named recovery.               |
+
+The engine controls how long a container has to shut down gracefully. A shorter caller deadline still takes precedence. A cancelled wait for shared Podman discovery leaves discovery running for other callers.
+
 For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.
 
 Keep the automation and discussion waits well below 60 seconds when using the Dashboard. A visible browser reconnects if the request receives no first reply within 60 seconds; raising either budget does not extend that limit.

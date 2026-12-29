@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { stopCachedBrowserBridgesForContainer } from "./browser-bridges.js";
@@ -48,7 +49,11 @@ type Engine = {
 };
 
 const log = createSubsystemLogger("sandbox");
-const deadline = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+const deadline = (signal: AbortSignal) =>
+  AbortSignal.any([
+    signal,
+    AbortSignal.timeout(resolveTimeoutMs("sandbox.engine-command", 30_000)),
+  ]);
 const backendFor = (runtime: Runtime) =>
   runtime.kind === "container" ? (runtime.entry.backendId ?? "docker") : "docker";
 
@@ -77,7 +82,7 @@ function recovery(runtime: Runtime, cause: unknown): Error {
 }
 
 async function configuredDocker(signal: AbortSignal): Promise<Omit<Engine, "owners">> {
-  const target = await captureDockerPersistentTarget();
+  const target = await captureDockerPersistentTarget(signal);
   if (target) {
     return {
       engine: bindDockerPersistentTarget(target),
@@ -116,7 +121,7 @@ async function validateEngine(
   signal: AbortSignal,
 ): Promise<void> {
   if (selected.engine.id === "podman") {
-    await validateSandboxContainerEngineTarget(selected.engine, selected.target);
+    await validateSandboxContainerEngineTarget(selected.engine, selected.target, signal);
     return;
   }
   const info = await execContainer(selected.engine, ["info", "--format", "{{.ID}}"], {
@@ -192,8 +197,8 @@ export async function captureSandboxRecoveryGeneration(
       "The selected Docker daemon does not match --original-docker-daemon. The registration was retained.",
     );
   }
-  const validate = async () => {
-    await validateEngine(selected, signal);
+  const validate = async (validationSignal = signal) => {
+    await validateEngine(selected, validationSignal);
     assertCurrent();
   };
   await validate();
@@ -349,7 +354,7 @@ async function stopLegacy(
           await execContainer(engine, ["unpause", id], { assertCurrent, signal: deadline(signal) });
         }
         if (state.running || state.paused) {
-          await execContainer(engine, ["stop", "--time", "10", id], {
+          await execContainer(engine, ["stop", id], {
             assertCurrent,
             signal: deadline(signal),
           });
@@ -459,7 +464,7 @@ export async function retireLegacySharedSandboxes(
         const current = await configuredDocker(signal);
         docker = add(current.engine, current.target);
       } else {
-        const { target } = await resolvePodmanSandboxRuntimeInfo();
+        const { target } = await resolvePodmanSandboxRuntimeInfo(signal);
         add(bindPodmanSandboxEngine(target), target);
       }
     } catch (error) {
@@ -582,6 +587,7 @@ export async function retireLegacySharedSandboxes(
         await recoverSandboxPersistentExecOrphans({
           target: dockerPersistentTargetFromEngineTarget(selected.target),
           containerIds: streams.map(({ id }) => id),
+          signal,
         });
       } catch (error) {
         assertCurrent();

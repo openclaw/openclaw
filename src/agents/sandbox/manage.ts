@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from "../../config/config.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
 import type { SandboxBackendManager, SandboxBackendRuntimeInfo } from "./backend.types.js";
@@ -156,6 +157,7 @@ export async function removeSandboxRuntimeGeneration(params: {
   await validateSandboxContainerEngineTarget(
     engine,
     runtime.kind === "container" ? runtime.entry.backendTarget : undefined,
+    params.signal,
   );
   await revalidateGeneration();
   assertCurrent();
@@ -165,10 +167,14 @@ export async function removeSandboxRuntimeGeneration(params: {
     signal: params.signal,
   });
   const assertAbsent = async () => {
+    const timeout = AbortSignal.timeout(resolveTimeoutMs("sandbox.engine-command", 30_000));
     const named = await execContainer(
       engine,
       ["inspect", "-f", "{{.Id}}", runtime.entry.containerName],
-      { allowFailure: true, signal: AbortSignal.timeout(30_000) },
+      {
+        allowFailure: true,
+        signal: params.signal ? AbortSignal.any([params.signal, timeout]) : timeout,
+      },
     );
     await revalidateGeneration();
     assertCurrent();
@@ -213,8 +219,14 @@ async function prepareNativeRecovery(
     named?.originalDockerDaemon,
   );
   const context = captureOpenClawStateWorkerContext();
-  return (current: RegisteredRuntime, retainRegistration?: true) =>
-    removeSandboxRuntimeGeneration({
+  return (current: RegisteredRuntime, retainRegistration?: true) => {
+    const signal = named?.signal
+      ? AbortSignal.any([
+          named.signal,
+          AbortSignal.timeout(resolveTimeoutMs("sandbox.runtime-removal", 120_000)),
+        ])
+      : undefined;
+    return removeSandboxRuntimeGeneration({
       runtime: current,
       database: {
         path: context.admission.databasePath,
@@ -231,14 +243,13 @@ async function prepareNativeRecovery(
           : [],
       assertCurrent,
       assertGenerationCurrent: async () => {
-        await generation.validate();
+        await generation.validate(signal);
         assertSandboxRegistryRetirementCurrent(current.kind, current.entry);
       },
-      signal: named?.signal
-        ? AbortSignal.any([named.signal, AbortSignal.timeout(120_000)])
-        : undefined,
+      signal,
       retainRegistration,
     });
+  };
 }
 
 export async function removeSandboxContainer(

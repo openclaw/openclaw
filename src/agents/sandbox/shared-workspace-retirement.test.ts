@@ -161,7 +161,7 @@ beforeEach(async () => {
         expect(args).toEqual(["unpause", id]);
         paused = false;
       } else if (args[0] === "stop") {
-        expect(args).toEqual(["stop", "--time", "10", id]);
+        expect(args).toEqual(["stop", id]);
         running = false;
       } else {
         throw new Error(`Unexpected engine operation ${args.join(" ")}`);
@@ -171,12 +171,17 @@ beforeEach(async () => {
 });
 
 it("stops an owned previous shared runtime before preparing private work, and reuses that fact", async () => {
+  config.timeouts = { "sandbox.engine-command": 5_000 };
+  setRuntimeConfigSnapshot(config);
+  using timeout = vi.spyOn(AbortSignal, "timeout");
   await updateRegistry(legacy());
   await fs.writeFile(path.join(root, "shared-old.txt"), "old shared file");
   paused = true;
   const first = await prepare();
   expect(first?.workspaceDir).toMatch(/workspace-[a-f0-9]{32}$/u);
   expect({ running, paused, restart }).toEqual({ running: false, paused: false, restart: "no" });
+  expect(timeout).toHaveBeenCalledWith(5_000);
+  expect(timeout).not.toHaveBeenCalledWith(30_000);
   expect(await readRegistryEntry(name)).toMatchObject(legacy());
   expect(await fs.readFile(path.join(root, "shared-old.txt"), "utf8")).toBe("old shared file");
   vi.mocked(execContainer).mockClear();
@@ -669,6 +674,9 @@ it("checks the configured Podman shared name, including its engine suffix", asyn
 });
 
 it("checks its own stream orphans on the selected Docker daemon", async () => {
+  config.timeouts = { "sandbox.engine-command": 60_000 };
+  setRuntimeConfigSnapshot(config);
+  using timeout = vi.spyOn(AbortSignal, "timeout");
   const previous = { key: "docker:previous", globalArgs: ["--host", "unix:///tmp/previous.sock"] };
   await updateRegistry({ ...legacy(), backendTarget: previous, sessionKey: "agent:main:private" });
   const scope = createSandboxPersistentExecStore().custodyScope;
@@ -703,6 +711,7 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
   expect(calls.some(([, args]) => args.includes(`label=openclaw.streamStore=${scope}`))).toBe(
     false,
   );
+  expect(timeout).not.toHaveBeenCalledWith(30_000);
   listed = false;
   await expect(prepare()).resolves.toBeDefined();
 });
@@ -739,6 +748,9 @@ it("retains a stream of a registered parent after the database identity changes"
 });
 
 it("keeps a replacement container and its registration during named recovery", async () => {
+  config.timeouts = { "sandbox.engine-command": 60_000, "sandbox.runtime-removal": 180_000 };
+  setRuntimeConfigSnapshot(config);
+  using timeout = vi.spyOn(AbortSignal, "timeout");
   await updateRegistry(legacy());
   vi.spyOn(localStateOwner, "runWithLocalStateOwner").mockImplementation(async ({ runLocal }) =>
     runLocal({
@@ -769,6 +781,10 @@ it("keeps a replacement container and its registration during named recovery", a
   const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
   await sandboxRecreateCommand({ all: false, browser: false, force: true, runtime: name }, runtime);
   expect(removed).toEqual([id]);
+  expect(timeout).toHaveBeenCalledWith(60_000);
+  expect(timeout).toHaveBeenCalledWith(180_000);
+  expect(timeout).not.toHaveBeenCalledWith(30_000);
+  expect(timeout).not.toHaveBeenCalledWith(120_000);
   expect(runtime.exit).toHaveBeenCalledWith(1);
   expect(await readRegistryEntry(name)).toMatchObject({ containerName: name, configHash: hash });
 });

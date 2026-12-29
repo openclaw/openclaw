@@ -528,7 +528,11 @@ it.each([
     await expect(f.start()).rejects.toThrow("replacement is blocked");
     expect(await f.store.list()).toEqual(prior);
     expect(f.prepare).not.toHaveBeenCalled();
-    expect(stopDockerPersistentExec).toHaveBeenCalledExactlyOnceWith(orphan, expect.any(Function));
+    expect(stopDockerPersistentExec).toHaveBeenCalledExactlyOnceWith(
+      orphan,
+      expect.any(Function),
+      undefined,
+    );
     vi.mocked(stopDockerPersistentExec).mockClear();
     replaceProcessOwner(record);
     await f.owner.recover();

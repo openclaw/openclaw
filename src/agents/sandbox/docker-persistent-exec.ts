@@ -1,6 +1,7 @@
 import type { Readable } from "node:stream";
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { stripGatewayAllocatorEnv } from "../../process/child-env.js";
 import { runOutsideCommandProcessScope, waitForCommandSpawn } from "../../process/exec-spawn.js";
 import { isPlainCommandExitFailure, spawnCommand } from "../../process/exec.js";
@@ -172,11 +173,13 @@ function assertChildIdentity(
 export async function stopDockerPersistentExec(
   input: DockerPersistentExecCleanupTarget,
   assertCurrent: () => void = () => {},
+  callerSignal?: AbortSignal,
 ): Promise<SandboxPersistentExecStopped> {
   const identity = captureCleanupTarget(input);
   return await runOutsideCommandProcessScope(async () => {
     assertCurrent();
-    const signal = AbortSignal.timeout(CONTROL_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(resolveTimeoutMs("sandbox.engine-command", 30_000));
+    const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
     const engine = await assertDockerPersistentTargetCurrent(identity.target, signal);
     const identifier =
       identity.containerId ?? dockerPersistentExecContainerName(identity.attemptId);
@@ -208,11 +211,13 @@ export async function listDockerPersistentExecContainers(
   target: DockerPersistentExecTarget,
   custodyScope: string,
   containerIds?: readonly string[],
+  callerSignal?: AbortSignal,
 ): Promise<DockerPersistentExecReceipt[]> {
   assertCustodyScope(custodyScope);
   const captured = parseDockerPersistentExecTarget(target);
   return await runOutsideCommandProcessScope(async () => {
-    const signal = AbortSignal.timeout(CONTROL_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(resolveTimeoutMs("sandbox.engine-command", 30_000));
+    const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
     const engine = await assertDockerPersistentTargetCurrent(captured, signal);
     let ids = containerIds;
     if (!ids) {

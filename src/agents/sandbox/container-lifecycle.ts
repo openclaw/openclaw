@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import {
@@ -282,8 +283,6 @@ export function releaseSandboxContainerSource(
   }
 }
 
-const REMOVE_TIMEOUT_MS = 2 * 60_000;
-
 export async function removeSandboxContainerRuntime(
   engine: SandboxContainerEngine,
   name: string,
@@ -296,8 +295,10 @@ export async function removeSandboxContainerRuntime(
     const target = generation ? generation.id : name;
     if (target === null) {
       if (retained) {
+        const timeout = AbortSignal.timeout(resolveTimeoutMs("sandbox.engine-command", 30_000));
         const inspected = await execContainer(engine, ["inspect", "-f", "{{.Id}}", retained.id], {
           allowFailure: true,
+          signal: generation?.signal ? AbortSignal.any([generation.signal, timeout]) : timeout,
         });
         generation?.assertCurrent();
         if (
@@ -310,7 +311,9 @@ export async function removeSandboxContainerRuntime(
       }
       return;
     }
-    const timeout = generation?.signal ? undefined : AbortSignal.timeout(REMOVE_TIMEOUT_MS);
+    const timeout = generation?.signal
+      ? undefined
+      : AbortSignal.timeout(resolveTimeoutMs("sandbox.runtime-removal", 120_000));
     const result = await execContainer(engine, ["rm", "-f", target], {
       allowFailure: true,
       signal: generation?.signal ?? timeout,
