@@ -224,7 +224,10 @@ function resolveServiceConfigPath(
     GatewayServiceCommandConfig,
     "programArguments" | "workingDirectory" | "managedOverrides" | "environment"
   > | null,
-): string | undefined {
+  // null: a relative config whose working directory cannot be resolved
+  // (for example it is temporarily missing), so its file is unconfirmed
+  // but a reinstall must not silently drop it.
+): string | undefined | null {
   const startupEnv = resolveStartupEnv(serviceEnv);
   const relative = relativeConfigPath(startupEnv);
   if (!relative) {
@@ -246,7 +249,7 @@ function resolveServiceConfigPath(
   try {
     physicalWorkingDirectory = realpathSync(managed.workingDirectory);
   } catch {
-    return undefined;
+    return null;
   }
   return path.resolve(physicalWorkingDirectory, relative);
 }
@@ -269,6 +272,14 @@ function checkNodeServiceConfig(
     return "unknown";
   }
   const serviceConfig = resolveServiceConfigPath(serviceEnv, managed, effective);
+  if (serviceConfig === null) {
+    return {
+      message: `The node service reads its config from a relative OPENCLAW_CONFIG_PATH, but its working directory ${managed.workingDirectory} could not be confirmed. The service was not changed.`,
+      hints: [
+        "Verify the config file the service reads, then run the command again with OPENCLAW_CONFIG_PATH set to that verified absolute path.",
+      ],
+    };
+  }
   if (!serviceConfig) {
     return "unknown";
   }
@@ -566,7 +577,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       existingServiceCommand,
     );
     const keep = [
-      ...formatNodeStateSelectors(serviceEnv, serviceState, serviceConfig).map(
+      ...formatNodeStateSelectors(serviceEnv, serviceState, serviceConfig ?? undefined).map(
         (value) => `${value} set`,
       ),
       ...["OPENCLAW_HOME", "OPENCLAW_STATE_DIR"]
