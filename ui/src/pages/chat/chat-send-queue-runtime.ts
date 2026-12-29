@@ -6,7 +6,10 @@ import {
   isGatewayRestartUnavailableError,
   isGatewaySuspendUnavailableError,
 } from "../../../../packages/gateway-protocol/src/restart-unavailable.ts";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import {
+  GatewayRequestError,
+  resolveGatewayErrorDetailCode,
+} from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
@@ -67,7 +70,11 @@ export function settleQueuedChatSendFailure(
   const restoreComposer = () => isVisible() && restoreRejectedChatDelivery(host, prepared, options);
   const storageMode = options?.storageMode ?? "durable";
   const setState = deliveryStateWriter(host, storageMode, id, queued);
-  const rejectionState = queuedChatRejectionState(queued);
+  const rejectionState =
+    err instanceof GatewayRequestError &&
+    resolveGatewayErrorDetailCode(err) === "session_actor_reconciliation"
+      ? "held"
+      : queuedChatRejectionState(queued);
   const activeLeafChanged = isActiveLeafChangedError(err);
   if (recordingTarget(prepared.attachments) && activeLeafChanged) {
     finishSending();
