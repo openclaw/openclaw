@@ -368,7 +368,7 @@ async function confirmWorkspaceFile(
 export function loadSessionWorkspace(
   state: SessionWorkspaceHost,
   workspace: SessionWorkspaceState,
-  force = false,
+  force: boolean | "retry" = false,
 ) {
   if (!state.client || !state.connected) {
     return;
@@ -377,12 +377,20 @@ export function loadSessionWorkspace(
     workspace.pendingReload = true;
     return;
   }
+  const retryPage =
+    force === "retry" &&
+    workspace.pendingReveal &&
+    !workspace.pendingReload &&
+    workspace.list?.browser?.path === workspace.browserPath &&
+    !workspace.browserSearch
+      ? workspace.list
+      : null;
   workspace.loading = true;
   setSessionWorkspaceError(workspace, null);
   workspace.pendingReload = false;
   const { sessionKey, browserSearch, pendingReveal } = workspace;
   let browserPath = workspace.browserPath;
-  if (force) {
+  if (force && !retryPage) {
     workspace.list = null;
     workspace.directories = Object.create(null);
     fileLoads.delete(workspace);
@@ -395,22 +403,30 @@ export function loadSessionWorkspace(
     workspace.browserSearch === browserSearch;
   workspace.readResult = (async () => {
     try {
-      const [files] = await Promise.all([
-        requestWorkspaceFiles(state, workspace, browserSearch ? "" : browserPath, browserSearch),
-        loadSessionWorkspaceArtifacts(state, force),
-      ]);
+      const [files] = retryPage
+        ? [retryPage]
+        : await Promise.all([
+            requestWorkspaceFiles(
+              state,
+              workspace,
+              browserSearch ? "" : browserPath,
+              browserSearch,
+            ),
+            loadSessionWorkspaceArtifacts(state, Boolean(force)),
+          ]);
       if (!isCurrentListing()) {
         return;
       }
       let browser = files?.browser;
       let revealPath: string | undefined;
+      let lookupError: string | undefined;
       if (
         pendingReveal &&
         !browserSearch &&
         browser &&
         (browser.path === browserPath || browser.path === `./${browserPath}`) &&
         pendingReveal.slice(0, pendingReveal.lastIndexOf("/") + 1) ===
-          (browserPath ? `${browserPath}/` : "") &&
+          (browserPath ? `${browserPath.replace(/^\.\//, "")}/` : "") &&
         workspace.activeId === null
       ) {
         const entry = browser.entries.find(
@@ -431,7 +447,12 @@ export function loadSessionWorkspace(
           ? entry.kind === "file"
           : browser.truncated &&
             !deleted &&
-            (await confirmWorkspaceFile(state, workspace, files?.root, target));
+            (await confirmWorkspaceFile(state, workspace, files?.root, target).catch(
+              (error: unknown) => {
+                lookupError = formatUiError(error);
+                return false;
+              },
+            ));
         if (!isCurrentListing() || workspace.pendingReload) {
           return;
         }
@@ -442,6 +463,9 @@ export function loadSessionWorkspace(
             workspace.tree!.expandedPaths.push(browserPath);
           }
           workspace.catalogNavigation = captureSessionWorkspaceNavigation(workspace);
+          if (lookupError) {
+            setSessionWorkspaceError(workspace, lookupError);
+          }
           if (confirmed) {
             revealPath = target;
             workspace.activeId = sessionWorkspaceFileKey(sessionKey, files?.root, target);
@@ -454,7 +478,11 @@ export function loadSessionWorkspace(
           }
         }
       }
-      if (!workspace.pendingReload && workspace.pendingReveal === pendingReveal) {
+      if (
+        !workspace.error &&
+        !workspace.pendingReload &&
+        workspace.pendingReveal === pendingReveal
+      ) {
         workspace.pendingReveal = undefined;
       }
       if (workspace.list && workspace.list.root !== files?.root) {
@@ -482,10 +510,7 @@ export function loadSessionWorkspace(
         }
       }
     } catch (error) {
-      if (
-        isCurrentListing() &&
-        (!pendingReveal || (!workspace.pendingReload && workspace.activeId === null))
-      ) {
+      if (isCurrentListing()) {
         setSessionWorkspaceError(workspace, formatUiError(error));
       }
     } finally {

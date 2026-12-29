@@ -633,7 +633,14 @@ export function MobileWorkspaceContents(props: {
                 />
               )}
             </Show>
-            <Show when={view.status.kind === "ready"}>
+            <Show
+              when={
+                view.status.kind === "ready" ||
+                (view.status.kind === "error" &&
+                  props.workspace.readState?.pendingReveal &&
+                  list()?.browser)
+              }
+            >
               <For each={model().groups} keyed={(group) => group.kind}>
                 {(group) => (
                   <div class="chat-workspace-mobile__group">

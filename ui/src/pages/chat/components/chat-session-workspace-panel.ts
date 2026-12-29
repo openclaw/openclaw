@@ -143,7 +143,7 @@ export function createSessionWorkspaceProps(
     },
     onRetry: () => {
       clearWorkspaceTimer(workspace);
-      loadSessionWorkspace(state, workspace, true);
+      loadSessionWorkspace(state, workspace, "retry");
     },
     onBrowsePath: (path: string) => {
       clearWorkspaceTimer(workspace);

@@ -208,8 +208,12 @@ it.each([
   await workspace.readResult;
   if (interrupted) {
     expect(props().error).toContain("Reconnect the device");
+    expect(props().list?.browser).toEqual(page.browser);
     expect(props().activeId).toBeNull();
+    const listings = listFiles.mock.calls.length;
     props().onRetry();
+    await workspace.readResult;
+    expect(listFiles).toHaveBeenCalledTimes(listings);
   }
   createSessionWorkspaceProps(state, { expanded: true });
   await settled();
