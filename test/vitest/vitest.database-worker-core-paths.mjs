@@ -447,6 +447,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/tool-schema-quarantine.test.ts",
   "src/agents/embedded-agent-runner/run/attempt-bootstrap-prepare.test.ts",
   "src/agents/embedded-agent-runner/run/attempt-bundle-tools.test.ts",
+  "src/agents/embedded-agent-runner/run/attempt-late-notice.test.ts",
   "src/agents/embedded-agent-runner/run/attempt-late-result.test.ts",
   "src/agents/embedded-agent-runner/run/attempt-transcript-recovery.test.ts",
   "src/agents/embedded-agent-runner/run.compaction-runtime.test.ts",

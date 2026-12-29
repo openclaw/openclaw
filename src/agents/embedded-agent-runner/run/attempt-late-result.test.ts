@@ -238,7 +238,7 @@ it.each(
       const before = await loadTranscriptEvents(chat.target);
       const view = readView(sessionManager);
       await expect(startCleanup(caller, sessionManager, [user, failed]).done).rejects.toThrow(
-        "transcript changed while preparing suffix removal",
+        "Transcript changed while preparing rewrite",
       );
       expect(await loadTranscriptEvents(chat.target)).toEqual(before);
       expect(readView(sessionManager)).toEqual(view);
@@ -263,7 +263,7 @@ it.each(callers)(
       const before = await loadTranscriptEvents(chat.target);
       const view = readView(sessionManager);
       await expect(startCleanup(caller, sessionManager, [long, failed]).done).rejects.toThrow(
-        "transcript changed while preparing suffix removal",
+        "Transcript changed while preparing rewrite",
       );
       expect(await loadTranscriptEvents(chat.target)).toEqual(before);
       expect(JSON.stringify(before)).toContain("steered-run");

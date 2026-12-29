@@ -1027,7 +1027,7 @@ function maybeEmitFailureAlert(
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
-    previousAlertNotDelivered?: boolean;
+    previousAlert?: CronFailureNotificationDelivery;
     deferredNotifications: DeferredCronNotifications;
     eventPlan?: CronRunEventPlan;
   },
@@ -1162,7 +1162,7 @@ function maybeEmitFailureAlert(
       params.job,
       alertConfig,
       incident,
-      params.previousAlertNotDelivered,
+      params.previousAlert?.status === "not-delivered",
     );
     if (!notification) {
       return;
@@ -1217,7 +1217,7 @@ function maybeEmitFailureAlert(
     ...(transportOnly && !params.hadPotentialSideEffects ? { skipSessionFallback: true } : {}),
     job,
     payload,
-    ...(missingCreatorChannel && alertConfig.mode === "webhook"
+    ...(alertConfig.mode === "webhook"
       ? { ownerFallbackText: payloadFor(AGENT_SESSION_NOTICE).text }
       : {}),
     runAtMs: params.runAtMs,
@@ -1234,13 +1234,19 @@ function maybeEmitFailureAlert(
         error: params.error,
         errorReason: params.errorReason,
         runAtMs: params.runAtMs,
+        previousFailureAlert: params.previousAlert,
         terminal,
       }),
     });
     return;
   }
   if (params.hadPotentialSideEffects) {
-    alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
+    const guidance =
+      "This run may have made changes, so it was not retried. Check what changed. Run it again only if needed.";
+    alert.payload.text = `${alert.payload.text}\n${guidance}`;
+    if (alert.ownerFallbackText) {
+      alert.ownerFallbackText += `\n${guidance}`;
+    }
   }
   params.deferredNotifications.push(alert);
 }
@@ -1315,7 +1321,6 @@ export function finalizeCronFailureNotifications(
   ) {
     params.job.state.lastFailureNotificationDeliveryStatus = "unknown";
   }
-  const previousAlertNotDelivered = params.previousAlert?.status === "not-delivered";
   if (
     (params.result.status === "error" || params.result.status === "skipped") &&
     !params.pendingTransientRetry
@@ -1340,7 +1345,7 @@ export function finalizeCronFailureNotifications(
       ),
       streakCount,
       terminalOneShot: params.terminalOneShot,
-      previousAlertNotDelivered,
+      previousAlert: params.previousAlert,
       deferredNotifications: params.deferredNotifications,
     });
   } else if (
@@ -1359,32 +1364,33 @@ export function finalizeCronFailureNotifications(
         errorReason: params.job.state.lastErrorReason,
         route: params.alertConfig,
       }),
-      previousAlertNotDelivered,
+      params.previousAlert?.status === "not-delivered",
     );
     if (!notification) {
       return;
     }
     const job = cronNotificationJob(params.job);
     const route = params.alertConfig;
-    const detailLines =
-      route.mode === "webhook"
-        ? [
-            `Last error: ${truncateUtf16Safe(params.job.state.lastDeliveryError?.trim() || "unknown reason", 200)}`,
-          ]
-        : cronFailureDetailLines(params.job.state.lastErrorReason);
     const jobName = job.name || job.id;
-    const headline =
-      route.mode === "webhook"
-        ? `Automation "${jobName}" delivery failed`
-        : `Automation “${jobName}” finished, but OpenClaw couldn’t deliver the result.`;
+    const ownerFallbackText = [
+      `Automation “${jobName}” finished, but OpenClaw couldn’t deliver the result.`,
+      ...cronFailureDetailLines(params.job.state.lastErrorReason),
+    ].join("\n");
     const payload: ReplyPayload = {
-      text: [headline, ...detailLines].join("\n"),
+      text:
+        route.mode === "webhook"
+          ? [
+              `Automation "${jobName}" delivery failed`,
+              `Last error: ${truncateUtf16Safe(params.job.state.lastDeliveryError?.trim() || "unknown reason", 200)}`,
+            ].join("\n")
+          : ownerFallbackText,
     };
     params.deferredNotifications.push({
       kind: "failure-alert",
       ...(notification === "retry" ? { skipSessionFallback: true } : {}),
       job,
       payload,
+      ...(route.mode === "webhook" ? { ownerFallbackText } : {}),
       runAtMs: params.result.startedAt,
       route,
     });

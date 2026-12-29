@@ -90,6 +90,7 @@ import { captureChatSendReplyTargets, prepareActiveSteerInput } from "./chat-sen
 import {
   admitChatSendUploads,
   assertChatSendExclusiveAdmission,
+  isChatSendSessionAwaitingResult,
   assertChatSendWorkAdmissionCurrent,
   createChatSendWorkAdmission,
   consumeChatSendAdmissionRetry,
@@ -472,7 +473,8 @@ export async function admitChatSend(
             agentId,
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
-          }) === undefined;
+          }) === undefined &&
+          !isChatSendSessionAwaitingResult(session, latestEntry);
         if (p.requireIdle && !idleForInput) {
           throw new Error(CHAT_SESSION_BUSY);
         }
