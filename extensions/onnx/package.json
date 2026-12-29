@@ -38,8 +38,20 @@
       ],
       "staticAssets": [
         {
-          "source": "scripts/export-gliclass-instruct.py",
-          "output": "scripts/export-gliclass-instruct.py"
+          "source": "scripts/export-gliclass-instruct.mjs",
+          "output": "scripts/export-gliclass-instruct.mjs"
+        },
+        {
+          "source": "scripts/gliclass-graph.mjs",
+          "output": "scripts/gliclass-graph.mjs"
+        },
+        {
+          "source": "scripts/gliclass-instruct-base.json.gz",
+          "output": "scripts/gliclass-instruct-base.json.gz"
+        },
+        {
+          "source": "scripts/gliclass-instruct-edge.json.gz",
+          "output": "scripts/gliclass-instruct-edge.json.gz"
         }
       ]
     },

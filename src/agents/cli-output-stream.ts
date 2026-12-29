@@ -536,12 +536,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           ? nativeReplies.coveredByResult(finalMessageText.trimEnd(), resumeCheckpointId)
           : undefined;
       const completedInterim = interim && completedText;
+      const resultOnlyClose = resultNativeIds.size > 0 && !nativeReplies.lastResponseId;
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
         ...result,
         ...(taskEchoes && { taskEchoes }),
         ...(!interim &&
-          output?.answerNativeIds && {
+          (output?.answerNativeIds || resultOnlyClose) && {
             finalNativeId: nativeReplies.lastResponseId ?? null,
           }),
         ...(output?.taskNotificationParts && {

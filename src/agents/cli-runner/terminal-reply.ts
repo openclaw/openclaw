@@ -74,8 +74,14 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
             : "";
         })
       : [];
+  const emptyClose =
+    prepared.terminalReply.disposition === "empty" &&
+    !output.errorText &&
+    !output.terminalFailure &&
+    !output.terminalInterruption &&
+    !output.yielded;
   const earlierText =
-    prepared.terminalReply.disposition === "silent" || echoesMirror
+    prepared.terminalReply.disposition === "silent" || emptyClose || echoesMirror
       ? earlierParts.filter(Boolean).join("\n")
       : "";
   const terminalReply = earlierText

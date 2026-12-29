@@ -215,30 +215,54 @@ function mergeInterimAnswers(
           reply.messageId !== last?.reply.messageId ||
           reply.cliSessionId !== last?.reply.cliSessionId,
       );
-    const rendered =
-      keepWhole && separate ? markdownToIR(text, { tableMode: "block" }).text : undefined;
+    const rendered = keepWhole && separate ? markdownToIR(text, { tableMode: "block" }) : undefined;
     let visibleOffset = 0;
     const addUncovered = (end: number, fragment?: string) => {
       if (rendered === undefined || visibleOffset < 0) {
         addGap(text.slice(offset, end));
         return;
       }
-      const start = fragment ? rendered.indexOf(fragment, visibleOffset) : rendered.length;
+      const start = fragment
+        ? rendered.text.indexOf(fragment, visibleOffset)
+        : rendered.text.length;
       if (start < 0) {
         visibleOffset = -1;
         addGap(text.slice(offset, end));
         return;
       }
-      const visibleGap = rendered.slice(visibleOffset, start);
+      const gapStart = visibleOffset;
       visibleOffset = start + (fragment?.length ?? 0);
-      if (visibleGap.trim()) {
-        const rawGap = text.slice(offset, end);
-        addGap(
-          markdownToIR(rawGap.trim(), { tableMode: "block" }).text.trim() === visibleGap.trim()
-            ? rawGap
-            : visibleGap,
-        );
+      let gap = rendered.text.slice(gapStart, start);
+      if (!gap.trim()) {
+        return;
       }
+      const raw = text.slice(offset, end);
+      if (markdownToIR(raw.trim(), { tableMode: "block" }).text.trim() === gap.trim()) {
+        addGap(raw);
+        return;
+      }
+      let sourceEnd = end;
+      for (const link of rendered.links.toReversed()) {
+        if (link.start < gapStart || link.end > start) {
+          continue;
+        }
+        const span = projection?.links.findLast(
+          (candidate) =>
+            candidate.sourceStart >= offset &&
+            candidate.sourceEnd <= sourceEnd &&
+            candidate.href === link.href &&
+            projection.search.slice(candidate.start, candidate.end) ===
+              rendered.text.slice(link.start, link.end),
+        );
+        if (span) {
+          gap =
+            gap.slice(0, link.start - gapStart) +
+            text.slice(span.sourceStart, span.sourceEnd) +
+            gap.slice(link.end - gapStart);
+          sourceEnd = span.sourceStart;
+        }
+      }
+      addGap(gap);
     };
     offset = 0;
     for (const match of matches) {

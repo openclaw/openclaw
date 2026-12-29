@@ -93,6 +93,24 @@ async function transcriptMessages(target: Parameters<typeof loadTranscriptEvents
 const titledLink = '[Details](https://example.com "Release notes")';
 it.each([
   { link: "[Details](https://example.com)", tail: [] },
+  {
+    answer: "**[Build log](https://example.com/log) and Details**",
+    head: ["[Build log](https://example.com/log) and"],
+    link: "Details",
+    tail: [],
+  },
+  {
+    answer: "**Details and [Build log](https://example.com/log)**",
+    link: "Details",
+    tail: ["and [Build log](https://example.com/log)"],
+  },
+  {
+    answer:
+      '*[Build log](https://example.com/log) and Details and [Notes](https://example.org "More")*',
+    head: ["[Build log](https://example.com/log) and"],
+    link: "Details",
+    tail: ['and [Notes](https://example.org "More")'],
+  },
   { link: "[Build report](https://example.com)", tail: [], label: "Build" },
   { link: "[Build report](https://example.com)", tail: [], label: "report" },
   { link: "[Build report](https://example.com)", tail: [], label: "Build", continuation: "report" },
@@ -125,7 +143,7 @@ it.each([
   },
 ])(
   "keeps links on separate records through a transcript hook %j",
-  async ({ link, tail, second, label = "Details", continuation }) => {
+  async ({ link, tail, second, label = "Details", continuation, answer, head = [] }) => {
     const { persist, target } = await transcriptFixture("native-link");
     const registry = createEmptyPluginRegistry();
     const seen: string[] = [];
@@ -155,11 +173,18 @@ it.each([
         nativeReplies: [...labels, { ...native, externalId: "closing", text: "NO_REPLY" }],
         preserveNativeWrites: true,
         sourceReplyWasDelivered: false,
-        nativeFallbackParts: [[link, ...tail].join("\n\n"), ""],
+        nativeFallbackParts: [answer ?? [link, ...tail].join("\n\n"), ""],
       }),
     );
-    expect(seen).toEqual([...(continuation ? ["NO_REPLY"] : []), link, ...tail, "NO_REPLY"]);
+    expect(seen).toEqual([
+      ...head,
+      ...(continuation ? ["NO_REPLY"] : []),
+      link,
+      ...tail,
+      "NO_REPLY",
+    ]);
     expect(await transcriptMessages(target)).toMatchObject([
+      ...head.map((text) => ({ content: [{ text }] })),
       ...(continuation
         ? [{ content: [{ text: "NO_REPLY" }], __openclaw: { externalId: "label" } }]
         : []),

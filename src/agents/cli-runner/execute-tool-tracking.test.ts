@@ -11,6 +11,7 @@ import type { CliNativeReply } from "../cli-output-contracts.js";
 import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
+import type { RunModelWorkState } from "../embedded-agent-runner/run/retry-budget.js";
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
 import { resolveCliAssistantRows } from "./assistant-rows.js";
 import { buildCliRunResult } from "./cli-run-settlement.js";
@@ -27,8 +28,12 @@ function createSteerRecorder(content = "Follow-up") {
   });
 }
 
-function createTracking() {
+function createTracking(modelWorkState?: RunModelWorkState) {
   const context = buildPreparedCliRunContext();
+  if (modelWorkState) {
+    context.params.trigger = "cron";
+    context.params.modelWorkState = modelWorkState;
+  }
   context.preparedBackend.mcpClientGrantCapture = {
     transportToken: "test-token",
     adoptProcessToken: vi.fn(),
@@ -198,6 +203,38 @@ describe("CLI conversation delivery evidence", () => {
       }
     },
   );
+});
+
+it.each([0, 1])("settles a cron denial from a loopback exec exit %i", (exitCode) => {
+  const work: RunModelWorkState = {
+    hasModelWork: true,
+    pendingCronExecDenial: {
+      kind: "execution_denied",
+      source: "tool",
+      toolName: "exec",
+      code: "SYSTEM_RUN_DENIED",
+      message: "allowlist miss",
+      fatalForCron: true,
+    },
+  };
+  const tracking = createTracking(work);
+  const call = { toolName: "exec", args: {} };
+  const capture = markMcpLoopbackToolCallStarted({ captureKey: "deadline-test", ...call });
+  if (!capture) {
+    throw new Error("expected captured exec call");
+  }
+  try {
+    recordMcpLoopbackToolCallResult({
+      captureHandle: capture,
+      ...call,
+      outcome: "completed",
+      result: { details: { status: "completed", exitCode } },
+    });
+    expect(work.pendingCronExecDenial === undefined).toBe(exitCode === 0);
+  } finally {
+    markMcpLoopbackToolCallFinished(capture);
+    tracking.finalizeCapture(() => {});
+  }
 });
 
 it("carries a loopback tool's sign-in button to the CLI reply", () => {
@@ -615,6 +652,70 @@ describe("CLI message send evidence", () => {
       ]);
     },
   );
+
+  it.each(["", "  "])("keeps a result-only answer before an empty success %j", (closing) => {
+    const { context, tracking, send } = startSteeredTurn();
+    tracking.onInputSubmitted(true, createSteerRecorder());
+    send("Steered answer", true);
+    const parser = createClaudeParser();
+    const result = { type: "result", subtype: "success", session_id: "session" };
+    parser.push(
+      joinJsonlFrames(
+        { type: "system", subtype: "init", session_id: "session" },
+        { ...result, result: "Original answer", openclaw_interim_result: true },
+        { ...result, result: closing },
+        "",
+      ),
+    );
+    parser.finish();
+    const output = tracking.withExecutionEvidence(parser.getOutput()!);
+    const preparedReply = prepareCliRunTerminalReply(context, output);
+    const delivered = buildCliRunResult({
+      context,
+      output,
+      preparedReply,
+      usedHistoryPrompt: false,
+      userTurnHandled: true,
+      sessionBindingDisabled: false,
+      preparedContextAgentMeta: {},
+    });
+    expect(delivered.payloads?.map((payload) => payload.text)).toEqual([
+      "Steered answer",
+      "Original answer",
+    ]);
+    const rows = resolveCliAssistantRows({
+      output,
+      cliSessionId: "session",
+      nativeReplies: [],
+      nativeFallbackParts: preparedReply.nativeFallbackParts,
+      finalMessageText: preparedReply.nativeFinalText,
+      sourceReplyWasDelivered: preparedReply.sourceReplyMirror.delivered,
+    });
+    expect(rows.text).toBe("Original answer");
+    expect(rows.nativeIdentity).toBeUndefined();
+    expect(rows.nativeReplies).toEqual([]);
+  });
+
+  it.each([
+    { terminalFailure: { reason: "max_turns" as const } },
+    { terminalInterruption: { reason: "aborted" as const } },
+    { errorText: "failed" },
+    { yielded: true as const },
+  ])("does not turn an incomplete close into a completed answer for %j", (failure) => {
+    const { context, tracking, send } = startSteeredTurn();
+    tracking.onInputSubmitted(true, createSteerRecorder());
+    send("Steered answer", true);
+    const output = tracking.withExecutionEvidence({
+      ...failure,
+      text: "Original answer",
+      rawFinalText: "",
+      textParts: ["Original answer"],
+      answerNativeIds: { 0: [] },
+    });
+    const prepared = prepareCliRunTerminalReply(context, output);
+    expect(prepared.nativeFallbackParts).toBeUndefined();
+    expect(prepared.text).not.toBe("Original answer");
+  });
 
   it.each(["NO_REPLY", "Steered answer"])(
     "keeps completed answers when the closing result is %s",
@@ -1109,9 +1210,17 @@ describe("CLI message send evidence", () => {
     expect(rows.nativeIdentity?.externalId).toBe("closing");
   });
 
-  it.each(["separate", "inline"])(
-    "keeps commentary from a tool call (%s) off a result-only close",
-    (mode) => {
+  it.each([
+    { mode: "separate", interim: true },
+    { mode: "inline", interim: true },
+    { mode: "separate", interim: false },
+    { mode: "inline", interim: false },
+  ])(
+    "keeps $mode tool commentary off a result-only close with interim=$interim",
+    ({ mode, interim }) => {
+      const { context, tracking, send } = startSteeredTurn();
+      tracking.onInputSubmitted(true, createSteerRecorder());
+      send("Steered answer", true);
       const replies: CliNativeReply[] = [];
       const parser = createClaudeParser({
         onNativeReply: (reply) => replies.push(reply),
@@ -1135,8 +1244,12 @@ describe("CLI message send evidence", () => {
       parser.push(
         joinJsonlFrames(
           { type: "system", subtype: "init", session_id: "session" },
-          row("first", "answer", { type: "text", text: "First." }),
-          { ...result, result: "First.", openclaw_interim_result: true },
+          ...(interim
+            ? [
+                row("first", "answer", { type: "text", text: "First." }),
+                { ...result, result: "First.", openclaw_interim_result: true },
+              ]
+            : []),
           ...(mode === "separate"
             ? [row("note", "progress", progress), row("tool", "progress", tool)]
             : [row("note", "progress", progress, tool)]),
@@ -1145,18 +1258,19 @@ describe("CLI message send evidence", () => {
         ),
       );
       parser.finish();
-      const output = parser.getOutput()!;
+      const output = tracking.withExecutionEvidence(parser.getOutput()!);
+      const prepared = prepareCliRunTerminalReply(context, output);
       expect(output.resumeCheckpointId).toBe(mode === "separate" ? "tool" : "note");
       const rows = resolveCliAssistantRows({
         output,
         cliSessionId: "session",
         nativeReplies: replies,
-        nativeFallbackParts: ["First.", ""],
-        finalMessageText: "Closing.",
-        sourceReplyWasDelivered: false,
+        nativeFallbackParts: prepared.nativeFallbackParts,
+        finalMessageText: prepared.nativeFinalText,
+        sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
       });
       expect(rows.nativeReplies).toMatchObject([
-        { externalId: "first", text: "First." },
+        ...(interim ? [{ externalId: "first", text: "First." }] : []),
         { externalId: "note", text: "Checking.", phase: "commentary" },
       ]);
       expect(rows.text).toBe("Closing.");

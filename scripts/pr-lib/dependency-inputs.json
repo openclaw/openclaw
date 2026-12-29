@@ -85,7 +85,21 @@
     "extensions",
     "git-hooks"
   ],
-  "auditSha256": "d7cd7171e5285f2c55368cb2e31478a78ae6edcef2853bc14d47ddcfb87e0978",
+  "auditSha256": "7cf9ec7b8ce064bac7a625914906e3af25345c22173f300bc28a5262bdb94da1",
+  "manifestMetadata": {
+    "package.json": {
+      "blob": "6a1964cc468e1f07a5fc72e68f46854be31a012e",
+      "field": "testCommands"
+    },
+    ".agents/skills/telegram-e2e-userbot/runtime/package.json": {
+      "blob": "c3244426617741b17e63d2d6e58db080ee5761c2",
+      "field": "testCommands"
+    },
+    "extensions/onnx/package.json": {
+      "blob": "2e28f2cff700882165b819e026bea294e6b5cdb7",
+      "field": "staticAssets"
+    }
+  },
   "runtime": {
     "platform": "darwin",
     "arch": "arm64",
