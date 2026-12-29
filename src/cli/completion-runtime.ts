@@ -399,12 +399,13 @@ export function resolveCompletionProfilePath(
   );
 }
 
-function isBashSyntaxValid(script: string): Promise<boolean | undefined> {
+function isBashSyntaxValid(script: string, extglob = false): Promise<boolean | undefined> {
   if (process.platform === "win32") {
     return Promise.resolve(undefined);
   }
   return new Promise((resolve) => {
-    const child = execFile("bash", ["-n"], { timeout: 10_000 }, (error) => {
+    const args = extglob ? ["-O", "extglob", "-n"] : ["-n"];
+    const child = execFile("bash", args, { timeout: 10_000 }, (error) => {
       if (!error) {
         resolve(true);
         return;
@@ -426,14 +427,16 @@ async function removeHooksKeepingBashSyntax(
   if (hookCount === 0 || removed === original || (await isBashSyntaxValid(removed)) !== false) {
     return removed;
   }
-  const originalValid = await isBashSyntaxValid(original);
+  const plainValid = await isBashSyntaxValid(original);
+  const extglob = plainValid === false && !retireWhenUnverified;
+  const originalValid = extglob ? await isBashSyntaxValid(original, true) : plainValid;
   if (originalValid === undefined || (!originalValid && !retireWhenUnverified)) {
     return removed;
   }
   const retired = new Set(Array.from({ length: hookCount }, (_, index) => index));
   for (let index = 0; index < hookCount; index += 1) {
     retired.delete(index);
-    if ((await isBashSyntaxValid(render(retired))) !== true) {
+    if ((await isBashSyntaxValid(render(retired), extglob)) !== true) {
       retired.add(index);
     }
   }

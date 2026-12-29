@@ -357,14 +357,14 @@ it("preserves unrelated sources during installation and selected-state removal",
     await fs.chmod(file, 0o640);
   }
   const opts = { stateDirs: [stateDir, keptState], preservePaths: [keptState] };
-  const tree = await fs.readdir(homeDir);
+  const tree = (await fs.readdir(homeDir)).toSorted();
   for (const removal of [{ dryRun: true }, { assertCurrent: () => {} }] as const) {
     await expect(removeCompletionRegistrations({ ...opts, ...removal })).resolves.toEqual(profiles);
     for (const file of profiles) {
       await expect(fs.readFile(file)).resolves.toEqual("dryRun" in removal ? content : expected);
       await expectProfileMode(file);
     }
-    expect(await fs.readdir(homeDir)).toEqual(tree);
+    expect((await fs.readdir(homeDir)).toSorted()).toEqual(tree);
   }
 });
 
@@ -573,14 +573,23 @@ it.skipIf(process.platform === "win32").for([
   },
 );
 
-it.skipIf(process.platform === "win32")(
-  "retires a guarded Bash hook in a profile shared with Zsh during state removal",
-  async ({ homeDir, stateDir }) => {
+it.skipIf(process.platform === "win32").for([
+  [
+    "with extended patterns",
+    (body: string, after: string) => guardedBash(body, after, extglobPrefix),
+  ],
+  [
+    "in a negated subshell",
+    (body: string, after: string) => `!(\n${body}\n)\nexport AFTER_GUARD=kept\n${after}`,
+  ],
+] as const)(
+  "retires a guarded Bash hook %s in a profile shared with Zsh during state removal",
+  async ([, profile], { homeDir, stateDir }) => {
     const profilePath = path.join(homeDir, ".bashrc");
     const cachePath = await writeCompletionCache("bash", "complete -W 'doctor' openclaw\n");
     await writeText(
       profilePath,
-      guardedBash(`source "${cachePath}"`, `\n${cachedBashHook(cachePath)}\n`),
+      profile(`source "${cachePath}"`, `\n${cachedBashHook(cachePath)}\n`),
     );
     await fs.symlink(profilePath, path.join(homeDir, ".zshrc"));
 
@@ -589,7 +598,7 @@ it.skipIf(process.platform === "win32")(
     ]);
     await fs.rm(cachePath);
 
-    await expect(readProfile(profilePath)).resolves.toBe(guardedBash("true", "\n"));
+    await expect(readProfile(profilePath)).resolves.toBe(profile("true", "\n"));
     expect(loadBashProfile(profilePath)).toMatchObject({ stderr: "", stdout: "kept\n" });
   },
 );
