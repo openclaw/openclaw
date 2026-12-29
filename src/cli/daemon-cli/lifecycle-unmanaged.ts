@@ -40,7 +40,7 @@ import {
   renderGatewayPortHealthDiagnostics,
   waitForGatewayHealthyListener,
 } from "./restart-health.js";
-import { processHoldsPortListeners } from "./restart-port-ownership.js";
+import { processHoldsLoopbackPort } from "./restart-port-ownership.js";
 import type { DaemonLifecycleOptions } from "./types.js";
 
 async function assertUnmanagedGatewayRestartEnabled(port: number): Promise<void> {
@@ -84,15 +84,18 @@ export async function signalGatewayRestart(
     ? { force: true, drainBudgetMs: params.restartIntent.waitMs }
     : params.restartIntent;
   const recordedPid = params.ownerLease?.pid ?? params.lockOwnerPid;
+  let identifiedThroughProc = false;
   const findListenerPids = async () => {
     const pids = findVerifiedGatewayListenerPidsOnPortSync(port, { env: params.env });
-    // The lookup also hides our own ancestors: a Gateway must not restart under its own command.
-    return pids.length === 0 &&
-      recordedPid &&
-      !getSelfAndAncestorPidsSync().has(recordedPid) &&
-      (await processHoldsPortListeners(recordedPid, port))
-      ? [recordedPid]
-      : pids;
+    if (pids.length > 0 || recordedPid === undefined) {
+      return pids;
+    }
+    const commandRunsUnderGateway = getSelfAndAncestorPidsSync().has(recordedPid);
+    if (commandRunsUnderGateway || !(await processHoldsLoopbackPort(recordedPid, port))) {
+      return pids;
+    }
+    identifiedThroughProc = true;
+    return [recordedPid];
   };
   const pids = await findListenerPids();
   if (pids.length === 0) {
@@ -207,6 +210,7 @@ export async function signalGatewayRestart(
     result: "restarted" as const,
     pid,
     previousLockIdentity,
+    requireVerifiedListener: identifiedThroughProc,
     message: `Gateway restart request sent to ${params.processLabel} process on port ${port}: ${pid}.`,
   };
 }
@@ -274,6 +278,7 @@ export async function runExternalSupervisorRestart(opts: DaemonLifecycleOptions)
       attempts: healthWait.attempts,
       delayMs: DEFAULT_RESTART_HEALTH_DELAY_MS,
       previousLockIdentity: signaled.previousLockIdentity,
+      requireVerifiedListener: signaled.requireVerifiedListener,
       waitIndefinitelyForPreviousOwner: healthWait.waitIndefinitelyForPreviousOwner,
       signal: getAsyncWorkSignal(),
     });

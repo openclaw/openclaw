@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer, type AddressInfo } from "node:net";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -133,26 +134,63 @@ it.each([
 });
 
 it.runIf(process.platform === "linux").each([
-  { holder: "the replacement Gateway", pid: process.pid, healthy: true },
-  { holder: "another process", pid: process.ppid, healthy: false },
-])("checks a changed port without lsof when $holder listens", async ({ pid, healthy }) => {
-  const server = createServer().listen(0, "127.0.0.1");
+  { move: "an unchanged", holder: "the replacement", host: "127.0.0.1", healthy: true },
+  { move: "an unchanged", holder: "another process", host: "127.0.0.1", healthy: false },
+  { move: "a changed", holder: "the replacement", host: "0.0.0.0", healthy: true },
+  { move: "a changed", holder: "the replacement", host: "::", healthy: false },
+  { move: "a changed", holder: "another process", host: "127.0.0.1", healthy: false },
+])("checks $move port through /proc when $holder holds $host", async (scenario) => {
+  const server = createServer().listen(0, scenario.host);
   await once(server, "listening");
   try {
     const { port } = server.address() as AddressInfo;
-    inspectPortUsage.mockResolvedValue(
-      portUsage([], { port, status: "busy", errors: ["spawn lsof ENOENT"] }),
-    );
+    inspectPortUsage.mockResolvedValue(portUsage([], { port, status: "busy", errors: ["ENOENT"] }));
+    const pid = scenario.holder === "the replacement" ? process.pid : process.ppid;
     const previousLockIdentity = mockGatewayLockReplacement({ pid, port });
 
-    const snapshot = await waitForListener({ previousLockIdentity });
+    const snapshot = await waitForListener({
+      previousLockIdentity,
+      ...(scenario.move === "an unchanged" ? { port, requireVerifiedListener: true } : {}),
+    });
 
-    expect(snapshot.healthy).toBe(healthy);
-    expect(callGateway).toHaveBeenCalledTimes(healthy ? 1 : 0);
+    expect(snapshot.healthy).toBe(scenario.healthy);
+    expect(callGateway).toHaveBeenCalledTimes(scenario.healthy ? 1 : 0);
   } finally {
     server.close();
   }
 });
+
+it.runIf(process.platform === "linux")(
+  "ignores another process on the same port of another address",
+  async () => {
+    const replacement = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const server = require("node:net").createServer();
+         server.listen(0, "127.0.0.1", () => process.send(server.address().port));`,
+      ],
+      { stdio: ["ignore", "ignore", "ignore", "ipc"] },
+    );
+    const other = createServer();
+    try {
+      const [port] = (await once(replacement, "message")) as [number];
+      other.listen(port, "127.0.0.2");
+      await once(other, "listening");
+      inspectPortUsage.mockResolvedValue(
+        portUsage([], { port, status: "busy", errors: ["ENOENT"] }),
+      );
+      const previousLockIdentity = mockGatewayLockReplacement({ pid: replacement.pid, port });
+
+      const snapshot = await waitForListener({ previousLockIdentity });
+
+      expect(snapshot.healthy).toBe(true);
+    } finally {
+      other.close();
+      replacement.kill();
+    }
+  },
+);
 
 it.each([
   { move: "on the same port", port: 18789 },

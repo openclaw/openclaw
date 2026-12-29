@@ -96,7 +96,7 @@ vi.mock("../../infra/gateway-processes.js", () => ({
 // mock-isolation: The fixture owns process identities; restart-health-external.test.ts covers /proc.
 vi.mock("./restart-port-ownership.js", async (original) => ({
   ...(await original<typeof import("./restart-port-ownership.js")>()),
-  processHoldsPortListeners: mocks.holdsPort,
+  processHoldsLoopbackPort: mocks.holdsPort,
 }));
 vi.mock("../../gateway/probe.js", () => ({
   probeGateway: mocks.probeGateway,
@@ -236,6 +236,9 @@ it("restarts the recorded foreground owner when no listener can be identified", 
     }),
   );
   expect(mocks.holdsPort).toHaveBeenCalledWith(owner.pid, owner.port);
+  expect(mocks.waitForGatewayHealthyListener).toHaveBeenLastCalledWith(
+    expect.objectContaining({ requireVerifiedListener: true }),
+  );
   expect(mocks.signalPid).not.toHaveBeenCalled();
 });
 
