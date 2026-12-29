@@ -8,10 +8,12 @@ import { preparePendingInputStore } from "../config/sessions/session-pending-inp
 import {
   isFinalInputCompletion,
   readOwedKind,
+  restagePendingInputMessageJson,
   type OwedKind,
 } from "../config/sessions/session-pending-input-value.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import type { ChatRef } from "./chat-ref.js";
 
 type OwedOriginFacts = Readonly<{
@@ -98,6 +100,7 @@ export async function owe(item: Owed): Promise<void> {
 }
 
 export async function fold(first: Owed, others: readonly Owed[]): Promise<void> {
+  const messageJson = JSON.stringify(owedMessage(first));
   const opened = await openOwed(first);
   if (!opened?.pending) {
     await opened?.store.release();
@@ -105,23 +108,45 @@ export async function fold(first: Owed, others: readonly Owed[]): Promise<void> 
   }
   const { store, identity, snapshot, pending } = opened;
   try {
-    await store.mutate(
-      {
-        ...identity,
-        kind: "stage",
-        expected: snapshot,
-        trackCompletion: false,
-        runId: pending.run_id,
-        requestHash: pending.request_hash,
-        lifecycleGeneration: pending.lifecycle_generation,
-        inputId: pending.input_id,
-        messageJson: JSON.stringify(owedMessage(first)),
-        absorbedIdempotencyKeys: others.map((other) => other.id),
-      },
-      () => {},
+    try {
+      await store.mutate(
+        {
+          ...identity,
+          kind: "stage",
+          expected: snapshot,
+          trackCompletion: false,
+          runId: pending.run_id,
+          requestHash: pending.request_hash,
+          lifecycleGeneration: pending.lifecycle_generation,
+          inputId: pending.input_id,
+          messageJson,
+          absorbedIdempotencyKeys: others.map((other) => other.id),
+        },
+        () => {},
+      );
+    } finally {
+      await store.release();
+    }
+  } catch (error) {
+    if (!hasSqliteWorkerOutcomeUnknown(error)) {
+      throw error;
+    }
+    const { rows } = await readSessionQueuedInputPage(
+      { ...first.to, sessionId: identity.sessionId },
+      { id: pending.input_id },
     );
-  } finally {
-    await store.release();
+    const saved = rows[0];
+    if (
+      !saved ||
+      saved.idempotency_key !== identity.idempotencyKey ||
+      saved.run_id !== pending.run_id ||
+      saved.request_hash !== pending.request_hash ||
+      saved.lifecycle_generation !== pending.lifecycle_generation ||
+      saved.message_json === pending.message_json ||
+      saved.message_json !== restagePendingInputMessageJson(pending.message_json, messageJson)
+    ) {
+      throw error;
+    }
   }
 }
 
