@@ -206,8 +206,7 @@ suite.define(() => {
         async ({ page }) => {
           await openChat(page);
           await openSidebarFromRail(page);
-          await twoFrames(page);
-          await page.waitForTimeout(300);
+          await waitForPanelGeometry(page);
           const closedWidth = await composerWidth(page);
 
           await page.locator(".chat-pane__panels-toggle").first().click();
@@ -331,6 +330,46 @@ suite.define(() => {
           return w.heldFrames;
         });
         expect(held.every(Boolean)).toBe(true);
+      },
+    );
+  });
+
+  it("reopens Sessions after widening when a saved wide dock is clamped by the cap", async () => {
+    const layout = {
+      columns: [
+        {
+          id: "side-panel-column",
+          side: "right",
+          panels: [
+            { id: "conversation", slot: "conversation" },
+            { id: "files", slot: "files" },
+          ],
+          activePanelId: "files",
+          width: 900,
+          height: 360,
+        },
+      ],
+      mainPanelId: "conversation",
+      open: true,
+    };
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1600, height: 878 } },
+      async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, {
+          sidebarSessionLayouts: { [SESSION_KEY]: layout },
+        });
+        await openChat(page);
+        await waitForPanelGeometry(page);
+        await page.locator(".sidebar-region--side-visible").waitFor();
+        await expectSidebar(page, "open");
+
+        await page.setViewportSize({ width: 1280, height: 878 });
+        await twoFrames(page);
+        await expectSidebar(page, "collapsed");
+
+        await page.setViewportSize({ width: 1430, height: 878 });
+        await twoFrames(page);
+        await expectSidebar(page, "open");
       },
     );
   });
