@@ -313,8 +313,13 @@ async function extractProviderErrorInfo(
     : rawBody;
   const body = redactProviderErrorBody(safeBody);
   const selected = retryAdvice?.attemptLabels;
-  const activeCode = selected?.code && redactSensitiveText(selected.code);
-  const activeType = selected?.type && redactSensitiveText(selected.type);
+  const redactLabel = (label?: string) =>
+    label &&
+    (options?.requestHeaders
+      ? redactProviderResponseErrorText(label, options.requestHeaders)
+      : redactSensitiveText(label));
+  const activeCode = redactLabel(selected?.code);
+  const activeType = redactLabel(selected?.type);
   try {
     const metadata = resolveProviderErrorPayloadMetadata(JSON.parse(safeBody));
     return {

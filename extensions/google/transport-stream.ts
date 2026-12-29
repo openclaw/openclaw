@@ -485,6 +485,7 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
     if (!response.ok) {
       attemptSignal?.clearDeadline();
       throw await createProviderHttpError(response, params.errorPrefix, {
+        requestHeaders: params.headers,
         includeRetryFloor:
           params.kind === "google-vertex" &&
           params.options?.openclawProviderRetryManaged &&

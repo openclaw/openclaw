@@ -514,12 +514,21 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
         records.push(error);
       }
     }
-    const nested = HTTP_DIAGNOSTIC_FIELDS.map((key) => collect(payload[key], depth + 1));
+    const activeError = asOptionalRecord(payload.error);
+    const hasActiveLabels = Boolean(
+      normalizeOptionalString(activeError?.code) ?? normalizeOptionalString(activeError?.type),
+    );
+    const nested = HTTP_DIAGNOSTIC_FIELDS.map((key) => {
+      const child = collect(payload[key], depth + 1);
+      return hasActiveLabels && (key === "message" || key === "error_description")
+        ? undefined
+        : child;
+    });
     const selectedNested = nested.find((entry) => entry?.attemptLabels !== undefined);
     if (selectedNested) {
       return selectedNested;
     }
-    const labels = [asOptionalRecord(payload.error), payload, selectedAttempt];
+    const labels = [activeError, payload, selectedAttempt];
     const parameterRejected =
       labels.some(
         (entry) => normalizeLowercaseStringOrEmpty(entry?.code) === "unknown_parameter",
@@ -554,7 +563,7 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
   const fallback = !body && !Array.isArray(decoded);
   const floorSeconds = maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
-    nestedRetryInfoSeconds(body),
+    nestedRetryInfoSeconds(records),
     ...records.flatMap((record) =>
       HTTP_DIAGNOSTIC_FIELDS.map((key) => messageDelay(record, record[key])),
     ),

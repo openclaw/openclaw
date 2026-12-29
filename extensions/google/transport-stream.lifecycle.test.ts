@@ -453,6 +453,21 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         header: "2",
         expected: 2000,
       },
+      {
+        body: {
+          error: { code: "service_unavailable", message: busyAttempt.details.error.message },
+          message: JSON.stringify(rejectedAttempt.details.error),
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
+      {
+        body: { message: JSON.stringify(attempt("12s").details) },
+        status: 503,
+        header: "2",
+        expected: 12000,
+      },
       ...["body", "errorBody", "error"].flatMap((field) => [
         {
           body: { message: "Resource exhausted", [field]: JSON.stringify(attempt("12s").details) },

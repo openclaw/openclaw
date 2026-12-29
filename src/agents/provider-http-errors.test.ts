@@ -367,3 +367,33 @@ it.each(["binary", "error"])(
     await assertion;
   },
 );
+
+it("redacts selected response labels with request credentials", async () => {
+  const fixtureCredential = "fixture-opaque-header-value-45";
+  const response = Response.json(
+    {
+      attempts: [
+        {
+          status: 503,
+          details: {
+            error: {
+              code: "status-" + fixtureCredential,
+              type: "diagnostic-" + fixtureCredential,
+              message: "Resource exhausted",
+            },
+          },
+        },
+      ],
+    },
+    { status: 503 },
+  );
+  const error = await createError(response, "fixture", {
+    includeRetryFloor: true,
+    requestHeaders: { "X-Proxy-Auth": fixtureCredential },
+  });
+  expect(error.errorCode).toContain("status-");
+  expect(error.errorType).toContain("diagnostic-");
+  expect(error.errorCode).not.toContain(fixtureCredential);
+  expect(error.errorType).not.toContain(fixtureCredential);
+  expect(error.errorBody).not.toContain(fixtureCredential);
+});
