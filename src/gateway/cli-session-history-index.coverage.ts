@@ -28,7 +28,7 @@ type CoverageTextRow = {
 type CoverageDatabase = {
   messages: CoverageTextRow;
   imports: { id: number; text: string | null };
-  coverage_aggregates: { message_id: number; stopped_text: string | null };
+  coverage_aggregates: { message_id: number; stopped_text: string | null; run_id: string | null };
   coverage_segments: { import_id: number; turn: number };
 };
 
@@ -40,7 +40,7 @@ export function decodeIndexedHistoryText(value: string | null): string | null {
   return typeof parsed === "string" ? parsed : null;
 }
 
-function greatestUserIdAtMost(userIds: readonly number[], aggregateId: number): number | undefined {
+function userIndexAtMost(userIds: readonly number[], aggregateId: number): number {
   let lo = 0;
   let hi = userIds.length;
   while (lo < hi) {
@@ -51,7 +51,7 @@ function greatestUserIdAtMost(userIds: readonly number[], aggregateId: number): 
       hi = mid;
     }
   }
-  return userIds[lo - 1];
+  return lo - 1;
 }
 
 function readIndexedTexts(
@@ -184,10 +184,14 @@ export function readCliAggregateCoverage(database: DatabaseSync): CliAggregateCo
       .where("role", "=", "user")
       .orderBy("id"),
   ).rows.map(toCliCoverageUserTurn);
-  const aggregateIds = executeSqliteQuerySync(
+  const aggregateRows = executeSqliteQuerySync(
     database,
-    db.selectFrom("coverage_aggregates").select("message_id").orderBy("message_id"),
-  ).rows.map((row) => row.message_id);
+    db.selectFrom("coverage_aggregates").select(["message_id", "run_id"]).orderBy("message_id"),
+  ).rows;
+  const aggregateIds = aggregateRows.map((row) => row.message_id);
+  const aggregateRunIds = new Map(
+    aggregateRows.flatMap((row) => (row.run_id ? [[row.message_id, row.run_id] as const] : [])),
+  );
   const segments = executeSqliteQuerySync(
     database,
     db.selectFrom("coverage_segments").select(["import_id", "turn"]).orderBy("import_id"),
@@ -195,6 +199,7 @@ export function readCliAggregateCoverage(database: DatabaseSync): CliAggregateCo
   return selectCliAggregateCoverage({
     userTurns,
     aggregateIds,
+    aggregateRunIds,
     segments,
     readStoppedTexts: (ids) => {
       const texts = new Map<number, string>();
@@ -228,6 +233,7 @@ export function readCliAggregateCoverage(database: DatabaseSync): CliAggregateCo
 export function selectCliAggregateCoverage(params: {
   userTurns: readonly CliCoverageUserTurn[];
   aggregateIds: readonly number[];
+  aggregateRunIds?: ReadonlyMap<number, string>;
   segments: ReadonlyArray<{ import_id: number; turn: number }>;
   readStoppedTexts: (ids: readonly number[]) => ReadonlyMap<number, string>;
   readAggregateTexts: (ids: readonly number[]) => ReadonlyMap<number, string>;
@@ -252,12 +258,36 @@ export function selectCliAggregateCoverage(params: {
   // A steering input belongs to the run it targets, so a stopped reply after
   // it reconciles against segments recorded under the original prompt (and
   // any segment matched to the steering input itself), not only the steer.
+  // A stopped reply names its own run. Every prompt answered by that run
+  // (the original prompt plus each steer targeting it) owns the native
+  // segments, however many times the run was steered. Group once so each
+  // aggregate is a map lookup plus a binary-search slice, never a scan.
+  const turnsByRunId = new Map<string, number[]>();
+  for (const turn of userTurns) {
+    const answeringRunId = turn.steerTargetRunId ?? turn.runId;
+    if (answeringRunId) {
+      const existing = turnsByRunId.get(answeringRunId);
+      if (existing) {
+        existing.push(turn.id);
+      } else {
+        turnsByRunId.set(answeringRunId, [turn.id]);
+      }
+    }
+  }
   const aggregateTurns = (aggregateId: number): number[] => {
-    const nearest = greatestUserIdAtMost(userIds, aggregateId);
+    const runId = params.aggregateRunIds?.get(aggregateId);
+    const runTurns = runId ? turnsByRunId.get(runId) : undefined;
+    if (runTurns?.length) {
+      const turns = runTurns.slice(0, userIndexAtMost(runTurns, aggregateId) + 1);
+      if (turns.length) {
+        return turns;
+      }
+    }
+    let index = userIndexAtMost(userIds, aggregateId);
+    const nearest = userIds[index];
     if (nearest === undefined) {
       return [];
     }
-    let index = userIds.indexOf(nearest);
     const turns = [nearest];
     while (index > 0) {
       const steerTarget = userTurns[index]?.steerTargetRunId;

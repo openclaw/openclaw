@@ -24,6 +24,7 @@ import {
   createCliAssistantCoverage,
   isNativeToolResultMessage,
   readStoppedPartialText,
+  readStoppedRunId,
 } from "./cli-session-history.merge-aggregates.js";
 
 function addToGroup(groups: Map<string, HistoryRow[]>, key: string, row: HistoryRow): void {
@@ -46,6 +47,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   private readonly coverageSegments: Array<{ import_id: number; turn: number }> = [];
   private readonly nativeToolResultImports = new Set<number>();
   private readonly stoppedTexts = new Map<number, string>();
+  private readonly stoppedRunIds = new Map<number, string>();
   private uncoveredTexts: ReadonlyMap<number, string> = new Map();
   private nextLocal = 0;
   count = 0;
@@ -60,6 +62,10 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
         const stoppedText = readStoppedPartialText(message);
         if (stoppedText !== undefined && !cliAssistantAggregateOwnsCanonicalAttachments(message)) {
           this.stoppedTexts.set(id, stoppedText);
+          const runId = readStoppedRunId(message);
+          if (runId) {
+            this.stoppedRunIds.set(id, runId);
+          }
         }
       }
     }
@@ -221,6 +227,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
       this.uncoveredTexts = selectCliAggregateCoverage({
         userTurns: localUsers.map(toCliCoverageUserTurn),
         aggregateIds: [...this.stoppedTexts.keys()],
+        aggregateRunIds: this.stoppedRunIds,
         segments: this.coverageSegments,
         readStoppedTexts: (ids) =>
           new Map(
@@ -240,6 +247,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
         }
       }
       this.stoppedTexts.clear();
+      this.stoppedRunIds.clear();
     }
     if (expanded) {
       this.order = orderCliHistoryRows(this.order);
@@ -291,6 +299,8 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   close(): void {
     this.coverage.release();
     this.stoppedTexts.clear();
+    this.stoppedRunIds.clear();
+    this.uncoveredTexts = new Map();
     this.messages.clear();
     this.imports.length = 0;
     this.order.length = 0;

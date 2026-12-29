@@ -33,6 +33,7 @@ import {
   isCliAssistantAggregateMessage,
   isNativeToolResultMessage,
   readStoppedPartialText,
+  readStoppedRunId,
 } from "./cli-session-history.merge-aggregates.js";
 
 const INDEX_INSERT_BATCH_ROWS = 65;
@@ -43,7 +44,7 @@ type HistoryDatabase = {
   messages: HistoryRow;
   imports: HistoryRow;
   floors: { role: string; text: string; minimum_order: number };
-  coverage_aggregates: { message_id: number; stopped_text: string | null };
+  coverage_aggregates: { message_id: number; stopped_text: string | null; run_id: string | null };
   coverage_segments: { import_id: number; turn: number };
 };
 
@@ -91,7 +92,7 @@ export class CliSessionHistoryIndex {
       CREATE INDEX message_identity ON messages(message_id);
       CREATE INDEX local_sequence ON messages(local_seq);
       CREATE UNIQUE INDEX history_ordinal ON messages(ordinal);
-      CREATE TABLE coverage_aggregates (message_id INTEGER PRIMARY KEY, stopped_text TEXT);
+      CREATE TABLE coverage_aggregates (message_id INTEGER PRIMARY KEY, stopped_text TEXT, run_id TEXT);
       CREATE TABLE coverage_segments (import_id INTEGER PRIMARY KEY, turn INTEGER NOT NULL);
       CREATE INDEX coverage_segment_turn ON coverage_segments(turn, import_id);`);
     enableNodeSqliteKyselyStatementCache(this.database);
@@ -100,12 +101,14 @@ export class CliSessionHistoryIndex {
     this.insertCoverageAggregate = prepareSqliteQuerySync<{
       messageId: number;
       stoppedText: string | null;
+      runId: string | null;
     }>(this.database, (parameter) =>
       this.db
         .insertInto("coverage_aggregates")
         .values({
           message_id: parameter((row) => row.messageId),
           stopped_text: parameter((row) => row.stoppedText),
+          run_id: parameter((row) => row.runId),
         })
         .onConflict((conflict) => conflict.column("message_id").doNothing()),
     );
@@ -208,7 +211,7 @@ export class CliSessionHistoryIndex {
 
   appendLocal(messages: readonly { message: unknown; seq: number }[]): void {
     for (let offset = 0; offset < messages.length; offset += INDEX_INSERT_BATCH_ROWS) {
-      let aggregates: Array<{ id: number; stoppedText: string | null }> | undefined;
+      let aggregates: Array<{ id: number; stoppedText: string | null; runId: string | null }> | undefined;
       const rows = messages
         .slice(offset, offset + INDEX_INSERT_BATCH_ROWS)
         .map(({ message, seq }) => {
@@ -225,6 +228,7 @@ export class CliSessionHistoryIndex {
             (aggregates ??= []).push({
               id,
               stoppedText: stoppedText === undefined ? null : JSON.stringify(stoppedText),
+              runId: readStoppedRunId(message) ?? null,
             });
           } else if (
             row.text !== null &&
@@ -244,6 +248,7 @@ export class CliSessionHistoryIndex {
             this.insertCoverageAggregate({
               messageId: aggregate.id,
               stoppedText: aggregate.stoppedText,
+              runId: aggregate.runId,
             });
           }
           this.hasAggregates = true;

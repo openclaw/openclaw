@@ -156,6 +156,7 @@ export async function visitClaudeCliSessionEntries(
   params: ClaudeCliHistoryParams & { abortSignal?: AbortSignal },
   visit: (message: Message, responseId?: string) => void,
   byteLength?: number,
+  startOffset = 0,
 ): Promise<boolean> {
   const toolNames = new Map<string, string>();
   const reseedState = createClaudeReseedImportState(params);
@@ -244,6 +245,7 @@ export async function visitClaudeCliSessionEntries(
     },
     byteLength,
     params.abortSignal,
+    startOffset,
   );
 }
 
@@ -252,6 +254,7 @@ export async function visitClaudeCliSessionMessages(
   params: ClaudeCliHistoryParams,
   visit: (message: Message, responseId?: string) => void,
   byteLength?: number,
+  startOffset = 0,
 ): Promise<boolean> {
   const messages: Message[] = [];
   let previousResponseId: string | undefined;
@@ -266,6 +269,7 @@ export async function visitClaudeCliSessionMessages(
       previousResponseId = responseId;
     },
     byteLength,
+    startOffset,
   );
   if (complete) {
     for (const message of messages) {

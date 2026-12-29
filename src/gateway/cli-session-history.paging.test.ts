@@ -858,12 +858,18 @@ describe.each([
     },
   );
 
-  it("reconciles stopped text written before a steering input in the same run", async () => {
+  it("reconciles stopped text written before two steering inputs in the same run", async () => {
     await withPagingHistory("cli-stopped-steer", async (fixture) => {
       const { scope, entry, readers, filePath, homeDir } = fixture;
       const question = local("question", null, "Which customer ordered most?", 1_000, "user");
       const steer = local("steer", "question", "Also check refunds.", 3_000, "user");
-      const stopped = local("stopped", "steer", "Checking orders.\n\nExample Noo", 5_000);
+      const steerAgain = local("steer-again", "steer", "And check status.", 4_000, "user");
+      const stopped = local(
+        "stopped",
+        "steer-again",
+        "Checking orders.\n\nChecking status.\n\nExample Noo",
+        5_000,
+      );
       await fixture.setEvents([
         {
           ...question,
@@ -876,7 +882,22 @@ describe.each([
           ...steer,
           message: {
             ...steer.message,
-            __openclaw: { id: "steer", steerTargetRunId: "run-1" },
+            __openclaw: {
+              id: "steer",
+              idempotencyKey: "run-2:user",
+              steerTargetRunId: "run-1",
+            },
+          },
+        },
+        {
+          ...steerAgain,
+          message: {
+            ...steerAgain.message,
+            __openclaw: {
+              id: "steer-again",
+              idempotencyKey: "run-3:user",
+              steerTargetRunId: "run-1",
+            },
           },
         },
         {
@@ -884,10 +905,12 @@ describe.each([
           message: {
             ...stopped.message,
             content: [
-              { type: "text", text: "Checking orders.\n\nExample Noo" },
+              { type: "text", text: "Checking orders.\n\nChecking status.\n\nExample Noo" },
               { type: "text", text: "[Response interrupted]" },
             ],
-            openclawDisplayContent: [{ type: "text", text: "Checking orders.\n\nExample Noo" }],
+            openclawDisplayContent: [
+              { type: "text", text: "Checking orders.\n\nChecking status.\n\nExample Noo" },
+            ],
             openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
             idempotencyKey: "run-1:assistant",
             provider: "openclaw",
@@ -900,6 +923,7 @@ describe.each([
         [
           native("native-question", "Which customer ordered most?", 1_001, "user"),
           native("native-0", "Checking orders.", 2_000),
+          native("native-1", "Checking status.", 3_500),
         ].join("\n"),
       );
       await fixture.owner.run(fixture.target.database, async () => {
@@ -935,8 +959,9 @@ describe.each([
           readAssistantDisplayContent(asOptionalRecord(direct.message)).map((block) => block.text),
         ).toEqual(["Example Noo"]);
         if ("incognito" in incognito) {
-          // Expanding after the page load must not walk the local history again.
-          expect(localPageReads).toBe(0);
+          // Expanding reads back only the stopped run's own turn, and no
+          // incognito text is retained between lookups.
+          expect(localPageReads).toBeLessThanOrEqual(1);
         }
       });
     });

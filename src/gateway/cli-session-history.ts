@@ -34,7 +34,10 @@ import {
   visitClaudeCliSessionMessages,
 } from "./cli-session-history.claude-snapshot.js";
 import { resolveClaudeCliHistoryBinding } from "./cli-session-history.claude.js";
-import { readStoppedPartialText } from "./cli-session-history.merge-aggregates.js";
+import {
+  readStoppedPartialText,
+  readStoppedRunId,
+} from "./cli-session-history.merge-aggregates.js";
 import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
@@ -71,28 +74,6 @@ type CachedIndex = {
 const indexes = new Map<string, CachedIndex>();
 const pendingBuilds = new Map<string, Promise<void>>();
 const MAX_INDEXES = 8;
-// Incognito history has no revision-backed index cache, so an exact stopped
-// reply lookup would rebuild the whole merged history. Keep only the small
-// uncovered-text result per stopped message, validated by the native source
-// fingerprint and the entry snapshot, so expanding a reply after the page
-// load stays bounded without retaining the incognito index itself.
-const uncoveredCaches = new Map<
-  string,
-  { key: string; byMessageId: ReadonlyMap<string, string | undefined> }
->();
-
-function rememberUncovered(
-  identity: string,
-  key: string,
-  byMessageId: ReadonlyMap<string, string | undefined>,
-): void {
-  uncoveredCaches.delete(identity);
-  uncoveredCaches.set(identity, { key, byMessageId });
-  while (uncoveredCaches.size > MAX_INDEXES) {
-    uncoveredCaches.delete(uncoveredCaches.keys().next().value!);
-  }
-}
-
 function retire(identity: string): void {
   const cached = indexes.get(identity);
   if (!cached) {
@@ -296,14 +277,7 @@ export async function prepareCliSessionHistoryReader(
       let activeSource = false;
       let leafEventId = revision?.leafEventId ?? null;
       let boundaryMessage: unknown;
-      const stoppedMessageIds: string[] = [];
       const localRow = (message: unknown) => {
-        if (params.entry?.incognito === true && readStoppedPartialText(message) !== undefined) {
-          const stoppedId = readChatHistoryMessageId(message);
-          if (stoppedId) {
-            stoppedMessageIds.push(stoppedId);
-          }
-        }
         const seq = readChatHistoryMessageSeq(message);
         if (seq === undefined) {
           throw new Error("Indexed CLI history requires a canonical source sequence");
@@ -379,19 +353,6 @@ export async function prepareCliSessionHistoryReader(
         }
       } else {
         cached = { key, index, readWindow, displaySource, leafEventId, release: () => {} };
-      }
-      if (params.entry?.incognito === true) {
-        const byMessageId = new Map<string, string | undefined>();
-        for (const stoppedId of stoppedMessageIds) {
-          const ordinal = index.ordinal(stoppedId);
-          const row = ordinal === undefined ? undefined : index.rows(ordinal, ordinal + 1)[0];
-          byMessageId.set(stoppedId, row ? index.uncoveredText(row.id) : undefined);
-        }
-        rememberUncovered(
-          identity,
-          JSON.stringify([source[1], params.entry.sessionStartedAt, params.entry.updatedAt]),
-          byMessageId,
-        );
       }
     } catch (error) {
       index.close();
@@ -622,6 +583,139 @@ async function readCanonicalOrImportedMessage(
   return imported.found ? imported : local;
 }
 
+const BOUNDED_STOPPED_LOCAL_PAGES = 8;
+const BOUNDED_STOPPED_NATIVE_TAIL_BYTES = 8 * 1024 * 1024;
+
+function messageText(message: unknown): string {
+  const record = asOptionalRecord(message);
+  const content = record?.content;
+  const parts =
+    typeof content === "string"
+      ? [content]
+      : Array.isArray(content)
+        ? content.flatMap((block) => {
+            const text = asOptionalRecord(block)?.text;
+            return typeof text === "string" ? [text] : [];
+          })
+        : [];
+  return parts.join("\n").replace(/\s+/g, " ").trim();
+}
+
+// Incognito history has no revision-backed index cache, and retaining the
+// uncovered text would keep incognito reply text alive after deletion.
+// A stopped-reply lookup instead reads back only its own turn: local pages
+// from the stopped row to the run's original prompt, and the tail of the
+// native file. Anything the bounded read cannot prove falls back to the
+// full merged-history build, and nothing is retained afterwards.
+async function readBoundedIncognitoStoppedMessage(
+  params: ChatHistoryMessageParams,
+  readers: CliHistoryReaders,
+  scope: {
+    agentId: string;
+    sessionId: string;
+    sessionKey: string;
+    storePath: string | undefined;
+    sessionEntry: ChatHistoryMessageParams["entry"];
+  },
+  missing: ReadSessionMessageByIdResult,
+): Promise<ReadSessionMessageByIdResult | undefined> {
+  const runId = readStoppedRunId(missing.message);
+  if (!runId || missing.seq === undefined || !params.storePath) {
+    return undefined;
+  }
+  const binding = resolveClaudeCliHistoryBinding(params.entry);
+  if (!binding) {
+    return undefined;
+  }
+  const native = {
+    ...binding,
+    projectsDir: params.cliHistoryProjectsDir,
+    localSessionId: params.sessionId,
+  };
+  const source = await resolveClaudeCliHistorySource(native);
+  if (!source) {
+    return undefined;
+  }
+  const localBySeq = new Map<number, unknown>();
+  let originalSeq: number | undefined;
+  let beforeSeq: number | undefined = missing.seq + 1;
+  for (let pageIndex = 0; pageIndex < BOUNDED_STOPPED_LOCAL_PAGES; pageIndex += 1) {
+    const page = await readers.readSessionMessagesPageWithStatsAsync(scope, {
+      offset: 0,
+      beforeSeq,
+      maxMessages: 65,
+      maxBytes: 1024 * 1024,
+      allowOversizedFirst: true,
+      allowResetArchiveFallback: true,
+      readOnly: true,
+    });
+    if (!page.messages.length) {
+      break;
+    }
+    for (const message of page.messages) {
+      const seq = readChatHistoryMessageSeq(message);
+      if (seq !== undefined && seq <= missing.seq) {
+        localBySeq.set(seq, message);
+        const meta = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
+        if (meta?.idempotencyKey === `${runId}:user`) {
+          originalSeq = seq;
+        }
+      }
+    }
+    const oldest = readChatHistoryMessageSeq(page.messages[0]);
+    if (originalSeq !== undefined || oldest === undefined || oldest <= 1) {
+      break;
+    }
+    beforeSeq = oldest;
+  }
+  if (originalSeq === undefined) {
+    return undefined;
+  }
+  const promptText = messageText(localBySeq.get(originalSeq));
+  const index = new MemoryCliSessionHistoryIndex();
+  try {
+    let sawPrompt = false;
+    const complete = await visitClaudeCliSessionMessages(
+      source[0],
+      native,
+      (message) => {
+        if (message.role === "user" && promptText && messageText(message) === promptText) {
+          sawPrompt = true;
+        }
+        index.appendImported(message);
+      },
+      source[2],
+      Math.max(0, source[2] - BOUNDED_STOPPED_NATIVE_TAIL_BYTES),
+    );
+    if (!complete || !sawPrompt || !index.importedCount) {
+      return undefined;
+    }
+    index.appendLocal(
+      [...localBySeq.entries()]
+        .filter(([seq]) => seq >= originalSeq!)
+        .toSorted(([left], [right]) => left - right)
+        .map(([seq, message]) => ({ message, seq })),
+    );
+    index.finish();
+    const ordinal = index.ordinal(params.messageId);
+    const row = ordinal === undefined ? undefined : index.rows(ordinal, ordinal + 1)[0];
+    const uncovered = row ? index.uncoveredText(row.id) : undefined;
+    const record = asOptionalRecord(missing.message);
+    if (uncovered === undefined || !record) {
+      return undefined;
+    }
+    return {
+      ...missing,
+      message: {
+        ...record,
+        [ASSISTANT_DISPLAY_CONTENT_FIELD]: uncovered ? [{ type: "text", text: uncovered }] : [],
+      },
+    };
+  } finally {
+    index.close();
+  }
+}
+
 export async function readChatHistoryMessageFromReaders(
   params: ChatHistoryMessageParams,
   readers: CliHistoryReaders,
@@ -641,40 +735,10 @@ export async function readChatHistoryMessageFromReaders(
     readers,
     [scope, params.messageId, options],
     async (missing) => {
-      if (missing.found && params.entry?.incognito === true && params.storePath) {
-        const binding = resolveClaudeCliHistoryBinding(params.entry);
-        const source = binding
-          ? await resolveClaudeCliHistorySource({
-              ...binding,
-              projectsDir: params.cliHistoryProjectsDir,
-              localSessionId: params.sessionId,
-            })
-          : undefined;
-        const identity = JSON.stringify([
-          params.storePath,
-          params.sessionAgentId,
-          params.sessionId,
-        ]);
-        const cachedUncovered = source ? uncoveredCaches.get(identity) : undefined;
-        if (
-          cachedUncovered &&
-          cachedUncovered.key ===
-            JSON.stringify([source![1], params.entry.sessionStartedAt, params.entry.updatedAt]) &&
-          cachedUncovered.byMessageId.has(params.messageId)
-        ) {
-          const uncovered = cachedUncovered.byMessageId.get(params.messageId);
-          const record = asOptionalRecord(missing.message);
-          return uncovered === undefined || !record
-            ? missing
-            : {
-                ...missing,
-                message: {
-                  ...record,
-                  [ASSISTANT_DISPLAY_CONTENT_FIELD]: uncovered
-                    ? [{ type: "text", text: uncovered }]
-                    : [],
-                },
-              };
+      if (missing.found && params.entry?.incognito === true) {
+        const bounded = await readBoundedIncognitoStoppedMessage(params, readers, scope, missing);
+        if (bounded) {
+          return bounded;
         }
       }
       const cli = await prepareCliSessionHistoryReader(params, readers);

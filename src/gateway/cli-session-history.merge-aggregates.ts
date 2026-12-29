@@ -80,6 +80,18 @@ export function isCliAssistantAggregateMessage(
   return role === "assistant" && key?.startsWith(CLI_ASSISTANT_IDEMPOTENCY_PREFIX) === true;
 }
 
+export function readStoppedRunId(message: unknown): string | undefined {
+  const record = asOptionalRecord(message);
+  const abortRunId = normalizeOptionalString(asOptionalRecord(record?.openclawAbort)?.runId);
+  if (abortRunId) {
+    return abortRunId;
+  }
+  const key =
+    normalizeOptionalString(record?.idempotencyKey) ??
+    normalizeOptionalString(asOptionalRecord(record?.["__openclaw"])?.idempotencyKey);
+  return key?.endsWith(":assistant") ? key.slice(0, -":assistant".length) : undefined;
+}
+
 export function readStoppedPartialText(message: unknown): string | undefined {
   return isStoppedPartialMessage(message)
     ? (extractAssistantTranscriptSourceText(message) ?? "")

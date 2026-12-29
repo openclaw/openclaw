@@ -497,6 +497,7 @@ export async function visitClaudeCliProjectEntries(
   visit: ClaudeHistoryEntryVisitor,
   byteLength?: number,
   signal?: AbortSignal,
+  startOffset = 0,
 ): Promise<boolean> {
   signal?.throwIfAborted();
   if (byteLength === 0) {
@@ -505,7 +506,7 @@ export async function visitClaudeCliProjectEntries(
   const file = await fs.promises.open(filePath, "r");
   const openCursor = () => {
     const input = file.createReadStream({
-      start: 0,
+      start: startOffset,
       autoClose: false,
       encoding: "utf8",
       ...(byteLength === undefined ? {} : { end: byteLength - 1 }),
@@ -558,6 +559,9 @@ export async function visitClaudeCliProjectEntries(
         await yieldToEventLoop();
       }
       signal?.throwIfAborted();
+      if (startOffset > 0 && lineNumber === 1) {
+        continue;
+      }
       if (!line.trim()) {
         continue;
       }
