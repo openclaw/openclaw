@@ -1,6 +1,9 @@
 import type { SystemInfoResult } from "../../../../packages/gateway-protocol/src/index.js";
 import type { ApplicationContext } from "../../app/context.ts";
-import { releaseNativeTimeoutForBrowserSignIn } from "../../app/native-admission.ts";
+import {
+  NATIVE_ADMISSION_TIMEOUT_CODE,
+  releaseNativeTimeoutForBrowserSignIn,
+} from "../../app/native-admission.ts";
 import {
   loadSettings,
   resolveGatewayCredentialsForUrlEdit,
@@ -372,6 +375,7 @@ export class ConnectionDraft {
       liveGatewayUrl: live.gatewayUrl,
       secret: this.settings.token || this.password,
       lastError: gateway.lastError,
+      nativeAdmissionTimeout: gateway.lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE,
       systemInfo: this.systemInfo,
       systemInfoUnavailable: this.systemInfoUnavailable,
       ping: this.ping,

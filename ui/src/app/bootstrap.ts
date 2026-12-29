@@ -185,40 +185,6 @@ export function bootstrapApplication(
     : undefined;
   const agents = createAgentCapability(gateway);
   const startupLifecycle = createStartupLifecycle();
-  let pendingNativeAbandoned = false;
-  if (pendingNativeControlAuth) {
-    const pending = pendingNativeControlAuth;
-    const timeout = pending.deferBrowserStart
-      ? setTimeout(() => {
-          if (pendingNativeAbandoned || startupLifecycle.signal.aborted) {
-            return;
-          }
-          pendingNativeAbandoned = true;
-          gateway.failDeferredConnection?.();
-        }, DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS)
-      : null;
-    startupLifecycle.addDisposer(() => {
-      if (timeout !== null) {
-        clearTimeout(timeout);
-      }
-    });
-    void pending.admitted.then((admittedGatewayUrl) => {
-      if (startupLifecycle.signal.aborted || pendingNativeAbandoned || !connectionClientOptions) {
-        return;
-      }
-      if (timeout !== null) {
-        clearTimeout(timeout);
-      }
-      connectionClientOptions.nativeConnectAuth = pending.nativeConnectAuth;
-      setNativeControlHost(true);
-      gateway.releaseDeferredConnection?.();
-      gateway.connect({
-        gatewayUrl: admittedGatewayUrl,
-        token: "",
-        password: "",
-      });
-    });
-  }
   const parsedInitialSession = parseAgentSessionKey(settings.sessionKey);
   const deferInitialLocationUntilGateway = firstRunDefaultLanding && !parsedInitialSession;
   let resolveInitialFirstRunDecision: (() => void) | null = null;
@@ -676,6 +642,51 @@ export function bootstrapApplication(
     revalidate: (routeId) => router.revalidate(context, routeId),
     preload: (routeId) => router.preloadLocation(locationForRoute(routeId, basePath), context),
   };
+  let pendingNativeAbandoned = false;
+  if (pendingNativeControlAuth) {
+    const pending = pendingNativeControlAuth;
+    const timeout = pending.deferBrowserStart
+      ? setTimeout(() => {
+          if (pendingNativeAbandoned || startupLifecycle.signal.aborted) {
+            return;
+          }
+          pendingNativeAbandoned = true;
+          gateway.failDeferredConnection?.();
+        }, DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS)
+      : null;
+    startupLifecycle.addDisposer(() => {
+      if (timeout !== null) {
+        clearTimeout(timeout);
+      }
+    });
+    void pending.admitted.then((admittedGatewayUrl) => {
+      if (startupLifecycle.signal.aborted || pendingNativeAbandoned || !connectionClientOptions) {
+        return;
+      }
+      if (timeout !== null) {
+        clearTimeout(timeout);
+      }
+      const previousGatewayUrl = gateway.connection.gatewayUrl;
+      const admittedSelection = loadGatewaySessionSelection(admittedGatewayUrl);
+      connectionClientOptions.nativeConnectAuth = pending.nativeConnectAuth;
+      setNativeControlHost(true);
+      gateway.releaseDeferredConnection?.();
+      gateway.connect({
+        gatewayUrl: admittedGatewayUrl,
+        token: "",
+        password: "",
+      });
+      if (
+        gatewayCredentialScope(admittedGatewayUrl) !== gatewayCredentialScope(previousGatewayUrl)
+      ) {
+        openPreferredApplicationSession(
+          context,
+          gateway.snapshot.sessionKey || admittedSelection.sessionKey,
+          admittedSelection.selectedAgentId,
+        );
+      }
+    });
+  }
   return {
     context,
     router,

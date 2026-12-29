@@ -101,9 +101,11 @@ function renderConfirmation(props: () => ConfirmationProps) {
             disabled={props().nativeAdmissionPending}
             onClick={() => props().onConfirm()}
           >
-            {t("connection.switchGateway.confirm", {
-              host: formatGatewayHost(props().pendingGatewayUrl ?? ""),
-            })}
+            {props().nativeAdmissionTimeout
+              ? t("connection.nativeAdmission.browserSignIn")
+              : t("connection.switchGateway.confirm", {
+                  host: formatGatewayHost(props().pendingGatewayUrl ?? ""),
+                })}
           </button>
         </openclaw-modal-actions>
       </div>

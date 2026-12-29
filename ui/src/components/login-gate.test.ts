@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectErrorDetailCodes as Codes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import { registerControlUiReloadGuard } from "../app/document-reload-guard.ts";
+import { NATIVE_ADMISSION_TIMEOUT_CODE } from "../app/native-admission.ts";
 import { showToast } from "../lib/toast.ts";
 import { gatePart as part, mountFailure } from "./login-gate.test-support.ts";
 
@@ -136,6 +137,37 @@ describe("login gate failure recovery", () => {
     part(element, "recovery button").click();
     expect(onOpenGatewaySettings).toHaveBeenCalledOnce();
     part(element, "connect").click();
+    expect(element.props.onConnect).toHaveBeenCalledOnce();
+  });
+
+  it("shows the native admission wait without browser connections or pairing", async () => {
+    const element = await mountFailure("", null);
+    element.props = {
+      ...element.props,
+      gatewayUrl: `ws://${window.location.host}`,
+      nativeAdmissionPending: true,
+    };
+    await element.updateComplete;
+    expectText(element, "failure-title", true).toContain("Connecting from the OpenClaw app");
+    expect(element.querySelector(".login-gate__connect")).toBeNull();
+    expect(element.querySelector(".login-gate__browser-pair-start")).toBeNull();
+  });
+
+  it("offers Browser sign-in after a native admission timeout", async () => {
+    const element = await mountFailure(
+      "The OpenClaw app didn’t finish connecting this dashboard.",
+      NATIVE_ADMISSION_TIMEOUT_CODE,
+    );
+    element.props = {
+      ...element.props,
+      gatewayUrl: `ws://${window.location.host}`,
+      onConnect: vi.fn(),
+    };
+    await element.updateComplete;
+    const connect = element.querySelector<HTMLButtonElement>(".login-gate__connect")!;
+    expect(connect.textContent?.trim()).toBe("Browser sign-in");
+    expect(element.querySelector(".login-gate__browser-pair-start")).toBeNull();
+    connect.click();
     expect(element.props.onConnect).toHaveBeenCalledOnce();
   });
 

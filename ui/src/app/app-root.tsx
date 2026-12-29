@@ -175,10 +175,10 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
   };
   const nativeAdmissionRecoveryText = () => {
     if (snapshot().nativeAdmissionPending) {
-      return t("connection.nativeAdmission.summary");
+      return t("connection.nativeAdmission.focusPending");
     }
     if (snapshot().lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE) {
-      return t("connection.nativeAdmission.timeoutSummary");
+      return t("connection.nativeAdmission.focusTimeout");
     }
     return null;
   };
@@ -535,6 +535,18 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               <span>{t(terminal() ? "terminal.unavailable" : "desktop.unavailable")}</span>
               <Show when={nativeAdmissionRecoveryText()}>
                 {(message) => <span>{message()}</span>}
+              </Show>
+              <Show when={snapshot().lastErrorCode === NATIVE_ADMISSION_TIMEOUT_CODE}>
+                <button
+                  type="button"
+                  class="btn primary"
+                  onClick={() => {
+                    releaseDeferredForBrowserSignIn();
+                    context.gateway.connect();
+                  }}
+                >
+                  {t("connection.nativeAdmission.browserSignIn")}
+                </button>
               </Show>
               <Escape label={t("common.back")} />
             </div>

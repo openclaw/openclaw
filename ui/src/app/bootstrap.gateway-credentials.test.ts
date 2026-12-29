@@ -624,6 +624,64 @@ describe("pending Gateway credentials", () => {
     }
   });
 
+  it("routes startup to the admitted Gateway's saved session", async () => {
+    vi.stubGlobal("navigator", {
+      language: "en-US",
+      platform: "Linux armv8l",
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
+    });
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    vi.stubGlobal("crypto", webcrypto);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ basePath: "" })),
+    );
+    const savedGatewayUrl = "wss://saved.example";
+    const pageGatewayUrl = "wss://gateway.example";
+    saveSettings({
+      ...loadSettings(),
+      gatewayUrl: savedGatewayUrl,
+      sessionKey: "agent:main:saved",
+      lastActiveSessionKey: "agent:main:saved",
+    });
+    saveSettings(
+      {
+        ...loadSettings(),
+        gatewayUrl: pageGatewayUrl,
+        sessionKey: "agent:main:admitted",
+        lastActiveSessionKey: "agent:main:admitted",
+      },
+      { selectGateway: false },
+    );
+    window.history.replaceState(
+      {},
+      "",
+      `/chat/main/saved#nativeControlAuth=${encodeURIComponent(pageGatewayUrl)}`,
+    );
+    runtime = bootstrapApplication();
+    const navigate = vi.spyOn(runtime.context, "navigate").mockImplementation(() => {});
+    const channel = new MessageChannel();
+    try {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: JSON.stringify({
+            type: "openclaw.native-control-auth",
+            gatewayUrl: pageGatewayUrl,
+          }),
+          origin: "",
+          ports: [channel.port2 as unknown as MessagePort],
+        }),
+      );
+      await vi.waitFor(() => expect(navigate).toHaveBeenCalled());
+      expect(runtime.context.gateway.snapshot.sessionKey).toBe("agent:main:admitted");
+      expect(navigate.mock.calls[0]?.[1]?.pathname).toContain("admitted");
+    } finally {
+      channel.port1.close();
+      channel.port2.close();
+    }
+  });
+
   it("retains a pending Gateway confirmation while native admission is deferred", () => {
     vi.stubGlobal("navigator", {
       language: "en-US",

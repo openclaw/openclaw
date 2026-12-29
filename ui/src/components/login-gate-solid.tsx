@@ -377,7 +377,14 @@ function StatusBody(
           </button>
         </div>
       </Show>
-      <BrowserPairSlot {...props} />
+      <Show
+        when={
+          props.feedback.kind !== "native-admission-pending" &&
+          props.feedback.kind !== "native-admission-timeout"
+        }
+      >
+        <BrowserPairSlot {...props} />
+      </Show>
       <details class="login-gate__connection">
         <ConnectionSummary model={props.model} />
         <LoginForm {...props} withSubmit={false} />
