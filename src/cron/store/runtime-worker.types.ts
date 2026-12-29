@@ -14,6 +14,7 @@ import type { CronJobScratchWriteInput, CronJobScratchWriteOutcome } from "../sc
 import type {
   CronNotificationIntent,
   CronNotificationRouting,
+  FailureAlertTargetMatches,
 } from "../service/notification-intents.js";
 import type { CronStreamExecMutation } from "../stream-exec-authority.js";
 import type {
@@ -279,6 +280,7 @@ export type CronRuntimeMutationContracts = {
       nowMs: number;
       defaultAgentId?: string;
       cronConfig?: CronConfig;
+      failureAlertTargetMatches?: FailureAlertTargetMatches;
       outcomes: CronRunFinalizationOutcome[];
     };
     outcome: {
