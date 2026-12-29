@@ -47,6 +47,9 @@ import {
   type SessionPersistenceStep,
 } from "./session-persistence-operation.js";
 
+const isPendingResultEntry = (entry: SessionEntry) =>
+  entry.type === "message" && isPendingBackgroundResultMessage(entry.message);
+
 export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
   /** @deprecated Await removeTrailingEntriesAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   removeTrailingEntries(
@@ -159,21 +162,25 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
       candidatePreservedStart -= 1;
     }
     const removableEntryIds = new Set<string>();
+    let scanStart = candidatePreservedStart;
     let candidateRemoveStart = candidatePreservedStart;
-    while (candidateRemoveStart > 0) {
-      const entry = activeBranch[candidateRemoveStart - 1];
-      if (!entry || !predicate(entry)) {
+    while (scanStart > 0) {
+      const entry = activeBranch[scanStart - 1];
+      if (!entry || (!isPendingResultEntry(entry) && !predicate(entry))) {
         break;
       }
-      removableEntryIds.add(entry.id);
-      candidateRemoveStart -= 1;
+      scanStart -= 1;
+      if (!isPendingResultEntry(entry)) {
+        removableEntryIds.add(entry.id);
+        candidateRemoveStart = scanStart;
+      }
     }
-    if (candidateRemoveStart === candidatePreservedStart) {
+    if (removableEntryIds.size === 0) {
       return 0;
     }
     if (
       this.boundedContextIncomplete &&
-      candidateRemoveStart === 0 &&
+      scanStart === 0 &&
       this.persistenceTarget &&
       this.persistedSuffixStartSeq !== undefined
     ) {
@@ -187,7 +194,7 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
       );
       // SAFETY: Indexed SQLite transcript rows deserialize to the persisted SessionEntry union.
       const previousEntry = previous as SessionEntry | undefined;
-      if (previousEntry && predicate(previousEntry)) {
+      if (previousEntry && !isPendingResultEntry(previousEntry) && predicate(previousEntry)) {
         throw new RangeError("Bounded transcript cleanup cannot cross the hydrated removal window");
       }
     }
@@ -429,12 +436,13 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
     prepared.buildIndex();
     restoreOmittedParentAncestry(this, prepared);
     const preservedResult = activeBranch
-      .slice(candidatePreservedStart)
+      .slice(candidateRemoveStart)
       .findLast(
         (entry) =>
-          (entry.type === "custom" &&
+          !removedEntryIds.has(entry.id) &&
+          ((entry.type === "custom" &&
             entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) ||
-          (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)),
+            isPendingResultEntry(entry)),
       );
     prepared.leafId = preservedResult?.id ?? replacementParentId;
     prepared.appendParentId = prepared.leafId;
