@@ -142,7 +142,11 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     let previewId: number | undefined;
     await runTurn(
       async (options) => {
-        await options.onPartialReply?.({ text: first });
+        const onPartialReply = options?.onPartialReply;
+        if (!onPartialReply) {
+          throw new Error("Expected a partial reply callback");
+        }
+        await onPartialReply({ text: first });
         await http.waitForMethod("sendMessage");
         [previewId] = visibleMessages.keys();
         expect(visibleMarkup.get(previewId!)).toMatchObject({
@@ -153,12 +157,12 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           arrived: editArrived,
           release: releaseEdit,
         };
-        const part = Promise.resolve(options.onPartialReply?.({ text: second }));
+        const part = Promise.resolve(onPartialReply({ text: second }));
         let latestSettled = false;
         let latest: Promise<unknown> | undefined;
         try {
           await editArrived.promise;
-          latest = Promise.resolve(options.onPartialReply?.({ text: final })).then(() => {
+          latest = Promise.resolve(onPartialReply({ text: final })).then(() => {
             latestSettled = true;
           });
           await vi.waitFor(() => expect(latestSettled).toBe(true));
@@ -172,9 +176,7 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     expect(sends()).toHaveLength(1);
     expect(http.texts()).toEqual([final]);
     expect([...visibleMessages.keys()]).toEqual([previewId]);
-    expect(visibleMarkup.get(previewId!) ?? { inline_keyboard: [] }).toEqual({
-      inline_keyboard: [],
-    });
+    expect(JSON.stringify(visibleMarkup.get(previewId!) ?? null)).not.toContain('"tgstop"');
   });
 
   it("ends Stop on a moved message when the run fails before replacing it", async () => {

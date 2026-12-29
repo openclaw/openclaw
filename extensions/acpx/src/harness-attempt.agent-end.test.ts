@@ -2008,8 +2008,8 @@ describe("runAcpHarnessAttempt assistant segments", () => {
     const onAgentEvent = vi.fn();
     const onPartialReply = vi.fn();
     const runtime = makeRuntime();
-    if ("advertisesAntigravity" in scenario) {
-      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(scenario.advertisesAntigravity);
+    if ("advertisesAntigravity" in scenario && scenario.advertisesAntigravity) {
+      vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
     }
     const result = await runAttempt(
       makeInput({ onAgentEvent, onPartialReply }),
