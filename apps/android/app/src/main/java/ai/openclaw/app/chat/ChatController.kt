@@ -5132,7 +5132,7 @@ class ChatController internal constructor(
                   }
                 history.sessionInfo?.takeIf { it.sessionId != null }?.let { rememberSelectedManualTitle(it, sessionKey, requestAgentId) }
                 latestAppliedHistoryRequest = requestSequence
-                val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
+                val currentWindow = historyWindow?.takeIf { it.owner == windowOwner }
                 if (reconcileRunState) recoverInterruptedStreams(history)
 
                 fun hasActivePrefix(id: String) = id in history.sessionInfo?.activeRunIds.orEmpty() && !cliStreams[liveRunOwner(id)]?.sealedPrefix.isNullOrEmpty()
@@ -5187,7 +5187,14 @@ class ChatController internal constructor(
                     .takeIf { history.isDelta }
                     .orEmpty()
                 _messagesFromCache.value = false
-                val nextMessages = publishHistoryWindow(HistoryWindow(windowOwner, history, window?.mutex ?: Mutex(), liveMessages = pendingLive, paging = paging), notes)
+                val reconciledHistory =
+                  if (currentWindow != null && currentWindow !== window && currentWindow.history.sessionId == history.sessionId) {
+                    history.copy(messages = reconcileMessageIds(_messages.value, history.messages))
+                  } else {
+                    history
+                  }
+                val nextWindow = HistoryWindow(windowOwner, reconciledHistory, window?.mutex ?: Mutex(), liveMessages = pendingLive, paging = currentWindow?.paging == true)
+                val nextMessages = publishHistoryWindow(nextWindow, notes)
                 val previousAnchor = _transcriptAnchor.value?.takeIf { it.sessionKey == sessionKey }
                 val completionSettled =
                   markCompletedTranscript &&

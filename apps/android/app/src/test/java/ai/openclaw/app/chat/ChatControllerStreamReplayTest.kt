@@ -536,15 +536,20 @@ class ChatControllerStreamReplayTest {
                 },
               )
             }
-          gateway.respondWith(
-            "chat.history",
+          val cappedHistory = CompletableDeferred<String>()
+          val initialReads = gateway.callCount("chat.history")
+          gateway.respond("chat.history") { cappedHistory.await() }
+          controller.handleGatewayEvent("chat", chatTerminalPayload(owner.sessionKey, "a", 3, assistantText = answer))
+          controller.handleGatewayEvent("chat", chatTerminalPayload(owner.sessionKey, "b", 1))
+          runCurrent()
+          assertEquals(2, gateway.callCount("chat.history") - initialReads)
+          cappedHistory.complete(
             """{"sessionId":"session-concurrent","messages":[
-              {"role":"user","content":"a","idempotencyKey":"a:user"},
-              {"role":"user","content":"b","idempotencyKey":"b:user"},
+              {"role":"user","content":"a","idempotencyKey":"a:user","__openclaw":{"id":"user-a"}},
+              {"role":"user","content":"b","idempotencyKey":"b:user","__openclaw":{"id":"user-b"}},
               ${row(clipped)}
             ]}""",
           )
-          controller.handleGatewayEvent("chat", chatTerminalPayload(owner.sessionKey, "a", 3, assistantText = answer))
           runCurrent()
 
           fun checkPreview(): ChatMessage {
