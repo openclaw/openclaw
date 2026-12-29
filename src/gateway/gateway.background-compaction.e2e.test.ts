@@ -1018,7 +1018,7 @@ it("summarizes in front of a waiting request when the rewrite queues behind anot
 }, 180_000);
 
 /** Runs keep-warm for a settled chat at the moment its idle summary is due. */
-const runIdleSummary = async (key: string) => {
+const runIdleSummary = async (key: string, alsoDue?: { dueAtMs: number }) => {
   const candidate = await vi.waitFor(() => {
     const found = promptCacheKeepWarmState.candidates.get(`main\0${key}`);
     expect(found).toBeDefined();
@@ -1050,6 +1050,9 @@ const runIdleSummary = async (key: string) => {
   promptCacheKeepWarmState.candidates.set(`main\0${key}`, due);
   promptCacheKeepWarmState.recoverAtMs = Infinity;
   vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  if (alsoDue) {
+    alsoDue.dueAtMs = 0;
+  }
   const idle = runPromptCacheKeepWarm(signal);
   // The Gateway's own pass must not take the same chat.
   due.dueAtMs = Infinity;
@@ -1843,6 +1846,35 @@ it.each(["right after the switch", "after a reply from the new model"])(
     expect(requests).toEqual(["summary"]);
     expect(compactions(key)).toBe(1);
     expect(stored(key)?.idleSummary).toBeUndefined();
+  },
+  180_000,
+);
+
+it.each(["in the same pass", "in a later pass"])(
+  "pings another chat while an idle summary is written, %s",
+  async (pass) => {
+    contextWindow = 400_000;
+    await start("memory");
+    const key = `agent:main:idle-beside-${pass.replaceAll(" ", "-")}`;
+    const other = `${key}-other`;
+    await fill(key, 250_000);
+    await fill(other, 120_000);
+    const waiting = promptCacheKeepWarmState.candidates.get(`main\0${other}`)!;
+    waiting.dueAtMs = Infinity;
+    requests.length = 0;
+    const samePass = pass === "in the same pass";
+    const { idle } = await runIdleSummary(key, samePass ? waiting : undefined);
+    await until(() => expect(held).toHaveLength(1));
+    let later: Promise<number> | undefined;
+    if (!samePass) {
+      waiting.dueAtMs = 0;
+      later = runPromptCacheKeepWarm(AbortSignal.timeout(120_000));
+    }
+    await until(() => expect(requests.toSorted()).toEqual(["ping", "summary"]));
+    expect(held).toHaveLength(1);
+    held.shift()?.();
+    await Promise.all([idle, later]);
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
   },
   180_000,
 );
