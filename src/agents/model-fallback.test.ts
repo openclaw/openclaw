@@ -756,6 +756,29 @@ describe("runWithModelFallback", () => {
     },
   );
 
+  it.each(["timeout", "tls_certificate"] as const)(
+    "tries every model again after a %s without leaving the session suspended",
+    async (reason) => {
+      using suspend = vi.spyOn(sessionSuspension, "suspendSession").mockResolvedValue(undefined);
+      let online = false;
+      const startsOver = vi.fn(async () => (online = true));
+      const result = await runWithModelFallback({
+        ...configuredFallback("openai/gpt-5.4", ["openai/gpt-5.4-mini"]),
+        sessionId: "offline-session",
+        startsOver,
+        run: async (provider, model) => {
+          if (!online) {
+            throw new FailoverError("Connection failed", { reason, provider, model });
+          }
+          return model;
+        },
+      });
+      expect(result).toMatchObject({ outcome: "completed", result: "gpt-5.4", attempts: [] });
+      expect(startsOver).toHaveBeenCalledOnce();
+      expect(suspend).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps raw provider schema errors in fallback summaries", async () => {
     const rawError =
       "400 The following tools cannot be used with reasoning.effort 'minimal': web_search.";

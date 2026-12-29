@@ -271,6 +271,7 @@ describe("warm admission ownership", () => {
     const { gateway, current } = createGatewayStoreTestStore({ settings });
     gateway.connect();
     expect(current().testOptions.offlineRecoveryScope).toBe("account-a");
+    expect(current().testOptions.offlineRecoveryAuth?.credential).toBe("");
     expect(current().testOptions.password).toBeUndefined();
     expect(current().testOptions.token).toBeUndefined();
     expect(gateway.snapshot.phase).toBe("connecting");
@@ -299,11 +300,13 @@ describe("warm admission ownership", () => {
       const saved = bootRecord(scope);
       persistBootRecord(saved);
       window.dispatchEvent(new Event("pagehide"));
-      const key = "openclaw.control.bootRecord.v1:" + scope;
+      const key = `openclaw.control.bootRecord.v1:${scope}#token`;
       const bytes = localStorage.getItem(key);
       try {
         gateway.connect(overrides);
         expect(current().testOptions.offlineRecoveryScope).toBe(admitted ? "account-a" : undefined);
+        const auth = current().testOptions.offlineRecoveryAuth;
+        expect(auth?.credential).toBe(admitted ? saved.credential : undefined);
         const replacement = { ...saved, recoveryScope: replacementScope };
         if (admitted) {
           persistBootRecord(replacement);
@@ -335,7 +338,7 @@ describe("warm admission ownership", () => {
     (transition) => {
       const settings = { ...loadSettings(), token: "test-token" };
       const scope = gatewayCredentialScope(settings.gatewayUrl);
-      const key = "openclaw.control.bootRecord.v1:" + scope;
+      const key = `openclaw.control.bootRecord.v1:${scope}#token`;
       const legacy = bootRecord(scope, { recoveryScope: undefined });
       for (const published of ["legacy", "live", "peer"] as const) {
         localStorage.setItem(key, JSON.stringify(legacy));

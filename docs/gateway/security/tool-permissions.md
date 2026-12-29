@@ -38,7 +38,11 @@ For an agent that handles untrusted content, deny these:
 
 ## Owner authority after network reads
 
-An owner can ask the agent to read a web page and then make a change in the same turn, for example look up a GitHub profile and assign a role. Web content is still [untrusted input](/gateway/security/prompt-injection). It cannot approve actions, and tool policy, scopes, sandbox limits, and approvals still apply.
+An owner can ask the agent to read a web page and then make a change in the same turn, for example look up a GitHub profile and assign a role.
+
+An owner's own [automation](/automation/cron-jobs) also keeps the owner-only tools, such as `nodes`, `portal` and `gateway`, after it reads a web page. This applies when it runs in its own session and the owner's saved sign-in still has admin access at the start of the run. For trusted-proxy and Tailscale sign-ins, `gateway.auth.identityScopes` must grant that access. To keep these tools away from a job, limit its [tool list](/automation/cron-jobs/payloads#param-tools).
+
+Web content is still [untrusted input](/gateway/security/prompt-injection). It cannot approve actions, and tool policy, scopes, sandbox limits, and approvals still apply.
 
 ## Cross-provider messaging
 
@@ -132,8 +136,10 @@ Set `agents.defaults.sandbox.workspaceAccess` to `"ro"` or `"none"`, and deny `w
 
 | Key                                   | Default | Meaning                                                                                   |
 | ------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
-| `tools.exec.applyPatch.workspaceOnly` | `true`  | `apply_patch` can change workspace files only, even without a sandbox.                    |
+| `tools.exec.applyPatch.workspaceOnly` | `false` | Set `true` to restrict host patches to the workspace.                                     |
 | `tools.fs.workspaceOnly`              | Unset   | `true` limits `read`, `write`, `edit`, `apply_patch`, and image loading to the workspace. |
+
+Session permission modes can override both settings. Required workspace roots and sandbox limits still apply. See [apply_patch settings](/tools/apply-patch#settings).
 
 Do not use a broad folder such as your home directory as a workspace. It would expose `~/.openclaw`.
 

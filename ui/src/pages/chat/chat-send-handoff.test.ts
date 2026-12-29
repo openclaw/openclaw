@@ -11,6 +11,7 @@ import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import * as chat from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import "./chat-outbox-readiness.ts";
 import { readQueuedMessageById } from "./chat-queue.ts";
 import { sendQueuedChatMessage } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -187,7 +188,7 @@ it.each([
     requestHandlers: { "chat.send": () => acknowledgement.promise },
   });
   const sending = handleSendChat(host, undefined, { followUpMode: queueMode });
-  await vi.waitFor(() => chat.expectRpc(host.request, "chat.send"));
+  await vi.waitFor(() => chat.expectRpc(host.request, "chat.send", expect.anything(), false));
   expect(host.chatStream).toBe("Already visible response text");
   acknowledgement.resolve({ runId: "accepted-input", status });
   await sending;

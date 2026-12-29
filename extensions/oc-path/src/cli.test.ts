@@ -674,7 +674,9 @@ describe("openclaw path CLI", () => {
         ],
         ["title: # Keep this note\n  !!int 42", "title: # Keep this note\n  new"],
         ["title: # Keep this note\n- old", "title: # Keep this note\n  new"],
-      ])("keeps comments before a frontmatter value in %s", async (input, expected) => {
+        ["title: |  # Keep this note\n  old", "title: new  # Keep this note"],
+        ["title: >- # Keep\n  old\n  # part of the value", "title: new # Keep"],
+      ])("keeps comments on a frontmatter field in %s", async (input, expected) => {
         const { workspaceDir, filePath } = fileFixture("note.md");
         const document = (field: string) =>
           ["---", field, "keep: yes", "---", "Body"].join("\n").replaceAll("\n", ending);

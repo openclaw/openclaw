@@ -96,6 +96,7 @@ import {
   getManagedNodeHostStatePath,
   isNodeHostLauncherChild,
   notifyNodeHostLauncherReady,
+  onNodeHostLauncherUpdateOutcome,
   requestNodeHostLauncherBootstrap,
   requestNodeHostLauncherRestart,
   setNodeHostLauncherRestartArguments,
@@ -103,7 +104,7 @@ import {
 const version = ${JSON.stringify(version)};
 const report = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
 const ready = () => notifyNodeHostLauncherReady(version);
-const restart = () => requestNodeHostLauncherRestart({ runtimeRoot: process.env.TEST_RUNTIME_ROOT, version: process.env.TEST_VERSION });
+const restart = () => requestNodeHostLauncherRestart({ runtimeRoot: process.env.TEST_RUNTIME_ROOT, version: process.env.TEST_VERSION, requestId: process.env.TEST_REQUEST_ID });
 async function restartAndExit(failureLabel, successCode = 0, failureCode = 2) {
   try {
     await restart();
@@ -478,16 +479,25 @@ setTimeout(async () => {
     const candidate = await f.release(`
 fs.mkdirSync(process.env.TEST_CURRENT + '.' + process.ppid + '.next');
 report('candidate-work-started');
+const outcome = new Promise((resolve) => onNodeHostLauncherUpdateOutcome(resolve));
 await ready();
-setTimeout(() => {
+setTimeout(async () => {
+  report({ outcome: await outcome });
   report('candidate-work-complete');
   process.exit(0);
 }, 100);
 `);
     await f.select(previous.prefix, { stale: true });
     const before = await fs.lstat(f.current);
-    const result = await completed(f.update(candidate));
+    const result = await completed(f.update(candidate, { TEST_REQUEST_ID: "request-1" }));
     expect(result.stdout).toContain('"candidate-work-started"');
+    expect(jsonLines(result.stdout)).toContainEqual({
+      outcome: {
+        requestId: "request-1",
+        version: "2026.9.2",
+        error: expect.stringContaining("is running now, but it could not be saved"),
+      },
+    });
     expect(result.stdout).toContain('"candidate-work-complete"');
     expect(result.stdout).not.toContain("fallback-started");
     expect(result.stderr).toContain("could not remove the staged node selector");
@@ -638,6 +648,49 @@ ${requestUpdate}
     expect(result.stdout).toContain("Another node already selected");
     await expectSelection(selectedPath, current.prefix);
   });
+
+  it.each([
+    ["success", "await reportOutcome();", undefined],
+    ["rollback", "process.exit(42);", expect.stringContaining("exited with code 42")],
+  ])(
+    "skips the restart interval for a requested update and tells the next process about %s",
+    async (_label, candidateBody, error) => {
+      const reportOutcome = `
+async function reportOutcome() {
+  const outcome = new Promise((resolve) => onNodeHostLauncherUpdateOutcome(resolve));
+  const keepAlive = setInterval(() => {}, 1_000);
+  await ready();
+  report({ outcome: await outcome });
+  clearInterval(keepAlive);
+  process.exit(0);
+}
+`;
+      const body = `${reportOutcome}
+if (fs.existsSync(process.env.TEST_ATTEMPT)) {
+  await reportOutcome();
+} else {
+  fs.writeFileSync(process.env.TEST_ATTEMPT, 'started');
+  await ready();
+  await requestNodeHostLauncherRestart({
+    runtimeRoot: process.env.TEST_RUNTIME_ROOT,
+    version: process.env.TEST_VERSION,
+    requestId: 'request-1',
+  });
+  process.exit(0);
+}
+`;
+      const f = await fixture(body);
+      const previous = await f.release(body, "2026.9.1");
+      await f.select(previous.prefix);
+      const candidate = await f.release(`${reportOutcome}\n${candidateBody}`);
+      const result = await completed(f.update(candidate));
+      expect(jsonLines(result.stdout)).toEqual([
+        {
+          outcome: { requestId: "request-1", version: "2026.9.2", ...(error ? { error } : {}) },
+        },
+      ]);
+    },
+  );
 
   it("rejects automatic activation across state database schema versions", async () => {
     const f = await fixture(requestUpdate);

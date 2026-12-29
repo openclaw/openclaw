@@ -110,7 +110,7 @@ function WhatsAppLink(props: { controls: ChannelsProps }) {
             fallback={
               <div class="whatsapp-link__placeholder" aria-hidden="true">
                 <Show when={!ended()}>
-                  <span class="wizard-step__spinner" />
+                  <span class="spinner-art wizard-step__spinner" />
                 </Show>
               </div>
             }

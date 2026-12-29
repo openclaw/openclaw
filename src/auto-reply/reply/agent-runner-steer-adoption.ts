@@ -20,7 +20,10 @@ import {
   finalizeReplyMessageInjectionAttempt,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
-import { markSessionControllerInputQueuedBehindStuckRun } from "../../sessions/session-controller.mailbox-source.js";
+import {
+  markSessionControllerInputQueuedBehindStuckRun,
+  resolveSessionControllerInjectionSignal,
+} from "../../sessions/session-controller.mailbox-source.js";
 import { canInjectReplyMessageTarget } from "../../sessions/session-controller.message-injection.js";
 import {
   hasReplySteeringRequesterMismatch,
@@ -118,6 +121,7 @@ export function yieldPlanFollowupToQueuedInput(
 ): boolean {
   return (
     activeReplyOperation !== undefined &&
+    !followupRun.controllerInput?.withdrawalHolds &&
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance ||
       followupRun.run.inputProvenance.kind === "external_user") &&
@@ -456,7 +460,13 @@ export async function runActiveReplySteer(
       ...(followupRun.media?.length ? { media: followupRun.media } : {}),
       waitForTranscriptCommit: true,
       queueIdentity,
-      abortSignal: resolveFollowupAbortSignal(followupRun),
+      abortSignal: followupRun.controllerInput
+        ? resolveSessionControllerInjectionSignal(
+            followupRun.controllerInput,
+            resolveFollowupAbortSignal(followupRun),
+          )
+        : resolveFollowupAbortSignal(followupRun),
+      onInputSubmitted: () => parked.submitted(),
       onQueueAccepted: (accepted) => parked.accepted(accepted, steerNow),
       ...(resolvedQueue.debounceMs !== undefined ? { debounceMs: resolvedQueue.debounceMs } : {}),
       ...(followupRun.run.sourceReplyDeliveryMode
@@ -465,6 +475,7 @@ export async function runActiveReplySteer(
       ...(steeringAuthority.continuationKind
         ? {}
         : { taskSuggestionDeliveryMode: followupRun.run.taskSuggestionDeliveryMode }),
+      ...(followupRun.run.typedInChatWindow ? { fromChatWindow: true as const } : {}),
       ...(followupRun.userTurnTranscriptRecorder
         ? { userTurnTranscriptRecorder: followupRun.userTurnTranscriptRecorder }
         : {}),

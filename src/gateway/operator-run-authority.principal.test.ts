@@ -2,7 +2,6 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import * as execNotify from "../agents/bash-tools.exec-notify.js";
 import {
   createCatalogCodeModeHarness,
   resetCodeModeTestState,
@@ -51,6 +50,7 @@ import {
 } from "../sessions/session-controller.lifecycle.js";
 import { acknowledgeSessionEffectTransition } from "../sessions/session-controller.owner-context.js";
 import { registerSessionStateWatch } from "../sessions/session-state-events.js";
+import * as wakeOwner from "../sessions/wake.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { prepareUserProfileRoleAuthority } from "../state/user-channel-identity-operations.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
@@ -1044,17 +1044,26 @@ it.each([
         operatorSource: captureQueuedOperatorRecoverySource(exec.sourceAuthority),
       },
     });
-    using wake = vi.spyOn(execNotify, "wakeOwedExec").mockResolvedValue();
+    // The real wake owner checks permission; the turn stops before a model would run.
+    using turn = vi.spyOn(eventHandoff, "enqueueSessionEventForHost").mockReturnValue({
+      id: "stopped-turn",
+      cancel: () => false,
+      accepted: Promise.resolve({ ok: true }),
+      settled: Promise.resolve({ status: "cancelled", executionStarted: false, delivered: false }),
+    });
+    using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
     await continueSessionQueuedInputs(exec.context, exec.target, {
       signal: new AbortController().signal,
       assertCurrent: () => {},
     });
-    const target = wake.mock.calls[0]?.[1]?.expectedTarget;
+    expect(waiting).toHaveBeenCalledTimes(1);
+    await waiting.mock.results[0]?.value.settled;
+    const target = turn.mock.calls[0]?.[1].expectedTarget;
     const authority = target && readSessionEventTargetOperatorAuthority(target);
     expect(authority && { profileId: authority.profileId, owner: authority.grant.owner }).toEqual(
       cell.owner === undefined ? undefined : { profileId: requester.id, owner: cell.owner },
     );
-    expect(wake).toHaveBeenCalledTimes(cell.owner === undefined ? 0 : 1);
+    expect(turn).toHaveBeenCalledTimes(cell.owner === undefined ? 0 : 1);
   }),
 );
 

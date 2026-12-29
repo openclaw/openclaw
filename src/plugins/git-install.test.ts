@@ -432,6 +432,23 @@ describe("installPluginFromGitSpec", () => {
     },
   );
 
+  it.each(["a".repeat(40), ""])(
+    "requires matching HEAD before policy approval (%s)",
+    async (head) => {
+      const pin = "b".repeat(40);
+      mockGitCommands("", pin, "", head);
+      const result = await installPluginFromGitSpec({
+        spec: `git:github.com/acme/demo@${pin}`,
+        expectedPluginId: "demo",
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringContaining("HEAD does not match"),
+      });
+      expect(preflightPluginGitInstallPolicyMock).not.toHaveBeenCalled();
+    },
+  );
+
   it("reports full commit refs as immutable to install policy", async () => {
     const commit = "0123456789abcdef0123456789abcdef01234567";
     mockGitCommands("", `${commit}\n`, "", `${commit}\n`, "");

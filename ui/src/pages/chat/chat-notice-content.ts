@@ -8,6 +8,7 @@ import type { ChatGuardianNotice, ChatItem } from "../../lib/chat/chat-types.ts"
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { safeNormalizeMessage } from "./chat-turn-boundary.ts";
+import { recoveredCommandOutputMarkdown } from "./recovered-command-output.ts";
 
 registerChatNoticeContentEnglish();
 registerChatToolLabelsEnglish();
@@ -119,6 +120,15 @@ function skippedFileNames(text: string) {
 
 export function customNotice(raw: Record<string, unknown>, text: string, key: unknown): Notice {
   const details = asRecord(raw.details);
+  const recoveredOutput = recoveredCommandOutputMarkdown(raw.customType, text);
+  if (recoveredOutput !== undefined) {
+    return {
+      icon: "terminal",
+      label: t("chat.systemNotice.recoveredOutput"),
+      text: recoveredOutput,
+      collapsedBody: true,
+    };
+  }
   switch (raw.customType) {
     case "session-snooze-failed":
       return details?.outcome === "failed" || text.startsWith("The requested snooze time")

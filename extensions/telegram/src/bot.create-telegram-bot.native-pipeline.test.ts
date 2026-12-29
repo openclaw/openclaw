@@ -1,4 +1,4 @@
-import { webhookCallback, type Bot } from "grammy";
+import { GrammyError, webhookCallback, type Bot } from "grammy";
 import type { Message, Update } from "grammy/types";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "openclaw/plugin-sdk/agent-runtime";
 import { readDirectChannelInputProvenance } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
@@ -32,6 +32,9 @@ import {
   publishTelegramTestConfig,
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
+import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
+import { createTelegramMessageCache } from "./message-cache.js";
+import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
 import { getTelegramRuntime, setTelegramRuntime } from "./runtime.js";
 import { getCachedSticker } from "./sticker-cache.js";
 
@@ -55,6 +58,13 @@ const configuredBot = (
   topics = false,
   account?: string,
 ) => createBot(false, true, { ...config, channels: { telegram } }, topics, account);
+const deniedOwnerConfig = (): OpenClawConfig => ({
+  commands: {
+    native: true,
+    ownerAllowFrom: [`telegram:${from.id}`],
+    allowFrom: { telegram: ["99999"] },
+  },
+});
 const messageBase = { date: 1736380800, chat, from };
 const handleMessage = (bot: Bot, update_id: number, message: Message & Update.NonChannel) =>
   bot.handleUpdate({ update_id, message });
@@ -178,7 +188,11 @@ it.each([
   ["included topic sender", "topic-included", "command", "menu", "/think"],
   ["excluded topic owner", "topic-excluded", "owner", "no-menu", "/status"],
   ["direct sender scope", "scoped-direct", "command", "no-menu", "/status"],
-  ["restricted owner", "group", "restricted", "silent", "/status"],
+  ["restricted owner fork", "admitted-group", "restricted", "refusal", "/fork"],
+  ["restricted owner status", "admitted-group", "restricted", "refusal", "/status"],
+  ["restricted owner outside group allowlist", "group", "restricted", "silent", "/fork"],
+  ["restricted owner excluded topic", "topic-excluded", "restricted", "silent", "/fork"],
+  ["restricted owner disabled topic", "disabled-topic", "restricted", "silent", "/fork"],
 ] as const)("%s", async (_name, scope, grant, outcome, command) => {
   const direct = scope === "dm" || scope === "scoped-direct";
   const owner = { ownerAllowFrom: [`telegram:${from.id}`] };
@@ -207,9 +221,9 @@ it.each([
       }
     : {
         groupPolicy: "allowlist",
-        groupAllowFrom: ["99999"],
+        groupAllowFrom: scope === "admitted-group" ? [String(from.id)] : ["99999"],
         groups:
-          scope === "group"
+          scope === "group" || scope === "admitted-group"
             ? { "*": { requireMention: false } }
             : { [String(groupChat.id)]: { requireMention: false, ...senderScope } },
       };
@@ -232,6 +246,14 @@ it.each([
     expect(apiCalls.mock.calls).toContainEqual(pairing);
   } else if (outcome === "silent") {
     expect(apiPayloads("sendMessage")).toEqual([]);
+  } else if (outcome === "refusal") {
+    expect(apiPayloads("sendMessage")).toEqual([
+      expect.objectContaining({
+        chat_id: groupChat.id,
+        message_thread_id: 99,
+        text: "You are not authorized to use this command.",
+      }),
+    ]);
   } else {
     const menu = [
       "sendMessage",
@@ -245,6 +267,137 @@ it.each([
       expect(apiCalls.mock.calls).not.toContainEqual(menu);
     }
   }
+});
+
+it.each([
+  { code: 400, description: "Bad Request: CHAT_WRITE_FORBIDDEN", retryable: false },
+  { code: 429, description: "Too Many Requests: retry later", retryable: true },
+  { code: 500, description: "Internal Server Error", retryable: true },
+])(
+  "settles or retries a denied command after Telegram $code",
+  async ({ code, description, retryable }) => {
+    const bot = await configuredBot(
+      { ...openUnstreamed, groupPolicy: "open", groups: { "*": { requireMention: false } } },
+      deniedOwnerConfig(),
+    );
+    const refusal = "You are not authorized to use this command.";
+    const error = new GrammyError(
+      "sendMessage failed",
+      { ok: false, error_code: code, description },
+      "sendMessage",
+      {},
+    );
+    const send = bot.api.sendMessage.bind(bot.api);
+    const sendMessage = vi
+      .spyOn(bot.api, "sendMessage")
+      .mockImplementation((chatId, text, ...rest) =>
+        text === refusal ? Promise.reject(error) : send(chatId, text, ...rest),
+      );
+    const denied = { update_id: nextTelegramTestMessageId(), message: groupCommand("/fork") };
+    try {
+      if (retryable) {
+        await expect(
+          runWithTelegramSpooledReplayUpdate(denied, () => bot.handleUpdate(denied)),
+        ).rejects.toThrow();
+        expect(harness.replySpy).not.toHaveBeenCalled();
+      } else {
+        await admitSpooledUpdates(bot, [
+          denied,
+          {
+            update_id: nextTelegramTestMessageId(),
+            message: { ...groupCommand("Next question"), entities: [] },
+          },
+        ]);
+        expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.RawBody)).toEqual(["Next question"]);
+      }
+      expect(sendMessage.mock.calls.filter(([, text]) => text === refusal)).toHaveLength(1);
+    } finally {
+      sendMessage.mockRestore();
+    }
+  },
+);
+
+it.each(["rule", "session"] as const)(
+  "honors the %s send policy for a native refusal",
+  async (policy) => {
+    const storePath = resolveStorePath(undefined, { agentId: "main" });
+    if (policy === "session") {
+      await upsertSessionEntry({
+        storePath,
+        sessionKey: "agent:main:telegram:group:-10042001:topic:99",
+        entry: { sessionId: "muted-topic", updatedAt: 1, sendPolicy: "deny" },
+      });
+    }
+    const bot = await configuredBot(
+      { ...openUnstreamed, groupPolicy: "open", groups: { "*": { requireMention: false } } },
+      {
+        ...deniedOwnerConfig(),
+        session: {
+          store: storePath,
+          sendPolicy:
+            policy === "rule"
+              ? { rules: [{ action: "deny", match: { channel: "telegram", chatType: "group" } }] }
+              : undefined,
+        },
+      },
+    );
+    await handleMessage(bot, nextTelegramTestMessageId(), groupCommand("/fork"));
+    expect(apiPayloads("sendMessage")).toEqual([]);
+    expect(harness.replySpy).not.toHaveBeenCalled();
+  },
+);
+
+it("records an admitted owner's command edit and answers Stop only through the callback", async () => {
+  const storePath = resolveStorePath(undefined, { agentId: "main" });
+  const bot = await configuredBot(
+    {
+      ...openUnstreamed,
+      groupPolicy: "open",
+      groups: { "*": { requireMention: true } },
+    },
+    {
+      ...deniedOwnerConfig(),
+      session: { store: storePath },
+    },
+  );
+  const original = { ...groupCommand("/fork"), text: "Before edit", entities: [] };
+  const cache = createTelegramMessageCache({ scope: resolveTelegramMessageCacheScope(storePath) });
+  const target = {
+    accountId: "default",
+    chatId: groupChat.id,
+    messageId: String(original.message_id),
+  };
+  await handleMessage(bot, nextTelegramTestMessageId(), original);
+  expect((await cache.get(target))?.body).toBe("Before edit");
+  await bot.handleUpdate({
+    update_id: nextTelegramTestMessageId(),
+    edited_message: {
+      ...original,
+      text: "/fork",
+      entities: [{ type: "bot_command", offset: 0, length: 5 }],
+      edit_date: original.date + 1,
+    },
+  });
+  expect((await cache.get(target))?.body).toBe("/fork");
+  const answerCallbackQuery = vi.spyOn(bot.api, "answerCallbackQuery");
+  await bot.handleUpdate({
+    update_id: nextTelegramTestMessageId(),
+    callback_query: {
+      id: "denied-owner-stop",
+      data: TELEGRAM_STOP_CALLBACK_DATA,
+      chat_instance: "denied-owner-forum",
+      from,
+      message: original,
+    },
+  });
+  expect(answerCallbackQuery).toHaveBeenCalledOnce();
+  await answerCallbackQuery.mock.results[0]?.value;
+  answerCallbackQuery.mockRestore();
+  expect(apiPayloads("answerCallbackQuery")).toEqual([
+    expect.objectContaining({ text: "You are not authorized to stop this run." }),
+  ]);
+  expect(apiPayloads("sendMessage")).toEqual([]);
+  expect(harness.replySpy).not.toHaveBeenCalled();
 });
 
 it("enforces sender identity for ordinary senderless messages", async () => {

@@ -1,5 +1,5 @@
 {
-  "commit": "db01929db97d6f868691ec17d4c3dd99125ca9da",
+  "commit": "65b513ad40242d1357f02104f3d2a30d1681f6d6",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -236,6 +236,7 @@
       "disposeRegisteredAgentHarnesses",
       "embeddedAgentLog",
       "emitAgentEvent",
+      "emitAgentEventWithAssistantSourceIfCurrent",
       "emptyAgentHarnessUserInputAnswers",
       "estimateRenderedLlmBoundaryTokenPressure",
       "execPolicy",
@@ -478,6 +479,7 @@
     ],
     "agent-workspace-runtime": [
       "AgentWorkspaceAccess",
+      "AgentWorkspaceMemoryResourceV1",
       "WorkspaceAccessUnavailableError",
       "createWorkspaceAttachmentPreparer",
       "createWorkspaceBootstrapFilePolicy",
@@ -4242,6 +4244,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.12.17",
+  "release": "v2026.12.21",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }

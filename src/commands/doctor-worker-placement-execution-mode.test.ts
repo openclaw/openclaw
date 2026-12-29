@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -13,6 +14,13 @@ import {
 import { runLegacyStateMigrationSteps } from "../infra/state-migrations.steps.js";
 import type { LegacyStateMigrationInvocationPurpose } from "../infra/state-migrations.types.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
+import {
+  cleanupPluginLoaderFixturesForTest,
+  resetPluginLoaderTestStateForTest,
+  useNoBundledPlugins,
+  writePlugin,
+} from "../plugins/loader.test-fixtures.js";
+import { updatePluginManifest } from "../plugins/loader.test-harness.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
@@ -200,8 +208,11 @@ async function runDoctorStep() {
   return result.entries[0]!.result;
 }
 
+const heldWarning = (...sessionIds: string[]) =>
+  `Left chat(s) ${sessionIds.map((id) => `agent:main:${id}`).join(", ")} unchanged: a reply or machine setup from before the update is not finished. Leave the Gateway running so it can settle or cancel that work; if the chat's machine is offline, connect it. Then restart the Gateway.`;
+
 describe("Doctor worker placement execution mode migration", () => {
-  it("runs only from Doctor, never from Gateway startup", () => {
+  it("runs as a state migration step only in Doctor", () => {
     expect(preludeSteps("doctor").map((step) => step.id)).toContain(STEP_ID);
     expect(preludeSteps("startup").map((step) => step.id)).not.toContain(STEP_ID);
     expect(buildUnresolvedBlockedPreludeSteps("doctor", "doctor").map((step) => step.id)).toContain(
@@ -284,7 +295,7 @@ describe("Doctor worker placement execution mode migration", () => {
     const allocatingBefore = row("allocating");
     expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(true);
 
-    await runDoctorStep();
+    expect((await runDoctorStep()).warnings).toEqual([heldWarning("allocating")]);
     expect(row("allocating")).toEqual(allocatingBefore);
     expect(environmentModes()).toEqual({ "env-1": "worker-turn", "env-only": "remote-exec" });
     expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
@@ -301,6 +312,16 @@ describe("Doctor worker placement execution mode migration", () => {
   it("reports an unreadable snapshot even when nothing else can migrate", async () => {
     seedEnvironment("env-malformed", "worker-turn", "{not json");
     expect(await hasWorkerPlacementExecutionModeWork(state.env)).toBe(false);
+    const atStart = () =>
+      migrateWorkerPlacementExecutionMode(state.env, { config: {}, refusedOnly: true });
+    expect(await atStart()).toEqual({ changes: [], warnings: [] });
+    seed("old", "active", "worker-turn");
+    expect(await atStart()).toEqual({
+      changes: [
+        "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
+      ],
+      warnings: [],
+    });
     expect(await runDoctorStep()).toEqual({
       changes: [],
       warnings: [
@@ -329,7 +350,8 @@ describe("Doctor worker placement execution mode migration", () => {
       changes: [
         "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
       ],
-      warnings: [],
+      warnings: [heldWarning("worker-claim", "worker-claim-unset", "failed-local-claim")],
+      warningDisposition: "recoverable",
     });
     for (const { sessionId, entry } of claimedBefore) {
       expect(row(sessionId)).toEqual(entry);
@@ -381,7 +403,8 @@ describe("Doctor worker placement execution mode migration", () => {
         "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
         "Moved 1 worker environment profile snapshot(s) to execution mode remote-exec.",
       ],
-      warnings: [],
+      warnings: [heldWarning("pinned", "pinned-peer")],
+      warningDisposition: "recoverable",
     });
     expect(modes()).toEqual({
       free: "remote-exec",
@@ -444,7 +467,7 @@ describe("Doctor worker placement execution mode migration", () => {
         },
       });
     const warning =
-      "Left worker placements on provider(s) legacy at execution_mode worker-turn: the provider is not installed or does not support remote-exec, which OpenClaw sessions now require. Update or enable the provider plugin and run openclaw doctor --fix again, or move those sessions to the Gateway or another device.";
+      "Left worker placements on provider(s) legacy at execution_mode worker-turn: the provider is not installed or does not support remote-exec, which OpenClaw sessions now require. Update or enable the provider plugin and run openclaw doctor --fix again, or move those sessions to the Gateway or another device. Affected chat(s): agent:main:legacy.";
 
     expect(await migrate()).toEqual({
       changes: [
@@ -575,9 +598,83 @@ describe("Doctor worker placement execution mode migration", () => {
     }
     seed("claimed", "active", "worker-turn", "worker");
     await runDoctorStep();
+    const sharingClaimedMachine = STATES.flatMap((placementState) =>
+      placementState === "local" || placementState === "requested"
+        ? []
+        : [`${placementState}-worker-turn`, `${placementState}-unset`],
+    );
     const after = rows();
 
-    expect(await runDoctorStep()).toEqual({ changes: [], warnings: [] });
+    expect(await runDoctorStep()).toEqual({
+      changes: [],
+      warnings: [heldWarning(...sharingClaimedMachine, "claimed")],
+      warningDisposition: "recoverable",
+    });
     expect(rows()).toEqual(after);
+  });
+
+  it("loads provider plugins at Gateway start only for chats that still have a machine, and a broken one holds back only its own", async () => {
+    useNoBundledPlugins();
+    try {
+      const loads = path.join(state.stateDir, "plugin-loads");
+      const plugins = ["broken", "healthy"].map((id) => {
+        const plugin = writePlugin({
+          id: `${id}-plugin`,
+          registration: `require("node:fs").appendFileSync(${JSON.stringify(loads)}, "${id} ");
+            ${id === "broken" ? 'throw new Error("register boom");' : ""}
+            api.registerWorkerProvider({
+              id: "${id}",
+              supportedExecutionModes: ["remote-exec"],
+              resolveAllocation: async () => ({ leaseId: "unused", sharedHost: false }),
+              provision: async () => { throw new Error("not called"); },
+              inspect: async () => ({ status: "unknown" }),
+              destroy: async () => {},
+            });`,
+        });
+        updatePluginManifest(plugin, { contracts: { workerProviders: [id] } });
+        const cloud = JSON.stringify({ provider: id, settings: {}, executionMode: "worker-turn" });
+        seedEnvironment(`env-${id}`, "worker-turn", cloud, "destroyed", id);
+        return plugin;
+      });
+      seed("local", "local", null);
+      seed("finished", "reclaimed", "worker-turn", undefined, "env-healthy");
+      const start = () =>
+        migrateWorkerPlacementExecutionMode(state.env, {
+          config: {
+            plugins: {
+              allow: plugins.map((plugin) => plugin.id),
+              load: { paths: plugins.map((plugin) => plugin.file) },
+              slots: { memory: "none" },
+            },
+          },
+          refusedOnly: true,
+        });
+      expect(await start()).toEqual({ changes: [], warnings: [] });
+      expect(fs.existsSync(loads)).toBe(false);
+
+      seed("broken", "active", "worker-turn", undefined, "env-broken");
+      seed("healthy", "active", "worker-turn", undefined, "env-healthy");
+      seed("device", "active", "worker-turn");
+      const result = await start();
+      expect(fs.readFileSync(loads, "utf8").trim().split(" ").toSorted()).toEqual([
+        "broken",
+        "healthy",
+      ]);
+      expect(result.warnings).toEqual([
+        expect.stringMatching(
+          /provider\(s\) broken at .*openclaw doctor --fix.*Affected chat\(s\): agent:main:broken\.$/,
+        ),
+      ]);
+      expect(modes()).toEqual({
+        local: null,
+        finished: "worker-turn",
+        broken: "worker-turn",
+        healthy: "remote-exec",
+        device: "remote-exec",
+      });
+    } finally {
+      resetPluginLoaderTestStateForTest();
+      cleanupPluginLoaderFixturesForTest();
+    }
   });
 });

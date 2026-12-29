@@ -27,6 +27,16 @@ Children should return a meaningful result or say exactly what blocks them.
 
 After `sessions_yield`, each finished child wakes the parent. The wake names the
 siblings still working, so the parent can act on ready results or yield again.
+If the parent already read several results while it was busy, they share one
+wake after its current turn, also after a Gateway restart. If such a wake is
+already queued, results read after that share the next one. That turn answers
+only the requests its results were for. If a covered child's record was already
+deleted, the parent is asked to continue any unfinished work instead. A result
+gets its own wake if the parent has not read it yet, if its answer belongs in a
+different conversation, if another session is waiting for that answer, or if the
+newer results still wait for another child.
+Results only share a wake if the same person started them with the same access.
+If OpenClaw cannot tell, each one gets its own wake.
 
 A completion report does not carry the original person's permissions. When the
 completion turn can only use a restricted `message` tool, it can send the result,
@@ -58,6 +68,12 @@ private turn of the original session. The parent reviews it and continues its
 work. OpenClaw does not send the child result, the parent's final reply, or
 generated media to a channel. The parent can still send a message with its own
 permitted tools.
+
+The parent's final reply in a private turn stays on record, but OpenClaw leaves it
+out of the history it builds for later turns. They see the child result and the
+parent's tool calls. Runtimes that resume their own conversation, such as Codex,
+Claude CLI, and Copilot, can still remember that reply.
+Anything you need to read or answer must be sent as a message.
 
 If the parent called `sessions_yield` to wait, it answers under its normal reply
 rules when the children settle. With `visibleReplies: "message_tool"` it must use

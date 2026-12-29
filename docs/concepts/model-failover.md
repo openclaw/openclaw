@@ -40,9 +40,11 @@ Some failures skip steps:
 | Output-token limit                                      | Continues once, then shows the unfinished result. For Responses, the limit includes reasoning; set it with `maxTokens`. Raw model runs and `promptMode: "none"` do not continue. |
 | Local worker, transcript, session, or MCP cleanup error | No fallback, because another provider cannot fix it. Check for completed work before trying again.                                                                               |
 
-A fallback is for one turn. The next turn starts with your selected model again, except after a rate limit or safety refusal ([session stickiness](#session-fallback-stickiness)).
+Fallback lasts one turn, except after a rate limit or safety refusal ([session stickiness](#session-fallback-stickiness)).
 
-OpenClaw does not fall back when an action that is not safe to repeat may have started. CLI backends and native runtimes that can only start a new turn are also skipped when a turn must continue from finished tool calls.
+After tools finish, if a usage limit blocks the next step before any output and a fallback model remains, OpenClaw can try one more eligible account on the same model first.
+
+OpenClaw stops if an action that is unsafe to repeat may have started. It skips CLI backends and native runtimes that cannot continue from finished tool calls.
 
 ## Automatic cyber-policy escalation
 
@@ -149,7 +151,7 @@ To use a Codex subscription first and an OpenAI API key as backup, list both in 
 
 When the subscription hits a usage limit, OpenClaw tries the next profile, stays in the Codex harness, and returns to the subscription after its reset. Purchased credits on the same ChatGPT account cover exhausted included usage.
 
-Some providers, such as the [Google AI Ultra plan](/providers/google-ai-ultra-plan), do not switch from plan billing to API-key billing by themselves. A plan limit or sign-in failure stops the turn. To allow the switch, list both accounts in an explicit order such as `auth.order.google`. All Google AI Ultra plan models share one monthly allowance.
+[Google AI Ultra](/providers/google-ai-ultra-plan) models share a monthly allowance on each account. Configure a fallback model to allow account rotation after tools finish. To allow a switch to API-key billing, list both the plan and the key in `auth.order.google`.
 
 ## Cooldowns
 
@@ -239,7 +241,9 @@ Before a fallback, OpenClaw retries the same model:
 | `history`      | `true`  | Newly saved failure notices                           |
 | `cronWebhooks` | `true`  | Cron completion and failure webhooks                  |
 
-Credentials and recognizable emails, IDs, URLs, hosts, IP addresses, and file paths are removed for everyone. This matches patterns and is not a privacy guarantee. `messages.groupChat.providerErrorDetails` is an alias for `group`; the new key wins. `history: false` does not change old notices, and `cronWebhooks: false` does not change local cron run history.
+OpenClaw filters credentials and recognizable emails, IDs, URLs, hosts, IP addresses, and paths. Outside groups and channels, it preserves the exact public address `claude.ai/settings/usage`. Patterns can miss private details.
+
+`group` overrides its alias `messages.groupChat.providerErrorDetails`. Disabling `history` leaves old notices intact. Disabling `cronWebhooks` leaves local cron history intact.
 
 ### Candidate chain rules
 
@@ -263,7 +267,9 @@ A request that is too large looks like Groq's `413 ... on tokens per minute (TPM
 
 ### Safety refusal failover
 
-When a provider's safety classifier refuses a request, such as Anthropic `bio` or `cyber` or an OpenAI cyber-policy refusal, OpenClaw tries the next fallback in the same turn ([Anthropic's guidance](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)). This works on the OpenClaw runtime, when nothing was delivered and no unrepeatable tool ran. The fallback gets the [conversation history](#history-after-a-switch) and the refused request. If no model answers, the refusal ends the turn.
+When a provider's safety classifier refuses a request, such as Anthropic `bio` or `cyber` or an OpenAI cyber-policy refusal with ChatGPT login, OpenClaw tries the next fallback in the same turn ([Anthropic's guidance](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)). This works on the OpenClaw runtime. The fallback gets the [conversation history](#history-after-a-switch) and the refused request. If no model answers, the refusal ends the turn.
+
+If tools that change something already finished, the fallback continues from their recorded results and does not run them again. Read-only tools may run again. Progress messages do not prevent this. The turn ends instead if the final answer was already sent, a tool or background command is still running, or a Code Mode program paused during the turn.
 
 These always end the turn:
 
