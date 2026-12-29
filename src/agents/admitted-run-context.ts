@@ -143,6 +143,7 @@ export function createAdmittedRunOperatorAuthority(
     openclawIdPrincipal: source.openclawIdPrincipal
       ? snapshotTunnelPrincipal(source.openclawIdPrincipal)
       : undefined,
+    openclawIdDeviceId: source.openclawIdDeviceId,
     device: source.device && Object.freeze({ ...source.device }),
     deviceScopeCeiling: source.deviceScopeCeiling && Object.freeze([...source.deviceScopeCeiling]),
     authPolicy: source.authPolicy && Object.freeze({ ...source.authPolicy }),

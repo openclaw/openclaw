@@ -209,11 +209,12 @@ shell wrapper. `windowsShell: true` keeps the Windows wrapper's shell launch.
 | `stdoutConsumption: "awaited"`    | Return an additional `consumeStdout(listener)` method. Subscribe once; it awaits each accepted chunk, decoder flush, and EOF. |
 | `stderrDestination`               | Send stderr to the supplied writable stream instead of callback observation.                                                  |
 
-Use `onStdout`, `onStderr`, `onExit`, and `onError` for observation. `wait()` joins
-the command's result but does not prove that descendants stopped. To shut down,
-await `closeOwnedStdioProcess(child)`: it sends input EOF, waits up to `graceMs`
-(2,000 ms by default), then escalates through `SIGTERM` and `SIGKILL`.
-`{ force: true }` goes straight to `SIGKILL`.
+Observe `onStdout`, `onStderr`, `onExit`, and `onError`. `wait()` returns the command result.
+On Windows, `jobKillOnClose: true` means a Job owned the tree at launch.
+To verify tree cleanup, check for `status: "confirmed"` from the optional `waitForExtinction()`.
+
+Await `closeOwnedStdioProcess(child)` for EOF, then `SIGTERM` and `SIGKILL` if
+needed. Each wait uses `graceMs` (default 2,000 ms). `{ force: true }` skips to `SIGKILL`.
 
 ### Worker task admission
 

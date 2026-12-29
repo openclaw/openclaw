@@ -21,6 +21,7 @@ import {
   resolveManifestProviderAuthChoice,
   resolveManifestProviderAuthChoices,
 } from "../plugins/provider-auth-choices.js";
+import { readProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { runProviderPluginAuthMethodUnpersisted } from "../plugins/provider-auth-method.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { resolveProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
@@ -28,6 +29,7 @@ import type { ProviderAuthResult, ProviderPlugin } from "../plugins/types.js";
 import { WizardCancelledError, WizardNavigationError } from "../wizard/prompts.js";
 import { createQuickstartNotePrompter } from "./setup-apply.js";
 import {
+  FREE_SETUP_CHOICE_KEY,
   findSetupCredentialChoice,
   supportsSetupManualSecret,
   supportsSetupTextInference,
@@ -39,6 +41,7 @@ import {
   type StageFailure,
   parseInferenceRef,
   resolveSetupModel,
+  toSavedAuthSetupKind,
   validateSetupModelTarget,
   SetupInferenceCancelledError,
   throwIfSetupInferenceCancelled,
@@ -212,7 +215,10 @@ async function stagePreparedCandidate(
       params.choice?.providerId ??
       parseInferenceRef(params.result.defaultModel ?? "").provider,
     defaultModel: params.result.defaultModel,
-    modelRef: params.modelRef ?? ctx.params.modelRef,
+    // A free sign-in only ever selects the model its provider returned, whatever the caller asked.
+    modelRef: params.choice?.onboardingFree
+      ? params.result.defaultModel
+      : (params.modelRef ?? ctx.params.modelRef),
   });
   if (typeof resolvedModel !== "string") {
     return resolvedModel;
@@ -226,6 +232,26 @@ async function stagePreparedCandidate(
   if (params.result.profiles.length > 0 && !profile) {
     return {
       error: `${params.provider?.label ?? ref.provider} did not return credentials for "${modelRef}".`,
+    };
+  }
+  if (params.choice?.onboardingFree && params.credentialState === "new") {
+    if (profile?.credential.type !== "api_key") {
+      // Only API keys carry the entry that keeps a later setup on the free model.
+      return { error: `${params.choice.choiceLabel} must return an API key to start free.` };
+    }
+    const { choiceLabel, methodId } = params.choice;
+    const starterModel = params.provider?.auth.find(({ id }) => id === methodId)?.starterModel;
+    if (!starterModel || normalizeAgentModelRefForConfig(starterModel) !== resolvedModel) {
+      // A later setup checks the saved account with the starter model.
+      return { error: `${choiceLabel} must declare ${resolvedModel} as its starter model.` };
+    }
+    const { metadata } = profile.credential;
+    profile = {
+      ...profile,
+      credential: {
+        ...profile.credential,
+        metadata: { ...metadata, [FREE_SETUP_CHOICE_KEY]: params.choice.choiceId },
+      },
     };
   }
   const pluginId = params.pluginId ?? params.choice?.pluginId ?? params.provider?.pluginId;
@@ -288,6 +314,10 @@ async function stagePreparedCandidate(
       },
     });
     ctx.effects.credentialsSaved = true;
+    ctx.params.onCredentialSaved?.({
+      kind: toSavedAuthSetupKind(saved.profile.profileId),
+      modelRef,
+    });
     profile = saved.profile;
     preparedConfig = saved.config;
   }
@@ -302,6 +332,7 @@ async function stagePreparedCandidate(
     credential: profile?.credential,
     pluginId,
     agentRuntimeId,
+    keepProviderKey: params.choice?.onboardingFree,
   });
   return {
     modelRef,
@@ -353,6 +384,17 @@ export async function stageSavedAuthCandidate(
       };
     }
     const modelRef = saved?.modelRef ?? loaded?.method.starterModel;
+    const requested = ctx.params.modelRef?.trim();
+    if (
+      choice?.onboardingFree &&
+      modelRef &&
+      requested &&
+      normalizeAgentModelRefForConfig(requested) !== normalizeAgentModelRefForConfig(modelRef)
+    ) {
+      return {
+        error: `This free sign-in only checks ${modelRef}. To use another model, finish setup, then run openclaw models set.`,
+      };
+    }
     const { validateConfigObjectRaw } = await import("../config/validation-core.js");
     const storedConfig = saved
       ? validateConfigObjectRaw(
@@ -538,6 +580,12 @@ export async function stageProviderAuthCandidate(
           (!choice.appGuidedAuth && choice.appGuidedDiscovery !== true))
       ? { pluginId: choice.pluginId, label: choice.groupLabel ?? choice.choiceLabel }
       : undefined;
+  if (choice?.onboardingFree && params.selectModel === false) {
+    return {
+      error:
+        "This free sign-in must select its free model. Open Models in the Control UI, or run openclaw onboard, and start free there.",
+    };
+  }
   const roleError = validateSetupModelTarget(
     choice?.modelTarget ?? installEntry?.modelTarget,
     params.modelTarget,
@@ -640,6 +688,7 @@ export async function stageProviderAuthCandidate(
             assertCurrent: () => throwIfSetupInferenceCancelled(params),
             isRemote: params.isRemoteProviderAuth ?? params.surface === "gateway",
             nodes: await loadGatewayProviderAuthNodes(params.surface),
+            browserAuthorization: params.browserAuthorization,
             ...(!interactive
               ? {
                   secretInputMode: "plaintext" as const,
@@ -721,6 +770,10 @@ export async function stageProviderAuthCandidate(
         }
         if (error instanceof SetupInferenceCancelledError || params.signal?.aborted) {
           return { error: "Provider login was cancelled." };
+        }
+        if (params.browserAuthorization && readProviderAuthFailure(error)) {
+          // The browser offers the right next step from the recorded reason.
+          throw error;
         }
         return {
           error: `${loaded.provider.label} could not prepare this ${interactive ? "login" : "credential"} for app-guided setup: ${formatErrorMessage(error)}`,
