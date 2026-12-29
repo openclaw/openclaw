@@ -1,16 +1,19 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
+import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig, ResolvedTtsPersona, TtsProvider } from "../config/types.js";
 import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { redactSensitiveText } from "../logging/redact.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import {
   acquirePluginCapabilityProviders,
   finishCapabilityOperation,
 } from "../plugins/capability-provider-acquisition.js";
 import { buildCapabilityProviderIndex } from "../plugins/provider-registry-shared.js";
 import type { SpeechProviderPlugin } from "../plugins/types.js";
+import { looksLikeSecretSentinel } from "../secrets/sentinel.js";
 import { readTrimmedStringAlias } from "../utils/string-readers.js";
 import {
   createSpeechProviderRegistry,
@@ -412,6 +415,9 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
             });
             params.signal?.throwIfAborted();
             if (apiKey) {
+              if (!isNonSecretApiKeyMarker(apiKey) && !looksLikeSecretSentinel(apiKey)) {
+                registerSecretValueForRedaction(apiKey);
+              }
               context.providerConfig = { ...context.providerConfig, apiKey };
               configured = await isConfigured();
             }
