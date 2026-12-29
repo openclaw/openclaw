@@ -401,6 +401,9 @@ export class ConversationScribeWork {
         return;
       }
       const read = conversationReadActivity.get(data);
+      if (data.windowReset === true && read?.history && read.history !== window.history) {
+        return;
+      }
       const reset =
         data.windowReset === true ||
         (data.offset !== 0 &&

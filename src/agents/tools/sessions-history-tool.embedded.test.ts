@@ -8,6 +8,7 @@ import {
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/session-message-rewrite.js";
 import { resolveChatHistoryPageCursors } from "../../gateway/chat-history-page-cursor.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { rewriteTranscriptEntriesInSessionManager } from "../embedded-agent-runner/transcript-rewrite.js";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
@@ -54,7 +55,7 @@ function expectPageBytes(page: Record<string, unknown>) {
   expect(page.bytes).toBeLessThanOrEqual(80 * 1024);
 }
 
-it.each(["edit", "reset", "append", "busy"])(
+it.each(["rewrite", "late-rewrite", "edit", "reset", "append", "busy", "fragments"])(
   "keeps Knowledge pages on one transcript during %s",
   async (change) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -105,9 +106,48 @@ it.each(["edit", "reset", "append", "busy"])(
         });
       await append(1);
       await append(2);
-      await append(3);
+      if (change === "fragments") {
+        await manager.appendMessageAsync(
+          makeAssistantMessageFixture({
+            timestamp: 3,
+            stopReason: "stop",
+            errorMessage: undefined,
+            content: ["A", "B", "C", "D"].map((text) => ({
+              type: "text" as const,
+              text,
+              textSignature: JSON.stringify({
+                v: 1,
+                id: text,
+                phase: text === "D" ? "final_answer" : "commentary",
+              }),
+            })),
+          }),
+        );
+      } else {
+        await append(3);
+      }
       const last = await append(4);
       expect(await read(0)).toMatchObject({ messages: [{ content: "row 4" }], nextOffset: 1 });
+      if (change === "rewrite" || change === "late-rewrite") {
+        const late = change === "late-rewrite";
+        if (late) {
+          expect(await read(1)).toMatchObject({ messages: [{ content: "row 3" }] });
+        }
+        await rewriteTranscriptEntriesInSessionManager({
+          sessionManager: manager,
+          replacements: manager
+            .getBranch()
+            .slice(late ? -1 : -2)
+            .map((entry) => {
+              assert(entry.type === "message" && entry.message.role === "user");
+              return { entryId: entry.id, message: { ...entry.message, content: "replacement" } };
+            }),
+        });
+        expect(await read(late ? 2 : 1)).toMatchObject({ messages: [], windowReset: true });
+        expect(() => work.publicationWindow(key, 4)).toThrow("No complete read");
+        expect(() => work.publicationWindow(key, 4, true)).toThrow("No contiguous unread pages");
+        return;
+      }
       if (change === "edit" || change === "reset") {
         if (change === "edit") {
           assert(last.anchor);
@@ -122,7 +162,17 @@ it.each(["edit", "reset", "append", "busy"])(
             await append(stamp);
           }
         }
-        expect(await read(1)).toMatchObject({ messages: [], windowReset: true });
+        const discarded = await read(1);
+        expect(discarded).toMatchObject({
+          messages: [],
+          windowReset: true,
+          truncated: false,
+          droppedMessages: false,
+          contentTruncated: false,
+          contentRedacted: false,
+          bytes: expect.any(Number),
+        });
+        work.observe("sessions_history", { details: discarded }, false);
         expect(() => work.publicationWindow(key, 4)).toThrow("No complete read");
         expect(() => work.publicationWindow(key, 4, true)).toThrow("No contiguous unread pages");
         expect(work.historyAfter(key)).toBe(1);
@@ -148,6 +198,12 @@ it.each(["edit", "reset", "append", "busy"])(
       for (const offset of [1, 2, 3]) {
         if (change === "busy" || offset === 1) {
           await append(4 + offset);
+        }
+        if (change === "fragments" && offset === 1) {
+          const split = await read(offset);
+          expect(split.messages).toHaveLength(4);
+          expect(split.nextOffset).toBe(2);
+          continue;
         }
         expect(await read(offset)).toMatchObject({
           messages: offset === 3 ? [] : [{ content: `row ${4 - offset}` }],

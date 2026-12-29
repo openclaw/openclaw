@@ -426,6 +426,36 @@ it("builds the CLI history index once per change to its own transcript, even for
   });
 });
 
+it("keeps the indexed cursor only when the merged history prefix survives", async () => {
+  await withPagingHistory("cli-append", async (fixture) => {
+    const { scope, entry, readers, filePath } = fixture;
+    await fixture.setEvents([local("first", null, "First", 1, "user")]);
+    const params = historyParams({ scope, entry }, fixture.homeDir, 1);
+    const read = (options: Partial<ChatHistoryPageParams> = {}) =>
+      fixture.owner.run(fixture.target.database, () =>
+        readNativePage({ ...params, ...options }, readers),
+      );
+    await fs.writeFile(filePath, native("second", "Second", 2));
+    const first = await read();
+    const source = first.anchor!.source;
+    const older = () =>
+      read({
+        messageId: "second",
+        pageCursor: { sessionId: scope.sessionId, messageId: "second", direction: "older", source },
+      });
+    await fs.appendFile(filePath, `\n${native("third", "Third", 3)}`);
+    expect((await read()).anchor?.source).toBe(source);
+    expect((await older()).messages.map(readChatHistoryMessageId)).toEqual(["first"]);
+    await appendTranscriptMessage(scope, {
+      eventId: "fourth",
+      message: { role: "user", content: "Fourth", timestamp: 4 },
+    });
+    expect((await read()).anchor?.source).toBe(source);
+    await fs.writeFile(filePath, native("second", "Edited", 2));
+    expect((await older()).windowReset).toBe(true);
+  });
+});
+
 it("serves a captured history prefix while both transcripts append and observes the next revision", async () => {
   await withPagingHistory("cli-prefix", async (fixture) => {
     const { scope, entry, readers: base, filePath } = fixture;

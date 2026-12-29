@@ -45,9 +45,8 @@ function chatHistoryPageSource({ displaySource, readWindow }: ReadRecentSessionM
     return undefined;
   }
   const reset = readWindow?.latestResetRawSeq;
-  return createTranscriptDisplaySource(
-    reset == null ? [displaySource] : [displaySource, String(reset)],
-  );
+  const source = createTranscriptDisplaySource([displaySource]);
+  return reset == null ? source : `${source}.${reset}`;
 }
 
 function resolveChatHistoryActiveLeafEntryId(
@@ -111,7 +110,12 @@ export async function readChatHistoryPageKernel(
       readOnly: options.readOnly,
     });
     const source = chatHistoryPageSource(readPage);
-    if (pageCursor && (!readPage.found || readPage.windowReset || source !== pageCursor.source)) {
+    if (
+      pageCursor &&
+      (!readPage.found ||
+        readPage.windowReset ||
+        source?.split(".")[0] !== pageCursor.source.split(".")[0])
+    ) {
       return { messages: [], windowReset: true };
     }
     if (!readPage.found) {

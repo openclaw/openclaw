@@ -583,7 +583,7 @@ function resumedHistory(work: ConversationScribeWork, source: HistoryRow[]) {
   });
 }
 
-it("bounds restarts for repeated edits without discarding another planned chat", async () => {
+it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) => {
   const busy = "agent:main:editing";
   const other = "agent:main:stable";
   const work = ConversationScribeWork.fromPrompt(
@@ -604,10 +604,17 @@ it("bounds restarts for repeated edits without discarding another planned chat",
   );
   const read = async (sessionKey: string, generation: string, offset: number) => {
     const rows = [1, 2].map((timestamp) => ({ role: "user", timestamp, content: generation }));
-    const { tool } = historyFixture(pagedSource(rows, 1, generation), {
-      agentSessionKey: sessionKey,
-      historyAfter: work.historyAfter.bind(work),
-    });
+    const source = pagedSource(rows, 1, generation);
+    const { tool } = historyFixture(
+      (request) => {
+        const page = source(request);
+        return cursors ? page : { ...page, olderCursor: undefined, newerCursor: undefined };
+      },
+      {
+        agentSessionKey: sessionKey,
+        historyAfter: work.historyAfter.bind(work),
+      },
+    );
     const result = await tool.execute("read", {
       sessionKey,
       offset,

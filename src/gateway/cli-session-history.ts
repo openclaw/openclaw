@@ -60,6 +60,7 @@ type Readers = CliHistoryReaders;
 type CachedIndex = {
   database?: EngineConnection;
   key: string;
+  cursorKey: string;
   index: CliHistoryIndex;
   release: () => void;
   readWindow?: TranscriptReadWindow;
@@ -69,6 +70,22 @@ type CachedIndex = {
 const indexes = new Map<string, CachedIndex>();
 const pendingBuilds = new Map<string, Promise<void>>();
 const MAX_INDEXES = 8;
+
+function mergedPrefix(index: CliHistoryIndex, count: number) {
+  const hash = createHash("sha256");
+  for (let start = 0; start < count; start += 256) {
+    for (const row of index.rows(start, Math.min(start + 256, count))) {
+      hash.update(
+        JSON.stringify([
+          row.local_seq,
+          row.metadata,
+          row.local_seq === null ? index.message(row.id) : null,
+        ]),
+      );
+    }
+  }
+  return hash.digest("base64url");
+}
 
 function retire(identity: string): void {
   const cached = indexes.get(identity);
@@ -219,6 +236,16 @@ export async function prepareCliSessionHistoryReader(
   const localRevision = revision ? revisionKey(revision) : undefined;
   const key = JSON.stringify([localRevision, source[1], params.entry?.sessionStartedAt]);
   let cached = revision?.database ? indexes.get(identity) : undefined;
+  const previous =
+    cached && cached.database === revision?.database && cached.key !== key && cached.displaySource
+      ? {
+          source: cached.displaySource,
+          reset: cached.readWindow?.latestResetRawSeq,
+          count: cached.index.count,
+          prefix: mergedPrefix(cached.index, cached.index.count),
+          cursorKey: cached.cursorKey,
+        }
+      : undefined;
   if (cached && (cached.database !== revision?.database || cached.key !== key)) {
     retire(identity);
     cached = undefined;
@@ -335,6 +362,14 @@ export async function prepareCliSessionHistoryReader(
         cached = {
           database: revision?.database,
           key,
+          cursorKey:
+            previous &&
+            previous.source === displaySource &&
+            previous.reset === readWindow?.latestResetRawSeq &&
+            previous.count <= index.count &&
+            previous.prefix === mergedPrefix(index, previous.count)
+              ? previous.cursorKey
+              : key,
           index,
           readWindow,
           displaySource,
@@ -348,7 +383,15 @@ export async function prepareCliSessionHistoryReader(
           retire(indexes.keys().next().value!);
         }
       } else {
-        cached = { key, index, readWindow, displaySource, leafEventId, release: () => {} };
+        cached = {
+          key,
+          cursorKey: key,
+          index,
+          readWindow,
+          displaySource,
+          leafEventId,
+          release: () => {},
+        };
       }
     } catch (error) {
       index.close();
@@ -365,7 +408,8 @@ export async function prepareCliSessionHistoryReader(
     indexes.set(identity, cached);
   }
   const index = cached.index;
-  const indexCursorSource = createTranscriptDisplaySource([key]);
+  const { cursorKey } = cached;
+  const indexCursorSource = createTranscriptDisplaySource([cursorKey]);
   let canonicalAnchorPage = false;
   const sequence = (message: unknown) => {
     const id = readChatHistoryMessageId(message);
@@ -451,8 +495,8 @@ export async function prepareCliSessionHistoryReader(
       totalMessages: index.count,
       activeLeafEntryId: cached.leafEventId,
       transcriptSource: "active" as const,
-      displaySource: key,
-      readWindow: { source: key, latestResetRawSeq: null },
+      displaySource: cursorKey,
+      readWindow: { source: cursorKey, latestResetRawSeq: null },
     };
   };
   const readIndexedMessage: Readers["readSessionMessageByIdAsync"] = async (
@@ -477,7 +521,7 @@ export async function prepareCliSessionHistoryReader(
         oversized: false,
         message,
         seq: ordinal + 1,
-        historyContext: { displaySource: key, precedingMessage },
+        historyContext: { displaySource: cursorKey, precedingMessage },
       },
       readScope,
       messageId,
@@ -535,7 +579,7 @@ export async function prepareCliSessionHistoryReader(
           found: true,
           offset: range.offset,
           hasOverreadContext: range.hasOverreadContext,
-          displaySource: key,
+          displaySource: cursorKey,
         };
       },
     },
