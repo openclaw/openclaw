@@ -891,9 +891,24 @@ it.each([
   },
 );
 
+it("keeps a published Part 2 scope beside an equal-cutoff plain root row", () => {
+  const coveredFrom = through - 30 * 86_400_000;
+  const saved = [key, iso, through + 20, original, "since:" + coveredFrom].join("\t");
+  const notes = new Map([
+    [1, note(1, [key, iso].join("\t"))],
+    [2, note(2, saved)],
+  ]);
+  const checkpoint = conversationCheckpoints(notes, {
+    ...receipts,
+    windowId: (_name, _boundary, since) => (since === coveredFrom ? original : different),
+  })(key);
+  expect(checkpoint.cursor).toMatchObject({ through, coveredFrom, requestId: original });
+});
+
 it.each([
   "skipped (history unavailable)",
   "failed: history unavailable",
+  "failed:history unavailable",
   "unread — history unavailable",
 ])("does not credit a decorated legacy tab row marked %s", (status) => {
   const row = [`\`${key}\``, iso, status].join("\t");

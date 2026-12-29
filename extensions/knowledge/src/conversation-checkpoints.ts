@@ -39,7 +39,9 @@ const skipStatus = /^(?:skipped|unread|failed|not (?:read|learned|processed))$/i
 const skipped = /\b(?:skipped|unread|failed|not (?:read|learned|processed))\b/iu;
 
 function isTabSkipStatus(cell: string | undefined) {
-  const status = cell?.trim().replace(/(?:\s*\([^()]+\)|(?:\s*[:—–]|\s+-)\s+\S.*)$/u, "");
+  const status = cell
+    ?.trim()
+    .replace(/(?:\s*\([^()]+\)|\s*:\s*\S.*|(?:\s*[—–]|\s+-)\s+\S.*)$/u, "");
   return skipStatus.test(status ?? "");
 }
 
@@ -574,10 +576,10 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     let best = Infinity;
     const entries: Entry[] = [];
     for (const { location, entries: candidates } of latest) {
+      // Row ownership permits edits, but only a matching receipt proves wider coverage.
       const current = candidates.filter(
         (entry) =>
           !scoped ||
-          entry.exactRow ||
           entry.coveredFrom !== undefined ||
           (entry.requestId && entry.requestId === receipts.windowId(key, newest)),
       );
