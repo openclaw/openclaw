@@ -45,11 +45,12 @@ Agents can do this with the [`sessions` tool](/concepts/session-tool#managing-se
 
 Assigning an owner does not change who has access. The new owner's [personal instructions](/concepts/user-model#personal-user-files-on-a-shared-gateway) apply to later turns, including other people's turns. Do not store secrets in them.
 
-| Action                  | Who can do it                                                                                        |
-| ----------------------- | ---------------------------------------------------------------------------------------------------- |
-| Archive or restore      | The creator (`operator.write`) or a Gateway admin (`operator.admin`). Assigned owners cannot.        |
-| Stop                    | People with `operator.write`, for sessions they created or own.                                      |
-| Ask the agent to rename | People with `operator.sessions.write`, for sessions they created. They cannot change other settings. |
+| Action                     | Who can do it                                                                                                                                  |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Archive or restore         | The creator (`operator.write`) or a Gateway admin (`operator.admin`). Assigned owners cannot.                                                  |
+| Delete an archived session | Anyone with `operator.write` who can participate in the session; there is no creator check. Deleting an active session needs `operator.admin`. |
+| Stop                       | People with `operator.write`, for sessions they created or own.                                                                                |
+| Ask the agent to rename    | People with `operator.sessions.write`, for sessions they created. They cannot change other settings.                                           |
 
 An administrator can manage the sharing of old automations that have no creator. Before you upgrade, see [Creator namespace migration](/reference/database-schemas#creator-namespace-migration).
 
@@ -113,6 +114,8 @@ Use the **Owners** section in the sidebar's session filter:
 - **Involving me** shows sessions that you own, wrote in, or were mentioned in. You must be signed in.
 
 **Hide from Involving me** in the session menu hides a session only from your list. A new mention brings it back, and so does **Show in Involving me** under **All owners**.
+
+**Recent sessions** on the New session page also lists only the sessions under **Involving me** when several people use the Gateway. A connection without a personal profile, such as a shared token, lists every session it can read.
 
 **Group by Person** creates a section for each current owner. The **Owners** sort mode orders them by name.
 

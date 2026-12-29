@@ -28,16 +28,16 @@ All Codex harness settings live under `plugins.entries.codex.config`. Part of th
 
 ## Config fields
 
-| Field                      | Default                  | Meaning                                                                                                                                                    |
-| -------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `discovery`                | enabled                  | [Model discovery](/plugins/codex-harness/model-discovery): `enabled` and `timeoutMs`.                                                                      |
-| `appServer`                | managed stdio app-server | Transport, command, auth, approval, sandbox, and timeout settings, listed below.                                                                           |
-| `codexDynamicToolsLoading` | `"searchable"`           | `"direct"` puts OpenClaw tools in the initial Codex tool context. See [Dynamic tools](/plugins/codex-harness/dynamic-tools).                               |
-| `codexDynamicToolsExclude` | `[]`                     | OpenClaw tool names to leave out of Codex turns.                                                                                                           |
-| `codexPlugins`             | disabled                 | [Native Codex plugins](/plugins/codex-native-plugins) and connected account apps.                                                                          |
-| `computerUse`              | disabled                 | [Codex Computer Use](/plugins/codex-computer-use) setup.                                                                                                   |
-| `sessionCatalog`           | enabled                  | Lists native Codex sessions in the sidebar. `enabled: false` turns it off; `homes` adds stores. See [Session catalog](/plugins/codex-harness/supervision). |
-| `supervision`              | disabled                 | [Agent access to native sessions](/plugins/codex-harness/supervision#agent-tools).                                                                         |
+| Field                      | Default                  | Meaning                                                                                                                                                         |
+| -------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `discovery`                | enabled                  | [Model discovery](/plugins/codex-harness/model-discovery): `enabled` and `timeoutMs`.                                                                           |
+| `appServer`                | managed stdio app-server | Transport, command, auth, approval, sandbox, and timeout settings, listed below.                                                                                |
+| `codexDynamicToolsLoading` | `"searchable"`           | `"direct"` puts OpenClaw tools in the initial Codex tool context. See [Dynamic tools](/plugins/codex-harness/dynamic-tools).                                    |
+| `codexDynamicToolsExclude` | `[]`                     | OpenClaw tool names to leave out of Codex turns.                                                                                                                |
+| `codexPlugins`             | disabled                 | [Native Codex plugins](/plugins/codex-native-plugins) and connected account apps.                                                                               |
+| `computerUse`              | disabled                 | [Codex Computer Use](/plugins/codex-computer-use) setup.                                                                                                        |
+| `sessionCatalog`           | enabled                  | Lists native Codex sessions in the sidebar. New installs save `enabled: false`; `homes` adds stores. See [Session catalog](/plugins/codex-harness/supervision). |
+| `supervision`              | disabled                 | [Agent access to native sessions](/plugins/codex-harness/supervision#agent-tools).                                                                              |
 
 ### App-server fields
 

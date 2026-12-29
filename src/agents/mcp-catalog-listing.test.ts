@@ -1,8 +1,11 @@
-import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { InMemoryTransport } from "@modelcontextprotocol/client";
 import { Server } from "@modelcontextprotocol/server";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { listAllMcpTools, listMcpServerItems } from "./mcp-catalog-listing.js";
+import { Client } from "./mcp-tool-call.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -17,6 +20,7 @@ async function fixture() {
   );
   const [outbound, inbound] = InMemoryTransport.createLinkedPair();
   await Promise.all([client.connect(outbound), server.connect(inbound)]);
+  client.traceTarget = { serverName: "catalog", transport: "stdio" };
   return {
     server,
     transport: inbound,
@@ -124,12 +128,21 @@ it("uses one absolute deadline across SDK requests", async () => {
     });
     return { tools: [], nextCursor: String(pages) };
   });
-  const rejected = expect(catalog.list("tools", 50)).rejects.toThrow(
-    "MCP tool listing timed out after 50ms",
+  const end = vi.fn();
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: () => undefined,
+      startMcpRequest: (_, request) => (request.method === "tools/list" ? end : undefined),
+    }),
   );
+  const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+  const rejected = expect(
+    runWithDiagnosticTraceContext(trace, () => catalog.list("tools", 50)),
+  ).rejects.toThrow("MCP tool listing timed out after 50ms");
   await vi.advanceTimersByTimeAsync(50);
   await rejected;
   expect(pages).toBe(2);
+  expect(end.mock.calls).toEqual([[undefined], [{ type: "timeout" }]]);
   await vi.advanceTimersByTimeAsync(10);
   expect(vi.getTimerCount()).toBe(0);
 });

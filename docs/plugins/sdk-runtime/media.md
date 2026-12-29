@@ -198,6 +198,8 @@ unavailable.
     const resized = await api.runtime.media.resizeToJpeg({ buffer, maxSide: 800, quality: 85 });
     ```
 
+    For a local `.diff` or `.patch` file whose bytes are all UTF-8 text, `loadWebMedia` reports `contentType: "text/x-diff"`. `detectMime` does not map these extensions.
+
     QR helpers are exported by `openclaw/plugin-sdk/media-runtime`:
 
     ```typescript

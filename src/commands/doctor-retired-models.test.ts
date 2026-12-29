@@ -150,11 +150,22 @@ it("repairs only the retired physical route in OAuth config", async () => {
 });
 
 it("diagnoses a global default without a successor instead of selecting another provider", async () => {
-  const { cfg, defaults, main, repair } = await fixture();
+  const { cfg, state, defaults, main, repair } = await fixture();
   defaults.model = noSuccessor;
   const result = repair(cfg);
   expect(result.config.agents?.defaults?.model).toBe(noSuccessor);
   expect(result.warnings.join("\n")).toContain("no provider successor");
+  const remedy = (command: string) =>
+    `Retained retired agents.defaults.model "${noSuccessor}": no provider successor is declared and this global default has no agent default to inherit. Choose a supported default with ${command}.`;
+  expect(result.warnings).toContain(remedy("openclaw models set <provider/model>"));
+  const profileResult = repairConfig(cfg, { ...state.env, OPENCLAW_PROFILE: "lab" });
+  expect(profileResult.warnings).toContain(
+    remedy("openclaw --profile lab models set <provider/model>"),
+  );
+  const defaultResult = repairConfig(cfg, { ...state.env, OPENCLAW_PROFILE: "default" });
+  expect(defaultResult.warnings).toContain(
+    remedy("openclaw --profile default models set <provider/model>"),
+  );
   defaults.model = currentModel;
   main.model = "openai/retired-global-without-successor";
   const load = vi

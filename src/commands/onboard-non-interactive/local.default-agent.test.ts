@@ -362,6 +362,7 @@ describe("non-interactive local setup default-agent ownership", () => {
     agentEntry: AgentEntryConfig;
     model?: { primary: string };
     profile?: string;
+    container?: string;
     expectsHint: boolean;
     expectsCommand?: string;
   }>([
@@ -383,6 +384,14 @@ describe("non-interactive local setup default-agent ownership", () => {
       expectsHint: false,
     },
     {
+      label: "container with a profile",
+      agentEntry: {},
+      profile: "lab",
+      container: "demo",
+      expectsHint: true,
+      expectsCommand: "openclaw --container demo models set <provider/model>",
+    },
+    {
       label: "named profile",
       agentEntry: {},
       profile: "lab",
@@ -391,8 +400,8 @@ describe("non-interactive local setup default-agent ownership", () => {
     },
   ])(
     "human completion states whether AI is connected ($label)",
-    async ({ agentEntry, model, profile, expectsHint, expectsCommand }) =>
-      withEnvAsync({ OPENCLAW_PROFILE: profile }, () =>
+    async ({ agentEntry, model, profile, container, expectsHint, expectsCommand }) =>
+      withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, () =>
         withTempHome(async () => {
           const baseConfig: OpenClawConfig = {
             agents: {
@@ -412,6 +421,26 @@ describe("non-interactive local setup default-agent ownership", () => {
           }
         }),
       ),
+  );
+
+  it.each([
+    { profile: "lab", container: undefined, selection: " --profile lab" },
+    { profile: "default", container: undefined, selection: " --profile default" },
+    { profile: undefined, container: "demo", selection: " --container demo" },
+    { profile: "lab", container: "demo", selection: " --container demo" },
+    { profile: undefined, container: undefined, selection: "" },
+  ])(
+    "keeps the setup target in team advice ($selection)",
+    async ({ profile, container, selection }) =>
+      withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, async () => {
+        const config = { agents: { entries: { ops: {} } } };
+        await runLocal({ team: true }, config);
+        expect(runtime.error).toHaveBeenLastCalledWith(
+          expect.stringContaining(`openclaw${selection} agents team create`),
+        );
+        await runLocal({ team: true, json: true }, config);
+        expect(lastOutput().message).toContain("openclaw agents team create");
+      }),
   );
 
   it("creates a role team through non-interactive onboarding and keeps coordinator ownership", async () => {

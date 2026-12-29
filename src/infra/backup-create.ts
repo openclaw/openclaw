@@ -1,4 +1,4 @@
-import type { BigIntStats, Stats } from "node:fs";
+import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -562,7 +562,7 @@ async function createBackupArchiveAttempt(
         ) ?? false
       );
     };
-    const tarFilter = (entryPath: string, entryStat: Stats, identity: BigIntStats): boolean => {
+    const tarFilter = (entryPath: string, entryStat: BigIntStats): boolean => {
       const resolvedEntryPath = path.resolve(entryPath);
       const inventoryPath = sourcePathRemaps.get(resolvedEntryPath) ?? resolvedEntryPath;
       if (checkConfiguredCaptureRoot && isUpdateCapturePath(inventoryPath, plan.stateDir)) {
@@ -602,7 +602,7 @@ async function createBackupArchiveAttempt(
             (databasePath) =>
               lookupHeader?.(
                 databasePath,
-                databasePath === resolvedEntryPath ? identity : undefined,
+                databasePath === resolvedEntryPath ? entryStat : undefined,
               ) ??
               ((databasePath !== resolvedEntryPath || entryStat.isFile()) &&
                 probeSqliteDatabaseHeaders([databasePath]).get(databasePath) === true),

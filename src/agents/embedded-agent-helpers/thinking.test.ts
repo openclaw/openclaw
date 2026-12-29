@@ -1,7 +1,10 @@
+import { projectProviderError } from "@openclaw/ai/internal/shared";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { prepareThinkingPolicy } from "../../auto-reply/thinking.js";
+import { captureApiRejection } from "../../shared/assistant-error-format.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
-import { pickFallbackThinkingLevel } from "./thinking.js";
+import { pickFallbackThinkingLevel, resolveThinkingRetry } from "./thinking.js";
 
 const example = makeProviderModelFixture<"openai-completions">({
   provider: "example",
@@ -12,6 +15,418 @@ const example = makeProviderModelFixture<"openai-completions">({
 });
 
 describe("pickFallbackThinkingLevel", () => {
+  it.each([
+    ["large object", 400, "medium"],
+    ["large object", 503, undefined],
+    ["opaque JSON", 400, undefined],
+    ["opaque JSON", 503, undefined],
+    ["truncated history", 503, undefined],
+    ["truncated list", 503, undefined],
+  ] as const)("never borrows a wrapper offer from a %s (%s)", (shape, status, expected) => {
+    const message = "Unsupported reasoning_effort. Supported values are: low.";
+    const detail = {
+      message: "Unsupported value. Supported values are: medium.",
+      param: "reasoning.effort",
+    };
+    const earlier =
+      shape === "truncated history"
+        ? Array.from({ length: 66 }, () => ({ status: 400, details: { message } }))
+        : [];
+    const error = {
+      message,
+      trace:
+        shape === "truncated list"
+          ? Array.from({ length: 66 }, () => ({}))
+          : shape === "truncated history"
+            ? ""
+            : "x".repeat(17_000),
+      attempts: [...earlier, { status, details: { error: detail } }],
+    };
+    const projection = projectProviderError({
+      status: 400,
+      message,
+      body: shape === "opaque JSON" ? JSON.stringify({ error }) : { error },
+    });
+    if (shape === "large object" || shape === "opaque JSON") {
+      expect(projection.errorBody).toBe("[Oversized diagnostic JSON redacted]");
+    }
+    expect(
+      pickFallbackThinkingLevel({
+        ...captureApiRejection(projection.errorMessage, projection),
+        attempted: new Set(["high"]),
+      }),
+    ).toBe(expected);
+  });
+
+  it("keeps the last plain-text offer before a transport retry delay", () => {
+    const message = "400 Unsupported reasoning_effort. Supported values are: medium, low.";
+    expect(
+      pickFallbackThinkingLevel({
+        message: message + "; Retry-After: 5 seconds",
+        attempted: new Set(["high", "medium"]),
+      }),
+    ).toBe("low");
+  });
+
+  it.each([
+    [{ code: 503 }, undefined],
+    [{ code: "429" }, undefined],
+    [{ type: "overloaded_error" }, undefined],
+    [{ code: "invalid_api_key" }, undefined],
+    [{ code: 422 }, { level: "low" }],
+  ] as const)("honors all labels of the selected failure (%j)", (labels, expected) => {
+    const error = {
+      param: "reasoning.effort",
+      code: "invalid_value",
+      type: "invalid_request_error",
+      message: "Invalid value. Supported values are: low.",
+    };
+    const earlier = { code: 503, details: { error } };
+    for (const last of [{ ...labels, details: { error } }, { details: { ...labels, error } }]) {
+      const body = { code: "server_error", attempts: [earlier, last] };
+      const message = JSON.stringify(body);
+      const projected = projectProviderError({ status: 400, message, body });
+      for (const failure of [
+        { message },
+        { message: JSON.stringify({ ...labels, error }) },
+        captureApiRejection(projected.errorMessage, projected),
+      ]) {
+        expect(resolveThinkingRetry({ ...failure, attempted: new Set(["high"]) })).toEqual(
+          expected,
+        );
+      }
+    }
+  });
+
+  it("honors failure labels from either copy of the same effort rejection", async () => {
+    const validation = { code: "invalid_value", type: "invalid_request_error" };
+    const attempt = (labels: object) => ({
+      status: 422,
+      details: {
+        error: {
+          ...labels,
+          param: "reasoning.effort",
+          message: "Unsupported value. Supported values are: low.",
+        },
+      },
+    });
+    await fc.assert(
+      fc.property(
+        fc.constantFrom(503, "429", "invalid_api_key", "server_error", "invalid_prompt"),
+        fc.constantFrom("invalid_request_error", "overloaded_error", "authentication_error"),
+        (code, type) => {
+          const other = { code, type };
+          const expected =
+            code === "invalid_prompt" && type === "invalid_request_error"
+              ? { level: "low" }
+              : undefined;
+          for (const [shown, attached] of [
+            [validation, other],
+            [other, validation],
+          ] as const) {
+            const message = JSON.stringify({ attempts: [attempt(shown)] });
+            const body = { message, attempts: [attempt({ code: 503 }), attempt(attached)] };
+            const projected = projectProviderError({ status: 400, message, body });
+            for (const failure of [
+              captureApiRejection(message, { errorBody: body }),
+              captureApiRejection(projected.errorMessage, projected),
+            ]) {
+              expect(resolveThinkingRetry({ ...failure, attempted: new Set(["high"]) })).toEqual(
+                expected,
+              );
+            }
+          }
+        },
+      ),
+      { numRuns: 64, seed: 25122026 },
+    );
+  });
+
+  it("uses the selected proxy path independently of nested traces and routing notes", async () => {
+    await fc.assert(
+      fc.property(
+        fc.array(
+          fc.tuple(
+            fc.constantFrom(400, 422, 401, 429, 503),
+            fc.constantFrom("attempt", "details", "error"),
+            fc.constantFrom("status", "statusCode"),
+            fc.boolean(),
+          ),
+          { minLength: 1, maxLength: 4 },
+        ),
+        fc.constantFrom("reasoning.effort", "reasoning.summary"),
+        fc.integer({ min: 0, max: 1024 }),
+        fc.boolean(),
+        (statuses, param, size, note) => {
+          const message = "Unsupported reasoning_effort. Supported values are: low.";
+          let error: Record<string, unknown> = {
+            message: "Unsupported value. Supported values are: low.",
+            param,
+          };
+          for (const [status, source, field, response] of statuses.toReversed()) {
+            const details: Record<string, unknown> = { error };
+            const attempt: Record<string, unknown> = { details };
+            if (source !== "attempt") {
+              attempt.status = 400;
+            }
+            const targets = { attempt, details, error };
+            // A validation wrapper can share a record with the upstream response.
+            Object.assign(
+              targets[source],
+              response
+                ? { status: 400, response: { [field]: status } }
+                : { [field]: status, response: { statusCode: 422 } },
+            );
+            error = { message, trace: "x".repeat(size), attempts: [{ status: 503 }, attempt] };
+          }
+          const projection = projectProviderError({
+            status: 400,
+            message,
+            error: { ...error, ...(note ? { metadata: { raw: "Routing note" } } : {}) },
+          });
+          const retry = pickFallbackThinkingLevel({
+            ...captureApiRejection(projection.errorMessage, projection),
+            attempted: new Set(["high"]),
+          });
+          const valid =
+            param === "reasoning.effort" && statuses.every(([s]) => s === 400 || s === 422);
+          expect(retry).toBe(valid ? "low" : undefined);
+        },
+      ),
+      { numRuns: 512, seed: 25122027 },
+    );
+  });
+
+  it("preserves the rejected field and status independently of unrelated metadata", async () => {
+    await fc.assert(
+      fc.property(
+        fc.constantFrom("reasoning.effort", "reasoning.summary", "service_tier"),
+        fc.constantFrom(400, 422, 429, 503),
+        fc.boolean(),
+        fc.boolean(),
+        fc.integer({ min: 0, max: 1_024 }),
+        (param, status, proxy, nested, length) => {
+          const trace = "x".repeat(length);
+          const detail = {
+            param,
+            message: "Reasoning is required. Supported values are: low.",
+            trace,
+          };
+          const error = proxy
+            ? {
+                message: "Proxy rejected request.",
+                trace,
+                attempts: [{ status, details: { error: detail } }],
+              }
+            : detail;
+          const projection = projectProviderError({
+            status: proxy ? 400 : status,
+            message: error.message,
+            body: nested ? { error, trace } : error,
+          });
+          const decision = resolveThinkingRetry({
+            ...captureApiRejection(projection.errorMessage, projection),
+            attempted: new Set(["off"]),
+          });
+          const retry = param === "reasoning.effort" && (status === 400 || status === 422);
+          expect(decision).toEqual(retry ? { level: "low" } : undefined);
+        },
+      ),
+      { numRuns: 256, seed: 25122026 },
+    );
+  });
+
+  it.each([
+    [400, 422, "low"],
+    [503, 400, undefined],
+    [400, 429, undefined],
+  ] as const)("checks both proxy statuses (%s and %s)", (outer, inner, expected) => {
+    const error = {
+      param: "reasoning.effort",
+      message: "Unsupported value. Supported values are: low.",
+    };
+    const nested = { error: { attempts: [{ status: inner, details: { error } }] } };
+    const proxy = { message: "Proxy failed", attempts: [{ status: outer, details: nested }] };
+    for (const failure of [
+      { message: JSON.stringify({ error: proxy }) },
+      { message: "400 " + JSON.stringify({ attempts: proxy.attempts }) },
+      { message: "API error (400): " + JSON.stringify({ error: { attempts: proxy.attempts } }) },
+      captureApiRejection(proxy.message, JSON.stringify(proxy)),
+    ]) {
+      expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(
+        expected,
+      );
+    }
+  });
+
+  it.each([
+    { status: 400, response: { status: 503 } },
+    { status: 200, statusCode: 429 },
+    { status: 401, response: { statusCode: 422 } },
+  ])("keeps an upstream HTTP failure on the matching response body (%j)", (fields) => {
+    const message = "Unsupported reasoning_effort. Supported values are: low.";
+    const attempt = { status: 400, details: { message } };
+    for (const body of [
+      { ...fields, error: { message, attempts: [attempt] } },
+      { error: { ...fields, message } },
+    ]) {
+      const projected = projectProviderError({ status: 400, message, body });
+      for (const failure of [
+        { message: "400 " + JSON.stringify(body) },
+        captureApiRejection("400 " + message, JSON.stringify(body)),
+        captureApiRejection(projected.errorMessage, projected),
+      ]) {
+        expect(resolveThinkingRetry({ ...failure, attempted: new Set(["high"]) })).toBeUndefined();
+      }
+    }
+  });
+
+  it.each([
+    [{ status: 429 }, undefined],
+    [{ statusCode: 503 }, undefined],
+    [{ response: { status: 502 } }, undefined],
+    [{ status: 400, response: { status: 503 } }, undefined],
+    [{ status: 422, statusCode: 429 }, undefined],
+    [{ status: 503, response: { statusCode: 400 } }, undefined],
+    [{ status: 400, response: { statusCode: 422 } }, "low"],
+    [{ status: 422 }, "low"],
+  ] as const)("respects the SDK error status %j when the message omits it", (fields, expected) => {
+    const message = "Unsupported value. Supported values are: low.";
+    const error = Object.assign(new Error(message), { param: "reasoning.effort", ...fields });
+    const projected = projectProviderError(error);
+    for (const failure of [
+      captureApiRejection(message, error),
+      captureApiRejection(projected.errorMessage, projected),
+    ]) {
+      expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(
+        expected,
+      );
+    }
+  });
+
+  it.each([
+    ["429 ", { status: 400, param: "reasoning_effort" }, undefined],
+    ["", { status: 503 }, undefined],
+    ["", { status: 422 }, "low"],
+    ["", { status: 503, message: "unrelated" }, "low"],
+  ] as const)("matches status to the displayed error (%s%j)", (prefix, fields, expected) => {
+    const message = "Unsupported reasoning_effort. Supported values are: low.";
+    const detail = JSON.stringify({ message, ...fields });
+    expect(
+      pickFallbackThinkingLevel({
+        ...captureApiRejection(prefix + message, detail),
+        attempted: new Set(["high"]),
+      }),
+    ).toBe(expected);
+  });
+
+  it.each([
+    ["invalid_prompt: ", "low"],
+    ["Error Code invalid_prompt: ", "low"],
+    ["different_code: ", undefined],
+  ] as const)("matches only the diagnostic's own Responses code (%s)", (prefix, expected) => {
+    const message = "Unsupported value. Supported values are: low.";
+    const error = { code: "invalid_prompt", param: "reasoning.effort", message };
+    const failure = captureApiRejection(prefix + message, JSON.stringify(error));
+    expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(expected);
+  });
+
+  it.each([
+    ["reasoning.effort", "invalid_value", 422, true],
+    ["reasoning_effort", "invalid_value", 400, true],
+    ["thinking.level", "invalid_value", 422, true],
+    ["reasoning.effort", "invalid_api_key", 400, false],
+    ["reasoning.effort", "invalid_value", 503, false],
+    ["reasoning", "invalid_value", 422, false],
+    ["reasoning.summary", "invalid_value", 422, false],
+    ["service_tier", "invalid_value", 422, false],
+  ] as const)(
+    "records only typed effort rejections without an offer (%s, %s, %i)",
+    (param, code, status, rejected) => {
+      for (const message of ["The request could not be processed.", undefined]) {
+        const error = { param, code, message };
+        for (const body of [{ error }, { attempts: [{ status, details: { error } }] }]) {
+          const failure = {
+            message: status + " " + JSON.stringify(body),
+            attempted: new Set(["high"] as const),
+          };
+          expect(resolveThinkingRetry(failure)).toStrictEqual(
+            rejected ? { level: undefined } : undefined,
+          );
+        }
+      }
+    },
+  );
+
+  it("does not change effort for a code-prefixed summary failure", () => {
+    const message = "Reasoning is required.";
+    const error = { code: "invalid_prompt", param: "reasoning.summary", message };
+    const failure = captureApiRejection("Error Code invalid_prompt: " + message, {
+      errorBody: JSON.stringify(error),
+      errorCode: error.code,
+    });
+    expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["off"]) })).toBeUndefined();
+  });
+
+  it.each([
+    { code: "invalid_api_key" },
+    { type: "authentication_error" },
+    { code: "model_not_found" },
+    { code: "insufficient_quota" },
+    { message: "Invalid API key. Requested reasoning_effort: high." },
+    { message: "Unknown model. Requested reasoning_effort: high. Supported values are: low." },
+  ])("never records an account or model refusal as an effort rejection (%j)", (fields) => {
+    const error = {
+      message: "Invalid reasoning_effort. Supported values are: low.",
+      ...fields,
+    };
+    const proxy = { message: "Proxy failed", attempts: [{ details: { error } }] };
+    for (const diagnostic of [error, proxy]) {
+      const projected = projectProviderError({
+        status: 400,
+        message: diagnostic.message,
+        error: diagnostic,
+      });
+      for (const failure of [
+        { message: "400 " + JSON.stringify({ error: diagnostic }) },
+        captureApiRejection(projected.errorMessage, projected),
+      ]) {
+        expect(resolveThinkingRetry({ ...failure, attempted: new Set(["high"]) })).toBeUndefined();
+      }
+    }
+  });
+
+  it.each([
+    { code: "server_error" },
+    { code: "rate_limit_exceeded" },
+    { type: "overloaded_error" },
+  ])("keeps transient diagnostics out of the effort retry chain (%j)", (fields) => {
+    const message = "Unsupported value. Supported values are: low.";
+    const error = { message, param: "reasoning.effort", ...fields };
+    for (const info of [
+      captureApiRejection(message, JSON.stringify({ error })),
+      { message: JSON.stringify({ error }) },
+    ]) {
+      expect(pickFallbackThinkingLevel({ ...info, attempted: new Set(["high"]) })).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ["The requested parameter is not supported for this model", undefined],
+    ["Unsupported value: high. Supported values are: low.", "low"],
+  ] as const)(
+    "uses only explicit offers with an unsupported_parameter code (%s)",
+    (message, expected) => {
+      const error = { message, param: "reasoning.effort", code: "unsupported_parameter" };
+      for (const info of [
+        captureApiRejection(message, { error }),
+        { message: JSON.stringify({ error }) },
+      ]) {
+        expect(pickFallbackThinkingLevel({ ...info, attempted: new Set(["high"]) })).toBe(expected);
+      }
+    },
+  );
+
   it.each([
     ["glm-5.1", "low"],
     ["glm-5.2", undefined],
@@ -88,6 +503,8 @@ describe("pickFallbackThinkingLevel", () => {
 
   it.each([
     ["reasoning", "reasoning.effort", "low"],
+    ["reasoning", "reasoning effort 'high' for reasoning summaries", "low"],
+    ["reasoning", "reasoning summaries for reasoning effort 'high'", undefined],
     ["thinking", "thinking.level", "low"],
     ["think", "think value", "low"],
     ["reasoning", "value", undefined],
@@ -102,6 +519,185 @@ describe("pickFallbackThinkingLevel", () => {
       }),
     ).toBe(expected);
   });
+
+  it.each([
+    ["reasoning.summary", "Reasoning is mandatory", undefined],
+    ["service_tier", "Reasoning is required", undefined],
+    ["reasoning", "Reasoning summaries cannot be disabled", undefined],
+    ["thinking", "This endpoint requires reasoning summaries", undefined],
+    ["reasoning", "This model requires reasoning.summary, not reasoning effort.", undefined],
+    ["reasoning.summary", "This model requires reasoning.", undefined],
+    ["reasoning", "Reasoning is mandatory", "minimal"],
+    ["reasoning.effort", "Reasoning cannot be disabled", "minimal"],
+    ["reasoning.enabled", "Reasoning is required", "minimal"],
+    ["thinking.type", "Reasoning is mandatory", "minimal"],
+    ["chat_template_kwargs.enable_thinking", "Reasoning cannot be disabled", "minimal"],
+  ] as const)("scopes a mandatory rejection to %s (%s)", (param, message, expected) => {
+    expect(
+      pickFallbackThinkingLevel({
+        message: `400 ${JSON.stringify({ error: { param, message } })}`,
+        attempted: new Set(["off"]),
+      }),
+    ).toBe(expected);
+  });
+
+  it.each(["400 Reasoning summaries cannot be disabled", "This model requires reasoning_summary"])(
+    "leaves effort alone for a summary-only error: %s",
+    (message) => {
+      expect(pickFallbackThinkingLevel({ message, attempted: new Set(["off"]) })).toBeUndefined();
+    },
+  );
+
+  it.each(["Unsupported parameter: 'reasoning_effort'.", "reasoning_effort is not supported"])(
+    "never offers another value for a rejected parameter (%s)",
+    (message) => {
+      expect(pickFallbackThinkingLevel({ message, attempted: new Set(["high"]) })).toBeUndefined();
+    },
+  );
+
+  it.each([
+    "The 'reasoning.effort' parameter is not supported",
+    "Reasoning summaries cannot be disabled for models with reasoning effort enabled",
+    "Reasoning summaries are not supported for this reasoning effort.",
+    "Reasoning summaries are unsupported for this reasoning effort. Supported values are: low.",
+    "The provided summary is invalid for this reasoning effort. Supported values are: low.",
+    "The summary is not supported with this reasoning effort.",
+    "Models with reasoning effort enabled require reasoning summaries. Supported values are: low.",
+    "429 Rate limit exceeded for reasoning effort. Supported values are: low.",
+    "503 Unsupported reasoning_effort. Supported values are: low.",
+    "server_error: 503 Unsupported reasoning_effort. Supported values are: low.",
+    "overloaded_error: Unsupported reasoning_effort. Supported values are: low.",
+    "Rate limit exceeded for reasoning effort. Supported values are: low.",
+    "Request timed out for reasoning effort. Supported values are: low.",
+  ])("ignores unrelated requests to change effort (%s)", (message) => {
+    expect(pickFallbackThinkingLevel({ message, attempted: new Set(["high"]) })).toBeUndefined();
+  });
+
+  it.each([
+    "Invalid service tier with reasoning effort high. Summaries are optional.",
+    "Invalid service tier with reasoning effort high. Supported values are: low.",
+    "Unsupported region for reasoning.effort 'high'.",
+    "The requested service tier for this reasoning effort is not supported.",
+    "Reasoning effort high. Invalid response format.",
+    "The reasoning effort is high. Reasoning summaries are unsupported.",
+    "Reasoning effort is enabled. The summary is not supported.",
+    "The reasoning effort is high. Unsupported summary. Supported values are: 'low'.",
+  ])(
+    "never records an effort rejection from a description of the current value (%s)",
+    (message) => {
+      expect(resolveThinkingRetry({ message, attempted: new Set(["high"]) })).toBeUndefined();
+    },
+  );
+
+  it("keeps the supported offer for a template's explicit effort", () => {
+    const error = {
+      param: "chat_template_kwargs.reasoning_effort",
+      message: "Unsupported reasoning effort. Supported values are: low.",
+    };
+    expect(
+      pickFallbackThinkingLevel({
+        message: JSON.stringify({ error }),
+        attempted: new Set(["high"]),
+      }),
+    ).toBe("low");
+  });
+
+  it.each([
+    ["Reasoning mode cannot be disabled. Summaries are optional.", "minimal"],
+    ["Summaries are optional. Reasoning mode cannot be disabled.", "minimal"],
+    [
+      "Reasoning mode cannot be disabled. Summaries are optional. Supported values are: low.",
+      "low",
+    ],
+  ])("keeps mandatory reasoning recovery through a summary note (%s)", (message, expected) => {
+    expect(pickFallbackThinkingLevel({ message, attempted: new Set(["off"]) })).toBe(expected);
+  });
+
+  it.each([
+    "Reasoning is required. Reasoning summaries are optional.",
+    "Reasoning is required, while reasoning summaries are optional.",
+    "Reasoning is required while reasoning summaries are optional.",
+    "Reasoning summaries are optional but reasoning is required.",
+    "Reasoning summaries are optional but this model requires reasoning.",
+    "This model requires reasoning but reasoning summaries are optional.",
+    "Reasoning summaries are optional but reasoning cannot be disabled.",
+    "Reasoning summaries are optional but reasoning effort 'off' is not supported.",
+    "Reasoning is required, even when reasoning summaries are disabled. Unsupported reasoning effort 'off'.",
+    "Invalid value for 'reasoning.effort' with reasoning summaries enabled.",
+    "Invalid value 'off' for reasoning.effort. Reasoning summaries are optional.",
+    "Invalid model parameter: reasoning_effort. Summaries are optional.",
+    "Unsupported value: 'off' is not supported with the 'reasoning_effort' parameter.",
+    "Invalid reasoning effort for this service tier.",
+    "Unsupported reasoning effort when service tier is set. Summaries are optional.",
+    "Reasoning effort 'off' is not supported with reasoning summaries.",
+  ])("keeps an explicit effort offer alongside a summary reference (%s)", (prefix) => {
+    const error = {
+      param: "reasoning",
+      message: `${prefix} Supported values are: low.`,
+    };
+    expect(
+      pickFallbackThinkingLevel({
+        message: `400 ${JSON.stringify({ error })}`,
+        attempted: new Set(["off"]),
+      }),
+    ).toBe("low");
+  });
+
+  it.each([
+    "Unsupported reasoning.effort. Supported values are: low. Reasoning summaries are optional.",
+    "Unsupported reasoning_effort. Supported values are: 'low' (summaries are optional).",
+    "Unsupported reasoning_effort. Supported values are: low (summaries are optional).",
+    "Unsupported value: 'reasoning.effort'. Supported values are: low when summaries are enabled.",
+    "Invalid reasoning.effort. Supported values are: 'low' with reasoning summaries enabled.",
+  ])("retains the offer when its description mentions summaries (%s)", (message) => {
+    expect(
+      pickFallbackThinkingLevel({
+        message,
+        attempted: new Set(["high"]),
+        canRetry: (level) => level === "low",
+      }),
+    ).toBe("low");
+  });
+
+  it.each([
+    { status: 400 },
+    { status: 429 },
+    { status: 503, details: "Unavailable" },
+    { status: 429, details: { error: { code: "rate_limit_exceeded" } } },
+    { details: { message: "Reasoning is required.", param: "reasoning.summary" } },
+  ])("ignores a wrapper effort offer after the final failure (%j)", (last) => {
+    const message = "Unsupported reasoning effort. Supported values are: low.";
+    const error = { message, param: "reasoning.effort", attempts: [last] };
+    for (const failure of [
+      { message: JSON.stringify({ error }) },
+      captureApiRejection(message, JSON.stringify(error)),
+    ]) {
+      expect(
+        pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) }),
+      ).toBeUndefined();
+    }
+  });
+
+  it.each([
+    [{ status: 400 }, "", "low"],
+    [{ status: 503 }, "", undefined],
+    [{}, "422 ", "low"],
+    [{}, "503 ", undefined],
+  ] as const)(
+    "uses the final plain-text offer only after a validation status (%j %s)",
+    (fields, prefix, expected) => {
+      const message = "Unsupported reasoning effort. Supported values are: low.";
+      const error = { message, attempts: [{ ...fields, details: prefix + message }] };
+      for (const failure of [
+        { message: JSON.stringify({ error }) },
+        captureApiRejection(message, JSON.stringify(error)),
+      ]) {
+        expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(
+          expected,
+        );
+      }
+    },
+  );
 
   it.each(["", "; Retry-After: 7 seconds"])(
     "takes both fields from the final proxy attempt with suffix %j",

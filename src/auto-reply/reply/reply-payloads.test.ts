@@ -39,6 +39,7 @@ const emptyEvidence = {
   routeSentMediaUrls: [],
   useGlobalSentTextEvidenceFallback: false,
   useGlobalSentMediaUrlEvidenceFallback: false,
+  allMediaDelivered: true,
 };
 
 const bundled = vi.hoisted(() => ({ telegram: undefined as unknown }));
@@ -229,6 +230,7 @@ describe("resolveMessagingToolPayloadDedupe route matching", () => {
       matchingRoute: true,
       routeSentTexts: ["sent text"],
       routeSentMediaUrls: ["file:///tmp/sent.png"],
+      allMediaDelivered: false,
     });
   });
 

@@ -1,5 +1,5 @@
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
-import { dynamic, type JSX } from "@solidjs/web";
+import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, For, lazy, Loading, Match, Show, Switch } from "solid-js";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
 import {
@@ -8,6 +8,7 @@ import {
   providerDisplayLabel,
 } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
@@ -16,10 +17,12 @@ import {
   normalizeChatModelProviderId,
 } from "../../../lib/chat/model-ref.ts";
 import { formatTimeMs } from "../../../lib/format.ts";
+import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { readNoticeContent } from "../system-notice-kinds.ts";
+import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
+import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 
 registerEnglishCatalog(registerChatMessageMetadataEnglish);
@@ -116,7 +119,17 @@ export function ChatDivider(props: { item: Extract<ChatItem, { kind: "divider" }
   );
 }
 
-const NoticeBody = dynamic(() => readNoticeContent().NoticeBody);
+function NoticeBody(props: { text: string }) {
+  return (
+    <MarkdownHtml
+      ref={elementRef(registerChatSearchTextBlock)}
+      class="chat-text chat-notice__body"
+      dir={detectTextDirection(props.text)}
+      markdown={props.text}
+      options={{ codeBlockChrome: "none", codeBlockInteraction: "wrap" }}
+    />
+  );
+}
 
 function InlineNotice(props: ChatNoticeProps) {
   return (
@@ -258,7 +271,9 @@ function OrdinaryNotice(props: ChatNoticeProps) {
     <div
       class={[
         "chat-notice",
-        { "chat-notice--model-change": Boolean(props.item.modelChange || props.item.sentenceCase) },
+        {
+          "chat-notice--model-change": Boolean(props.item.modelChange || props.item.sentenceCase),
+        },
         props.item.tone === "danger" ? "chat-notice--danger callout danger" : "",
       ]}
       data-chat-row-key={props.item.key}
@@ -313,9 +328,10 @@ function OrdinaryNotice(props: ChatNoticeProps) {
                 <button
                   class="btn btn--sm"
                   type="button"
-                  aria-label={t("chat.pendingInputs.dismissCancelled", {
-                    preview: retired().preview,
-                  })}
+                  aria-label={
+                    retired().preview &&
+                    t("chat.pendingInputs.dismissCancelled", { preview: retired().preview! })
+                  }
                   onClick={() => dismiss()(retired().id)}
                 >
                   {t("chat.pendingInputs.dismiss")}

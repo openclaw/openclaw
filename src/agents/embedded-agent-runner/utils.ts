@@ -9,19 +9,6 @@ import type { ThinkingLevel } from "../runtime/index.js";
 
 export type { ProviderThinkLevel };
 
-export function mapThinkingLevelForProvider(
-  level: ThinkLevel | undefined,
-  model: ThinkingCatalogEntry | Model,
-): ProviderThinkLevel | undefined {
-  return resolveProviderThinkingLevel({
-    provider: model.provider,
-    model: model.id,
-    catalog: [model],
-    agentRuntime: "openclaw",
-    level,
-  });
-}
-
 export function mapThinkingLevel(providerLevel?: ProviderThinkLevel): ThinkingLevel {
   return providerLevel === "adaptive" ? "high" : providerLevel || "off";
 }
@@ -31,7 +18,15 @@ export function prepareEmbeddedThinking(
   target: ThinkingCatalogEntry | Model | ((level?: ThinkLevel) => ProviderThinkLevel | undefined),
 ) {
   const providerThinkingLevel =
-    typeof target === "function" ? target(level) : mapThinkingLevelForProvider(level, target);
+    typeof target === "function"
+      ? target(level)
+      : resolveProviderThinkingLevel({
+          provider: target.provider,
+          model: target.id,
+          catalog: [target],
+          agentRuntime: "openclaw",
+          level,
+        });
   return {
     providerThinkingLevel,
     agentCoreThinkingLevel: mapThinkingLevel(providerThinkingLevel),

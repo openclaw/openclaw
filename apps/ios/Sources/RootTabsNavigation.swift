@@ -137,8 +137,13 @@ extension RootTabs {
         layoutMode == .split ? (splitPreference ?? true) : false
     }
 
-    static func sidebarWidth(containerWidth: CGFloat, isDrawerLayout: Bool) -> CGFloat {
+    static func sidebarWidth(
+        containerWidth: CGFloat,
+        isDrawerLayout: Bool,
+        fillsWindow: Bool = false) -> CGFloat
+    {
         if isDrawerLayout {
+            if fillsWindow { return containerWidth }
             return min(self.sidebarDrawerMaximumWidth, containerWidth * 0.86)
         }
         return min(
@@ -273,6 +278,10 @@ extension RootTabs {
             else { return nil }
             return destination
         }
+    }
+
+    static func visiblePinnedSidebarPages(from storage: String, isDesktopAvailable: Bool) -> [SidebarDestination] {
+        self.pinnedSidebarPages(from: storage).filter { $0 != .desktop || isDesktopAvailable }
     }
 
     static func pinnedSidebarPagesStorage(_ pages: [SidebarDestination]) -> String {

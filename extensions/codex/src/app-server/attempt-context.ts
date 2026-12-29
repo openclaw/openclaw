@@ -437,6 +437,7 @@ function buildCodexBootstrapInjectionStats(
     if (
       !file.missing &&
       injected === undefined &&
+      !file.sharedAgents &&
       CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(baseName)
     ) {
       const source = matchInstructionSource(params, pathValue, file.content ?? "");

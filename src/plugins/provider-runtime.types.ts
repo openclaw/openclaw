@@ -127,6 +127,8 @@ export type ProviderResolvedUsageAuth = ProviderUsageAuthToken | { handled: true
 
 export type ProviderFetchUsageSnapshotContext = ProviderUsageAuthToken & {
   requiredAuthProfileId?: string;
+  authProfileProvider?: string;
+  authProfileTokenEndpoint?: string;
   signal?: AbortSignal;
   config: OpenClawConfig;
   agentDir?: string;

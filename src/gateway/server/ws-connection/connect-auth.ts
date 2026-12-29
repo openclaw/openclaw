@@ -643,6 +643,11 @@ async function authenticateGatewayConnectCore(
     scopes = applyConnectionScopeCap({ role, scopes, upgradeReq });
     connectParams.scopes = scopes;
   }
+  const savedAuthPolicy = authResult.deviceTokenPerson?.authPolicy;
+  const pairedByLink =
+    (savedAuthPolicy?.authMethod ?? authMethod) === "bootstrap-token" &&
+    connectAuthState.authOk &&
+    Boolean(connectAuthState.authResult.user);
   const controlUiPairingKind = shouldSkipControlUiPairing({
     isControlUi,
     device,
@@ -655,10 +660,10 @@ async function authenticateGatewayConnectCore(
     ...admission,
     remoteIngressPrincipal,
     authPolicy:
-      authResult.deviceTokenPerson?.authPolicy ??
+      (pairedByLink ? undefined : savedAuthPolicy) ??
       captureGatewayAuthPolicy(context.configSnapshot, {
         role,
-        authMethod,
+        authMethod: pairedByLink ? connectAuthState.authMethod : authMethod,
         authModeOverride: resolvedAuth.modeSource === "override" ? resolvedAuth.mode : undefined,
         verifiedIdentity: authResult.user,
         delegation: authResult.delegation,

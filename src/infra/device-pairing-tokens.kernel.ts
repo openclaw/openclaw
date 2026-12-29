@@ -4,6 +4,7 @@ import {
   resolveMissingRequestedScope,
   roleScopesAllow,
 } from "../shared/operator-scope-compat.js";
+import { deviceTokenActivityDue } from "./device-pairing-access.js";
 import type {
   PairedDeviceTokenIdentity,
   RotateDeviceTokenResult,
@@ -39,6 +40,7 @@ export function verifyDeviceTokenInWorker(params: {
   scopes: string[];
   requiredSharedGatewaySessionGeneration?: string;
   nowMs: number;
+  carriedUseAtMs?: number;
 }): DeviceTokenVerification {
   return updatePairedDeviceInTransaction<DeviceTokenVerification>(params.deviceId, (device) => {
     const value = verifyPairedDeviceToken(device, params);
@@ -47,12 +49,25 @@ export function verifyDeviceTokenInWorker(params: {
     }
     const role = params.role.trim();
     const entry = device.tokens![role]!;
+    const nowMs = Date.now();
+    const touch =
+      deviceTokenActivityDue(entry, params.nowMs, nowMs) ||
+      (params.carriedUseAtMs !== undefined &&
+        entry.lastUsedAtMs === params.carriedUseAtMs &&
+        params.nowMs > params.carriedUseAtMs);
+    const lastSeen = device.lastSeenAtMs ?? 0;
+    const updateSeen = lastSeen > nowMs || (touch && lastSeen <= params.nowMs);
+    if (!touch && !updateSeen) {
+      return { value };
+    }
     return {
       value,
       patch: {
-        tokens: { ...device.tokens, [role]: { ...entry, lastUsedAtMs: params.nowMs } },
-        lastSeenAtMs: params.nowMs,
-        lastSeenReason: "device-token-auth",
+        ...(touch && { tokenUse: { role, atMs: params.nowMs } }),
+        ...(updateSeen && {
+          lastSeenAtMs: params.nowMs,
+          lastSeenReason: "device-token-auth",
+        }),
       },
     };
   });
@@ -94,6 +109,7 @@ export function ensureDeviceTokenInWorker(params: {
       return { value: reusable };
     }
     if (existing?.person && params.person?.authPolicy.authMethod === "trusted-proxy") {
+      const { generation, authMethod, grantGeneration } = params.person.authPolicy;
       const renewed: DeviceAuthToken = {
         ...existing,
         issuer: params.issuer,
@@ -101,7 +117,11 @@ export function ensureDeviceTokenInWorker(params: {
           ...existing.person,
           authPolicy: {
             ...existing.person.authPolicy,
-            generation: params.person.authPolicy.generation,
+            generation,
+            ...(existing.person.authPolicy.authMethod === "bootstrap-token" && {
+              authMethod,
+              grantGeneration,
+            }),
           },
         },
       };

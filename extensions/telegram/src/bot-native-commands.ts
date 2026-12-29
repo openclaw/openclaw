@@ -20,7 +20,6 @@ import {
   buildCappedTelegramMenuCommands,
   buildPluginTelegramMenuCommands,
   syncTelegramMenuCommands,
-  type TelegramMenuCommand,
 } from "./bot-native-command-menu.js";
 import type { TelegramUpdateKeyContext } from "./bot-updates.js";
 import {
@@ -35,6 +34,8 @@ const loadTelegramBuiltinCommandExecutor = createLazyRuntimeModule(
 const loadTelegramPluginCommandExecutor = createLazyRuntimeModule(
   () => import("./bot-native-command-plugins.js"),
 );
+
+const TELEGRAM_MENU_COMMANDS = ["new", "stop", "status", "model", "skill", "commands", "help"];
 
 type TelegramNativeCommandContext = Context & { match?: string };
 
@@ -90,9 +91,6 @@ export const registerTelegramNativeCommands = async ({
       (command) => normalizeTelegramCommandName(command.name),
     ),
   );
-  for (const command of skillCommands) {
-    reservedCommands.add(normalizeTelegramCommandName(command.name));
-  }
   const customResolution = resolveTelegramCustomCommands({
     commands: telegramCfg.customCommands,
     reservedCommands,
@@ -100,7 +98,9 @@ export const registerTelegramNativeCommands = async ({
   for (const issue of customResolution.issues) {
     runtime.error?.(danger(issue.message));
   }
-  const customCommands = customResolution.commands;
+  for (const command of skillCommands) {
+    reservedCommands.add(normalizeTelegramCommandName(command.name));
+  }
   const pluginCatalog = buildPluginTelegramMenuCommands({
     specs: pluginCommandSpecs,
     existingCommands: new Set(reservedCommands),
@@ -112,43 +112,24 @@ export const registerTelegramNativeCommands = async ({
     provider: "telegram",
     includeBundledChannelFallback: false,
   });
-  const firstSkillCommandIndex = nativeEnabled ? builtinCommands.length : 0;
-  const nativeMenuCommands = nativeCommands
-    .map((command, index): TelegramMenuCommand | null => {
-      const normalized = normalizeTelegramCommandName(command.name);
-      if (!TELEGRAM_COMMAND_NAME_PATTERN.test(normalized)) {
-        runtime.error?.(
-          danger(
-            `Native command "${command.name}" is invalid for Telegram (resolved to "${normalized}"). Skipping.`,
-          ),
-        );
-        return null;
-      }
-      return {
-        command: normalized,
-        description: command.description,
-        ...(command.isAlias ? { isAlias: true } : {}),
-        ...(index >= firstSkillCommandIndex ? { isSkill: true } : {}),
-        ...(command.descriptionLocalizations
-          ? { descriptionLocalizations: command.descriptionLocalizations }
-          : {}),
-      };
-    })
-    .filter((command) => command !== null);
-  const customCommandNames = new Set(customCommands.map((command) => command.command));
-  const fullCommandCatalog = buildCappedTelegramMenuCommands([
-    ...customCommands,
-    ...nativeMenuCommands.filter((command) => !command.isAlias),
-    ...(nativeEnabled
-      ? pluginCatalog.commands.filter((command) => !customCommandNames.has(command.command))
-      : []),
-    ...nativeMenuCommands.filter((command) => command.isAlias),
-  ]);
-  if (fullCommandCatalog.skillCommandsOmitted) {
-    runtime.log?.(
-      "Telegram menu pressure omitted per-skill commands; removing per-skill commands and keeping /skill.",
-    );
+  for (const command of nativeCommands) {
+    const normalized = normalizeTelegramCommandName(command.name);
+    if (!TELEGRAM_COMMAND_NAME_PATTERN.test(normalized)) {
+      runtime.error?.(
+        danger(
+          `Native command "${command.name}" is invalid for Telegram (resolved to "${normalized}"). Skipping.`,
+        ),
+      );
+    }
   }
+  const builtinMenuCommands = TELEGRAM_MENU_COMMANDS.flatMap((name) => {
+    const command = nativeCommands.find((candidate) => candidate.name === name);
+    return command ? [{ command: name, description: command.description }] : [];
+  });
+  const menuCatalog = buildCappedTelegramMenuCommands(
+    customResolution.commands,
+    builtinMenuCommands,
+  );
   const loginCommand = builtinCommands.find(
     (command) =>
       findCommandByNativeName(command.name, "telegram", { includeBundledChannelFallback: false })
@@ -165,12 +146,12 @@ export const registerTelegramNativeCommands = async ({
     maxTotalChars,
     descriptionTrimmed,
     textBudgetDropCount,
-  } = fullCommandCatalog;
+  } = menuCatalog;
   if (overflowCount > 0) {
     runtime.log?.(
       `Telegram limits bots to ${maxCommands} commands. ` +
         `${totalCommands} configured; registering first ${maxCommands}. ` +
-        `Use channels.telegram.commands.native: false to disable, or reduce plugin/skill/custom commands.`,
+        `Use channels.telegram.commands.native: false to disable, or reduce custom commands.`,
     );
   }
   if (descriptionTrimmed) {

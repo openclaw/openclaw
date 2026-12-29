@@ -350,6 +350,29 @@ describe("openclaw session lookup context", () => {
     expectGateway("chat.history", { sessionKey: "agent:research:main" });
   });
 
+  it.each([
+    { modelContextWindowTokens: 32_000, received: 16_000 },
+    { getToolResultMaxBytes: () => 10_000, received: 10_000 },
+  ])("sizes history pages for the running model (%j)", async ({ received, ...reader }) => {
+    setEmbeddedMode(true);
+    const messages = Array.from({ length: 20 }, () => ({
+      role: "user",
+      content: "x".repeat(2_000),
+    }));
+    embeddedGatewayResponseMock.mockImplementation(({ method, params }: GatewayRequest) =>
+      method === "chat.history"
+        ? { messages: messages.slice(-Number(params?.limit ?? 200)) }
+        : undefined,
+    );
+    onTestFinished(() => void embeddedGatewayResponseMock.mockReset());
+
+    const call = createToolCaller({ agents: { entries: { research: {} } } }, reader);
+    const { content } = await call("sessions_history", { sessionKey: "current" });
+    const block = content[0];
+    expect(block?.type === "text" && block.text.length).toBeGreaterThan(2_000);
+    expect(block?.type === "text" && block.text.length).toBeLessThanOrEqual(received);
+  });
+
   it("preserves all-agent discovery and applies live visibility grants and revocations", async () => {
     const accessibleConfig = sessionPolicyConfig();
     const restrictedConfig = sessionPolicyConfig("self");

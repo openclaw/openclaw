@@ -227,7 +227,12 @@ export async function pollProviderOperation<TPayload>(params: {
         defaultTimeoutMs: DEFAULT_GUARDED_HTTP_TIMEOUT_MS,
       });
     }
-    const payload = await params.read();
+    const payload = await params.read().catch((error: unknown) => {
+      if (error instanceof Error && error.name === "TimeoutError") {
+        throw new Error(`${params.timeoutMessage} (${error.message})`, { cause: error });
+      }
+      throw error;
+    });
     if (params.isComplete(payload)) {
       return payload;
     }

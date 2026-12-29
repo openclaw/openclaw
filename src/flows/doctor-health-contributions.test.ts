@@ -198,7 +198,6 @@ const mocks = vi.hoisted(() => ({
       typeof value === "object" && value !== null && !Array.isArray(value),
   ),
   shortenHomePath: vi.fn((p: string) => p),
-  formatCliCommand: vi.fn((cmd: string) => cmd),
   findInstalledSystemdGatewayScope: vi.fn<
     (typeof import("../daemon/systemd.js"))["findInstalledSystemdGatewayScope"]
   >(async () => ({
@@ -603,10 +602,6 @@ vi.mock("../utils.js", async (importOriginal) => {
     shortenHomePath: mocks.shortenHomePath,
   };
 });
-
-vi.mock("../cli/command-format.js", () => ({
-  formatCliCommand: mocks.formatCliCommand,
-}));
 
 function requireDoctorContribution(id: string) {
   const contribution = resolveDoctorHealthContributions().find((entry) => entry.id === id);
@@ -1493,6 +1488,7 @@ describe("doctor health contributions", () => {
         json: true,
       },
       probe: true,
+      probeForPluginVersionOnly: true,
       requireRpc: false,
       deep: false,
       allowExecSecretRefs: true,
@@ -1582,10 +1578,11 @@ describe("doctor health contributions", () => {
   });
 
   it.each([
+    ["tools", "tools-md-migration", mocks.collectToolsMdMigrationFindings],
     ["cadence", "heartbeat-cadence-migration", mocks.collectHeartbeatCadenceMigrationFindings],
     ["task", "heartbeat-task-cron-migration", mocks.collectHeartbeatTaskMigrationFindings],
   ] as const)(
-    "forwards the health-check environment to heartbeat %s detection",
+    "forwards the health-check environment to %s migration detection",
     async (kind, id, collect) => {
       const check = await requireDoctorHealthCheck(`core/doctor/${id}`);
       const cfg = { agents: { defaults: { heartbeat: { every: "15m" } } } };

@@ -19,6 +19,7 @@ export type ProviderConfiguredModelRef = { provider: string; modelId: string; ba
 
 export type ProviderCatalogContext = {
   signal?: AbortSignal;
+  deferCleanup?: (cleanup: () => Promise<void>) => boolean;
   manifestModelDefaults?: ProviderManifestModelDefaults;
   config: OpenClawConfig;
   agentDir?: string;

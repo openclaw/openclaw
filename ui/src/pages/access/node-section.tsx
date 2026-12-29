@@ -103,6 +103,54 @@ function NodeRow(props: {
   );
 }
 
+export function NodeJoinDialog(props: {
+  link: Link;
+  selected: string | undefined;
+  onSelect: (inviteId: string | undefined) => void;
+  disabled: boolean;
+  canCreate: boolean;
+  error?: string;
+  onCreate: (label: string) => Promise<CreatedNodeInvite | undefined>;
+  onDecide: (invite: NodeInvite, approve: boolean) => Promise<boolean | undefined>;
+}) {
+  const [createdId, setCreatedId] = createSignal<string>();
+  const selectedInvite = () =>
+    props.link.nodeInvites?.find((invite) => invite.inviteId === props.selected);
+  const created = createMemo<{ inviteId: string; listed: boolean } | undefined>((previous) => {
+    const inviteId = createdId();
+    if (!inviteId) {
+      return undefined;
+    }
+    const listed = Boolean(props.link.nodeInvites?.some((invite) => invite.inviteId === inviteId));
+    return { inviteId, listed: listed || (previous?.inviteId === inviteId && previous.listed) };
+  });
+  const open = () => {
+    const made = created();
+    return (
+      props.selected === "new" ||
+      selectedInvite() !== undefined ||
+      (made !== undefined && made.inviteId === props.selected && !made.listed)
+    );
+  };
+  return (
+    <Show when={open()}>
+      <NodeDialog
+        error={props.error}
+        invite={selectedInvite()}
+        disabled={props.disabled}
+        canCreate={props.canCreate}
+        onCreate={props.onCreate}
+        onCreated={(made) => {
+          setCreatedId(made.inviteId);
+          props.onSelect(made.inviteId);
+        }}
+        onDecide={props.onDecide}
+        onClose={() => props.onSelect(undefined)}
+      />
+    </Show>
+  );
+}
+
 export function NodeSection(props: {
   link: Link;
   disabled: boolean;
@@ -116,26 +164,6 @@ export function NodeSection(props: {
   onRemove: (node: NodeRecord) => void;
 }) {
   const [selected, setSelected] = createSignal<string>();
-  const [createdId, setCreatedId] = createSignal<string>();
-  const selectedInvite = () =>
-    props.link.nodeInvites?.find((invite) => invite.inviteId === selected());
-  const created = createMemo<{ inviteId: string; listed: boolean } | undefined>((previous) => {
-    const inviteId = createdId();
-    if (!inviteId) {
-      return undefined;
-    }
-    const listed = Boolean(props.link.nodeInvites?.some((invite) => invite.inviteId === inviteId));
-    return { inviteId, listed: listed || (previous?.inviteId === inviteId && previous.listed) };
-  });
-  const open = () => {
-    const made = created();
-    const id = selected();
-    return (
-      id === "new" ||
-      selectedInvite() !== undefined ||
-      (made !== undefined && made.inviteId === id && !made.listed)
-    );
-  };
   return (
     <section class="ocid-access__section" aria-labelledby="ocid-nodes">
       <div class="ocid-access__header">
@@ -217,21 +245,16 @@ export function NodeSection(props: {
           )}
         </For>
       </ul>
-      <Show when={open()}>
-        <NodeDialog
-          error={props.error}
-          invite={selectedInvite()}
-          disabled={props.disabled}
-          canCreate={props.canCreate}
-          onCreate={props.onCreate}
-          onCreated={(made) => {
-            setCreatedId(made.inviteId);
-            setSelected(made.inviteId);
-          }}
-          onDecide={props.onDecide}
-          onClose={() => setSelected(undefined)}
-        />
-      </Show>
+      <NodeJoinDialog
+        link={props.link}
+        selected={selected()}
+        onSelect={setSelected}
+        error={props.error}
+        disabled={props.disabled}
+        canCreate={props.canCreate}
+        onCreate={props.onCreate}
+        onDecide={props.onDecide}
+      />
     </section>
   );
 }

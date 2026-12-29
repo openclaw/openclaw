@@ -43,10 +43,13 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { getOperationBackendRunIds } from "../../sessions/session-controller.state.js";
+import { isPersonInput } from "../../sessions/session-participant-input.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { updateChatRunProvider } from "../chat-abort.js";
@@ -89,6 +92,10 @@ import {
 } from "./chat-server-timing.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { prepareSessionWorkspace } from "./session-create-project.js";
+
+const steeredRepliesLoader = createLazyImportLoader(
+  () => import("../talk/relay/steered-replies.js"),
+);
 
 export function startChatDispatch(params: StartChatDispatchParams): Promise<void> {
   const {
@@ -147,9 +154,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   let replyDispatchRun: ReplyDispatchRun | undefined;
   const isRunCurrent = () =>
     !activeRunAbort.controller.signal.aborted && isRpcSourceRegistered(activeRunAbort.entry);
-  const mediaRequester = client?.internal?.agentToolCaller?.workerMessageOwner
-    ? { ...ctx, workerPermissions: { permissionMode: entry?.permissionMode } }
-    : ctx;
+  const mediaRequester = {
+    ...ctx,
+    participationCeiling: admission.operatorAuthority?.participationCeiling,
+    ...(client?.internal?.agentToolCaller?.workerMessageOwner && {
+      workerPermissions: { permissionMode: entry?.permissionMode },
+    }),
+  };
   const replyDispatch = createChatSendReplyDispatch({
     getRuntimeConfig: context.getRuntimeConfig,
     assertWorkCurrent: admission.assertWorkAdmissionCurrent,
@@ -500,7 +511,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               !p.queueMode &&
               input.steer?.timing === "after-tool" &&
               input.policy.mode === "steer" &&
-              hasEarlierWaitingInput(input);
+              hasEarlierWaitingInput(input, isPersonInput(ctx));
             return dispatchInboundMessageWithProjectedDispatcher({
               ctx,
               cfg,
@@ -656,6 +667,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       ).catch(dispatchErrorLifecycle.captureUnstartedFailure),
     )
     .then(async (dispatchResult) => {
+      if (
+        (dispatchResult.deferredToActiveRun === "steer" || acceptedMessageInjection) &&
+        resolveClientVoiceRunBinding(clientRunId)
+      ) {
+        const { followSteeredRelayConsult } = await steeredRepliesLoader.load();
+        followSteeredRelayConsult(clientRunId);
+      }
       diagnostics.finish(dispatchDisposition);
       if (dispatchResult.deferredToActiveRun === "followup" && queuedFollowup.isEnqueued()) {
         const notices = replyDispatch.deliveredReplies
@@ -872,6 +890,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       );
     })
     .catch((error: unknown) => {
+      injection.finishDecision?.();
       diagnostics.finish(dispatchDisposition);
       return dispatchErrorLifecycle.handleError(error);
     });

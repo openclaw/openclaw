@@ -12,9 +12,13 @@ import {
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
+  getOrLoadSqliteDatabaseAdmissionForPath,
+  getSqliteDatabaseAdmissionIdentityForPath,
   readSqliteDatabaseScopedWriteToken,
   sqliteSessionIdWriteScope,
+  type SqliteDatabaseAdmissionKey,
 } from "../../infra/sqlite-database-admission.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -36,19 +40,19 @@ import {
 import { isModelContextSource } from "./session-model-context-read.js";
 import type { ContextEntry } from "./session-model-context-window.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
-import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
-import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
 const MAX_VERIFIED_PREFIXES = 512;
+const RESET_REPLY_LOOKUP_BATCHES = [1, 4, 16, 64, 256];
 
 type VerifiedPrefix = {
-  token: string;
+  generation: string;
   start: number;
-  version: SessionTranscriptContextVersion;
+  startSeq: number;
+  pivotSeq: number;
   thinking?: {
     event_seq: number;
     active_position: number;
@@ -58,6 +62,11 @@ type VerifiedPrefix = {
 };
 
 const verifiedPrefixes = createSqliteQueryCache(() => new Map<string, VerifiedPrefix>());
+const verifiedPrefixAdmission: SqliteDatabaseAdmissionKey<Map<string, VerifiedPrefix>> = {
+  name: "model-context-verified-prefixes",
+  schemaDependent: true,
+  read: (value) => (value instanceof Map ? value : undefined),
+};
 
 function readCompactedModelContextPageSequences(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -136,12 +145,15 @@ export function readCompactedModelContextNavigation(
       }
       const beforeSeq = fence?.beforeRawSeq ?? (through && through.rawSeq + 1);
       const boundary = readLatestActiveBoundaryMetadata(projection, "context", beforeSeq);
-      if (boundary?.event_type !== "compaction") {
+      if (!boundary) {
         return undefined;
       }
       const { active_position: pivot, seq } = boundary;
       const [boundaryRow] = readRows(seq - 1, seq);
-      if (boundaryRow?.entry.type !== "compaction") {
+      if (
+        boundaryRow?.entry.type !== boundary.event_type ||
+        (boundaryRow.entry.type !== "compaction" && boundaryRow.entry.type !== "reset")
+      ) {
         return undefined;
       }
       const sessionId = resolved.sessionId;
@@ -207,6 +219,46 @@ export function readCompactedModelContextNavigation(
         ])
         .where("active.session_id", "=", sessionId)
         .orderBy("active.active_position", "asc");
+      const recent = new Map<number, ModelContextNavigationRow>();
+      const hasRecentModel = (candidates: typeof activeRows) => {
+        let offset = 0;
+        for (const size of RESET_REPLY_LOOKUP_BATCHES) {
+          const batch = candidates
+            .where("identity.event_type", "is not", null)
+            .clearOrderBy()
+            .orderBy("active.active_position", "desc")
+            .limit(size)
+            .offset(offset);
+          const sequences = Array.from(
+            iterateSqliteQuerySync(database.db, batch),
+            (row) => row.event_seq,
+          );
+          let found = false;
+          for (const row of readRows(-1, lastSeq, sequences)) {
+            const { entry } = row;
+            recent.set(entry.seq, row);
+            found ||= isModelContextSource(entry) && (kind !== "fork" || entry.type === "message");
+          }
+          if (found || sequences.length < size) {
+            return found;
+          }
+          offset += size;
+        }
+        return false;
+      };
+      // Before any other work, leave a reset without a nearby model reply to the full read.
+      if (
+        boundary.event_type === "reset" &&
+        !hasRecentModel(
+          activeRows
+            .where("active.active_position", ">=", start)
+            .where("active.active_position", "<=", end)
+            .where("active.event_seq", "<", fence?.beforeRawSeq ?? lastSeq + 1),
+        ) &&
+        !hasRecentModel(activeRows.where("active.active_position", "<", start))
+      ) {
+        return undefined;
+      }
       const window = Array.from(
         iterateSqliteQuerySync(
           database.db,
@@ -219,17 +271,17 @@ export function readCompactedModelContextNavigation(
       if (!fence && window.length !== end - start + 1) {
         return undefined;
       }
+      if (
+        window.some(
+          (row, index) =>
+            row.active_position !== start + index ||
+            (row.active_position > pivot &&
+              (row.event_type === "compaction" || row.event_type === "reset")),
+        )
+      ) {
+        return undefined;
+      }
       if (fence) {
-        if (
-          window.some(
-            (row, index) =>
-              row.active_position !== start + index ||
-              (row.active_position > boundary.active_position &&
-                (row.event_type === "compaction" || row.event_type === "reset")),
-          )
-        ) {
-          return undefined;
-        }
         const admitted = window.pop();
         const parent = window.at(-1);
         if (
@@ -286,25 +338,42 @@ export function readCompactedModelContextNavigation(
           return undefined;
         }
       }
-      // A turn fence or anchor checks different ancestry. Only share complete prefix
-      // checks when the session token still matches the one captured before the snapshot.
-      const token =
+      // A turn fence or anchor checks different ancestry. Share complete prefix checks
+      // across post-compaction appends and idle connection reopens while generation,
+      // compaction boundary, and the active event at `start` stay unchanged. Metadata
+      // edits that preserve generation (`transcriptRewritePreservesAdmission`) only
+      // touch `__openclaw` metadata on message rows and cannot alter entry type, ID,
+      // thinking level, or background-result placement.
+      const generation = projection.version.generation;
+      const startSeq = window[0]?.event_seq;
+      const cacheable =
         !fence &&
         !through &&
         options.prefixToken !== undefined &&
-        projection.version.generation !== null &&
+        generation !== null &&
+        startSeq !== undefined &&
         !hasUncommittedSqliteWrites(database.db) &&
         options.prefixToken ===
-          readSqliteDatabaseScopedWriteToken(database.db, [sqliteSessionIdWriteScope(sessionId)])
-          ? options.prefixToken
-          : undefined;
-      const prefixes = token === undefined ? undefined : verifiedPrefixes(database.db);
+          readSqliteDatabaseScopedWriteToken(database.db, [sqliteSessionIdWriteScope(sessionId)]);
+      const prefixes = !cacheable
+        ? undefined
+        : !isPostgresSqlConnection(database.db) &&
+            database.path &&
+            database.path !== ":memory:" &&
+            getSqliteDatabaseAdmissionIdentityForPath(database.path) !== undefined
+          ? getOrLoadSqliteDatabaseAdmissionForPath(
+              database.path,
+              verifiedPrefixAdmission,
+              () => new Map<string, VerifiedPrefix>(),
+            )
+          : verifiedPrefixes(database.db);
       const verified = prefixes?.get(sessionId);
       const reusePrefix =
         verified !== undefined &&
-        verified.token === token &&
+        verified.generation === generation &&
         verified.start === start &&
-        sameSessionTranscriptContextVersion(verified.version, projection.version);
+        verified.startSeq === startSeq &&
+        verified.pivotSeq === seq;
       if (reusePrefix && prefixes && verified) {
         prefixes.delete(sessionId);
         prefixes.set(sessionId, verified);
@@ -410,12 +479,20 @@ export function readCompactedModelContextNavigation(
           pending.set(row.event_id!, row);
         }
       }
+      const prefixThinking = thinking;
       if (window.some((row) => row.event_type === "thinking_level_change")) {
         thinking = undefined;
       }
       const rows = new Map([[seq, boundaryRow]]);
       const loadRows = (identities: typeof window) => {
-        for (const batch of chunkItems(identities, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
+        const missing = identities.filter(({ event_seq }) => {
+          const row = recent.get(event_seq);
+          if (row) {
+            rows.set(event_seq, row);
+          }
+          return !row;
+        });
+        for (const batch of chunkItems(missing, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
           const sequences = batch.map((row) => row.event_seq);
           for (const row of readRows(-1, lastSeq, sequences)) {
             rows.set(row.entry.seq, row);
@@ -423,11 +500,20 @@ export function readCompactedModelContextNavigation(
         }
       };
       loadRows(window.filter((row) => row.event_seq !== seq));
-      // No reply since the compaction: carry the earlier model, and for forks all rows after it.
+      // No reply since the boundary: carry the earlier model, and for forks all rows after it.
       const tail = thinking ? new Map(pending).set(thinking.event_id, thinking) : new Map(pending);
       const isMessage = (entry: ContextEntry) => entry.type === "message";
       const loaded = [...rows.values()].map(({ entry }) => entry);
-      const forkTail = kind === "fork" && !loaded.some(isMessage);
+      // After a reset, forks skip delivery rows to find the last reply and its tool results.
+      const forkTail =
+        kind === "fork" &&
+        !loaded.some(
+          (entry) =>
+            entry.type === "message" &&
+            (boundary.event_type !== "reset" ||
+              entry.message.role !== "assistant" ||
+              isModelContextSource(entry)),
+        );
       if (forkTail || !loaded.some(isModelContextSource)) {
         const candidates = activeRows
           .where("active.active_position", "<", start)
@@ -435,7 +521,9 @@ export function readCompactedModelContextNavigation(
           .clearOrderBy()
           .orderBy("active.active_position", "desc");
         for (const row of iterateSqliteQuerySync(database.db, candidates)) {
-          const [candidate] = readRows(row.event_seq - 1, row.event_seq);
+          const [candidate] = recent.has(row.event_seq)
+            ? [recent.get(row.event_seq)]
+            : readRows(row.event_seq - 1, row.event_seq);
           const isSource = candidate !== undefined && isModelContextSource(candidate.entry);
           if (forkTail || isSource) {
             tail.set(row.event_id!, row);
@@ -485,14 +573,27 @@ export function readCompactedModelContextNavigation(
       if (!entries.some(isModelContextSource) || (kind === "fork" && !entries.some(isMessage))) {
         return undefined;
       }
-      if (token !== undefined && !reusePrefix && pending.size === 0 && prefixes) {
+      if (
+        prefixes &&
+        !reusePrefix &&
+        pending.size === 0 &&
+        generation !== null &&
+        startSeq !== undefined
+      ) {
         prefixes.delete(sessionId);
-        prefixes.set(sessionId, { token, start, version: projection.version, thinking });
+        prefixes.set(sessionId, {
+          generation,
+          start,
+          startSeq,
+          pivotSeq: seq,
+          thinking: prefixThinking,
+        });
         pruneMapToMaxSize(prefixes, MAX_VERIFIED_PREFIXES);
       }
       return {
         rows,
         entries,
+        appendParentId: fence || through ? undefined : projection.state.leafEventId,
         observedSeqs:
           kind === "messages"
             ? []

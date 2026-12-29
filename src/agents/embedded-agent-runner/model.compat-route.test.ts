@@ -42,7 +42,7 @@ import {
   resolveManifestModelCatalogProviderAliasMetadata,
 } from "./model.static-catalog.js";
 import { createPreparedConfiguredRuntimeModelLookup } from "./model.static-id.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
+import { prepareEmbeddedThinking } from "./utils.js";
 
 const provider = "route-compat-fixture";
 const agentDir = join(tmpdir(), provider);
@@ -1081,7 +1081,7 @@ describe("model route compatibility", () => {
         level: "high",
       });
       expect(selected).toMatchObject({ requestedLevel: "high", level: "high", supported: true });
-      const reasoning = mapThinkingLevel(mapThinkingLevelForProvider(selected.level, model));
+      const reasoning = prepareEmbeddedThinking(selected.level, model).agentCoreThinkingLevel;
       const request = buildOpenAIResponsesParams(model, { messages: [] }, { reasoning });
       expect(request).toMatchObject({ model: id, reasoning: { effort } });
       expect(request).not.toHaveProperty("reasoning_effort");

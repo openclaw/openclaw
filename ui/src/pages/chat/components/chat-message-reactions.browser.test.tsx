@@ -21,7 +21,7 @@ it("keeps the reaction picker beside its message after a virtualized transcript 
     content.textContent = `Synthetic row ${index + 1}`;
     return { kind: "content" as const, key: `row:${index}`, content };
   });
-  const pickerHost = rows[8]!.content.appendChild(document.createElement("div"));
+  const pickerHost = rows[22]!.content.appendChild(document.createElement("div"));
   const onSelect = vi.fn();
   const picker = mountSolid(
     () => (
@@ -29,7 +29,7 @@ it("keeps the reaction picker beside its message after a virtualized transcript 
     ),
     { container: pickerHost },
   );
-  const session = new ChatSessionVirtualizerHost(() => queueMicrotask(paint), 400);
+  const session = new ChatSessionVirtualizerHost(() => queueMicrotask(paint), 1360);
   session.layout.ready = true;
   function paint() {
     if (!session.connected) {
@@ -67,9 +67,10 @@ it("keeps the reaction picker beside its message after a virtualized transcript 
     await openPicker();
     await userEvent.click(picker.getByRole("button", { name: "👍" }));
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("👍", false);
-    const beforeScroll = firstIndex();
+    const triggerTop = () => trigger.getBoundingClientRect().top;
+    const beforeScroll = triggerTop();
     viewport.scrollTop += 80;
-    await expect.poll(firstIndex).toBeGreaterThan(beforeScroll);
+    await expect.poll(() => beforeScroll - triggerTop()).toBeCloseTo(80, 0);
     await openPicker();
   } finally {
     session.dispose();

@@ -38,6 +38,7 @@ import {
   mediaUrlsFromGeneratedAttachments,
   type AgentGeneratedAttachment,
 } from "../generated-attachments.js";
+import { withImageCompletionSteering } from "../image-completion-steering.js";
 import { formatAgentInternalEventsForPrompt, type AgentInternalEvent } from "../internal-events.js";
 import {
   findMediaGenerationOperation,
@@ -45,6 +46,7 @@ import {
   updateMediaGenerationOperation,
   type MediaGenerationOperation,
 } from "../media-generation-activity.js";
+import type { RequesterOrigin } from "../requester-origin.js";
 import { deliverSubagentAnnouncement } from "../subagents/announce/subagent-announce-delivery.js";
 import {
   resolveBoundCompletionOrigin,
@@ -63,6 +65,7 @@ export type MediaGenerationTaskHandle = {
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
+  steeringOrigin?: RequesterOrigin;
   requestedThreadOrigin?: DeliveryContext | "private";
   detach: boolean;
   deliveryMode?: "review";
@@ -571,7 +574,8 @@ async function wakeMediaGenerationTaskCompletionOnce(
     updateMediaGenerationOperation(handle.runId, { boundReplyOrigin: threadOrigin });
   }
   const completionOrigin = threadOrigin ?? handle.requesterOrigin;
-  const delivery = await deliverSubagentAnnouncement({
+  const sourceSessionKey = `${params.toolName}:${handle.taskId}`;
+  const announcement = {
     isSourceSessionAdmissionAllowed: isSourceCurrent,
     isSourceSessionEffectsAllowed: isSourceCurrent,
     requesterSessionKey: handle.requesterSessionKey,
@@ -585,13 +589,20 @@ async function wakeMediaGenerationTaskCompletionOnce(
     requesterSessionOrigin: completionOrigin,
     completionDirectOrigin: completionOrigin,
     directOrigin: completionOrigin,
-    sourceSessionKey: `${params.toolName}:${handle.taskId}`,
+    sourceSessionKey,
     sourceTool: params.toolName,
     requesterIsSubagent: requesterIsSubagent && !threadOrigin,
     expectsCompletionMessage: true,
     bestEffortDeliver: true,
     directIdempotencyKey: announceId,
-  });
+  } satisfies Parameters<typeof deliverSubagentAnnouncement>[0];
+  const deliver = () => deliverSubagentAnnouncement(announcement);
+  const delivery = await (handle.steeringOrigin
+    ? withImageCompletionSteering(
+        { origin: handle.steeringOrigin, sourceSessionKey, sessionId: target.sessionId },
+        deliver,
+      )
+    : deliver());
   if (delivery.delivered) {
     return { status: "delivered" };
   }

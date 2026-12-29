@@ -103,6 +103,7 @@ export type OpenClawToolsWithListing = OpenClawToolsOptions & {
 };
 
 export type OpenClawToolsOptions = {
+  sessionSendPermissionPolicy?: SpawnedToolContext["sessionPermissionPolicy"];
   readDelegationConfig?: () => OpenClawConfig;
   githubPublicationConfigurationAware?: true;
   githubPublicationPreview?: true;

@@ -785,6 +785,23 @@ describe("sessions.dispatch", () => {
       expect(changes).not.toHaveBeenCalled();
     });
 
+    it("passes discard consent to the reclaim owner only when the Stop request carries it", async () => {
+      const reclaimed = reclaimedPlacementRecord();
+      const reclaim = vi.fn().mockResolvedValue(reclaimed);
+      await invokeSessionReclaim(
+        reclaimContext(() => reclaimed, reclaim),
+        undefined,
+        {
+          discardUnsaved: { expectedGeneration: 4 },
+        },
+      );
+
+      expect(reclaim).toHaveBeenCalledExactlyOnceWith(
+        { sessionId, sessionKey, agentId: "main", discardUnsaved: { expectedGeneration: 4 } },
+        undefined,
+      );
+    });
+
     it("delegates a failed placement's local recovery to the reclaim owner", async () => {
       const failed = {
         ...reclaimedPlacementRecord(),

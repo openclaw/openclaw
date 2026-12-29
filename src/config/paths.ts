@@ -42,7 +42,7 @@ function envHomedir(env: NodeJS.ProcessEnv): () => string {
   return () => resolveRequiredHomeDir(env, os.homedir);
 }
 
-function normalizePathForComparison(candidate: string): string {
+export function normalizePathForComparison(candidate: string): string {
   const resolved = path.resolve(candidate);
   try {
     return fs.realpathSync.native(resolved);

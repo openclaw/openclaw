@@ -13,6 +13,8 @@ import { listAgentIds, resolveAgentDir, resolveDefaultAgentId } from "../agents/
 import { AUTH_STORE_VERSION } from "../agents/auth-profiles/constants.js";
 import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
 import { readPersistedSharedAuthProfileStoreRaw } from "../agents/auth-profiles/sqlite.js";
+import { formatCliCommand } from "../cli/command-format.js";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   coerceSecretRef,
@@ -637,7 +639,11 @@ export async function runSecretsConfigureInteractive(
   } = {},
 ) {
   if (!process.stdin.isTTY) {
-    throw new Error("secrets configure requires an interactive TTY.");
+    throw new ExpectedCliError({
+      message: "secrets configure requires an interactive terminal.",
+      humanOutput: `Secrets configure is interactive and needs a terminal. For automation, load values with ${formatCliCommand("openclaw secrets store import --from <file> --yes")} or apply an existing plan with ${formatCliCommand("openclaw secrets apply --from <plan>")}.`,
+      machineOutput: "secrets configure requires an interactive terminal.",
+    });
   }
   if (params.providersOnly && params.skipProviderSetup) {
     throw new Error("Cannot combine --providers-only with --skip-provider-setup.");

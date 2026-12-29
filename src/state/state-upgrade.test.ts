@@ -31,6 +31,7 @@ import { createUnmodifiedPreparedOutboundBatch } from "../infra/outbound/prepare
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { readStartupMigrationWarning } from "../infra/state-migrations.messages.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -431,6 +432,25 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(["locke
   },
 );
 
+it.each([false, true])(
+  "keeps retired plugin files at Gateway start and in status, with broken database=%s",
+  (broken) =>
+    withOpenClawTestState({ label: "retired-plugin-files" }, async (state) => {
+      await state.writeConfig({ plugins: { allow: ["device-pair"] } });
+      const source = state.statePath("device-pair-notify.json");
+      fs.writeFileSync(source, "{}");
+      await state.writeText("tui/last-session.json", "{}");
+      if (broken) {
+        await state.writeText("state/openclaw.sqlite", "broken database ".repeat(512));
+        await expect(upgradeStateOnGatewayStart(state.env, () => true)).rejects.toThrow();
+      } else {
+        await upgradeStateOnGatewayStart(state.env, () => true);
+        expect(readStartupMigrationWarning()).toContain(`no longer used: ${source}`);
+      }
+      expect(fs.readFileSync(source, "utf8")).toBe("{}");
+    }),
+);
+
 it("keeps cron and legacy migration independent of a failed retirement backup", async () => {
   await withOpenClawTestState({ label: "legacy-retirement-backup" }, async (state) => {
     const cfg = {
@@ -819,7 +839,7 @@ describe("startup retained deletion", () => {
         using state = new DatabaseSync(statePath);
         const version = OPENCLAW_STATE_SCHEMA_VERSION - Number(upgradeShared);
         state.exec(
-          upgradeShared ? getOpenClawStatePredecessorSchema(41) : OPENCLAW_STATE_SCHEMA_SQL,
+          upgradeShared ? getOpenClawStatePredecessorSchema(version) : OPENCLAW_STATE_SCHEMA_SQL,
         );
         state.exec(`PRAGMA user_version = ${version};
           INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at)
