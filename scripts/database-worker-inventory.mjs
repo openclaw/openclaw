@@ -3707,6 +3707,7 @@ const workerModules = new Set([
   "src/config/sessions/session-message-cut-in-place.kernel.ts",
   "src/config/sessions/session-transcript-active-path-repoint.ts",
   "src/config/sessions/session-transcript-replay.kernel.ts",
+  "src/config/sessions/session-transcript-maintenance-read.ts",
   "src/plugins/installed-plugin-snapshot-candidates.kernel.ts",
   "src/config/sessions/session-accessor.sqlite-compaction.ts",
   "src/agents/sandbox/persistent-exec-store.kernel.ts",
