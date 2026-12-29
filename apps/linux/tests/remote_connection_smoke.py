@@ -164,10 +164,10 @@ def config_checks(config_path, original, credential, values):
     }
 
 
-def verify_reconnect(launch, payload):
+def verify_reconnect(launch, payload, connected):
     checks = {
         "bootstrap_received": payload.get("nativeConnectAuth") is True,
-        "credential_matches": launch.connected.wait(15) and launch.matched,
+        "credential_matches": connected,
         "gateway_matches": payload.get("gatewayMatches") is True,
         "url_has_no_credentials": payload.get("cleanUrl") is True,
     }
@@ -279,7 +279,9 @@ class FixtureHandler(QuickChatHandler):
         self.accepted = False
 
     def do_GET(self):
-        if self.path == FIXTURE_PATH and self.headers.get("Upgrade", "").lower() == "websocket":
+        if self.launch is None:
+            self.reply(410)
+        elif self.path == FIXTURE_PATH and self.headers.get("Upgrade", "").lower() == "websocket":
             super().do_GET()
         elif self.path == FIXTURE_PATH:
             self.reply(200, self.launch.page, "text/html; charset=utf-8")
@@ -298,16 +300,20 @@ class FixtureHandler(QuickChatHandler):
             return
         payload = json.loads(self.rfile.read(length))
         launch = self.launch
-        if launch is not self.server.launch or payload.get("phase") != launch.phase:
+        if launch is None or payload.get("phase") != launch.phase:
             self.reply(400)
             return
-        result = verify_reconnect(launch, payload)
-        # An accepted hello can refresh the dashboard. Answer its replacement
-        # page as well, without letting a later pass erase a failed observation.
+        connected = launch.connected.wait(15) and launch.matched
+        result = None
         with launch.lock:
-            if launch.result is None or (launch.result["passed"] and not result["passed"]):
-                launch.result = result
-            result = launch.result
+            if launch is self.server.launch:
+                result = verify_reconnect(launch, payload, connected)
+                if launch.result is None or (launch.result["passed"] and not result["passed"]):
+                    launch.result = result
+                result = launch.result
+        if result is None:
+            self.reply(410)
+            return
         self.reply(200, json.dumps(result).encode(), "application/json")
         launch.completed.set()
 
@@ -462,7 +468,9 @@ def drive(binary, source, credential, label, artifacts):
                 try:
                     stop_app(app)
                 finally:
-                    latest = launch.result
+                    with launch.lock:
+                        fixture.launch = None
+                        latest = launch.result
                     if captured is not None and result is not latest:
                         captured["after_capture"] = latest
                     observation = captured or latest
