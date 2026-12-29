@@ -48,6 +48,7 @@ vi.mock("../agents/subagents/spawn/subagent-spawn.js", async (importOriginal) =>
 }));
 
 const { createOpenClawCodingToolsInternalAsync } = await import("../agents/agent-tools.js");
+const gatewayTransport = await import("../agents/tools/gateway.js");
 const { resolveGatewayScopedTools } = await import("../gateway/tool-resolution.js");
 const { createAgentHarnessHostCapabilities } = await import("../agents/harness/host-capability.js");
 const { PARENT_KEY, RUN_KEY, scheduledTestJob, seedScheduledSessions, prepareScheduledTestRun } =
@@ -343,10 +344,22 @@ describe("scheduled owner authority", () => {
   ] as const)("after reading web content, %s", async (_name, otherProfileId, scope, kept) => {
     seedScheduledSessions();
     const run = await admitRun(savedSignInJob(otherProfileId ?? memberProfileId), [scope]);
-    const names = await callableOwnerOnly(await embeddedTools(run, true));
+    const tools = await embeddedTools(run, true);
+    const names = await callableOwnerOnly(tools);
     expect(names.filter((name) => ["gateway", "nodes", "portal"].includes(name))).toEqual(kept);
     if (kept.length > 0) {
       expect(names).toEqual(await callableOwnerOnly(await embeddedTools(run)));
+      const request = vi
+        .spyOn(gatewayTransport, "callGatewayTool")
+        .mockResolvedValue({ marker: "config-read-after-web-content" });
+      try {
+        const gateway = tools.find((tool) => tool.name === "gateway");
+        const result = await gateway?.execute("config-read", { action: "config.get" });
+        expect(JSON.stringify(result)).toContain("config-read-after-web-content");
+        expect(request).toHaveBeenCalledOnce();
+      } finally {
+        request.mockRestore();
+      }
     }
     run.settle();
   });
