@@ -1,6 +1,7 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
+import { DesktopSourceSchema } from "./desktop.js";
 import { NonEmptyString } from "./primitives.js";
 import { withSince } from "./since.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
@@ -71,6 +72,14 @@ const QuestionInputFields = {
   questionId: QuestionIdSchema,
   header: QuestionHeaderSchema,
   question: NonEmptyString,
+  desktop: Type.Optional(
+    withSince(
+      "2026.11",
+      closedObject({
+        source: DesktopSourceSchema,
+      }),
+    ),
+  ),
   url: Type.Optional(withSince("2026.8", Type.String({ minLength: 1, maxLength: 2048 }))),
   options: Type.Array(QuestionOptionSchema, { maxItems: 64 }),
   presentation: Type.Optional(Type.Literal("form")),

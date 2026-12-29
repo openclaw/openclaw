@@ -7,7 +7,6 @@ struct RootSidebar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: RootSidebarModel
     @State private var scrollAnchor = RootSidebarScrollAnchor()
-    @State private var pullToSearch = RootSidebarPullTracker()
     @State private var shownChildren: [String: Int] = [:]
     @State private var presentedAttention: OpenClawChatAttentionPresentation?
     @State private var hasShownStartupSkeleton = false
@@ -21,6 +20,7 @@ struct RootSidebar: View {
     let selectSession: (OpenClawChatSessionEntry) -> Void
     let openPagesEditor: () -> Void
     let openSearch: () -> Void
+    var showsFooter = true
     var drawerFooterBottomInset: CGFloat = 0
 
     var body: some View {
@@ -48,13 +48,22 @@ struct RootSidebar: View {
             .modifier(RootSidebarAnchoredContent(anchor: self.scrollAnchor))
         }
         .scrollEdgeEffectStyle(.soft, for: .vertical)
-        .modifier(RootSidebarPullToSearchTracking(tracker: self.pullToSearch, openSearch: self.openSearch))
         .safeAreaBar(edge: .top, spacing: 0) {
             self.agentHeader
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             // Search opens full screen over the sidebar, so the footer never rides up with the keyboard.
-            self.footer.padding(.bottom, self.drawerFooterBottomInset)
+            if self.showsFooter {
+                RootSidebarFooter(
+                    isSettingsSelected: self.selectedDestination == .settings,
+                    selectDestination: self.selectDestination,
+                    openSearch: self.openSearch)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 4)
+                    .padding(.bottom, 8 + self.drawerFooterBottomInset)
+            } else {
+                Color.clear.frame(height: self.drawerFooterBottomInset)
+            }
         }
         .task(id: self.appModel.chatViewModelIdentityID) {
             await self.appModel.sessionGroups.refresh(appModel: self.appModel)
@@ -69,12 +78,14 @@ struct RootSidebar: View {
     }
 
     private var pinnedPages: [RootTabs.SidebarDestination] {
-        RootTabs.pinnedSidebarPages(from: self.pinnedPagesStorage)
-            .filter { $0 != .desktop || self.appModel.isDesktopObserveAvailable }
+        RootTabs.visiblePinnedSidebarPages(
+            from: self.pinnedPagesStorage,
+            isDesktopAvailable: self.appModel.isDesktopObserveAvailable)
     }
 
     private var agentHeader: some View {
-        HStack(spacing: 8) {
+        let isGatewaySelected = self.selectedDestination == .gateway
+        return HStack(spacing: 8) {
             if let selectedAgent = self.selectedAgent {
                 RootSidebarAgentIdentity(selectedAgent: selectedAgent)
             } else {
@@ -86,12 +97,13 @@ struct RootSidebar: View {
                     .accessibilityLabel(Text(verbatim: "OpenClaw"))
             }
             Spacer(minLength: 0)
-            self.headerIconButton(
-                systemName: "magnifyingglass",
-                label: String(localized: "Search"),
-                action: self.openSearch)
-                .modifier(RootSidebarPullIndicator(tracker: self.pullToSearch))
-                .accessibilityIdentifier("RootTabs.Sidebar.Search")
+            RootSidebarGatewayControl(fallbackName: self.gatewayName) {
+                self.selectSidebarDestination(.gateway)
+            }
+            .background(isGatewaySelected ? OpenClawSidebarPalette.selection : Color.clear, in: RoundedRectangle(
+                cornerRadius: OpenClawProMetric.controlRadius,
+                style: .continuous))
+            .accessibilityAddTraits(isGatewaySelected ? .isSelected : [])
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -103,48 +115,6 @@ struct RootSidebar: View {
 
     private var selectedAgent: AgentSummary? {
         self.selectableAgents.first(where: { $0.id == self.currentAgentID })
-    }
-
-    private var newChatButton: some View {
-        Button {
-            self.appModel.requestNewChat()
-            self.selectSidebarDestination(.chat)
-        } label: {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    RootSidebarIcon(systemName: "plus")
-                    Text(String(localized: "New Chat"))
-                        .font(OpenClawType.subheadSemiBold)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 12)
-                .fixedSize(horizontal: true, vertical: false)
-
-                RootSidebarIcon(systemName: "plus")
-                    .frame(width: 44)
-            }
-            .frame(minHeight: 44)
-            .foregroundStyle(OpenClawSidebarPalette.textStrong)
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Capsule())
-        .disabled(!self.appModel.isOperatorGatewayConnected)
-        .accessibilityLabel(String(localized: "New Chat"))
-    }
-
-    private func headerIconButton(
-        systemName: String,
-        label: String,
-        action: @escaping () -> Void) -> some View
-    {
-        Button(action: action) {
-            RootSidebarIcon(systemName: systemName)
-                .rootSidebarGlassCircle()
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(OpenClawSidebarPalette.text)
-        .accessibilityLabel(label)
     }
 
     private var currentAgentID: String {
@@ -416,46 +386,6 @@ struct RootSidebar: View {
         }
     }
 
-    private var footer: some View {
-        let isGatewaySelected = self.selectedDestination == .gateway
-        let isSettingsSelected = self.selectedDestination == .settings
-        return GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                self.headerIconButton(
-                    systemName: "gearshape",
-                    label: String(localized: "Settings"))
-                {
-                    self.selectSidebarDestination(.settings)
-                }
-                .background(
-                    isSettingsSelected ? OpenClawSidebarPalette.selection : Color.clear,
-                    in: RoundedRectangle(
-                        cornerRadius: OpenClawProMetric.controlRadius,
-                        style: .continuous))
-                .accessibilityIdentifier("RootTabs.Sidebar.Destination.settings")
-                .accessibilityAddTraits(isSettingsSelected ? .isSelected : [])
-
-                RootSidebarGatewayControl(fallbackName: self.gatewayName) {
-                    self.selectSidebarDestination(.gateway)
-                }
-                .background(isGatewaySelected ? OpenClawSidebarPalette.selection : Color.clear, in: RoundedRectangle(
-                    cornerRadius: OpenClawProMetric.controlRadius,
-                    style: .continuous))
-                .accessibilityAddTraits(isGatewaySelected ? .isSelected : [])
-                .layoutPriority(1)
-
-                Spacer(minLength: 0)
-
-                self.newChatButton
-                    .frame(minWidth: 44)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
     private var resolvedMainSessionKey: String {
         self.model.resolvedSessionKey(
             current: "main",
@@ -474,7 +404,7 @@ struct RootSidebar: View {
 
     private func visibleSessionSections(categories: [String]) -> [ChatSessionSidebarModel.Section] {
         self.model.sections(.init(
-            sessions: self.model.sessions,
+            sessions: self.model.listedSessions,
             query: "",
             currentSessionKey: self.appModel.chatSessionKey,
             mainSessionKey: self.appModel.mainSessionKey,

@@ -12,6 +12,7 @@ import {
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
   createAgentPatchedSessionModelFallback,
+  promoteValidatedModelFallback,
   type AgentPatchedSessionModelFallback,
 } from "../config/sessions/session-model-fallback.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -160,11 +161,7 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
                 expectedMarkerTs > (marker.lastValidatedPatchTs ?? -1)
               ) {
                 return {
-                  modelFallback: {
-                    ...validatedFallback,
-                    ts: marker.ts,
-                    lastValidatedPatchTs: expectedMarkerTs,
-                  },
+                  modelFallback: promoteValidatedModelFallback(validatedFallback, marker),
                 };
               }
               return null;

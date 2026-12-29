@@ -28,6 +28,7 @@ export function createAttemptSetupFixture(
       prepared: true,
     }),
     prepStages: createStageTimingTracker(Date.now),
+    recordPrepWait: () => {},
     proactiveSubagentOrchestration: false,
     ...overrides,
   };

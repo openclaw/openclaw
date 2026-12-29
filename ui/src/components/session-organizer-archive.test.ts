@@ -66,6 +66,7 @@ function guardedTarget(index: number) {
   return {
     ...sessionTarget(sessionRow(index)),
     expectedSidebarRoot: false,
+    expectedSidebarParentKey: null,
     expectedCategory: null,
   };
 }

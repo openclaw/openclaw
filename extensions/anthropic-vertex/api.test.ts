@@ -41,12 +41,13 @@ describe("Anthropic Vertex API stream factories", () => {
         ),
     },
   ])("reuses the runtime stream factory across $name calls", async ({ create }) => {
-    const { deps, streamAnthropicMock, anthropicVertexCtorMock } = createStreamDeps();
+    const { deps, streamAnthropicMock, googleAuthCtorMock } = createStreamDeps();
     const streamFn = create(deps);
     const model = makeModel();
     await streamFn(model, { messages: [] }, {});
     await streamFn(model, { messages: [] }, {});
-    expect(anthropicVertexCtorMock).toHaveBeenCalledTimes(1);
+    // GoogleAuth owns the token cache; core builds the SDK client per request.
+    expect(googleAuthCtorMock).toHaveBeenCalledTimes(1);
     expect(streamAnthropicMock).toHaveBeenCalledTimes(2);
   });
 });

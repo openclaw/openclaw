@@ -99,6 +99,7 @@ export type DoctorSessionSqliteOptions = {
   mode: DoctorSessionSqliteMode;
   invocationPurpose?: LegacyStateMigrationInvocationPurpose;
   integrityCheck?: "quick" | "full";
+  retainedRecoveryIntegrityCheck?: "quick";
   store?: string;
 };
 

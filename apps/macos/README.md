@@ -111,7 +111,7 @@ Run the full app suite only in disposable macOS CI or a VM without operator
 credentials or a live Gateway. A test filter or temporary `HOME` is not enough:
 preferences and Keychain use system services, and AppKit/WebKit tests can open
 windows and helper processes. Local subsets need a verified OS sandbox as well
-as test-owned resources. See [native test safety](https://docs.openclaw.ai/platforms/mac/dev-setup#run-native-tests-safely).
+as test-owned resources. See [native test safety](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md#run-native-tests-safely).
 
 The `macos-swift` CI job builds tests once, then runs them through
 `scripts/test-macos-native.mts`. The full suite retains default-profile behavior;

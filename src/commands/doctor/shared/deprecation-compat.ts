@@ -161,10 +161,11 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   julyDeprecatedCompatRecord("doctor-phase2-channel-dm-aliases", {
     owner: "channel",
     introduced: "2026-07-18",
-    source: "Discord, Slack, and Google Chat dm.policy and dm.allowFrom",
+    source:
+      "Discord, Slack and Google Chat dm.policy and dm.allowFrom at channel and account scope",
     migration: "src/config/channel-alias-migration.ts",
     replacement: "dmPolicy and allowFrom at the same channel or account level",
-    docsPath: "/cli/doctor",
+    docsPath: "/gateway/doctor/config-migrations#checks-0-2",
   }),
   julyDeprecatedCompatRecord("doctor-phase1-retired-runtime-config", {
     owner: "config",
@@ -218,7 +219,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     source: "canvasHost",
     migration: "extensions/canvas/setup-api.ts",
     replacement: "plugins.entries.canvas.config.host",
-    docsPath: "/plugins",
+    docsPath: "/plugins/reference/canvas",
   }),
   julyDeprecatedCompatRecord("doctor-phase1-channel-noops-aliases", {
     owner: "channel",
@@ -243,7 +244,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-07-19",
     source: "memorySearch; agents.defaults.memorySearch; agents.list[].memorySearch",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.agents.ts",
-    replacement: "memory.search; agents.list[].memory.search",
+    replacement: "memory.search; agents.entries.<id>.memory.search",
     docsPath: "/reference/memory-config",
   }),
   julyDeprecatedCompatRecord("doctor-session-typing-mode-owner", {
@@ -251,7 +252,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-07-19",
     source: "session.typingMode",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.agents.ts",
-    replacement: "agents.defaults.typingMode or agents.list[].typingMode",
+    replacement: "agents.defaults.typingMode or agents.entries.<id>.typingMode",
     docsPath: "/concepts/typing-indicators",
   }),
   compatRecord("doctor-top-level-heartbeat", "removed", {
@@ -282,6 +283,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.gateway.ts",
     replacement: "Set gateway.bind to loopback for localhost or lan for 0.0.0.0",
     docsPath: "/gateway/configuration",
+    notes:
+      "Keep normalizing literal gateway.bind hosts until supported upgrades no longer need this repair (#120868). Preserve Control UI origin handling for non-loopback binds. The last literal-host writer is unverified (#224291).",
   }),
   compatRecord("doctor-audio-transcription-command", "removal-pending", {
     owner: "audio",
@@ -308,10 +311,13 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
   compatRecord("doctor-channel-dm-aliases", "removal-pending", {
     owner: "channel",
     introduced: "2026-04-26",
-    source: "channels.<id>.dm.policy and channels.<id>.dm.allowFrom",
-    migration: "src/config/channel-compat-normalization.ts",
-    replacement: "channels.<id>.dmPolicy and channels.<id>.allowFrom",
-    docsPath: "/channels/channel-routing",
+    source: "Nested dm.policy and dm.allowFrom for scopes opted in by the channel plugin",
+    migration: "src/channels/plugins/dm-access.ts",
+    replacement:
+      "Promote to dmPolicy and allowFrom in the same scope. Leave conflicting values for review.",
+    docsPath: "/gateway/doctor/config-migrations#checks-0-2",
+    notes:
+      "Keep the shared normalizer while supported upgrades need the Discord, Google Chat or Slack repairs. Telegram dm objects and Matrix dm.policy set to trusted require an intermediate upgrade.",
   }),
   compatRecord("doctor-channel-streaming-aliases", "removal-pending", {
     owner: "channel",
@@ -351,6 +357,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.tts.ts",
     replacement: "tts.providers.<provider> and microsoft instead of edge",
     docsPath: "/tools/tts",
+    notes:
+      "Keep migrating messages.tts and Voice Call TTS aliases until supported upgrades no longer need this repair (#120868). Normalize edge to microsoft and fill only missing canonical provider settings.",
   }),
   compatRecord("doctor-tts-enabled-auto-mode", "removal-pending", {
     owner: "tts",
@@ -391,11 +399,12 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     deprecated: "2026-04-26",
     warningStarts: "2026-04-26",
     source: "plugins.allow configs created before bundled provider discovery was explicit",
-    migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.providers.ts",
-    replacement: "plugins.bundledDiscovery allowlist mode plus explicit plugin/provider entries",
+    migration: "src/infra/state-migrations.config-machine-state.ts",
+    replacement:
+      "Use explicit plugin IDs in plugins.allow and plugins.entries.<id>.enabled as appropriate. Bundled discovery mode is machine-owned.",
     docsPath: "/cli/plugins#registry",
     notes:
-      "Doctor preserves the shipped upgrade path only; runtime compatibility should stay behind explicit bundledDiscovery config.",
+      "Supported upgrades can carry the v2026.6.35 bundledDiscovery marker or legacy restrictive allowlists (#120868). Keep importing the marker or inferring compatibility without overriding existing machine state.",
   }),
   compatRecord("doctor-codex-supervisor-plugin-config", "removal-pending", {
     owner: "plugin",
@@ -426,6 +435,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-web-tools-migrate.ts",
     replacement: "plugins.entries.firecrawl.config.webFetch",
     docsPath: "/tools/web-fetch",
+    notes:
+      "The retired fetch opt-out cannot be mapped to plugin enablement without also affecting search and scrape. Verify the fallback selection and explicit plugin settings before retiring this migration.",
   }),
   compatRecord("doctor-x-search-plugin-config", "removal-pending", {
     owner: "provider",

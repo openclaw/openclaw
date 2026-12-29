@@ -10,8 +10,12 @@ import {
   isPrimaryBootstrapRun,
   resolveWorkspaceBootstrapRouting,
 } from "../../bootstrap-routing.js";
-import { buildBootstrapContextForFiles } from "../../embedded-agent-helpers/bootstrap.js";
+import {
+  buildBootstrapContextForFiles,
+  prepareBootstrapProfileBudget,
+} from "../../embedded-agent-helpers/bootstrap.js";
 import type { EmbeddedContextFile } from "../../embedded-agent-helpers/context-file.js";
+import type { PreparedModelProfile } from "../../model-profile.types.js";
 import { admittedWorkspaceMemoryPath } from "../../project-memory-bootstrap.js";
 import { isUnreadableWorkspaceBootstrapFile } from "../../workspace-bootstrap-read.js";
 import {
@@ -27,9 +31,10 @@ import type { EmbeddedRunAttemptBase, EmbeddedRunAttemptParams } from "./types.j
 export async function prepareEmbeddedAttemptBootstrap(params: {
   attempt: Omit<EmbeddedRunAttemptBase, "workspaceDir" | "prompt" | "timeoutMs" | "runId"> &
     Pick<EmbeddedRunAttemptParams, "operation" | "preparedModelRuntime">;
+  modelProfile: PreparedModelProfile | undefined;
   setup: Pick<
     EmbeddedAttemptSetup,
-    "effectiveWorkspace" | "resolvedWorkspace" | "sessionAgentId"
+    "effectiveWorkspace" | "resolvedWorkspace" | "sessionAgentId" | "sessionWorktreePath"
   > & {
     prepStages?: Pick<EmbeddedAttemptSetup["prepStages"], "mark">;
   };
@@ -53,8 +58,12 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     workspaceDir: bootstrapWorkspaceDir,
     warn: (message) => log.warn(message),
   });
+  const profileBudget = prepareBootstrapProfileBudget(
+    params.modelProfile?.workspaceContext?.defaults,
+  );
   const resolveWorkspaceBootstrapFiles = () =>
     resolveBootstrapFilesForRun({
+      profileBudget,
       bootstrapUserProfileId: attempt.sessionUserProfileId,
       config: attempt.config,
       sessionKey: attempt.sessionKey,
@@ -118,6 +127,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     hookAdjustedBootstrapFiles =
       preloadedBootstrapFiles ?? (await resolveWorkspaceBootstrapFiles());
     resolvedContextFiles = buildBootstrapContextForFiles(hookAdjustedBootstrapFiles, {
+      profileBudget,
       config: attempt.config,
       agentId: params.setup.sessionAgentId,
       warn: bootstrapWarn,
@@ -137,6 +147,7 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
   const bootstrapInjectionStats = buildBootstrapInjectionStats({
     bootstrapFiles: hookAdjustedBootstrapFiles,
     injectedFiles: injectedContextFiles,
+    profileBudget,
   });
   const contextFiles = remapContextFiles(injectedContextFiles);
   const bootstrapBudgetFiles = bootstrapRouting.includeBootstrapInSystemContext
@@ -152,6 +163,15 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
     previousSignature: attempt.bootstrapPromptWarningSignature,
   });
   const workspaceNotes: string[] = [];
+  if (
+    params.hasReadTool &&
+    effectiveContextInjectionMode !== "never" &&
+    params.setup.sessionWorktreePath === executionWorkspaceDir
+  ) {
+    workspaceNotes.push(
+      "Read AGENTS.md from the checkout root down to each target file. Avoid recursive searches across sibling worktrees.",
+    );
+  }
   if (isEmbeddedMode()) {
     workspaceNotes.push(
       "Running in local embedded mode (no gateway). Most tools work locally. Gateway-dependent tools (canvas, nodes, cron, message, sessions_send, sessions_spawn, gateway) are unavailable. Subagent kill/steer require a gateway. Do not attempt to read gateway-specific files such as sessions.json, gateway.log, or gateway.pid.",

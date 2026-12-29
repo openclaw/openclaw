@@ -15,7 +15,6 @@ it("logs a stopped exec as a skipped armed wake only when its result promised on
       sessionKey: "agent:main:main",
       notifyOnExitEmptySuccess,
       exitReason: "manual-cancel",
-      exitCode: 143,
     });
     await maybeNotifyOnExit(process, "failed", false);
   };

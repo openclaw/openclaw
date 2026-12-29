@@ -132,7 +132,7 @@ it.each([
 });
 
 it.each(["compaction", "reset"])("keeps %s markers in the physical coordinate space", (type) => {
-  const run = { runId: "run-compaction", itemId: "item-compaction" };
+  const run = { runId: "run-compaction", itemId: "item-compaction", idle: true };
   const projected = projectEntry(
     { type, id: "boundary", tokensBefore: 100, tokensAfter: 25, __openclaw: run },
     3,

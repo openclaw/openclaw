@@ -11,11 +11,13 @@ import {
 } from "../../auto-reply/chunk.js";
 import {
   hasControlCommand,
+  hasExecutableCommand,
   isControlCommandMessage,
   shouldComputeCommandAuthorized,
 } from "../../auto-reply/command-detection.js";
 import { shouldHandleTextCommands } from "../../auto-reply/commands-registry.js";
 import {
+  runReplyDispatcherSettledTasks,
   settleReplyDispatcher,
   withReplyDispatcher,
 } from "../../auto-reply/dispatch-dispatcher.js";
@@ -329,10 +331,15 @@ export function createRuntimeChannel(options?: {
       createReplyDispatcherWithTyping,
       resolveEffectiveMessagesConfig,
       resolveHumanDelayConfig,
-      dispatchReplyFromConfig: (params) =>
-        (options?.dispatchReplyFromConfig ?? dispatchLowLevelChannelReplyFromConfig)(
-          publicChannelTurn(params),
-        ),
+      dispatchReplyFromConfig: async (params) => {
+        try {
+          return await (options?.dispatchReplyFromConfig ?? dispatchLowLevelChannelReplyFromConfig)(
+            publicChannelTurn(params),
+          );
+        } finally {
+          void runReplyDispatcherSettledTasks(params.dispatcher);
+        }
+      },
       withReplyDispatcher,
       settleReplyDispatcher,
       finalizeInboundContext,
@@ -392,6 +399,7 @@ export function createRuntimeChannel(options?: {
       resolveInboundDebounceMs,
     },
     commands: {
+      hasExecutableCommand,
       resolveCommandAuthorizedFromAuthorizers,
       isControlCommandMessage,
       shouldComputeCommandAuthorized,

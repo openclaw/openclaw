@@ -28,10 +28,11 @@ afterEach(() => {
 });
 
 it.each([
-  ["btrfs", "7:0", [132, 132, 132, 4]],
-  ["ext4", "7:0", [132, 4]],
-  ["btrfs", "7:1", [132, 4]],
-])("paces reservations only on the removal filesystem (%s, %s)", async (type, device, expected) => {
+  ["btrfs", "7:0", 41, [132, 132, 132, 4]],
+  ["btrfs", "7:0", 38, [132, 132, 132, 4]],
+  ["ext4", "7:0", 41, [132, 4]],
+  ["btrfs", "7:1", 41, [132, 4]],
+])("paces %s %s reservations at %i GiB", async (type, device, peak, expected) => {
   vi.resetModules();
   const root = directories.make("retired-reservation-");
   const retired = path.join(root, "retired");
@@ -43,6 +44,10 @@ it.each([
   await fs.writeFile(path.join(sysfs, "devices/loop0/dev"), `${device}\n`);
   const counter = path.join(sysfs, "allocation/metadata/bytes_may_use");
   await fs.writeFile(counter, "0\n");
+  if (peak === 38) {
+    await fs.writeFile(path.join(path.dirname(counter), "total_bytes"), String(100 * 1024 ** 3));
+    await fs.writeFile(path.join(path.dirname(counter), "bytes_used"), String(66 * 1024 ** 3));
+  }
   for (let index = 0; index < 260; index++) {
     await fs.writeFile(path.join(retired, String(index)), "x");
   }
@@ -79,7 +84,7 @@ it.each([
     return stat(target, options);
   });
   const remaining: number[] = [];
-  const values = [41, 30, 19, 0];
+  const values = [peak, 30, 19, 0];
   vi.spyOn(timers, "setTimeout").mockImplementation(async () => {
     remaining.push(fsSync.readdirSync(retired).length);
     await fs.writeFile(counter, String((values.shift() ?? 0) * 1024 ** 3));
@@ -310,6 +315,27 @@ it("removes owned read-only directories such as a Go module cache", async () => 
   await expect(fs.stat(retired)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+async function readWorkerFailure(...args: string[]) {
+  const argv = process.argv;
+  const exitCode = process.exitCode;
+  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  process.argv = [argv[0]!, argv[1]!, ...args];
+  try {
+    await import("./retired-worktree-cleanup.worker.js");
+    expect(process.exitCode).toBe(1);
+    return stderr.mock.calls.map(([chunk]) => String(chunk)).join("");
+  } finally {
+    stderr.mockRestore();
+    process.argv = argv;
+    process.exitCode = exitCode;
+  }
+}
+
+it("reports the cleanup failure on stderr without a source excerpt", async () => {
+  vi.resetModules();
+  expect(await readWorkerFailure()).toBe("Retired checkout path is required");
+});
+
 it("refuses permission repair after an ancestor is replaced by an outside symlink", async () => {
   vi.resetModules();
   const root = directories.make("retired-worktree-replacement-");
@@ -350,15 +376,12 @@ it("refuses permission repair after an ancestor is replaced by an outside symlin
     }
   });
   syncBuiltinESMExports();
-  const argv = process.argv;
-  process.argv = [argv[0]!, argv[1]!, retired];
   try {
-    await expect(import("./retired-worktree-cleanup.worker.js")).rejects.toThrow();
+    expect(await readWorkerFailure(retired)).toMatch(/\S/);
     expect(swapped).toBe(true);
     expect(fsSync.statSync(path.join(outside, last)).mode & 0o777).toBe(0o555);
     expect(fsSync.readFileSync(path.join(outside, last, "keep"), "utf8")).toBe("outside data");
   } finally {
-    process.argv = argv;
     for (const directory of [path.join(retired, "held", last), path.join(outside, last)]) {
       if (fsSync.existsSync(directory)) {
         fsSync.chmodSync(directory, 0o755);

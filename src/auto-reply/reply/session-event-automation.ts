@@ -1,6 +1,7 @@
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
+import { cronCreatorChannelRefusal } from "../../cron/operator-source-error.js";
 import { resolveCronRateLimitResetAt } from "../../cron/rate-limit-reset.js";
 import {
   createCronRunDiagnosticsFromAgentResult,
@@ -170,6 +171,9 @@ export async function settleSessionEventTurn(params: {
   >
 > {
   const { automation, runId, deliveryEvidence, turnStartedAtMs } = params;
+  if (deliveryEvidence?.meta?.hadPotentialSideEffects) {
+    automation?.onPotentialSideEffects?.();
+  }
   const turn =
     turnStartedAtMs === undefined
       ? undefined
@@ -184,7 +188,17 @@ export async function settleSessionEventTurn(params: {
           : undefined,
       )
     : undefined;
+  // A scheduled turn can fail tool admission before the model starts. Keep the
+  // typed cause so the scheduler addresses the creator, not the target conversation.
+  const channelRefusal =
+    automation &&
+    params.outcome === "failed" &&
+    turnStartedAtMs === undefined &&
+    !params.signal.aborted
+      ? findErrorProperty(failureCause, (error) => cronCreatorChannelRefusal(error, automation.job))
+      : undefined;
   const presentedError =
+    channelRefusal?.error ||
     deliveryEvidence?.meta?.error?.message ||
     deliveryEvidence?.payloads?.find((payload) => payload.isError && payload.text?.trim())?.text;
   const ownedCause =
@@ -232,6 +246,8 @@ export async function settleSessionEventTurn(params: {
     sourceDeliveryOutcome,
     automationResult: {
       result,
+      checks: result ? invocation?.checks : undefined,
+      hadPotentialSideEffects: deliveryEvidence?.meta?.hadPotentialSideEffects,
       provider: deliveryEvidence?.meta?.agentMeta?.provider ?? deliveryEvidence?.resolved?.provider,
       model: deliveryEvidence?.meta?.agentMeta?.model ?? deliveryEvidence?.resolved?.model,
       usage: projectCronRunUsage(deliveryEvidence?.meta?.agentMeta?.usage),
@@ -244,9 +260,14 @@ export async function settleSessionEventTurn(params: {
         : createCronRunDiagnosticsFromAgentResult(deliveryEvidence, {
             finalStatus: failed ? "error" : "ok",
           }),
-      ...(failed && signInReason
-        ? { errorClassification: { kind: "reason" as const, reason: signInReason } }
-        : {}),
+      ...(channelRefusal
+        ? {
+            errorClassification: channelRefusal.errorClassification,
+            failureNotificationDetail: channelRefusal.errorClassification,
+          }
+        : signInReason
+          ? { errorClassification: { kind: "reason" as const, reason: signInReason } }
+          : {}),
       ...(failed ? { rateLimitResetAt: resolveCronRateLimitResetAt(failureCause) } : {}),
     },
   };

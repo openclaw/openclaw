@@ -15,6 +15,7 @@ import { isLiveTestEnabled } from "openclaw/plugin-sdk/test-live";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createCopilotAgentHarness } from "../harness.js";
 import { createCopilotTestHostCapabilities } from "./host-capability.test-support.js";
+import { expectLiveDispatchMetadata } from "./live-dispatch.test-support.js";
 
 type SettledTurnFinalizationAttemptParams = Parameters<
   NonNullable<AgentHarnessV2["finalizeSettledTurn"]>
@@ -472,8 +473,11 @@ describeLive("copilot agent runtime live smoke", () => {
         },
         prompt,
       });
-      const settledResult = await runInHarnessToolAuthorityForTest(attempt, "copilot", (admitted) =>
-        harness.runAttempt(admitted),
+      const onAgentToolResult = vi.fn();
+      const settledResult = await runInHarnessToolAuthorityForTest(
+        { ...attempt, onAgentToolResult },
+        "copilot",
+        (admitted) => harness.runAttempt(admitted),
       );
       if (!("terminal" in settledResult)) {
         throw new Error("Copilot harness returned the deprecated attempt result shape");
@@ -484,12 +488,18 @@ describeLive("copilot agent runtime live smoke", () => {
       expect(settledResult.terminal).toEqual({ kind: "ok" });
       expect(matchingCalls).toHaveLength(1);
       const expectedToolResult = `${liveToolState.sentinelPrefix}${liveToolState.expectedText}`;
-      const dispatch = settledResult.toolMetas.find(
-        (meta) => meta.toolName === "dispatch_action" && meta.meta?.includes(expectedToolResult),
-      );
-      expect(JSON.parse(dispatch?.meta ?? "null")).toMatchObject({
-        tool: { name: liveToolState.toolName },
-        result: { content: [{ type: "text", text: expectedToolResult }] },
+      expectLiveDispatchMetadata(settledResult.toolMetas, expectedToolResult);
+      expect(onAgentToolResult).toHaveBeenCalledWith({
+        toolName: "dispatch_action",
+        isError: false,
+        result: expect.objectContaining({
+          details: expect.objectContaining({
+            tool: expect.objectContaining({ name: liveToolState.toolName }),
+            result: expect.objectContaining({
+              content: [{ type: "text", text: expectedToolResult }],
+            }),
+          }),
+        }),
       });
 
       const finalPrompt = "Reply with exactly COPILOT-SETTLED-FINALIZER-OK and nothing else.";

@@ -6,6 +6,7 @@ import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import { captureHttpExchange } from "../../proxy-capture/runtime.js";
 import type { CaptureEventRecord } from "../../proxy-capture/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import { readResponseTextPrefix, readResponseWithLimit } from "../http-body.js";
 import { fetchWithSsrFGuard } from "./fetch-guard.js";
 import { wrapGuardedBodyStream } from "./guarded-body-stream.js";
@@ -27,6 +28,55 @@ async function withinDeadline<T>(operation: Promise<T>): Promise<T> {
 }
 
 describe("guarded request release", () => {
+  it("drops uploaded request bodies while the response is still open", async () => {
+    let uploads = 0;
+    let cancellations = 0;
+    const fetchImpl = async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.body).toBeInstanceOf(Uint8Array);
+      uploads++;
+      return new Response(
+        new ReadableStream({
+          cancel() {
+            cancellations++;
+          },
+        }),
+      );
+    };
+    async function upload() {
+      const body = new Uint8Array(1024);
+      const reference = new WeakRef(body);
+      const { response, release } = await fetchWithSsrFGuard({
+        url: "http://127.0.0.1/upload",
+        policy: { allowPrivateNetwork: true },
+        init: { method: "POST", body },
+        capture: false,
+        fetchImpl,
+      });
+      if (!response.body) {
+        throw new Error("Expected a streaming response");
+      }
+      return {
+        reference,
+        release,
+        stream: wrapGuardedBodyStream({ body: response.body, cleanup: release }),
+      };
+    }
+    const requests = await Promise.all([upload(), upload()]);
+    try {
+      expect(uploads).toBe(2);
+      expect(cancellations).toBe(0);
+      await expectCollected(...requests.map(({ reference }) => reference));
+    } finally {
+      await Promise.all(
+        requests.map(async ({ stream, release }) => {
+          await stream.cancel();
+          await release();
+        }),
+      );
+    }
+    expect(cancellations).toBe(2);
+  });
+
   it.each([
     { name: "Blob content type", init: {} },
     { name: "explicit content type", init: { headers: { "content-type": "application/json" } } },

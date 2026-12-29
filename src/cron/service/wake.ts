@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isSubagentSessionKey, normalizeOptionalAgentId } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -12,9 +13,10 @@ import {
 import { isCronJobActive } from "../active-jobs.js";
 import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronServiceContract } from "../service-contract.js";
 import { resolveCronStaggerMs } from "../stagger.js";
-import type { CronJob, CronStoredJob } from "../types.js";
+import type { CronFailureNotificationDelivery, CronJob, CronStoredJob } from "../types.js";
 import type { DeferredHookAction } from "../wake-contract.js";
 import {
   computeJobNextRunAtMs,
@@ -146,6 +148,7 @@ function resolveActivePickup(
   nowMs: number,
   userTimezone?: string,
   hookAction?: DeferredHookAction,
+  exactPickup = false,
 ): number | undefined {
   const activeHours = job.activeHours;
   if (!activeHours) {
@@ -162,8 +165,14 @@ function resolveActivePickup(
     userTimezone,
     hookAction,
   );
-  if (reachable !== "unknown") {
-    return reachable ? runAt : undefined;
+  if (reachable === false) {
+    return undefined;
+  }
+  if (
+    reachable === true &&
+    (!exactPickup || isCronWithinActiveHours(activeHours, runAt, userTimezone))
+  ) {
+    return runAt;
   }
   if (schedule.kind === "every") {
     const step = Math.floor(schedule.everyMs);
@@ -178,6 +187,52 @@ function resolveActivePickup(
     hookAction,
   );
   return pickup === undefined || hookAction === "wake" ? pickup : runAt;
+}
+
+export function resolveDeferredNoticePickupForRun(
+  state: CronServiceState,
+  execution: CronStoredJob,
+) {
+  const job = state.store?.jobs.find((candidate) => candidate.id === execution.id);
+  const runningAtMs = execution.state.runningAtMs;
+  if (
+    !job ||
+    runningAtMs === undefined ||
+    !isJobEnabled(job) ||
+    job.state.autoDisabled ||
+    !isRecurringTimeSchedule(job.schedule) ||
+    !canReceiveDeferredSessionEvents(job) ||
+    !job.activeHours ||
+    (job.activeHours.timezone ?? "user") !== "user" ||
+    !hasScheduledNextRunAtMs(job.state.nextRunAtMs) ||
+    !cronSchedulingInputsEqual(job, execution) ||
+    !isDeepStrictEqual(job.activeHours, execution.activeHours)
+  ) {
+    return undefined;
+  }
+  const next = job.state.nextRunAtMs;
+  const zone = state.deps.resolveUserTimezone?.();
+  const pickup = resolveActivePickup(job, job.schedule, next, next, zone, "wake", true);
+  if (pickup === undefined) {
+    return undefined;
+  }
+  return (notBeforeRunAtMs: number) => {
+    if (notBeforeRunAtMs <= runningAtMs) {
+      const first = resolveActivePickup(
+        job,
+        job.schedule,
+        notBeforeRunAtMs,
+        notBeforeRunAtMs,
+        zone,
+        "wake",
+        true,
+      );
+      if (first === undefined || first <= runningAtMs) {
+        return undefined;
+      }
+    }
+    return pickup;
+  };
 }
 
 export async function rescheduleDeferredNotices(
@@ -223,58 +278,94 @@ export async function enqueueCronNotification(
   state: CronServiceState,
   notification: Exclude<CronNotificationIntent, { kind: "failure-repair" }>,
   routing: CronNotificationRouting,
-  options?: { failedTransport: true },
+  options?: {
+    failedTransport?: true;
+    onDeliverySettled?: (outcome: CronFailureNotificationDelivery) => Promise<unknown>;
+  },
 ): Promise<void> {
   const { job, kind } = notification;
-  const text = kind === "failure-alert" ? (notification.payload.text ?? "") : notification.text;
-  const failureRoute = kind === "failure-alert" ? notification.route : undefined;
-  const owner = resolveCronNotificationQueueOwner(job, kind);
-  const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);
-  if (!agentId) {
-    throw new CronAgentSelectionRequiredError();
+  const message =
+    kind === "failure-alert"
+      ? (notification.ownerFallbackText ?? notification.payload.text ?? "")
+      : notification.text;
+  const text = options?.failedTransport
+    ? [message, "The failure alert couldn't be sent."].filter(Boolean).join("\n")
+    : message;
+  const warn = (error: unknown) => {
+    state.deps.log.warn(
+      { jobId: job.id, kind, error: formatErrorMessage(error) },
+      "cron: notification admission failed",
+    );
+  };
+  let request;
+  try {
+    const failureRoute = kind === "failure-alert" ? notification.route : undefined;
+    const owner = resolveCronNotificationQueueOwner(
+      job,
+      kind,
+      notification.noticeMode === "owner-post",
+    );
+    const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);
+    if (!agentId) {
+      throw new CronAgentSelectionRequiredError();
+    }
+    const session =
+      failureRoute && !owner.conversationKey
+        ? resolveCronFailureAlertSessionRoute(job, agentId, failureRoute)
+        : owner;
+    const { sessionKey } = session;
+    const privateFallback =
+      options?.failedTransport &&
+      failureRoute &&
+      (Boolean(session.conversationKey) ||
+        failureRoute.target === "owner" ||
+        failureRoute.directPolicy === "block");
+    const deliveryContext = privateFallback
+      ? { channel: INTERNAL_MESSAGE_CHANNEL }
+      : sessionKey || (kind === "auto-disabled" && agentId)
+        ? await state.deps.resolveOriginDeliveryContext?.({ agentId, sessionKey })
+        : undefined;
+    if (!state.deps.enqueueSessionEvent) {
+      throw new Error("Session event execution is unavailable; restart the Gateway and retry");
+    }
+    request = {
+      agentId,
+      sessionKey,
+      contextKey: `cron:${job.id}:${kind}`,
+      jobId: job.id,
+      ...(notification.noticeMode ? { noticeMode: notification.noticeMode } : {}),
+      ...(notification.skipRepairAfterPost ? { skipRepairAfterPost: true as const } : {}),
+      ...(session.conversationKey ? { requireExactSessionKey: true as const } : {}),
+      ...(privateFallback ? { deliver: false as const } : {}),
+      ...(sessionKey ? {} : { createIfMissing: true as const }),
+      ...(deliveryContext ? { deliveryContext } : {}),
+    };
+  } catch (error) {
+    void options
+      ?.onDeliverySettled?.({
+        delivered: false,
+        status: "not-delivered",
+        error: "OpenClaw could not prepare the original conversation for this notice.",
+      })
+      .catch(warn);
+    throw error;
   }
-  const alertSession =
-    failureRoute && resolveCronFailureAlertSessionRoute(job, agentId, failureRoute);
-  const sessionKey = alertSession ? alertSession.sessionKey : owner.sessionKey;
-  const privateFallback =
-    options?.failedTransport &&
-    failureRoute &&
-    (Boolean(alertSession?.conversationKey) ||
-      failureRoute.target === "owner" ||
-      failureRoute.directPolicy === "block");
-  const deliveryContext = privateFallback
-    ? { channel: INTERNAL_MESSAGE_CHANNEL }
-    : sessionKey || (kind === "auto-disabled" && agentId)
-      ? await state.deps.resolveOriginDeliveryContext?.({ agentId, sessionKey })
-      : undefined;
-  if (!state.deps.enqueueSessionEvent) {
-    throw new Error("Session event execution is unavailable; restart the Gateway and retry");
-  }
-  const pending = state.deps.enqueueSessionEvent(text, {
-    agentId,
-    sessionKey,
-    contextKey: `cron:${job.id}:${kind}`,
-    jobId: job.id,
-    ...(kind === "auto-disabled" && notification.skipRepairAfterPost
-      ? { skipRepairAfterPost: true as const }
-      : {}),
-    ...(alertSession?.conversationKey ? { requireExactSessionKey: true as const } : {}),
-    ...(privateFallback ? { deliver: false as const } : {}),
-    ...(sessionKey ? {} : { createIfMissing: true as const }),
-    ...(deliveryContext ? { deliveryContext } : {}),
-  });
+  const pending = state.deps.enqueueSessionEvent(text, request);
   pending
-    ?.then((result) => {
-      if (!result.ok) {
-        throw new Error(result.error);
+    ?.then(async (result) => {
+      if (result.ok) {
+        return options?.onDeliverySettled?.({ delivered: true, status: "delivered" });
       }
+      if (!result.deliveryUnknown) {
+        await options?.onDeliverySettled?.({
+          delivered: false,
+          status: "not-delivered",
+          error: result.error,
+        });
+      }
+      throw new Error(result.error);
     })
-    .catch((error: unknown) => {
-      state.deps.log.warn(
-        { jobId: job.id, kind, error: formatErrorMessage(error) },
-        "cron: notification admission failed",
-      );
-    });
+    .catch(warn);
 }
 
 export async function wake(

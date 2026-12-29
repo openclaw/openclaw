@@ -33,6 +33,11 @@ export type CreateVerifiedSqliteSnapshotOptions = {
   preserveRowIds?: boolean;
   integrity?: SqliteIntegrityCheckOptions;
   transform?: (database: DatabaseSync) => void | Promise<void>;
+  captureSource?: {
+    stage: () => Promise<void>;
+    validate: () => Promise<void>;
+    captureSource: (begin: () => void, rollback: () => void) => Promise<void>;
+  };
   validate?: SqliteSnapshotValidator;
   deferPublishedContentCheck?: boolean;
 };

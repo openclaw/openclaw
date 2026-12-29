@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { finished } from "node:stream/promises";
+import { readSqlitePortAllocation } from "../infra/database-engine/port-allocation-fact.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { applyPrivateModeSync } from "../infra/private-mode.js";
 import { repairCanonicalSqliteIndexes } from "../infra/sqlite-index-schema.js";
@@ -17,6 +18,7 @@ import {
   quoteSqliteIdentifier as quoteIdentifier,
 } from "../infra/sqlite-schema-sql.js";
 import { publishVerifiedSqliteFile } from "../infra/sqlite-snapshot.js";
+import { restoreAutoincrementHighWater } from "../infra/sqlite-strict.js";
 import { decodeUtf8Chunks } from "../infra/utf8-input.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime } from "../runtime.js";
@@ -634,6 +636,17 @@ export async function restoreGitBackupDirectory(params: {
         throw new Error(`Git backup table row count mismatch: ${table}`);
       }
     }
+    if (restoreIdentity.role === "global" && manifest.tables.session_state_heads?.rows) {
+      const pruned = readSqlitePortAllocation(
+        database,
+        "session_state_heads",
+        "pruned_max_sequence",
+        false,
+      );
+      if (pruned.called) {
+        restoreAutoincrementHighWater(database, "session_state_events", pruned.value);
+      }
+    }
     execSchemaStatements(database, [
       ...virtual.filter((statement) => !/\bUSING\s+vec0\b/iu.test(statement)),
       ...triggers,
@@ -652,8 +665,11 @@ export async function restoreGitBackupDirectory(params: {
     const ownerSchema =
       restoreIdentity.role === "global"
         ? getOpenClawStateReplaySchema(database, { includeVersionLazyAdditiveTables: false })
-        : getOpenClawAgentMigrationSchema(manifest.userVersion);
+        : restoreIdentity.role === "agent"
+          ? getOpenClawAgentMigrationSchema(manifest.userVersion)
+          : undefined;
     if (
+      ownerSchema &&
       restoreIdentity.role === "global" &&
       readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION
     ) {
@@ -663,10 +679,10 @@ export async function restoreGitBackupDirectory(params: {
           database.exec(extractSqliteTableSchema(ownerSchema, table));
         }
       }
-    } else {
+    } else if (ownerSchema) {
       database.exec(ownerSchema);
     }
-    if (restoreIdentity.role === "agent") {
+    if (restoreIdentity.role === "agent" && ownerSchema) {
       repairCanonicalSqliteIndexes(database, stagedPath, ownerSchema, { integrity: {} });
     }
     validateRestoredOwner(database, stagedPath, restoreIdentity, manifest.userVersion);

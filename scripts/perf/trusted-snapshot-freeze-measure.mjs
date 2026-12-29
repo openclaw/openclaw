@@ -6,7 +6,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -74,8 +74,7 @@ for (const [workload, run] of Object.entries(workloads)) {
   observer.disconnect();
   let sampledBytes;
   if (profiler) {
-    const { profile } = await profiler.post("HeapProfiler.stopSampling");
-    sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledBytes = sumHeapSamples(await profiler.post("HeapProfiler.stopSampling"));
     profiler.disconnect();
   }
   console.log(

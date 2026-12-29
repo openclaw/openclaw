@@ -325,10 +325,6 @@ suite.define(() => {
                 ancestors.push({
                   row: node.classList.contains("chat-virtual-row"),
                   block: node.classList.contains("chat-virtual-block"),
-                  activeRow:
-                    node.classList.contains("chat-virtual-row") &&
-                    !node.hasAttribute("data-prepared-row"),
-                  preparing: node.hasAttribute("data-preparing-row"),
                   inert: node.inert,
                   ariaHidden: node.getAttribute("aria-hidden") === "true",
                   displayNone: style.display === "none",

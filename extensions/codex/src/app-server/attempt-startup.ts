@@ -16,7 +16,11 @@ import {
 } from "./attempt-client-cleanup.js";
 import type { CodexRunAttemptParams as EmbeddedRunAttemptParams } from "./attempt-params.js";
 import { verifyStartupArtifact } from "./attempt-runtime-artifact.js";
-import { CodexAppServerStartupError, withCodexStartupTimeout } from "./attempt-timeouts.js";
+import {
+  CodexAppServerStartupError,
+  CodexPrewriteHandoffTimeoutError,
+  withCodexStartupTimeout,
+} from "./attempt-timeouts.js";
 import { ensureCodexAppServerClientRuntime } from "./client-runtime.js";
 import type { CodexAppServerClient } from "./client.js";
 import { startCodexComputerUseHealthMonitor } from "./computer-use-health.js";
@@ -34,6 +38,7 @@ import {
   resolveCodexSandboxEnvironmentSelection,
   shouldRequireCodexSandboxExecServerEnvironment,
 } from "./dynamic-tool-build.js";
+import { startCodexThreadModelScope } from "./models.js";
 import {
   buildCodexAppServerRuntimeFingerprint,
   buildCodexPluginAppCacheKey,
@@ -45,6 +50,7 @@ import {
 import { mergeCodexThreadConfigs } from "./plugin-thread-config.js";
 import type { CodexDynamicToolSpec } from "./protocol.js";
 import { isCodexResponsesOAuth } from "./responses-oauth.js";
+import { emitCodexAppServerEvent } from "./run-attempt-lifecycle.js";
 import {
   ensureCodexSandboxExecServerEnvironment,
   releaseCodexSandboxExecServerEnvironment,
@@ -141,6 +147,7 @@ export async function startCodexAttemptThread(params: {
   let releaseSharedClientLease: (() => void) | undefined;
   let observedStartupClient: CodexAppServerClient | undefined;
   let startupClientForAbandonedRequestCleanup: CodexAppServerClient | undefined;
+  let pendingClientRetirement: Promise<unknown> | undefined;
   let releaseStartupResourcesOnTimeout: (() => Promise<void>) | undefined;
   const startupStartedAt = performance.now();
   let stage = "configuration";
@@ -152,6 +159,7 @@ export async function startCodexAttemptThread(params: {
     stageStartedAt = performance.now();
   };
   const startupAbandonController = new AbortController();
+  startCodexThreadModelScope(startupAbandonController.signal, params.signal);
   let startupAbandonedBeforeThreadWrite = false;
   const abandonStartupAcquire = () => startupAbandonController.abort();
   params.signal.addEventListener("abort", abandonStartupAcquire, { once: true });
@@ -177,10 +185,6 @@ export async function startCodexAttemptThread(params: {
         startupAbandonController.abort();
         await params.onStartupTimeout();
         await releaseStartupResourcesOnTimeout?.();
-        releaseSharedClientLease?.();
-        releaseSharedClientLease = undefined;
-        await closeCodexStartupClientBestEffort(startupClientForAbandonedRequestCleanup);
-        startupClientForAbandonedRequestCleanup = undefined;
       },
       operation: async () => {
         const threadConfig = params.directToolEndpoint
@@ -214,8 +218,6 @@ export async function startCodexAttemptThread(params: {
           startupAttemptNumber += 1;
           let startupClientLease: (() => void) | undefined;
           let startupClient: CodexAppServerClient | undefined;
-          let startupAttemptError: unknown;
-          let startupAttemptSucceeded = false;
           try {
             const attemptParams = params.buildAttemptParams();
             startupIdentity = { runId: attemptParams.runId, sessionId: attemptParams.sessionId };
@@ -514,6 +516,12 @@ export async function startCodexAttemptThread(params: {
                   startupAbandonController.signal,
                   reserveStartupThread,
                 ),
+                onPrewriteHandoffWait: (waiting) => {
+                  void emitCodexAppServerEvent(attemptParams, {
+                    stream: "run_status",
+                    data: { phase: waiting ? "waiting_for_state" : "preparing_context" },
+                  });
+                },
                 onPrewriteHandoffCancelled: () => {
                   startupAbandonedBeforeThreadWrite = true;
                 },
@@ -549,7 +557,6 @@ export async function startCodexAttemptThread(params: {
                   tools: computerUseTools,
                 });
               }
-              startupAttemptSucceeded = true;
               return {
                 client: activeStartupClient,
                 turnRouter,
@@ -576,42 +583,43 @@ export async function startCodexAttemptThread(params: {
               }
             }
           } catch (error) {
-            startupAttemptError = error;
-          } finally {
-            if (!startupAttemptSucceeded) {
-              if (releaseSharedClientLease === startupClientLease) {
-                releaseSharedClientLease = undefined;
-              }
-              startupClientLease?.();
-              if (
-                !startupAbandonedBeforeThreadWrite &&
-                shouldRetireCodexStartupClient(
-                  startupAttemptError,
+            if (releaseSharedClientLease === startupClientLease) {
+              releaseSharedClientLease = undefined;
+            }
+            startupClientLease?.();
+            const replacedClient =
+              error instanceof CodexThreadClientReplacementError ? startupClient : undefined;
+            const retire =
+              replacedClient !== undefined ||
+              (!startupAbandonedBeforeThreadWrite &&
+                (await shouldRetireCodexStartupClient(
+                  startupClient,
+                  error,
                   params.spawnedBy,
                   startupAbandonController.signal,
-                )
-              ) {
-                if (startupClientForAbandonedRequestCleanup === startupClient) {
-                  startupClientForAbandonedRequestCleanup = undefined;
-                }
-                enterStartupStage("client-retirement");
-                await closeCodexStartupClientBestEffort(startupClient);
+                )));
+            if (startupClientForAbandonedRequestCleanup === startupClient) {
+              startupClientForAbandonedRequestCleanup = undefined;
+            }
+            if (retire) {
+              enterStartupStage("client-retirement");
+              const retirement = replacedClient
+                ? replacedClient.closeAndWait()
+                : closeCodexStartupClientBestEffort(startupClient);
+              pendingClientRetirement = retirement;
+              const closed = await retirement;
+              pendingClientRetirement = undefined;
+              if (closed && !closed.exited) {
+                const message =
+                  "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.";
+                throw new AgentHarnessPreflightError(message, {
+                  userMessage: message,
+                  summaryAsTitle: true,
+                });
               }
             }
+            throw error;
           }
-          if (startupAttemptError instanceof CodexThreadClientReplacementError && startupClient) {
-            enterStartupStage("client-retirement");
-            const closed = await startupClient.closeAndWait();
-            if (!closed.exited) {
-              const message =
-                "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.";
-              throw new AgentHarnessPreflightError(message, {
-                userMessage: message,
-                summaryAsTitle: true,
-              });
-            }
-          }
-          throw startupAttemptError;
         };
 
         try {
@@ -637,13 +645,28 @@ export async function startCodexAttemptThread(params: {
       releaseSharedClientLease,
     };
   } catch (error) {
-    if (shouldRetireCodexStartupClient(error, params.spawnedBy, startupAbandonController.signal)) {
+    if (
+      await shouldRetireCodexStartupClient(
+        startupClientForAbandonedRequestCleanup,
+        error,
+        params.spawnedBy,
+        startupAbandonController.signal,
+      )
+    ) {
       releaseSharedClientLease?.();
       releaseSharedClientLease = undefined;
       if (!startupAbandonedBeforeThreadWrite) {
-        await closeCodexStartupClientBestEffort(startupClientForAbandonedRequestCleanup);
+        await (pendingClientRetirement ??
+          closeCodexStartupClientBestEffort(startupClientForAbandonedRequestCleanup));
       }
       startupClientForAbandonedRequestCleanup = undefined;
+    }
+    if (
+      startupAbandonedBeforeThreadWrite &&
+      error instanceof CodexAppServerStartupError &&
+      error.reason === "timed_out"
+    ) {
+      throw new CodexPrewriteHandoffTimeoutError(error);
     }
     throw error;
   } finally {

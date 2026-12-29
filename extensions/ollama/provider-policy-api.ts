@@ -25,6 +25,8 @@ import {
 import { supportsOllamaCloudFullThinkingEffort } from "./src/model-reasoning.js";
 import { readProviderBaseUrl, resolveOllamaBaseUrlForRun } from "./src/provider-base-url.js";
 
+export { getOllamaLatestDedupeKey } from "./src/model-id.js";
+
 type OllamaProviderConfigDraft = Partial<ModelProviderConfig>;
 
 function isHostedRoute({
@@ -54,6 +56,35 @@ export function normalizeResolvedModel({
       findNormalizedProviderValue(config?.models?.providers, provider),
     ),
   });
+  if (model.api === "openai-completions") {
+    // The compatible transport sends to the resolved model URL, even when
+    // the provider's native endpoint points elsewhere.
+    if (
+      normalizeProviderId(provider) !== "ollama" ||
+      isCloudModelRef(model.id) ||
+      isHostedOllamaCloud(model.baseUrl?.trim() || baseUrl)
+    ) {
+      return undefined;
+    }
+    // Ollama's chat endpoint reads max_tokens. Omitting reasoning_effort
+    // leaves thinking enabled on models that default to it.
+    const { compat } = model;
+    const mapOff =
+      model.reasoning &&
+      model.thinkingLevelMap?.off === undefined &&
+      compat?.supportsReasoningEffort !== false &&
+      compat?.supportedReasoningEfforts === undefined &&
+      compat?.reasoningEffortMap === undefined &&
+      (compat?.thinkingFormat ?? "openai") === "openai";
+    return {
+      ...model,
+      compat: {
+        ...compat,
+        maxTokensField: compat?.maxTokensField ?? ("max_tokens" as const),
+        ...(mapOff ? { reasoningEffortMap: { off: "none", none: "none" } } : {}),
+      },
+    };
+  }
   if (model.api !== "ollama" || isHostedRoute({ provider, modelId: model.id, baseUrl })) {
     return undefined;
   }

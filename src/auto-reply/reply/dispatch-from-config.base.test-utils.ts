@@ -11,6 +11,11 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { createMissingReplyNotice, resolveReplyCompletion } from "../../agents/reply-completion.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+  createAgentRunSupersededAbortError,
+} from "../../agents/run-termination.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { PluginHookReplyDispatchEvent } from "../../plugins/hook-types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -55,6 +60,7 @@ import {
   requireBlockReplyHandler,
   messageAuditEvents,
 } from "./dispatch-from-config.test-support.js";
+import { dispatchTestReply } from "./dispatch-from-config.test-utils.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { admitReplyTurn } from "./reply-turn-admission.js";
@@ -77,7 +83,7 @@ describe("dispatchReplyFromConfig", () => {
   beforeEach(setNoAbort);
   registerOriginRoutingCases();
 
-  it.each([false, true])(
+  it.each([false, true, "restart"] as const)(
     "reports agent refusal before runtime loading (aborted: %s)",
     async (aborted) => {
       const refusal = {
@@ -93,18 +99,22 @@ describe("dispatchReplyFromConfig", () => {
       const replyResolver = vi.fn(async () => ({ text: "must not run" }));
       const abort = new AbortController();
       if (aborted) {
-        abort.abort();
+        abort.abort(aborted === "restart" ? createAgentRunRestartAbortError() : undefined);
       }
       recordAgentDatabaseAdmissions([refusal]);
       try {
-        const result = await dispatchReplyFromConfig({
-          ctx: buildTestCtx({ AgentId: "cleaner", SessionKey: "agent:cleaner:main" }),
+        const dispatch = dispatchTestReply(
+          buildTestCtx({ AgentId: "cleaner", SessionKey: "agent:cleaner:main" }),
           cfg,
           dispatcher,
           replyResolver,
-          replyOptions: { abortSignal: abort.signal },
-        });
-        expect(result.queuedFinal).toBe(!aborted);
+          { abortSignal: abort.signal },
+        );
+        if (aborted === "restart") {
+          await expect(dispatch).rejects.toBe(abort.signal.reason);
+        } else {
+          expect((await dispatch).queuedFinal).toBe(!aborted);
+        }
         if (aborted) {
           expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
         } else {
@@ -178,12 +188,7 @@ describe("dispatchReplyFromConfig", () => {
       .spyOn(preparedRuntime, "loadPublishedGatewayReplyDispatchRuntime")
       .mockResolvedValue(undefined);
     try {
-      await dispatchReplyFromConfig({
-        ctx,
-        cfg,
-        dispatcher,
-        replyResolver,
-      });
+      await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
     } finally {
       preparedLookup.mockRestore();
     }
@@ -208,18 +213,18 @@ describe("dispatchReplyFromConfig", () => {
   it("returns session metadata changes marked during reply resolution", async () => {
     const sessionKey = "agent:main:main";
     const dispatcher = createDispatcher();
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
+    const result = await dispatchTestReply(
+      buildTestCtx({
         Provider: "telegram",
         SessionKey: sessionKey,
       }),
-      cfg: emptyConfig,
+      emptyConfig,
       dispatcher,
-      replyResolver: async (ctx) => {
+      async (ctx) => {
         markCommandSessionMetadataChanged({ ctx, sessionKey, agentId: "main" });
         return { text: "goal updated" };
       },
-    });
+    );
 
     expect(result.sessionMetadataChanges).toEqual([
       { sessionKey, agentId: "main", reason: "command-metadata" },
@@ -255,7 +260,11 @@ describe("dispatchReplyFromConfig", () => {
     ]);
   });
 
-  it("skips pre-dispatch admission when the caller already aborted", async () => {
+  it.each([
+    ["ordinary abort", undefined],
+    ["user stop", createAgentRunDirectAbortError("user-stop")],
+    ["supersession", createAgentRunSupersededAbortError()],
+  ] as const)("skips pre-dispatch admission on %s", async (_name, reason) => {
     const sessionKey = "agent:main:telegram:group:-1003774691294:topic:3731";
     const activeOperation = createReplyOperation({
       sessionKey,
@@ -267,7 +276,7 @@ describe("dispatchReplyFromConfig", () => {
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) satisfies ReplyPayload);
 
-    abortController.abort();
+    abortController.abort(reason);
 
     const result = await dispatchReplyFromConfig({
       ctx: buildTestCtx({
@@ -322,16 +331,16 @@ describe("dispatchReplyFromConfig", () => {
         return undefined;
       });
 
-      const result = await dispatchReplyFromConfig({
-        ctx: buildTestCtx({
+      const result = await dispatchTestReply(
+        buildTestCtx({
           Provider: "telegram",
           Surface: "telegram",
           SessionKey: "agent:main:telegram:direct:steer-audit",
         }),
-        cfg: automaticDirectReplyConfig,
+        automaticDirectReplyConfig,
         dispatcher,
         replyResolver,
-      });
+      );
       expect(result.deferredToActiveRun).toBe("steer");
       expect(messageAuditEvents()).toContainEqual(
         expect.objectContaining({ status, outcome, reasonCode }),
@@ -351,7 +360,7 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(mocks.routeReply).not.toHaveBeenCalled();
     expect(dispatcher.sendFinalReply).toHaveBeenCalledTimes(1);
@@ -417,8 +426,8 @@ describe("dispatchReplyFromConfig", () => {
         text: "Thinking level set to low.",
       }));
       transcriptMocks.appendAssistantMessageToSessionTranscript.mockClear();
-      await dispatchReplyFromConfig({
-        ctx: buildTestCtx({
+      await dispatchTestReply(
+        buildTestCtx({
           Body: "/think low",
           BodyForCommands: "/think low",
           Provider: channel,
@@ -431,10 +440,10 @@ describe("dispatchReplyFromConfig", () => {
           From: conversationId,
           To: conversationId,
         }),
-        cfg: emptyConfig,
+        emptyConfig,
         dispatcher,
-        replyResolver: async () => ({ text: "Before delivery transform" }),
-      });
+        async () => ({ text: "Before delivery transform" }),
+      );
       await settleReplyDispatcher({ dispatcher });
       expect(transcriptMocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -452,8 +461,8 @@ describe("dispatchReplyFromConfig", () => {
     mocks.tryFastAbortFromMessage.mockResolvedValue({ handled: true, aborted: true });
     const dispatcher = createReplyDispatcher({ deliver: vi.fn() });
     transcriptMocks.appendAssistantMessageToSessionTranscript.mockClear();
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
+    await dispatchTestReply(
+      buildTestCtx({
         Body: "/stop",
         BodyForCommands: "/stop",
         Provider: "telegram",
@@ -466,10 +475,10 @@ describe("dispatchReplyFromConfig", () => {
         From: "stop-chat",
         To: "stop-chat",
       }),
-      cfg: emptyConfig,
+      emptyConfig,
       dispatcher,
-      replyResolver: vi.fn(),
-    });
+      vi.fn(),
+    );
     await settleReplyDispatcher({ dispatcher });
     expect(transcriptMocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -493,8 +502,8 @@ describe("dispatchReplyFromConfig", () => {
     };
     transcriptMocks.appendAssistantMessageToSessionTranscript.mockClear();
 
-    await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
+    await dispatchTestReply(
+      buildTestCtx({
         Provider: "slack",
         Surface: "slack",
         OriginatingChannel: "slack",
@@ -503,9 +512,9 @@ describe("dispatchReplyFromConfig", () => {
         SessionKey: sessionKey,
         MessageSid: "slack-reset-message",
       }),
-      cfg: emptyConfig,
+      emptyConfig,
       dispatcher,
-      replyResolver: async (_ctx, opts) => {
+      async (_ctx, opts) => {
         (
           opts as GetReplyOptions & {
             onSessionPrepared?: (binding: {
@@ -521,7 +530,7 @@ describe("dispatchReplyFromConfig", () => {
         });
         return { text: "✅ New session started.", isStatusNotice: true };
       },
-    });
+    );
     await settleReplyDispatcher({ dispatcher });
 
     expect(transcriptMocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
@@ -553,12 +562,12 @@ describe("dispatchReplyFromConfig", () => {
     const dispatcher = createDispatcher();
     transcriptMocks.appendAssistantMessageToSessionTranscript.mockClear();
 
-    const result = await dispatchReplyFromConfig({
-      ctx: createSlackChannelCtx({ SessionKey: "agent:main:slack:channel:C123" }),
-      cfg: emptyConfig,
+    const result = await dispatchTestReply(
+      createSlackChannelCtx({ SessionKey: "agent:main:slack:channel:C123" }),
+      emptyConfig,
       dispatcher,
-      replyResolver: async () => payload(),
-    });
+      async () => payload(),
+    );
     await settleReplyDispatcher({ dispatcher });
 
     expect(result.queuedFinal).toBe(true);
@@ -571,8 +580,8 @@ describe("dispatchReplyFromConfig", () => {
     hookMocks.runner.hasHooks.mockReturnValue(false);
     installThreadingTestPlugin({ id: "telegram", defaultAccountId: "default" });
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
+    const result = await dispatchTestReply(
+      buildTestCtx({
         Provider: "slack",
         Surface: "slack",
         OriginatingChannel: "telegram",
@@ -580,14 +589,14 @@ describe("dispatchReplyFromConfig", () => {
         AccountId: "default",
         SessionKey: "agent:main:telegram:group:999",
       }),
-      cfg: automaticDirectReplyConfig,
+      automaticDirectReplyConfig,
       dispatcher,
-      replyResolver: async () =>
+      async () =>
         setReplyPayloadMetadata(
           { text: "Persisted routed CLI reply" },
           { assistantTranscriptOwned: true },
         ),
-    });
+    );
 
     expect(result.queuedFinal).toBe(true);
     expect(mocks.routeReply).toHaveBeenCalledWith(
@@ -618,12 +627,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "reply to steered audio" } satisfies ReplyPayload;
     });
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: automaticDirectReplyConfig,
-      dispatcher,
-      replyResolver,
-    });
+    await dispatchTestReply(ctx, automaticDirectReplyConfig, dispatcher, replyResolver);
 
     const finalTtsCall = ttsMocks.maybeApplyTtsToPayload.mock.calls.find(
       ([params]) => (params as { kind?: string }).kind === "final",
@@ -675,12 +679,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher: createDispatcher(),
-      replyResolver,
-    });
+    await dispatchTestReply(ctx, cfg, createDispatcher(), replyResolver);
 
     expect(mocks.routeReply).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -702,15 +701,15 @@ describe("dispatchReplyFromConfig", () => {
     );
     transcriptMocks.appendAssistantMessageToSessionTranscript.mockClear();
 
-    await dispatchReplyFromConfig({
-      ctx: createSlackChannelCtx({
+    await dispatchTestReply(
+      createSlackChannelCtx({
         SessionKey: "agent:main:slack:channel:C123",
         MessageSid: "slack-message-2",
       }),
-      cfg: emptyConfig,
+      emptyConfig,
       dispatcher,
-      replyResolver: async () => ({ text: "Secret Slack reply" }),
-    });
+      async () => ({ text: "Secret Slack reply" }),
+    );
     await settleReplyDispatcher({ dispatcher });
 
     expect(transcriptMocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
@@ -730,12 +729,12 @@ describe("dispatchReplyFromConfig", () => {
     );
     transcriptMocks.appendAssistantMessageToSessionTranscript.mockClear();
 
-    await dispatchReplyFromConfig({
-      ctx: createSlackChannelCtx({ SessionKey: "agent:main:slack:channel:C123" }),
-      cfg: emptyConfig,
+    await dispatchTestReply(
+      createSlackChannelCtx({ SessionKey: "agent:main:slack:channel:C123" }),
+      emptyConfig,
       dispatcher,
-      replyResolver: async () => ({ text: "Hidden Slack reply" }),
-    });
+      async () => ({ text: "Hidden Slack reply" }),
+    );
     await settleReplyDispatcher({ dispatcher });
 
     expect(transcriptMocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
@@ -761,7 +760,7 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "hi" } satisfies ReplyPayload;
     });
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(replyResolver).toHaveBeenCalledTimes(1);
   });
@@ -806,12 +805,12 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     try {
-      const resultPromise = dispatchReplyFromConfig({
-        ctx: createCtx({ BodyForAgent: "second top-level DM" }),
-        cfg: emptyConfig,
+      const resultPromise = dispatchTestReply(
+        createCtx({ BodyForAgent: "second top-level DM" }),
+        emptyConfig,
         dispatcher,
         replyResolver,
-      });
+      );
 
       const result = await Promise.race([
         resultPromise,
@@ -862,12 +861,12 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "late reply" } satisfies ReplyPayload;
     });
     const dispatcher = createDispatcher();
-    const dispatch = dispatchReplyFromConfig({
-      ctx: createCtx({ BodyForAgent: "abort-insensitive routed thread" }),
-      cfg: emptyConfig,
+    const dispatch = dispatchTestReply(
+      createCtx({ BodyForAgent: "abort-insensitive routed thread" }),
+      emptyConfig,
       dispatcher,
       replyResolver,
-    });
+    );
     await resolverEntered;
     activeOperation.complete();
 
@@ -927,13 +926,13 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     try {
-      const dispatch = dispatchReplyFromConfig({
-        ctx: createCtx({ BodyForAgent: "hung delivery barrier" }),
-        cfg: emptyConfig,
+      const dispatch = dispatchTestReply(
+        createCtx({ BodyForAgent: "hung delivery barrier" }),
+        emptyConfig,
         dispatcher,
         replyResolver,
-        replyOptions: { abortSignal: signal },
-      });
+        { abortSignal: signal },
+      );
       await withinTest(
         awaitGateBeforeSettlement(
           settlementEntered.promise,
@@ -1149,17 +1148,17 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     try {
-      await dispatchReplyFromConfig({
-        ctx: buildTestCtx({
+      await dispatchTestReply(
+        buildTestCtx({
           Provider: "telegram",
           Surface: "telegram",
           SessionKey: sessionKey,
           BodyForAgent: "queue through normal admission",
         }),
-        cfg: emptyConfig,
-        dispatcher: createDispatcher(),
+        emptyConfig,
+        createDispatcher(),
         replyResolver,
-      });
+      );
 
       expect(replyResolver).toHaveBeenCalledTimes(1);
     } finally {
@@ -1206,23 +1205,23 @@ describe("dispatchReplyFromConfig", () => {
         BodyForAgent: "@openclaw recover",
       });
 
-    const firstTurn = dispatchReplyFromConfig({
-      ctx: buildRaceCtx(firstMessageSid),
-      cfg: automaticGroupReplyConfig,
-      dispatcher: firstDispatcher,
-      replyResolver: firstReplyResolver,
-    });
+    const firstTurn = dispatchTestReply(
+      buildRaceCtx(firstMessageSid),
+      automaticGroupReplyConfig,
+      firstDispatcher,
+      firstReplyResolver,
+    );
     await firstTurnEntered;
     const recoveryOperation = dispatchHarness.getSessionControllerOperation(sessionKey);
     expect(recoveryOperation).toBeDefined();
     expect(recoveryOperation?.terminalRecovery).toBe(true);
 
-    const secondTurn = dispatchReplyFromConfig({
-      ctx: buildRaceCtx(secondMessageSid),
-      cfg: automaticGroupReplyConfig,
-      dispatcher: secondDispatcher,
-      replyResolver: secondReplyResolver,
-    });
+    const secondTurn = dispatchTestReply(
+      buildRaceCtx(secondMessageSid),
+      automaticGroupReplyConfig,
+      secondDispatcher,
+      secondReplyResolver,
+    );
     await new Promise((resolve) => {
       setTimeout(resolve, 100);
     });

@@ -192,7 +192,11 @@ export function createComposerKeyDownHandler({
     }
 
     if (matchesSendShortcut(event, sendShortcut)) {
-      if (event.repeat || state.pendingRecallRevision === state.editRevision) {
+      if (
+        event.repeat ||
+        state.slashMenu.state.pendingSkillPick ||
+        state.pendingRecallRevision === state.editRevision
+      ) {
         event.preventDefault();
         return;
       }

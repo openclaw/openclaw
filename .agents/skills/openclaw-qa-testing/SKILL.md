@@ -11,7 +11,8 @@ Repo-local QA only.
 
 - For a continuous cross-subsystem QA campaign, install `auto-qa` and
   `openclaw-repair-sweep` from the [maintainer campaign guide](https://github.com/openclaw/maintainers/blob/main/.agents/skills/AGENTS.md#queue-and-qa-campaigns).
-- To explain a scenario, read its YAML and `qa/README.md`. For suite design, see `docs/concepts/qa-e2e-automation.md`; for QA Channel behavior, see `docs/channels/qa-channel.md`.
+- To explain a scenario, read its YAML and `qa/README.md`. For suite design, see `docs/concepts/qa-e2e-automation.md`; for QA Channel behavior, see `contributing/channels/qa-channel.md`.
+- To verify streaming previews and final replies, run [channel message flows](references/channel-message-flows.md) with QA Channel or Crabline Telegram.
 - To watch or report on an existing run, use its current outputs and watch URL. A status request does not start a run or authorize repairs.
 - To run, debug, or extend a lane, use the workflow below and the references for that lane.
 

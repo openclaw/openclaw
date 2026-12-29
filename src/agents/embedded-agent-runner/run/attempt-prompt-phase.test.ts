@@ -7,11 +7,16 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import {
+  buildAgentMessageFromConversationEntries,
+  type ConversationEntry,
+} from "../../../gateway/agent-prompt.js";
 import { withScheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import type { Context, ImageContent, Model } from "../../../llm/types.js";
 import type { PluginHookBeforeAgentRunEvent } from "../../../plugins/hook-types.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent-db.js";
 import {
   prepareSystemAgentRunAdmission,
@@ -20,6 +25,8 @@ import {
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
+import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
@@ -30,6 +37,8 @@ import {
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { buildUsageWithNoCost } from "../../stream-message-shared.js";
+import { clearProviderPromptState, getProviderPromptState } from "../provider-prompt-state.js";
 import {
   createToolResultPromptProjectionState,
   retainEmbeddedSessionPromptState,
@@ -38,8 +47,13 @@ import {
   persistSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
-import type { PromptSubmissionCall } from "./attempt-prompt-phase.test-support.js";
+import type {
+  PromptPreflightCall,
+  PromptSubmissionCall,
+} from "./attempt-prompt-phase.test-support.js";
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
+import * as forkContext from "./fork-working-context.js";
+import * as requestBoundary from "./request-boundary-compaction.js";
 
 const { createFixture, mocks } = await vi.hoisted(
   async () => await import("./attempt-prompt-phase.test-support.js"),
@@ -83,6 +97,82 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
+  const chats = [
+    "replayed",
+    "edited",
+    "remapped",
+    "projected",
+    "forked",
+    "engine",
+    "large",
+    "measured",
+    "unmeasured",
+  ];
+  it.each(chats)("%s chat", async (kind) => {
+    const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    if (kind === "engine") {
+      input.activeContextEngine = createContextEngine({
+        info: { id: "recent", name: "Recent history", ownsCompaction: true },
+      });
+    }
+    if (kind === "forked") {
+      input.preparedStreamRuntime.history.explicitChatFork = true;
+    }
+    const runtime = input.prepared.sessionRuntime;
+    runtime.agentSession.compactionEnabled = true;
+    input.attempt.contextTokenBudget = 32_768;
+    input.attempt.model = { ...testModel, input: ["text", "image"] };
+    const answer = "The preview is at ./preview.png";
+    const reply = createAssistant(testModel, answer, "stop", kind === "measured" ? 27_809 : 1);
+    if (kind === "unmeasured") {
+      reply.usage.contextUsage = { state: "unavailable" };
+    }
+    const original = kind === "large" ? "Batch of apples. ".repeat(3_000).trim() : "Which file?";
+    runtime.agentSession.activeSession.agent.state.messages = [
+      {
+        role: "user",
+        content: original,
+        timestamp: 1,
+        ...(kind === "projected"
+          ? { __openclaw: { modelPromptProjection: { version: 1, text: "Review inventory." } } }
+          : {}),
+      },
+      reply,
+    ];
+    const question = "Read /host/demo/SKILL.md";
+    const first = kind === "edited" ? "Where?" : original;
+    const entries = [
+      { role: "user", entry: { sender: "User", body: first } },
+      { role: "assistant", entry: { sender: "Assistant", body: answer } },
+      { role: "user", entry: { sender: "User", body: question } },
+    ] satisfies ConversationEntry[];
+    const full = buildAgentMessageFromConversationEntries(entries);
+    const prompt = kind === "remapped" ? full.replace("/host/", "/workspace/") : full;
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: full },
+      target: () => undefined,
+    });
+    input.attempt.clientConversation = entries;
+    input.attempt.prompt = prompt;
+    input.attempt.transcriptPrompt = full;
+    input.attempt.userTurnTranscriptRecorder = recorder;
+    runtime.preparedUserTurnMessage = await recorder.resolveMessage();
+
+    await runEmbeddedAttemptPromptPhase(input, promptState);
+
+    if (kind === "replayed") {
+      expect(mocks.preparePromptExecution).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: expect.stringContaining("./preview.png") }),
+      );
+    }
+    const saved = kind === "replayed" ? question : full;
+    expect(runtime.preparedUserTurnMessage?.content).toBe(saved);
+    expect((await recorder.resolveMessage())?.content).toBe(saved);
+    expect(mocks.preparePromptAssembly.mock.calls[0]?.[0].attempt.prompt).toBe(
+      kind === "replayed" ? question : prompt,
+    );
+  });
+
   it("installs automatic request-boundary compaction on an enabled user turn", async () => {
     const { input, promptState } = createFixture({ pendingImageCount: 0 });
     input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
@@ -95,6 +185,45 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       expect.objectContaining({ compactBeforeRequest: expect.any(Function) }),
     );
   });
+
+  it.each(["whole", "limited", "forked", "engine"])(
+    "tells request-boundary compaction whether the live chat is complete (%s)",
+    async (kind) => {
+      const { input, promptState } = createFixture({ pendingImageCount: 0 });
+      const runtime = input.prepared.sessionRuntime;
+      runtime.agentSession.compactionEnabled = true;
+      input.attempt.trigger = "user";
+      input.attempt.contextTokenBudget = 32_768;
+      input.attempt.model = testModel;
+      runtime.agentSession.activeSession.agent.state.messages = [
+        { role: "user", content: "Older request", timestamp: 1 },
+        createAssistant(testModel, "Older answer"),
+      ];
+      if (kind === "limited") {
+        input.preparedStreamRuntime.history.windowedHistory = true;
+      }
+      if (kind === "engine") {
+        input.preparedStreamRuntime.history.historyShortened = true;
+      }
+      using bounded = vi.spyOn(forkContext, "boundForkWorkingContext");
+      if (kind === "forked") {
+        input.preparedStreamRuntime.history.explicitChatFork = true;
+        bounded.mockImplementation((messages) => messages.slice(1));
+        const context = mocks.preparePromptContext();
+        mocks.preparePromptContext.mockReturnValue({
+          ...context,
+          projectHistoryForCurrentPrompt: (messages: unknown) => messages,
+        });
+      }
+      using boundary = vi.spyOn(requestBoundary, "createRequestBoundaryCompaction");
+
+      await runEmbeddedAttemptPromptPhase(input, promptState);
+
+      expect(boundary).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ shortenedHistory: kind !== "whole" }),
+      );
+    },
+  );
 
   it.each([
     { enabled: false, trigger: "user", operation: "attempt" },
@@ -239,6 +368,30 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     },
   );
 
+  it("keeps the selected import runtime and writes measured usage to the transcript", async () => {
+    const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    const manager = guardSessionManager(SessionManager.inMemory());
+    input.prepared.sessionRuntime.sessionManager = manager;
+    Object.assign(input.preparedStreamRuntime.stream, { subscription: { assistantTexts: [] } });
+    const work = new MemoryScribeWork(["daily-notes"]);
+    input.attempt.completionCheck = { unfinishedPlan: false, memoryScribe: work };
+    input.attempt.agentHarnessRuntimeOverride = "openclaw";
+    const run = vi.spyOn(work, "runSelected").mockResolvedValue({
+      text: "Scribe status: done",
+      usage: { input: 30, output: 5 },
+      transcriptUsage: buildUsageWithNoCost({ input: 30, output: 5 }),
+      modelIterations: 1,
+    });
+    await runEmbeddedAttemptPromptPhase(input, promptState);
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({ agentHarnessRuntimeOverride: "openclaw" }),
+    );
+    expect(manager.buildSessionContext().messages.at(-1)).toMatchObject({
+      role: "assistant",
+      usage: { totalTokens: 35 },
+    });
+  });
+
   it("submits an unchanged turn without a registered policy gate", async () => {
     const fixture = createFixture();
     const manager = guardSessionManager(SessionManager.inMemory());
@@ -252,6 +405,35 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(mocks.submitPrompt).toHaveBeenCalledTimes(1);
     expect(write).not.toHaveBeenCalled();
     expect(manager.buildSessionContext().messages).toEqual([]);
+  });
+
+  it("releases the hook history after the final preflight and before submitting the prompt", async () => {
+    const fixture = createFixture();
+    const history = [{ role: "user", content: "previous turn", timestamp: 1 }];
+    const context = { ...mocks.preparePromptContext(), hookMessagesForCurrentPrompt: history };
+    const projectionCounts: number[] = [];
+    mocks.preparePromptContext.mockClear().mockReturnValue(context);
+    mocks.preparePromptPreflight.mockImplementationOnce(async (call: PromptPreflightCall) => {
+      projectionCounts.push(context.hookMessagesForCurrentPrompt.length);
+      return call.state;
+    });
+    mocks.submitPrompt.mockImplementationOnce(async () => {
+      projectionCounts.push(context.hookMessagesForCurrentPrompt.length);
+    });
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(mocks.beforeAgentRun).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ messages: history }),
+      expect.anything(),
+    );
+    expect(mocks.preparePromptPreflight).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ hookMessagesForCurrentPrompt: history }),
+    );
+    expect(mocks.preparePromptContext).toHaveBeenCalledOnce();
+    expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+    expect(projectionCounts).toEqual([1, 0]);
+    expect(history).toHaveLength(1);
   });
 
   it("reuses the attempt during context assembly", async () => {
@@ -642,6 +824,20 @@ describe("runEmbeddedAttemptPromptPhase", () => {
 
     expect(fixture.readState().promptError).toBe(providerError);
     expect(fixture.readState().promptErrorSource).toBe("prompt");
+  });
+
+  it("surfaces a plugin denial even when the transport consumes the error", async () => {
+    const fixture = createFixture();
+    const { runId } = fixture.input.attempt;
+    onTestFinished(() => clearProviderPromptState(runId));
+    const denial = new AgentHarnessModelRequestPolicyError();
+    mocks.submitPrompt.mockImplementationOnce(async () => {
+      getProviderPromptState(runId).policyDenial = denial;
+    });
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(fixture.readState().promptError).toBe(denial);
   });
 
   it("records a prompt assembly failure before context preparation", async () => {

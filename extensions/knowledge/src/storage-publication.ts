@@ -12,7 +12,7 @@ import { parseDocument, stringify } from "yaml";
 import type { VaultAccess } from "./access.js";
 import { annotationEvidence } from "./annotations.js";
 import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
-import { claimCorrectionWrite } from "./claim-correction-write.js";
+import { checkClaimReplacement, claimCorrectionWrite } from "./claim-correction-write.js";
 import { EvidenceInspector, inspectEvidence, settledStamp } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
 import { checkpointOriginal } from "./git-history.js";
@@ -110,7 +110,7 @@ export class StoragePublication extends StorageJournal {
     if ("userExcerpt" in input) {
       if (!Check(ClaimUserExcerpt, authoredExcerpt)) {
         throw new Error(
-          "Nothing was corrected. Quote up to 500 characters from the current user's message.",
+          "Nothing was corrected. Copy up to 500 characters directly from the current user's message. Keep the exact first letter, including lowercase mid-sentence. Retry the same verified target. If you cannot verify it, ask. Do not save a second claim.",
         );
       }
       draft = { ...input, userExcerpt: authoredExcerpt };
@@ -176,10 +176,13 @@ export class StoragePublication extends StorageJournal {
     }
     const redirects = mergeRedirects(data.records);
     const priorClaim = corrected && effectiveRecord(corrected, redirects);
+    const claimChange = "kind" in draft && draft.kind === "claim" ? draft : undefined;
+    const resolved =
+      priorClaim && claimChange
+        ? claimCorrectionWrite(priorClaim, claimChange, path.join(this.config.root, scope))
+        : draft;
     // SAFETY: Full writes pass their schema. Compact corrections expand only after fencing a claim of the same kind.
-    const input = ("body" in draft ? draft : claimCorrectionWrite(priorClaim!, draft)) as SavePage &
-      ClaimInput &
-      RelationshipInput;
+    const input = resolved as SavePage & ClaimInput & RelationshipInput;
     const allowed = batch
       ? []
       : this.store.withDatabase((db) =>
@@ -361,6 +364,9 @@ export class StoragePublication extends StorageJournal {
     }
     if (kind === "claim") {
       applyClaimOccurrence(metadata, input, path.join(this.config.root, scope), priorClaim);
+      if (priorClaim && claimChange) {
+        checkClaimReplacement(priorClaim.metadata, metadata, claimChange);
+      }
     }
     let yaml: string;
     if (previous) {

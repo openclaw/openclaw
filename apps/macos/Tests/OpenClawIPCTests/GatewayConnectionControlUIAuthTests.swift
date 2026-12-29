@@ -107,15 +107,17 @@ struct GatewayConnectionControlUIAuthTests {
                 deviceAuthGatewayID: gatewayID,
                 revision: 1)
             let source = GatewayConnectionEndpointSource(endpoint: endpoint)
-            let reconnectGate = GatewayConnectionSuspensionGate()
-            let reconnectChallenges = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let checkDisconnected = LockIsolated<(@Sendable () async -> Void)?>(nil)
             let session = makeControlUIAuthSession(
                 scopes: ["operator.read"],
                 method: method,
                 reconnectGrant: ("reconnected-device-grant", ["operator.read", "operator.write"]),
                 beforeReconnectChallenge: {
-                    reconnectChallenges.continuation.yield(())
-                    await reconnectGate.suspend()
+                    let check = checkDisconnected.withValue { check in
+                        defer { check = nil }
+                        return check
+                    }
+                    await check?()
                 })
             let connection = GatewayConnection(
                 endpointProvider: { source.snapshot() },
@@ -156,22 +158,14 @@ struct GatewayConnectionControlUIAuthTests {
                 #expect(session.snapshotMakeCount() == 1)
                 let deliveries = await connection.subscribe()
                 let socket = try #require(session.latestTask())
+                checkDisconnected.setValue {
+                    #expect(!original.isCurrent())
+                    #expect(await connection.captureServerLease() == nil)
+                    await #expect(throws: CancellationError.self) {
+                        try await provider("disconnected-challenge", 124)
+                    }
+                }
                 socket.emitReceiveFailure()
-                var challenge = reconnectChallenges.stream.makeAsyncIterator()
-                guard await challenge.next() != nil, !Task.isCancelled else {
-                    Issue.record("Still waiting for reconnect challenge")
-                    throw CancellationError()
-                }
-                // The replacement physical socket is waiting for its challenge,
-                // so no old hello or prepared reply can authorize the web view.
-                #expect(!original.isCurrent())
-                #expect(await connection.captureServerLease() == nil)
-                await #expect(throws: CancellationError.self) {
-                    try await provider("disconnected-challenge", 124)
-                }
-                // The replacement hello issues the renewed grant through the
-                // channel's normal persistence path, not a test-side store write.
-                await reconnectGate.open()
                 var successor: GatewayConnection.ServerLease?
                 for await delivery in deliveries {
                     if case .snapshot = delivery.push, delivery.isCurrent,
@@ -214,8 +208,7 @@ struct GatewayConnectionControlUIAuthTests {
             } catch {
                 result = .failure(error)
             }
-            reconnectChallenges.continuation.finish()
-            await reconnectGate.open()
+            checkDisconnected.setValue(nil)
             manager.close()
             await connection.shutdown()
             try result.get()
@@ -494,7 +487,7 @@ struct GatewayConnectionControlUIAuthTests {
                 config: controlUIRoute("wss://claw.invalid"),
                 routeAuthority: 1,
                 deviceAuthGatewayID: gatewayID,
-                openClawIDSession: session)
+                openClawIDTransport: .native(session))
             let connection = GatewayConnection(
                 endpointProvider: { endpoint },
                 supportsSharedEndpointRecovery: false,

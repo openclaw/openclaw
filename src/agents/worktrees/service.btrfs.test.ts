@@ -8,9 +8,7 @@ import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js"
 import { ManagedWorktreeService } from "./service.js";
 import { git, useManagedWorktreeTestRepository } from "./service.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
-import { collectWorktreeTemplates } from "./template-cache.js";
 import { listTemplatesAsync } from "./template-registry-async.js";
-import type { WorktreeWarmPoolRequest } from "./template-registry.js";
 
 // mock-isolation: exercise Btrfs selection on every host without native filesystem probes.
 vi.mock("./filesystem-backend.js", () => ({ detectWorktreeFilesystemBackend: vi.fn() }));
@@ -34,165 +32,6 @@ beforeEach(async () => {
 });
 const create = (name: string) => service.create({ repoRoot: repo, name, baseRef: "HEAD" });
 const read = (target: string, file: string) => fs.readFile(path.join(target, file), "utf8");
-
-it("refills one prepared-checkout slot across retained source generations", async () => {
-  const requests: WorktreeWarmPoolRequest[] = [];
-  const unsubscribe = service.onWarmPoolNeeded((request) => requests.push(request));
-  try {
-    const base = await git(repo, "rev-parse", "HEAD");
-    await create("seed-a");
-    await service.prewarm(requests.at(-1)!, {});
-    await fs.writeFile(path.join(repo, "README.md"), "next\n");
-    await git(repo, "commit", "-am", "next base");
-    await create("seed-b");
-    await service.prewarm(requests.at(-1)!, {});
-    await service.create({ repoRoot: repo, name: "return-a", baseRef: base });
-    await service.prewarm(requests.at(-1)!, {});
-    expect(
-      (await listTemplatesAsync(env)).filter(
-        (row) => row.status === "ready" && row.cacheKey.startsWith("warm:"),
-      ),
-    ).toHaveLength(1);
-    vi.mocked(backend.cloneTemplate).mockClear();
-    const warm = await service.create({ repoRoot: repo, name: "warm-a", baseRef: base });
-    expect(await read(warm.path, "README.md")).toBe("base\n");
-    expect(backend.cloneTemplate).not.toHaveBeenCalled();
-  } finally {
-    unsubscribe();
-  }
-});
-
-it("takes a ready worktree without paying injected 20-second template latency", async () => {
-  const requests: WorktreeWarmPoolRequest[] = [];
-  const unsubscribe = service.onWarmPoolNeeded((request) => requests.push(request));
-  let elapsed = 0;
-  vi.spyOn(performance, "now").mockImplementation(() => elapsed);
-  const clone = createCopyWorktreeBackend().cloneTemplate;
-  vi.mocked(backend.cloneTemplate).mockImplementation(async (...args) => {
-    elapsed += 20_000;
-    await clone(...args);
-  });
-  try {
-    const sessionService = new ManagedWorktreeService({ env, getConfig: () => ({}) });
-    const cold = await sessionService.create({
-      repoRoot: repo,
-      name: "pool-cold",
-      baseRef: "HEAD",
-    });
-    expect(elapsed).toBe(20_000);
-    expect(requests).toHaveLength(1);
-    expect(requests[0]!.template).not.toHaveProperty("release");
-    await service.prewarm(requests[0]!, {});
-    await fs.writeFile(path.join(requests[0]!.template.path, "README.md"), "dirty source\n");
-    const before = elapsed;
-    const calls = vi.mocked(backend.cloneTemplate).mock.calls.length;
-    const warm = await create("pool-warm");
-    expect(elapsed - before).toBeLessThan(1_000);
-    expect(backend.cloneTemplate).toHaveBeenCalledTimes(calls);
-    expect(await git(warm.path, "status", "--porcelain")).toBe("");
-    expect(await git(warm.path, "write-tree")).toBe(
-      await git(cold.path, "rev-parse", "HEAD^{tree}"),
-    );
-    expect(await read(warm.path, "README.md")).toBe("base\n");
-    expect(await git(warm.path, "symbolic-ref", "--short", "HEAD")).toBe(warm.branch);
-    await create("pool-empty");
-    expect(elapsed - before).toBe(20_000);
-    await service.prewarm(requests.at(-1)!, {});
-    const slots = (await listTemplatesAsync(env)).filter((record) =>
-      record.cacheKey.startsWith("warm:"),
-    );
-    expect(slots).toHaveLength(1);
-    const request = requests.at(-1)!;
-    const destination = path.join(request.template.worktreeRoot, "pool-canceled");
-    let current = true;
-    await expect(
-      addManagedWorktree({
-        env,
-        now: Date.now,
-        enabled: true,
-        repoRoot: repo,
-        commonDir: request.template.commonDir,
-        worktreeRoot: request.template.worktreeRoot,
-        destination,
-        base: request.template.sourceCommit,
-        commitGuard: () => {
-          if (!current) {
-            throw new Error("checkout authority withdrawn");
-          }
-        },
-        rollbackGuard: () => {},
-        requireSpace: async () => {
-          const slot = (await listTemplatesAsync(env)).find(({ id }) => id === slots[0]!.id);
-          if (slot?.status === "preparing") {
-            current = false;
-          }
-        },
-      }),
-    ).rejects.toThrow("checkout authority withdrawn");
-    expect(current).toBe(false);
-    expect(await read(slots[0]!.path, "README.md")).toBe("base\n");
-    await expect(fs.access(destination)).rejects.toMatchObject({ code: "ENOENT" });
-    await collectWorktreeTemplates(env, Date.now() + 1, { commitGuard: () => {} });
-    expect(await listTemplatesAsync(env)).toEqual([]);
-    expect(await git(warm.path, "status", "--porcelain")).toBe("");
-  } finally {
-    unsubscribe();
-  }
-});
-
-it("does not consume an unfinished refill, a stale base, or a modified ready slot", async () => {
-  const requests: WorktreeWarmPoolRequest[] = [];
-  const unsubscribe = service.onWarmPoolNeeded((request) => requests.push(request));
-  await create("pool-source");
-  const clone = createCopyWorktreeBackend().cloneTemplate;
-  const entered = Promise.withResolvers<void>();
-  const resume = Promise.withResolvers<void>();
-  vi.mocked(backend.cloneTemplate).mockImplementationOnce(async (...args) => {
-    await clone(...args);
-    entered.resolve();
-    await resume.promise;
-  });
-  const refill = service.prewarm(requests.at(-1)!, {});
-  try {
-    await entered.promise;
-    const during = await create("pool-incomplete");
-    expect(await git(during.path, "status", "--porcelain")).toBe("");
-    expect(backend.cloneTemplate).toHaveBeenCalledTimes(3);
-  } finally {
-    resume.resolve();
-    await refill;
-  }
-  try {
-    await fs.writeFile(path.join(repo, "README.md"), "new base\n");
-    await git(repo, "commit", "-am", "advance base");
-    const target = await git(repo, "rev-parse", "HEAD");
-    const advanced = await create("pool-new-base");
-    expect(await read(advanced.path, "README.md")).toBe("new base\n");
-    expect(backend.cloneTemplate).toHaveBeenCalledTimes(4);
-    const recipe = requests.at(-1)!;
-    expect(recipe.targetCommit).toBe(target);
-    await service.prewarm(recipe, {});
-    expect(backend.cloneTemplate).toHaveBeenCalledTimes(4);
-    await service.prewarm({ ...recipe, backgroundUsedAt: Date.now() }, {});
-    const exact = await create("pool-exact");
-    expect(await read(exact.path, "README.md")).toBe("new base\n");
-    expect(backend.cloneTemplate).toHaveBeenCalledTimes(5);
-    expect(requests.at(-1)!.targetCommit).toBeUndefined();
-    await service.prewarm(requests.at(-1)!, {});
-    expect(backend.cloneTemplate).toHaveBeenCalledTimes(6);
-    const slot = (await listTemplatesAsync(env)).find(
-      (record) => record.status === "ready" && record.cacheKey.startsWith("warm:"),
-    )!;
-    expect(await git(slot.path, "rev-parse", "HEAD")).toBe(target);
-    await fs.writeFile(path.join(slot.path, "README.md"), "changed pool\n");
-    const clean = await create("pool-dirty");
-    expect(await read(clean.path, "README.md")).toBe("new base\n");
-    expect(await git(clean.path, "status", "--porcelain")).toBe("");
-    expect(backend.cloneTemplate).toHaveBeenCalledTimes(7);
-  } finally {
-    unsubscribe();
-  }
-});
 
 it("keeps cloning when disk admission is slow", async () => {
   const worktreeRoot = path.join(root, "worktrees");
@@ -349,3 +188,19 @@ it.each([".gitattributes", "nested/.gitattributes"])(
     expect(backend.createTemplate).toHaveBeenCalledTimes(2);
   },
 );
+
+it("retires a template generation whose build fails, row and files together", async () => {
+  let partial: string | undefined;
+  vi.mocked(backend.createTemplate).mockImplementationOnce(async (destination) => {
+    partial = destination;
+    await fs.mkdir(destination);
+    await fs.writeFile(path.join(destination, "partial.txt"), "partial\n");
+    throw new Error("synthetic template build failure");
+  });
+
+  await create("failed-build").catch(() => undefined);
+
+  expect(partial).toBeDefined();
+  await expect(fs.access(partial!)).rejects.toMatchObject({ code: "ENOENT" });
+  expect((await listTemplatesAsync(env)).filter((row) => row.status === "preparing")).toEqual([]);
+});

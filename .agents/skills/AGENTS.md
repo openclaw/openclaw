@@ -2,15 +2,22 @@
 
 ## Admission rules
 
-Keep a skill here only when **both** conditions hold.
+Keep a skill here only when **all three** conditions hold.
 
 1. A contributor needs it to build, test, debug, document or submit a change
    to OpenClaw, or a checked-in workflow requires it at this revision.
 2. It depends on a specific OpenClaw source, test, fixture or contribution
    contract. Name that dependency and its caller in the PR.
+3. The task has its own trigger and completion criteria. Explain in the PR why
+   an existing skill, reference or docs page cannot own it.
+
+Keep a single scenario, optional mode or checklist in its parent workflow.
+Put product operating instructions in the product docs. A separate helper
+script does not justify another skill. Put shared executable helpers and
+their tests with the source owner. Never import them from a sibling skill.
 
 An OpenClaw example, a maintainer using the skill or an existing copy here
-doesn't qualify. Reject additions, renames and imports that fail either test.
+doesn't qualify. Reject additions, renames and imports that fail any condition.
 
 - [openclaw/agent-skills](https://github.com/openclaw/agent-skills) owns portable
   workflows such as annotating PR evidence and preparing transcripts.
@@ -20,10 +27,16 @@ doesn't qualify. Reject additions, renames and imports that fail either test.
 - For another project's tool or service, use that project's skill or runbook.
 
 Keep public contributor instructions and CI inputs available without private
-access. Split out privileged steps even when the public workflow links to them.
+access. A live test can require credentials and still belong here. Split out
+privileged steps even when the public workflow links to them.
 For a shared or private skill, link to its owner at the call site. Never add
 a local copy, sync job, symlink or forwarding skill to make discovery easier.
 Keep the existing `autoreview` entry point Markdown-only for shared review setup.
+
+Before adding, importing or renaming a skill, compare the directory and
+frontmatter name with the OpenClaw and agent-skills catalogs. Reject a
+name that would select different workflows depending on installation order.
+Maintainers check the private catalog during review.
 
 ## Moving a skill
 
@@ -37,16 +50,20 @@ Keep the existing `autoreview` entry point Markdown-only for shared review setup
 
 ## Maintainer setup
 
-For maintainer operations, install and read the required skills. From a reviewed
-`openclaw/agent-skills` checkout:
+For maintainer operations, install and read the required skills. Use a current,
+reviewed `openclaw/agent-skills` checkout. If `scripts/install-skills.cjs` is
+missing, update the checkout or use a fresh checkout.
 
 ```sh
-python3 scripts/install-skills autoreview crabbox
+node scripts/install-skills.cjs autoreview crabbox
 ```
+
+For a pinned release, follow the
+[pinned-source installation guide](https://github.com/openclaw/agent-skills/blob/main/docs/RELEASING.md#installing-a-pinned-source).
 
 For an explicitly requested transcript, install and read the shared
 [`agent-transcript`](https://github.com/openclaw/agent-skills/blob/main/skills/agent-transcript/SKILL.md)
-with `python3 scripts/install-skills agent-transcript`. A preview request never
+with `node scripts/install-skills.cjs agent-transcript`. A preview request never
 authorizes publication.
 
 Install the required private workflow from `openclaw/maintainers` using its

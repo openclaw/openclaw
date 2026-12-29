@@ -1,18 +1,14 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.js";
 import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
 import { applyEmbeddedToolGrant } from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
-import {
-  captureFinalEffectiveCronCreatorToolAllowlist,
-  type CronCreatorToolAllowlistEntry,
-  type CronToolsAllowCaptureRef,
-} from "../../agents/tools/cron-tool.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
@@ -28,7 +24,6 @@ import {
   cron as creatorCron,
   createCronFixture,
   inRun,
-  installRequesterCronAuthorityTestHooks,
   SESSION,
   SESSION_ID,
   stateDir,
@@ -57,7 +52,11 @@ import { onTimer } from "../service/timer.test-support.js";
 import { saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import { updateCronRuntimeRow } from "../store/row-codec.js";
-import { prepareAuthorityConfig, resetAuthorityRunHarness } from "./run.authority.test-support.js";
+import {
+  installOperatorRunFixture,
+  withCreatorAutomations,
+} from "./run.authority-fixture.test-support.js";
+import { prepareAuthorityConfig } from "./run.authority.test-support.js";
 import {
   createOperatorContinuationService,
   prepareContinuationRoleConfig,
@@ -76,13 +75,7 @@ import {
   registerScheduledPrincipalFixture,
   prepareRestartBeforeScheduling,
 } from "./run.operator-restart.test-support.js";
-import {
-  loadRunCronIsolatedAgentTurn,
-  loadSessionEntryMock,
-  patchSessionEntryMock,
-  resolveCronSessionMock,
-  runEmbeddedAgentMock,
-} from "./run.test-harness.js";
+import { loadRunCronIsolatedAgentTurn, runEmbeddedAgentMock } from "./run.test-harness.js";
 
 const sessionRunner = vi.hoisted(() => ({
   runEmbedded: vi.fn<typeof import("../../agents/embedded-agent-runner/run.js").runEmbeddedAgent>(),
@@ -99,32 +92,10 @@ await Promise.all([
     runtime.prewarmConfigDrivenReplyRuntime(),
   ),
 ]);
-const session = await vi.importActual<typeof import("./session.js")>("./session.js");
-const accessor = await vi.importActual<typeof import("../../config/sessions/session-accessor.js")>(
-  "../../config/sessions/session-accessor.js",
-);
-installRequesterCronAuthorityTestHooks("scheduled-operator@example.test");
-
-const toolConstructionPlan = {
-  includeBaseCodingTools: false,
-  includeShellTools: false,
-  includeChannelTools: false,
-  includeOpenClawTools: true,
-  includePluginTools: false,
-};
-
-beforeEach(() => {
-  resetAuthorityRunHarness();
-  resolveCronSessionMock.mockImplementation(session.prepareCronSession);
-  loadSessionEntryMock.mockImplementation(session.loadCronSessionEntryLatest);
-  patchSessionEntryMock.mockImplementation(accessor.patchSessionEntryCore);
+const accessor = await installOperatorRunFixture("scheduled-operator@example.test", () => {
   sessionRunner.runEmbedded
     .mockReset()
     .mockImplementation((params) => runEmbeddedAgentMock(params));
-});
-afterEach(() => {
-  runEmbeddedAgentMock.mockReset();
-  vi.restoreAllMocks();
 });
 
 it.each([
@@ -324,98 +295,69 @@ it.each([
   };
   try {
     const createRun = () =>
-      inRun(
-        "operator-creates-continuation",
-        original ? admission("operator-creates-continuation", client) : undefined,
-        async (_identity, admitted, creator) => {
-          bindGatewayContextResolver(admitted, () => context);
-          try {
-            await withPreparedEmbeddedGatewayTools(
-              {
-                ...gatewayToolDefaults,
-                admittedRunContext: admitted,
-                cronCreatorAuthorityCapability: creator,
-              },
-              async () => {
-                expectDefined(getGatewayToolCallerIdentity(), "creator caller");
-                const capturedTools: CronCreatorToolAllowlistEntry[] = [];
-                const capture: CronToolsAllowCaptureRef = {};
-                const tools = await createOpenClawCodingToolsAsync({
-                  ...toolDefaults,
-                  toolConstructionPlan: { ...toolConstructionPlan },
-                  runId: "operator-creates-continuation",
-                  operationalRunInstance: admitted.operationalRunInstance,
-                  senderIsOwner: !scopedOperator,
-                  cronCreatorToolAllowlistRef: capturedTools,
-                  cronCreatorToolAllowlistCaptureRef: capture,
-                });
-                captureFinalEffectiveCronCreatorToolAllowlist(
-                  capturedTools,
-                  capture,
-                  tools,
-                  getPluginToolMeta,
-                );
-                const automations = expectDefined(
-                  tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME),
-                  "creator automations",
-                );
-                await automations.execute("schedule-continuation", {
-                  action: "add",
-                  job: {
-                    name: "Finish authorized landing",
-                    enabled: scenario !== "paused force run",
-                    schedule:
-                      recurring || roleRevoked || roleRevokedDuringMerge
-                        ? { kind: "every", everyMs: 180_000 }
-                        : {
-                            kind: "at",
-                            at: new Date(clock.clock.now() + 60_000).toISOString(),
-                          },
-                    ...(recurring
-                      ? { trigger: { script: 'return { fire: true, message: "CI passed" };' } }
-                      : {}),
-                    sessionTarget: "session:" + targetKey,
-                    payload: {
-                      kind: "agentTurn",
-                      message: "Inspect and land the reviewed PR",
-                      toolsAllow:
-                        ownerEdit || selfRemoving
-                          ? ["github_publish", AUTOMATIONS_TOOL_NAME]
-                          : ["github_publish"],
+      withCreatorAutomations(
+        {
+          config,
+          context,
+          runId: "operator-creates-continuation",
+          admitted: original ? admission("operator-creates-continuation", client) : undefined,
+          operatorAuthority: original?.authority,
+          senderIsOwner: !scopedOperator,
+          githubPublicationAvailable: true,
+          beforeCreate: () => expectDefined(getGatewayToolCallerIdentity(), "creator caller"),
+        },
+        async (automations) => {
+          await automations.execute("schedule-continuation", {
+            action: "add",
+            job: {
+              name: "Finish authorized landing",
+              enabled: scenario !== "paused force run",
+              schedule:
+                recurring || roleRevoked || roleRevokedDuringMerge
+                  ? { kind: "every", everyMs: 180_000 }
+                  : {
+                      kind: "at",
+                      at: new Date(clock.clock.now() + 60_000).toISOString(),
                     },
-                    delivery: { mode: "none" },
-                    deleteAfterRun: false,
-                  },
-                });
-                if (queuedEdit) {
-                  const created = expectDefined((await fixture.read())[0], "created continuation");
-                  creatorReady.resolve();
-                  await updateCreator.promise;
-                  if (!managerRename) {
-                    await automations.execute("refresh-continuation", {
-                      action: "update",
-                      jobId: created.id,
-                      job: captureRace
-                        ? { description: "Owner metadata refresh" }
-                        : {
-                            name: "Refreshed authorized landing",
-                            payload: {
-                              kind: "agentTurn",
-                              message: "Land the refreshed reviewed PR",
-                            },
-                          },
-                    });
-                  }
-                  creatorUpdated.resolve();
-                  await releaseCreator.promise;
-                }
+              ...(recurring
+                ? { trigger: { script: 'return { fire: true, message: "CI passed" };' } }
+                : {}),
+              sessionTarget: "session:" + targetKey,
+              payload: {
+                kind: "agentTurn",
+                message: "Inspect and land the reviewed PR",
+                toolsAllow:
+                  ownerEdit || selfRemoving
+                    ? ["github_publish", AUTOMATIONS_TOOL_NAME]
+                    : ["github_publish"],
               },
-            );
-          } finally {
-            clearGatewayContextResolver(admitted);
+              delivery: { mode: "none" },
+              deleteAfterRun: false,
+            },
+          });
+          if (queuedEdit) {
+            const created = expectDefined((await fixture.read())[0], "created continuation");
+            creatorReady.resolve();
+            await updateCreator.promise;
+            if (!managerRename) {
+              await automations.execute("refresh-continuation", {
+                action: "update",
+                jobId: created.id,
+                job: captureRace
+                  ? { description: "Owner metadata refresh" }
+                  : {
+                      name: "Refreshed authorized landing",
+                      payload: {
+                        kind: "agentTurn",
+                        message: "Land the refreshed reviewed PR",
+                      },
+                    },
+              });
+            }
+            creatorUpdated.resolve();
+            await releaseCreator.promise;
           }
         },
-        original?.authority,
       );
     const create = () => (queuedEdit ? withSessionTurn(target, () => createRun()) : createRun());
     if (original) {
@@ -612,7 +554,7 @@ it.each([
         const tools = applyEmbeddedToolGrant(
           await createOpenClawCodingToolsAsync({
             ...toolDefaults,
-            toolConstructionPlan: { ...toolConstructionPlan },
+            toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
             config: params.config,
             sessionKey: targetKey,
             sessionId: params.sessionId,
@@ -868,7 +810,7 @@ it.each([
                         const tools = await createOpenClawCodingToolsAsync({
                           ...toolDefaults,
                           ...foreignSession,
-                          toolConstructionPlan: { ...toolConstructionPlan },
+                          toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
                           runId: "owner-inspects-foreign-pr",
                           operationalRunInstance: admitted.operationalRunInstance,
                           senderIsOwner: true,

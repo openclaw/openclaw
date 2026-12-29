@@ -45,7 +45,6 @@ function bioRefusal(): string {
 }
 
 type ProviderRequest = {
-  model: string;
   bytes: number;
   hasOldestReply: boolean;
   hasHandoffPointer: boolean;
@@ -67,7 +66,6 @@ async function startClassifierRefusingProvider() {
       const seed = /seed-[a-z]+/.exec(lastUser)?.[0];
       models.push(model);
       requests.push({
-        model,
         bytes: Buffer.byteLength(body),
         hasOldestReply: body.includes(OLDEST_REPLY),
         hasHandoffPointer: body.includes(HANDOFF_POINTER),

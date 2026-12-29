@@ -59,13 +59,19 @@ import {
 import type { ResolvedSessionMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
 import type { AmbientTranscriptWatermark, SessionEntry } from "../config/sessions/types.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { isPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
+import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import {
   copyMutableSessionEntry,
   getSessionEntryAsync,
   projectPluginSessionEntry,
+  projectPluginSessionEntryInsert,
   projectPluginSessionEntryPatch,
+  type SessionEntryWrite,
   type SessionStoreEntrySummary,
   type SessionStoreReadParams,
   toSessionAccessScope,
@@ -97,16 +103,16 @@ export type SessionStoreTranscriptEvent = SessionTranscriptEvent;
 
 type SessionStoreEntryUpdate = (
   entry: SessionEntry,
-) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null;
+) => Promise<Partial<SessionEntryWrite> | null> | Partial<SessionEntryWrite> | null;
 
 type SessionStoreEntryPatch = (
   entry: SessionEntry,
   context: { existingEntry?: SessionEntry },
-) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null;
+) => Promise<Partial<SessionEntryWrite> | null> | Partial<SessionEntryWrite> | null;
 
 type PatchSessionEntryParams = SessionStoreReadParams & {
   assertCommitAllowed?: () => void;
-  fallbackEntry?: SessionEntry;
+  fallbackEntry?: SessionEntryWrite;
   maintenanceConfig?: ResolvedSessionMaintenanceConfigInput;
   preserveActivity?: boolean;
   requireWriteSuccess?: boolean;
@@ -127,7 +133,7 @@ export type PrepareSessionEntryPatchParams = Omit<
 };
 
 export type ApplySessionEntryPatchParams = Omit<PrepareSessionEntryPatchParams, "prepare"> & {
-  patch: Partial<SessionEntry>;
+  patch: Partial<SessionEntryWrite>;
   expected?:
     | (Pick<SessionEntry, "sessionId"> & Partial<Pick<SessionEntry, "lifecycleRevision">>)
     | null;
@@ -142,7 +148,7 @@ type UpdateSessionStoreEntryParams = {
   requireWriteSuccess?: boolean;
 };
 
-type UpsertSessionEntryParams = SessionStoreReadParams & { entry: SessionEntry };
+type UpsertSessionEntryParams = SessionStoreReadParams & { entry: SessionEntryWrite };
 
 type ReadAmbientTranscriptWatermarkParams = SessionStoreReadParams & {
   key: string;
@@ -426,7 +432,7 @@ export async function applySessionEntryPatch(
 function sessionEntryPatchFields(params: Omit<PatchSessionEntryParams, "update">) {
   return {
     fallbackEntry: params.fallbackEntry
-      ? projectPluginSessionEntry(params.fallbackEntry)
+      ? projectPluginSessionEntryInsert(params.fallbackEntry)
       : undefined,
     maintenanceConfig:
       params.maintenanceConfig !== undefined
@@ -525,7 +531,7 @@ export async function updateSessionStoreEntry(
 }
 
 export async function upsertSessionEntry(params: UpsertSessionEntryParams): Promise<void> {
-  const publicEntry = projectPluginSessionEntry(params.entry);
+  const publicEntry = projectPluginSessionEntryInsert(params.entry);
   await applySessionEntryOperation(
     toSessionAccessScope(params),
     { kind: "public-fields", patch: publicEntry },
@@ -591,7 +597,7 @@ async function createSessionStoreBackup(params: {
   const { createVerifiedSqliteSnapshot } = await import("../infra/sqlite-snapshot.js");
   const { captureBackupSqliteSourceGroup, planBackupSqliteSourceGroups } =
     await import("../infra/backup-sqlite-source-groups.js");
-  const { embedSessionColdArchivesInSnapshot } =
+  const { prepareSessionArchiveSnapshot } =
     await import("../config/sessions/session-cold-storage-backup.js");
   const { withSessionColdBackupCustody } = await import("../infra/session-cold-backup-custody.js");
   const storePath = path.resolve(params.storePath);
@@ -617,14 +623,15 @@ async function createSessionStoreBackup(params: {
     }
     const physicalPath = await fs.realpath(sourcePath);
     const groups = await planBackupSqliteSourceGroups([{ path: physicalPath, identity }]);
+    await using embed = await prepareSessionArchiveSnapshot(sqlitePath, params.backupDir);
     await captureBackupSqliteSourceGroup(groups.get(physicalPath)!, () =>
-      withSessionColdBackupCustody(() =>
+      withSessionColdBackupCustody(async () =>
         createVerifiedSqliteSnapshot({
           sourcePath: physicalPath,
           targetPath,
           preserveRowIds: true,
-          transform: (database) =>
-            embedSessionColdArchivesInSnapshot({ database, sourceStorePath: storePath }),
+          captureSource: embed,
+          transform: embed.embed,
         }),
       ),
     );
@@ -632,8 +639,28 @@ async function createSessionStoreBackup(params: {
 }
 
 export async function cleanupSessionLifecycleArtifacts(
-  params: SessionLifecycleArtifactsCleanupParams,
+  params:
+    | SessionLifecycleArtifactsCleanupParams
+    | { agentId: string; sessionKey: string; storePath: string; env?: NodeJS.ProcessEnv },
 ): Promise<SessionLifecycleArtifactsCleanupResult> {
+  if (!("sessionKeySegmentPrefix" in params)) {
+    const { agentId, sessionKey, env } = params;
+    const registry =
+      getPluginRuntimeGenerationRegistry() ?? getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
+    const remove = () =>
+      deleteAccessorSessionEntryLifecycle({
+        agentId,
+        env,
+        storePath: resolveExplicitSessionStorePathForScope(params) ?? params.storePath,
+        target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+        archiveTranscript: false,
+        deleteTranscriptWithoutArchive: true,
+      });
+    const { deleted } = await (registry && isPluginRegistryRetired(registry)
+      ? runOutsidePluginRuntimeGenerationScope(remove)
+      : remove());
+    return { removedEntries: deleted ? 1 : 0, archivedTranscriptArtifacts: 0 };
+  }
   const storePath =
     params.storePath ??
     resolveSessionStorePathCore(params.sessionStore, {

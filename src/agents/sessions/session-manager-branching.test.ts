@@ -19,7 +19,7 @@ import {
 } from "../../config/sessions/transcript-write-context.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { textAssistant } from "../test-helpers/sparse-transcript.test-support.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { SessionManager } from "./session-manager.js";
@@ -276,18 +276,16 @@ it.each(["lifecycle", "writer", "metadata", "guarded-target", "successor-writer"
     const branchSourceId = manager.getSessionId();
     const beforeBranch = managerState(manager);
     const writerChanged = change === "writer" || change === "successor-writer";
-    const ownerChangeGate = createDeferredCore();
-    const ownerChangeStarted = createDeferredCore();
+    const ownerChangeStartedGate = createEnteredGate();
     const ownerChange = updateSessionEntry(scope, async () => {
-      ownerChangeStarted.resolve();
-      await ownerChangeGate.promise;
+      await ownerChangeStartedGate.hold();
       return change === "lifecycle"
         ? { lifecycleRevision: "new-revision" }
         : writerChanged
           ? { activeWriterRunId: "new-writer" }
           : { label: "updated" };
     });
-    await ownerChangeStarted.promise;
+    await ownerChangeStartedGate.entered;
 
     const queuedAt = Date.now() - 1_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(queuedAt);
@@ -296,7 +294,7 @@ it.each(["lifecycle", "writer", "metadata", "guarded-target", "successor-writer"
     const whileQueued = managerState(manager);
     clock.mockRestore();
     const commitStartedAt = Date.now();
-    ownerChangeGate.resolve();
+    ownerChangeStartedGate.release();
 
     await ownerChange;
     if (change === "lifecycle") {

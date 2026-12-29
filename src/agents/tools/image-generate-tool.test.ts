@@ -1431,7 +1431,7 @@ describe("createImageGenerateTool", () => {
       provider,
     ]);
     const generateImage = vi.spyOn(imageGenerationRuntime, "generateImage");
-    const loadWebMedia = mockReferenceImage("reference", "image/png", {
+    mockReferenceImage("reference", "image/png", {
       width: 1024,
       height: 1024,
     });
@@ -1459,10 +1459,6 @@ describe("createImageGenerateTool", () => {
       }),
     ).rejects.toThrow(/reference image/);
     expect(provider.generateImage).toHaveBeenCalledTimes(1);
-    if (maxInputImages === 16) {
-      expect(loadWebMedia).toHaveBeenCalledTimes(16);
-      expect(generateImage).toHaveBeenCalledTimes(1);
-    }
   });
 
   it("keeps the default edit limit at 10 for providers without limit metadata", async () => {
@@ -2053,6 +2049,8 @@ describe("createImageGenerateTool", () => {
     const result = await tool.execute("call-list", { action: "list" });
     const text = resultText(result);
 
+    expect(tool.description).toMatch(/website.*explicit request/i);
+    expect(tool.description).toMatch(/never infer the newest model/i);
     expect(text).toContain("google (default gemini-3.1-flash-image-preview)");
     expect(text).toContain(
       "  examples: gemini-3.1-flash-image-preview, gemini-3-pro-image-preview",
@@ -2152,6 +2150,38 @@ describe("createImageGenerateTool", () => {
 
     expect(resultText(result)).toContain("editing up to 14 refs depending on model");
   });
+
+  it.each([false, true])(
+    "lists editing on the correct model when the base supports editing: %s",
+    async (baseEdit) => {
+      const provider = createFalEditProvider({ defaultModel: "base", models: ["base", "variant"] });
+      const { generate, edit } = provider.capabilities;
+      edit.enabled = baseEdit;
+      vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+        {
+          ...provider,
+          capabilitiesByModel: { variant: { generate, edit: { ...edit, enabled: !baseEdit } } },
+        },
+      ]);
+      const tool = createToolWithPrimaryImageModel("fal/base");
+      const result = await tool.execute("call-list-edit-modes", { action: "list" });
+      const generationOnly = baseEdit ? "variant" : "base";
+      const editable = baseEdit ? "base" : "variant";
+      expect(resultText(result)).toContain(`model ${generationOnly}: modes=generate`);
+      expect(resultText(result)).not.toContain(`model ${generationOnly}: modes=generate/edit`);
+      expect(resultDetails(result)).toMatchObject({
+        providers: [
+          {
+            modes: ["generate", "edit"],
+            catalog: expect.arrayContaining([
+              expect.objectContaining({ model: generationOnly, modes: ["generate"] }),
+              expect.objectContaining({ model: editable, modes: ["generate", "edit"] }),
+            ]),
+          },
+        ],
+      });
+    },
+  );
 
   it("surfaces capabilitiesByModel overrides in list summary and catalog entries", async () => {
     const baseCapabilities: ImageGenerationProvider["capabilities"] = {

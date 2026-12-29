@@ -656,27 +656,21 @@ const COMPACT_HYBRID_GROUP_SECONDS_HINTS = new Map<string, number>([
 
 const STORAGE_MODULE_WORK_SECONDS = new Map<string, number>([
   ["src/infra/sqlite-readonly-location.copy.test.ts", 0.852],
-  ["src/infra/sqlite-snapshot-staging-cancelled-owner.test.ts", 0.368],
   ["src/infra/sqlite-worker-client.test.ts", 0.379],
   ["src/infra/sqlite-worker-store.generation.test.ts", 2.427],
   ["src/infra/state-migrations.caller-mode.refusal.test.ts", 20.635],
   ["src/infra/state-migrations.media-persistence.canonical-archives.test.ts", 9.166],
   ["src/infra/state-migrations.retained-deleted-agent.test.ts", 36.507],
-  ["src/channels/message/ingress-drain.async-work.test.ts", 2.656],
   ["src/tui/tui-last-session.test.ts", 5.299],
-  ["src/worker/worker.chat-abort.test.ts", 15.867],
   ["src/agents/bash-tools.exec-background-followup.test.ts", 2.969],
   ["src/agents/subagents/registry/subagent-registry.persistence.test.ts", 23.639],
   ["src/auto-reply/reply/session.acp-reset-routing.test.ts", 8.938],
-  ["src/templates/package-update.test.ts", 4.164],
-  ["src/cli/update-cli.git-service.test.ts", 24.578],
   ["src/flows/doctor-health.fleet-preflight.test.ts", 8.648],
   ["src/agents/embedded-agent-runner/compact.delegate.test.ts", 16.151],
   ["src/cli/plugins-cli.update.test.ts", 9.511],
   ["src/state/openclaw-agent-participants-migration.test.ts", 9.279],
   ["src/agents/tools/transcripts-tool.selection.test.ts", 14.535],
   ["test/runtime-agent.codex-initialization.integration.test.ts", 45.303],
-  ["src/tasks/task-executor.test.ts", 7.528],
   ["src/agents/agent-harness-native-custody.test.ts", 27.986],
   ["src/system-agent/setup-inference-activate.test.ts", 69.039],
   ["src/plugins/install-record-commit.retention.test.ts", 7.563],
@@ -684,7 +678,6 @@ const STORAGE_MODULE_WORK_SECONDS = new Map<string, number>([
   ["src/agents/tools-effective-inventory.cold-provider.test.ts", 9.37],
   ["src/meeting-bot/participation.capacity-race.test.ts", 0.909],
   ["test/imessage-reply-alias.integration.test.ts", 6.901],
-  ["test/plugins/memory-dreaming-cron.test.ts", 2.991],
   ["src/config/sessions/session-accessor.sqlite-history-query-plan.test.ts", 5.374],
 ]);
 const STORAGE_WRAPPER_SECONDS = 20;
@@ -2072,7 +2065,7 @@ function createAgenticGatewayCoreSplitShards(): NodeTestSplitShard[] {
   ];
 }
 
-const TUI_PTY_NODE_TEST_SHARD: NodeTestSplitShard = {
+export const TUI_PTY_NODE_TEST_SHARD: NodeTestSplitShard = {
   shardName: "core-runtime-tui-pty",
   configs: ["test/vitest/vitest.tui-pty.config.ts"],
   env: {
@@ -2882,23 +2875,24 @@ function createStripedBatches<T>(
     entries: typeof entries;
   }> = Array.from({ length: batchCount }, () => ({ totalWeight: 0, entries: [] }));
   for (const entry of entries) {
-    const nextWeight = (batch: (typeof batches)[number]) =>
-      weightForBatch
-        ? weightForBatch([...batch.entries.map(({ value }) => value), entry.value])
-        : batch.totalWeight + entry.weight;
     let target: (typeof batches)[number] | undefined;
+    let targetWeight = 0;
     for (const batch of batches) {
       if (batch.entries.length >= maxBatchEntries) {
         continue;
       }
-      if (!target || nextWeight(batch) < nextWeight(target)) {
+      const weight = weightForBatch
+        ? weightForBatch([...batch.entries.map(({ value }) => value), entry.value])
+        : batch.totalWeight + entry.weight;
+      if (!target || weight < targetWeight) {
         target = batch;
+        targetWeight = weight;
       }
     }
     if (!target) {
       throw new Error("striped batch capacity exhausted");
     }
-    target.totalWeight = nextWeight(target);
+    target.totalWeight = targetWeight;
     target.entries.push(entry);
   }
   return batches.map((batch) =>
@@ -4435,7 +4429,6 @@ export function createSelectedNodeTestShardBundles(
       });
       const projectedGroup = {
         ...group,
-        env: groupEnv,
         configs: selectedConfigs,
         includePatterns,
         pretestBuildMode: resolveTestFilesBuildMode(includePatterns),
@@ -5321,6 +5314,9 @@ function createCompactNodeTestShardBundles(
       for (const entry of combined) {
         const facts = prepareStripe(entry);
         stripeSeconds += facts.seconds;
+        if (stripeSeconds > maximumInitialBinSeconds) {
+          return false;
+        }
         if (distinctFamilies && facts.family !== undefined) {
           if (families.has(facts.family)) {
             distinctFamilies = false;
@@ -5329,6 +5325,9 @@ function createCompactNodeTestShardBundles(
           }
         }
         sharesSerialCliBudget &&= facts.serialCli && facts.seconds <= COMPACT_EXCLUSIVE_JOB_SECONDS;
+        if (!distinctFamilies && !sharesSerialCliBudget) {
+          return false;
+        }
         sharesHostedBuild &&= facts.hostedBuild;
         allTooling &&= facts.tooling;
         toolingSecondsLimit = Math.min(toolingSecondsLimit, facts.toolingSecondsLimit);
@@ -5351,17 +5350,16 @@ function createCompactNodeTestShardBundles(
           ? COMPACT_SERIAL_NODE_TEST_JOB_SECONDS
           : COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS
         : serialSecondsCap;
-      return admitsCompactBin(
-        combined,
-        Math.min(secondsCap, maximumInitialBinSeconds),
-        estimateBinSeconds,
-        {
-          sharedFamily: sharesSerialCliBudget,
-          parallel,
-          distinctFamilies,
-          stripeSeconds,
-        },
-      );
+      const limit = Math.min(secondsCap, maximumInitialBinSeconds);
+      if (stripeSeconds > limit) {
+        return false;
+      }
+      return admitsCompactBin(combined, limit, estimateBinSeconds, {
+        sharedFamily: sharesSerialCliBudget,
+        parallel,
+        distinctFamilies,
+        stripeSeconds,
+      });
     };
     const bins = packNodeTestGroups(anchorGroups, canShareCompactJob, true);
     if (options.runnerBackend === "github") {

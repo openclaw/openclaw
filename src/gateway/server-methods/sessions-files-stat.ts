@@ -20,8 +20,11 @@ import {
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { retainSessionScopedRead } from "./session-scoped-read.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
-import { getSessionWorkspaceFile, searchWorkspaceEntries } from "./workspace-files.js";
-import { openWorkspaceRoot } from "./workspace-fs.js";
+import {
+  createWorkspaceFileSearchBudget,
+  getSessionWorkspaceFile,
+  searchWorkspaceFileNames,
+} from "./workspace-files.js";
 
 type SessionFileStatStatus = SessionsFilesStatResult["files"][number]["status"];
 type SessionFileStatReference = SessionsFilesStatParams["files"][number];
@@ -56,6 +59,7 @@ export async function handleSessionFilesStat(
       sessionFileWorkspaceMatches(previous, current),
   });
   const statuses = params.files.map((): SessionFileStatStatus => "unknown");
+  const searchBudget = createWorkspaceFileSearchBudget();
 
   const statWorkspace = (messageEntryId: string | undefined, indices: number[]) =>
     withSessionFileRoot(
@@ -151,49 +155,40 @@ export async function handleSessionFilesStat(
               deferred.set(reference.messageEntryId, group);
               continue;
             }
-            let status = answered.get(reference.path);
-            if (!status) {
-              status = await statPath(reference.path);
-              answered.set(reference.path, status);
+            if (!answered.has(reference.path)) {
+              answered.set(reference.path, await statPath(reference.path));
             }
-            statuses[index] = status;
           }
           const bareMisses = [...answered]
             .filter(([path, status]) => status === "missing" && /^[^\\/]+$/u.test(path))
             .map(([path]) => path);
           if (source.fileWorkspace?.historical) {
-            for (const index of indices) {
-              if (statuses[index] === "missing" && bareMisses.includes(params.files[index]!.path)) {
-                statuses[index] = "unknown";
-              }
+            for (const name of bareMisses) {
+              answered.set(name, "unknown");
             }
           } else if (loaded.root && bareMisses.length > 0) {
-            const searches = bareMisses.flatMap((name) => {
-              const search = normalizeOptionalString(name);
-              return search ? [{ name, search }] : [];
-            });
-            const workspaceRoot = await openWorkspaceRoot(loaded.readRoot ?? loaded.root);
-            const results = await searchWorkspaceEntries(
-              workspaceRoot ?? loaded.root,
-              searches.map(({ search }) => search),
-              undefined,
-              assertCurrent,
-            );
-            const found = new Map<string, string>();
-            for (const [index, { name }] of searches.entries()) {
-              const { entries, truncated } = results[index]!;
-              const matches = truncated
-                ? []
-                : entries.filter((entry) => entry.kind === "file" && entry.name === name);
-              if (matches.length === 1) {
-                found.set(name, matches[0]!.path);
+            const names = new Set(bareMisses.filter((name) => normalizeOptionalString(name)));
+            const rootDir = loaded.readRoot ?? loaded.root;
+            const matches =
+              names.size > 0 && !getAgentWorkspaceAccess(rootDir)
+                ? await searchWorkspaceFileNames({
+                    rootDir,
+                    names,
+                    budget: searchBudget,
+                    assertCurrent,
+                  })
+                : undefined;
+            for (const name of names) {
+              if (!matches) {
+                answered.set(name, "unknown");
+                continue;
               }
-            }
-            const opened = new Set<string>();
-            const undecided = new Set<string>();
-            for (const [name, match] of found) {
+              const match = matches.get(name);
+              if (!match) {
+                continue;
+              }
               if (!touchedFiles && syntaxSensitive(match)) {
-                undecided.add(name);
+                answered.set(name, "unknown");
                 continue;
               }
               const { file } = await getSessionWorkspaceFile({
@@ -205,21 +200,19 @@ export async function handleSessionFilesStat(
                 authorizeHostRead: hostRead.authorizeHostRead,
               });
               if (file && !file.missing) {
-                opened.add(name);
-              }
-            }
-            for (const index of indices) {
-              const reference = params.files[index]!.path;
-              if (statuses[index] === "missing" && opened.has(reference)) {
-                statuses[index] = "file";
-              } else if (statuses[index] === "missing" && undecided.has(reference)) {
-                statuses[index] = "unknown";
+                answered.set(name, "file");
               }
             }
           }
           assertCurrent();
           if (hostRead.hasHostRead()) {
             await hostRead.withCurrent(assertSourceCurrent);
+          }
+          for (const index of indices) {
+            const reference = params.files[index]!;
+            if (!splitByMessage || !reference.messageEntryId) {
+              statuses[index] = answered.get(reference.path) ?? "unknown";
+            }
           }
           return deferred;
         } finally {

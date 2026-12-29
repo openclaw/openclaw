@@ -14,8 +14,10 @@ const mocks = vi.hoisted(() => ({
   getRuntimeConfig: vi.fn(),
 }));
 
-vi.mock("../cli/gateway-rpc.js", () => ({
+vi.mock("../cli/gateway-rpc.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/gateway-rpc.js")>()),
   callGatewayFromCliWithTransport: mocks.callGateway,
+  isImplicitLocalGatewayTargetFromCli: async (opts: { url?: string }) => !opts.url,
 }));
 
 // mock-isolation: Session lifecycle fixtures supply config without reading operator state.
@@ -115,7 +117,20 @@ describe("sessions lifecycle commands", () => {
     );
   });
 
+  it("keeps missing sessions scoped to the remote agent", async () => {
+    const target = { keys: ["global"], url: "ws://gateway.test" };
+    await run("delete", { ...target, agent: "   " });
+    expectMessage("--agent must not be blank", "error");
+    respond({ session: null }, { ok: true, deleted: false });
+    await run("delete", { ...target, agent: " remote-work ", yes: true, json: true });
+    expect(mocks.callGateway.mock.calls[0]?.[2]).toEqual({ key: "global", agentId: "remote-work" });
+    expect(mocks.callGateway.mock.calls[1]?.[2].agentId).toBe("remote-work");
+    const missing = failure("global", "Session not found on the target Gateway.", "not_found");
+    expectJson(failedDelete([missing]));
+  });
+
   it("archives through sessions.patch and emits the stable JSON envelope", async () => {
+    mocks.getRuntimeConfig.mockReturnValue({ agents: { entries: { main: {} } } });
     const key = "agent:work:scratch-1";
     respond(described(key, "session-1"), { ok: true, key, entry: { archivedAt: 123 } });
 

@@ -2,7 +2,7 @@ import { App, SocketModeReceiver } from "@slack/bolt";
 import { loadGatewaySuspendCoordinatorForTest } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
-import { installSlackTestRuntime } from "../test-runtime.test-support.js";
+import { installSlackInteractionTestRuntime } from "../test-runtime.test-support.js";
 import { registerSlackInteractionEvents } from "./events/interactions.js";
 import { createSlackDurableIngress } from "./ingress.js";
 import { createMonitorTestContext } from "./monitor-context.test-support.js";
@@ -39,7 +39,7 @@ it.each(["button", "message shortcut"] as const)(
     const { prepareGatewaySuspend, getGatewaySuspendStatus, resumeGatewaySuspend } =
       await loadGatewaySuspendCoordinatorForTest();
     const { app, ack, deliver } = createReceiver();
-    const runtime = installSlackTestRuntime();
+    const runtime = installSlackInteractionTestRuntime();
     const enqueued = vi.spyOn(runtime.system, "enqueueSessionEvent");
     const ctx = createMonitorTestContext({
       app,

@@ -24,6 +24,7 @@ export type FileLockOptions = {
   staleRecovery?: "fail-closed" | "remove-if-unchanged" | "remove-if-definitely-stale";
   reentrantOwner?: string;
   assertResourceUnborrowed?: (targetPath: string) => void;
+  assertAcquireAllowed?: () => void;
 };
 
 export type FileLockHandle = {
@@ -133,6 +134,7 @@ export async function acquireFileLock(
   filePath: string,
   options: FileLockOptions,
 ): Promise<FileLockHandle> {
+  options.assertAcquireAllowed?.();
   options.assertResourceUnborrowed?.(filePath);
   const staleRecovery = options.staleRecovery ?? "remove-if-unchanged";
   let staleOwner: ReturnType<typeof inspectStaleLockOwner> = null;
@@ -145,10 +147,12 @@ export async function acquireFileLock(
         staleRecovery === "remove-if-definitely-stale" ? "remove-if-unchanged" : staleRecovery,
       reentrantOwner: options.reentrantOwner,
       payload: () => {
+        options.assertAcquireAllowed?.();
         options.assertResourceUnborrowed?.(filePath);
         return createCurrentProcessLockPayload();
       },
       shouldReclaim: (params) => {
+        options.assertAcquireAllowed?.();
         if (staleRecovery === "fail-closed") {
           staleOwner = inspectStaleLockOwner({ payload: asNullableRecord(params.payload) });
           return staleOwner !== null;
@@ -168,6 +172,7 @@ export async function acquireFileLock(
               payload: unknown;
               normalizedTargetPath: string;
             }) => {
+              options.assertAcquireAllowed?.();
               options.assertResourceUnborrowed?.(snapshot.normalizedTargetPath);
               if (staleRecovery === "remove-if-definitely-stale") {
                 return isLockOwnerDefinitelyStale({ payload: asNullableRecord(snapshot.payload) });

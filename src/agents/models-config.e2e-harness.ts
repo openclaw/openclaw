@@ -1,5 +1,5 @@
 import { afterEach, beforeEach } from "vitest";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withTempHomeCore as withTempHomeBase } from "../plugin-sdk/test-helpers/temp-home.js";
 import { resetPluginLoaderTestStateForTest } from "../plugins/loader.test-fixtures.js";
@@ -32,7 +32,6 @@ export function installModelsConfigTestHooks(opts?: {
     environment = captureEnv(["HOME", "OPENCLAW_AGENT_DIR"]);
     delete process.env.OPENCLAW_AGENT_DIR;
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     if (shouldResetPluginLoaderState) {
       resetPluginLoaderTestStateForTest();
     }
@@ -43,7 +42,6 @@ export function installModelsConfigTestHooks(opts?: {
     environment?.restore();
     environment = undefined;
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     if (shouldResetPluginLoaderState) {
       resetPluginLoaderTestStateForTest();
     }

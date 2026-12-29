@@ -18,7 +18,7 @@ import type {
   NativeSubagentRuntimeGuard,
 } from "../../plugins/runtime/native-subagent-context.js";
 import type { ReplyToolAuthorityOverlay } from "../../sessions/session-controller.contracts.js";
-import { toolGrantNames } from "../../shared/tool-grant.js";
+import { isExactToolGrant } from "../../shared/tool-grant.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
 
 type CommandNativeRuntime = NonNullable<Awaited<ReturnType<NativeSubagentCommandFactory>>>;
@@ -124,6 +124,10 @@ export async function withRequesterNativeSubagents<T>(
         const workspaceDir =
           entry.spawnedWorkspaceDir ?? resolveAgentWorkspaceDir(cfg, sessionAgentId);
         const overlay = state.resolveToolAuthority(owner);
+        const { toolsAllow } = overlay;
+        if (overlay.disableTools || isExactToolGrant(toolsAllow) || toolsAllow?.length === 0) {
+          return undefined;
+        }
         const model = resolveSessionModelRef(cfg, entry, sessionAgentId);
         if (!model) {
           throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
@@ -138,7 +142,7 @@ export async function withRequesterNativeSubagents<T>(
           workspaceDir,
           cwd: entry.spawnedCwd ?? workspaceDir,
           sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(entry, workspaceDir),
-          runtimeToolAllowlist: overlay.disableTools ? [] : toolGrantNames(overlay.toolsAllow),
+          runtimeToolAllowlist: toolsAllow,
           inheritRuntimeToolAllowlist: true,
           modelProvider: model.provider,
           modelId: model.model,

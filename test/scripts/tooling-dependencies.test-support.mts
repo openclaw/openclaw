@@ -2,11 +2,33 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+export function mockDependencyInstallCapacity(root: string, available = 16 * 1024 ** 3) {
+  const source = `
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { relative, isAbsolute } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const root = fs.realpathSync(${JSON.stringify(root)});
+fs.statfsSync = (target) => {
+  const path = relative(root, fs.realpathSync(target));
+  assert.ok(!isAbsolute(path) && path !== ".." && !path.startsWith("../"));
+  return { bsize: 1n, bavail: BigInt(${available}) };
+};
+syncBuiltinESMExports();
+`;
+  return `--import=${JSON.stringify("data:text/javascript," + encodeURIComponent(source))}`;
+}
+
 export function createToolingDependencyFixture(root: string, staleAncestor = false) {
   const checkout = join(root, "checkout");
   const tooling = join(root, "tooling #root");
   const lib = join(checkout, "scripts", "lib");
   mkdirSync(lib, { recursive: true });
+  mkdirSync(join(checkout, "scripts/pr-lib"));
+  copyFileSync(
+    resolve("scripts/pr-lib/materialize-dependencies.mjs"),
+    join(checkout, "scripts/pr-lib/materialize-dependencies.mjs"),
+  );
   for (const directory of [checkout, tooling]) {
     for (const args of [
       ["init", "--quiet", directory],
@@ -90,6 +112,7 @@ console.log("qualified bootstrap OK");
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    FORCE_COLOR: undefined,
     NODE_OPTIONS: "",
     NODE_PATH: "",
     OPENCLAW_PR_TOOLING_ROOT: tooling,
@@ -108,8 +131,8 @@ console.log("qualified bootstrap OK");
     tooling,
     env,
     writePackage,
-    run: (entrypoint = "crabbox-wrapper.mjs") =>
-      spawnSync(process.execPath, [join(checkout, "scripts", entrypoint), "--help"], {
+    run: (entrypoint = "crabbox-wrapper.mjs", target = checkout) =>
+      spawnSync(process.execPath, [join(target, "scripts", entrypoint), "--help"], {
         cwd: root,
         env,
         encoding: "utf8",

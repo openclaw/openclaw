@@ -23,8 +23,10 @@ type GroupHistoryPart = GroupHistorySnapshot["entries"][number]["parts"][number]
 
 export type GroupHistoryEntry = WhatsAppGroupText & {
   sender: string;
+  quoteOnly?: true;
   batchedMessages?: GroupHistoryPart[];
   pendingWithdrawals?: Set<string>;
+  forwarded?: true;
   senderJid?: string;
   senderE164?: string;
   media?: HistoryMediaEntry[];
@@ -44,13 +46,27 @@ function formatReplyCaption(body: string, media: WhatsAppReplyContext["media"]) 
   return [body, formatMediaPlaceholderText(media ? [media] : [])].filter(Boolean).join("\n");
 }
 
+const FORWARDED_HISTORY_MARKER = "[Forwarded message, original sender unknown]";
+
+export function renderGroupHistoryBody(entry: GroupHistoryEntry): string {
+  return entry.forwarded ? `${FORWARDED_HISTORY_MARKER}\n${entry.body}` : entry.body;
+}
+
+function renderGroupHistoryParts(parts: GroupHistoryPart[]): string {
+  const { body } = joinGroupText(parts);
+  return parts.length > 0 && parts.every((part) => part.forwarded)
+    ? renderGroupHistoryBody({ sender: "", body, forwarded: true })
+    : body;
+}
+
 export function groupHistoryScope(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
   authDir: string | undefined,
   entries: HistoryEntry[],
   visible: ReturnType<typeof resolveVisibleWhatsAppGroupHistory>,
-  replyTarget?: WhatsAppReplyContext | null,
+  replyTarget?: ReturnType<typeof resolveVisibleWhatsAppReplyContext>,
+  savedReplyTarget?: GroupHistorySnapshot["replyTarget"],
 ) {
   const scope = JSON.stringify([key, authDir]);
   let owner = historyOwners.get(histories);
@@ -76,44 +92,93 @@ export function groupHistoryScope(
       )
     : -1;
   const target = visible[targetIndex]?.entry;
-  const readCaption = (): GroupHistoryPart | undefined =>
-    target?.batchedMessages
-      ? target.batchedMessages.find((part) => part.id === replyId)
-      : target?.id === replyId
-        ? target
-        : undefined;
+  const selectedCaption: GroupHistoryPart | undefined = target?.batchedMessages
+    ? target.batchedMessages.find((part) => part.id === replyId)
+    : target?.id === replyId
+      ? target
+      : undefined;
   const originalCaption = replyTarget?.body;
-  const initialHistoryCaption = readCaption()?.body;
+  const senderIds = replyId ? getComparableIdentityValues(replyTarget?.sender, authDir) : undefined;
+  const restored =
+    senderIds &&
+    savedReplyTarget &&
+    savedReplyTarget.messageId === replyId &&
+    savedReplyTarget.senderIds.some((sender) => senderIds.includes(sender))
+      ? savedReplyTarget
+      : undefined;
+  const quoteSource: GroupHistoryEntry | undefined =
+    replyId && replyTarget && senderIds?.length
+      ? {
+          quoteOnly: true,
+          id: restored?.body === null ? undefined : replyId,
+          sender: replyTarget.sender?.label ?? replyTarget.sender?.e164 ?? "unknown sender",
+          senderJid: replyTarget.sender?.jid ?? replyTarget.sender?.lid ?? undefined,
+          senderE164: replyTarget.sender?.e164 ?? undefined,
+          body:
+            restored?.body === null
+              ? ""
+              : (restored?.body ??
+                (replyTarget.rawBody === "[quoted message unavailable]" &&
+                !selectedCaption?.omission
+                  ? selectedCaption?.body
+                  : undefined) ??
+                replyTarget.rawBody),
+        }
+      : undefined;
+  const quoteEntry: HistoryEntry | undefined = quoteSource
+    ? { messageId: replyId, sender: quoteSource.sender, body: quoteSource.body }
+    : undefined;
+  if (quoteEntry && quoteSource) {
+    sources.set(quoteEntry, quoteSource);
+  }
   return {
     owner: id,
     key: scope,
     senders,
     replyTarget:
-      target && entries[targetIndex] && readCaption() && originalCaption !== undefined
+      quoteSource && quoteEntry && replyId && replyTarget && senderIds
         ? {
-            entry: entries[targetIndex],
+            entry: entries[targetIndex] ?? quoteEntry,
+            retainedEntry: quoteEntry,
+            snapshot(): GroupHistorySnapshot["replyTarget"] {
+              const body = quoteSource.id ? quoteSource.body : null;
+              return body === replyTarget.rawBody
+                ? undefined
+                : { messageId: replyId, senderIds, body };
+            },
             readNewerCaption() {
-              const caption = readCaption();
-              if (
-                caption?.omission ||
-                (caption?.body === initialHistoryCaption &&
-                  originalCaption !== "[quoted message unavailable]")
-              ) {
-                return undefined;
-              }
-              const body = caption ? formatReplyCaption(caption.body, replyTarget?.media) : "";
+              const body = quoteSource.id
+                ? formatReplyCaption(quoteSource.body, replyTarget.media)
+                : "";
               return body === originalCaption
                 ? undefined
                 : {
-                    body,
-                    historyWithoutCaption: joinGroupText(
-                      target.batchedMessages?.filter((part) => part.id !== replyId) ?? [],
-                    ).body,
+                    body:
+                      body && selectedCaption?.forwarded
+                        ? renderGroupHistoryBody({ sender: "", body, forwarded: true })
+                        : body,
+                    historyWithoutCaption: renderGroupHistoryParts(
+                      target?.batchedMessages?.filter((part) => part.id !== replyId) ?? [],
+                    ),
                   };
             },
           }
         : undefined,
-    parts: (entry: HistoryEntry) => sources.get(entry)?.batchedMessages,
+    parts: (entry: HistoryEntry): GroupHistoryPart[] | undefined => {
+      const row = sources.get(entry);
+      if (!row || row.batchedMessages || !row.forwarded) {
+        return row?.batchedMessages;
+      }
+      return [
+        {
+          id: row.id,
+          body: row.body,
+          forwarded: true,
+          timestamp: row.timestamp,
+          structuredContext: row.structuredContext,
+        },
+      ];
+    },
     retainQueuedRows(pending: PendingWindow, until: AbortSignal, onEdit?: SaveHistory) {
       const active = windows.get(scope) ?? new Map<PendingWindow, SaveHistory | undefined>();
       windows.set(scope, active);
@@ -139,7 +204,7 @@ export function groupHistoryScope(
           entry.timestamp = source.timestamp;
           delete entry.media;
         }
-        return source.body;
+        return renderGroupHistoryBody(source);
       };
     },
   };
@@ -151,6 +216,9 @@ export function restoreGroupHistory(saved: GroupHistorySnapshot): GroupHistoryEn
     timestamp,
     id: parts.at(-1)?.id,
     media: mediaType ? [{ contentType: mediaType }] : undefined,
+    ...(parts.length > 0 && parts.every((part) => part.forwarded)
+      ? { forwarded: true as const }
+      : {}),
     ...joinGroupText(parts),
     batchedMessages: parts.map((part) => ({ ...part })),
     senderJid: senderIds.find((value) => value.includes("@")),
@@ -206,7 +274,9 @@ export async function editGroupHistory(
       }
     }
   }
+  let matchedHistory = false;
   for (const row of rows) {
+    matchedHistory ||= !row.quoteOnly;
     if (replacement !== null) {
       editGroupHistoryEntry(row, messageId, replacement);
     } else {
@@ -223,6 +293,7 @@ export async function editGroupHistory(
       } else {
         delete row.id;
         delete row.timestamp;
+        delete row.forwarded;
         const current = histories.get(key);
         if (current?.includes(row)) {
           histories.set(
@@ -241,7 +312,7 @@ export async function editGroupHistory(
       row.pendingWithdrawals?.delete(messageId);
     }
   }
-  return rows.size > 0;
+  return rows.size ? (matchedHistory ? "history" : "quote") : undefined;
 }
 
 function joinGroupText(parts: GroupHistoryPart[]) {
@@ -404,7 +475,7 @@ export function resolveVisibleWhatsAppGroupHistory(
 
 export function resolveVisibleWhatsAppReplyContext(
   params: ContextVisibilityOptions & { msg: AdmittedWebInboundMessage },
-): WhatsAppReplyContext | null {
+): (WhatsAppReplyContext & { rawBody: string }) | null {
   const replyTo = getReplyContext(params.msg, params.authDir);
   if (!replyTo) {
     return null;
@@ -422,5 +493,5 @@ export function resolveVisibleWhatsAppReplyContext(
     sender: replyTo.sender?.label ?? undefined,
     senderAllowed,
   });
-  return visible ? { ...replyTo, body: visible.body ?? "" } : null;
+  return visible ? { ...replyTo, body: visible.body ?? "", rawBody: replyTo.body } : null;
 }

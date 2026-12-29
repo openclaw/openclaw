@@ -163,7 +163,14 @@ describe("discoverOpenAICompatibleLocalModels raw discovery", () => {
       guarded(
         Response.json({
           data: [
+            { id: "compact-chat", active: true, enabled: false, parameterCount: 70_000_000_000 },
             { id: "compact-chat", name: "Compact Chat", parameterCount: 4_000_000_000 },
+            {
+              id: "compact-chat",
+              archived: false,
+              deprecated: true,
+              parameterCount: 1_000_000_000,
+            },
             { id: "alias", name: "Qwen3 4B" },
             { id: "invalid", parameterCount: 0 },
           ],
@@ -667,12 +674,19 @@ describe("self-hosted model listing outcomes", () => {
       const accepted = publish(listed, undefined);
       expect(accepted.catalog.entries.map((entry) => entry.id)).toEqual(["model-a", "model-b"]);
 
-      fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded(new Response(null, { status: 503 })));
-      const failedListing = await runCatalog();
-      const published = publish(failedListing, { ...accepted, providers: new Map() });
+      for (const failure of [
+        new Response(null, { status: 503 }),
+        Response.json({ data: [null, {}, { id: " " }] }),
+        Response.json({ data: [{ model_name: "not-a-canonical-id" }] }),
+      ]) {
+        fetchWithSsrFGuardMock.mockResolvedValueOnce(guarded(failure));
+        const published = publish(await runCatalog(), { ...accepted, providers: new Map() });
 
-      expect(published.catalog.entries.map((entry) => entry.id)).toEqual(["model-a", "model-b"]);
-      expect(published.catalog.providerOutcomes).toEqual([{ provider: id, status: "unavailable" }]);
+        expect(published.catalog.entries).toEqual(accepted.catalog.entries);
+        expect(published.catalog.providerOutcomes).toEqual([
+          { provider: id, status: "unavailable" },
+        ]);
+      }
     },
   );
 
@@ -742,4 +756,50 @@ describe("self-hosted model listing outcomes", () => {
       expect(published.providerOutcomes).toEqual([{ provider: id, status: "ready" }]);
     },
   );
+
+  it("preserves advertised audio and explicit audio denials on arbitrary self-hosted deployments", async () => {
+    const provider = await registerSingleProviderPlugin(
+      defineSelfHostedOpenAICompatibleProvider({
+        id: "vllm",
+        label: "vLLM",
+        hint: "fixture",
+        groupHint: "fixture",
+        defaultBaseUrl: "http://127.0.0.1:8000/v1",
+        apiKeyEnvVar: "VLLM_API_KEY",
+        modelPlaceholder: "model",
+      }),
+    );
+    fetchWithSsrFGuardMock.mockResolvedValueOnce(
+      guarded(
+        Response.json({
+          data: [
+            { id: "local-voice", input_modalities: ["text", "audio"] },
+            {
+              id: "local-denied",
+              input_modalities: ["text", "audio"],
+              capabilities: { audio_input: { supported: false } },
+            },
+          ],
+        }),
+      ),
+    );
+    const result = await runProviderCatalog({
+      provider,
+      config: {},
+      env: {},
+      resolveProviderApiKey: () => ({ apiKey: "vllm-local" }),
+      resolveProviderAuth: () => ({
+        apiKey: "vllm-local",
+        discoveryApiKey: undefined,
+        mode: "api_key" as const,
+        source: "env" as const,
+      }),
+    });
+    const models = result && "provider" in result ? (result.provider.models ?? []) : [];
+    const byId = new Map(models.map((model) => [model.id, model]));
+    expect(byId.get("local-voice")?.input).toEqual(["text", "audio"]);
+    expect(byId.get("local-voice")?.inference).toBeUndefined();
+    expect(byId.get("local-denied")?.input).toEqual(["text"]);
+    expect(byId.get("local-denied")?.inference).toEqual({ chat: true, audioInput: false });
+  });
 });

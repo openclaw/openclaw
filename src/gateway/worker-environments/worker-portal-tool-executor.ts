@@ -14,7 +14,7 @@ export type WorkerPortalToolExecutorDependencies = {
   environments: Pick<WorkerEnvironmentService, "get">;
   portals: {
     getService: () => GatewayPortalService | undefined;
-    carrier: Pick<WorkerNodePortalCarrier, "open">;
+    carrier?: Pick<WorkerNodePortalCarrier, "open">;
     onChanged: () => void;
   };
 };
@@ -49,7 +49,8 @@ export function createWorkerPortalToolExecutor(params: WorkerPortalToolExecutorD
     };
     const environment = assertPortalAuthority();
     const service = params.portals.getService();
-    if (!service) {
+    const carrier = params.portals.carrier;
+    if (!service || !carrier) {
       throw new Error("Gateway portals are unavailable");
     }
     request.signal?.throwIfAborted();
@@ -64,7 +65,7 @@ export function createWorkerPortalToolExecutor(params: WorkerPortalToolExecutorD
         },
         ownershipError: "Worker portal is not owned by the active environment",
         prepareTarget: async (remotePort) => ({
-          ...(await params.portals.carrier.open({
+          ...(await carrier.open({
             environmentId: environment.environmentId,
             ownerEpoch: environment.ownerEpoch,
             remotePort,

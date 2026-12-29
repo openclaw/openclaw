@@ -53,9 +53,8 @@ describe("detectConfigAuditScrubIssue", () => {
     expect(await fs.readFile(auditPath, "utf8")).not.toContain(record.argv[5]);
   });
 
-  it("maps scrub work to structured findings and dry-run effects", async () => {
-    const home = await makeHome();
-    const auditPath = path.join(home, ".openclaw", "logs", "config-audit.jsonl");
+  it("maps scrub work to structured findings and dry-run effects", () => {
+    const auditPath = path.join(os.tmpdir(), ".openclaw", "logs", "config-audit.jsonl");
     const result = { scanned: 2, rewritten: 1, skipped: 0, aborted: false, auditPath };
 
     expect(configAuditScrubToHealthFinding(result)).toEqual(

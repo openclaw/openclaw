@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.ts";
-import { createCompactModuleLabelsPlugin } from "./compact-module-labels.mts";
 import { createFsSafeWindowsHelperAssetPlugin } from "./fs-safe-windows-helper-asset.mts";
 import { createManagedHandoffBuildConfigs } from "./managed-handoff-build-config.mts";
 import { vitestWorkerRuntimeAssets } from "./package-root-modules.mts";
@@ -13,6 +12,7 @@ import {
   createPublicSessionLocalesLoader,
   createPublicSessionLocalesPlugin,
 } from "./public-session-locales.mts";
+import { exactIdFilter, relativeImportFilter } from "./rolldown-id-filter.mts";
 import { runtimeProcessBuildEntries } from "./runtime-process-build-entries.mts";
 import {
   getSharedRuntimeProcessMinify,
@@ -102,11 +102,11 @@ async function compileVitestWorkerArtifacts(
     configFileName: "tsconfig.json",
   });
   const { build }: typeof import("tsdown") = require("tsdown");
-  const inputs: Record<string, string> = {};
+  const inputs: VitestWorkerManifest["inputs"] = {};
   const outputs: Record<string, string> = {};
   const packageDirectories = new Set<string>();
   const legacyOutputPrefix = "legacy-finalizer/";
-  const recordInput = (id: string) => {
+  const recordInput = (id: string, optional = false) => {
     const normalized = id.replaceAll("\\", "/");
     if (!path.isAbsolute(normalized)) {
       return;
@@ -119,10 +119,21 @@ async function compileVitestWorkerArtifacts(
     if (!installed && normalized.split("/").includes("dist")) {
       throw new Error(`Compiled subprocess build tried to read dist: ${id}`);
     }
-    if (Object.hasOwn(inputs, filename)) {
+    if (Object.hasOwn(inputs, filename) && (inputs[filename] !== null || optional)) {
       return;
     }
-    if (fs.statSync(filename).isFile()) {
+    let stat: fs.Stats;
+    try {
+      stat = optional ? fs.lstatSync(filename) : fs.statSync(filename);
+    } catch (error) {
+      if (optional && error instanceof Error && "code" in error && error.code === "ENOENT") {
+        inputs[filename] = null;
+        onProgress?.();
+        return;
+      }
+      throw error;
+    }
+    if (stat.isFile() || stat.isSymbolicLink()) {
       inputs[filename] = hashVitestWorkerArtifact(fs.readFileSync(filename));
       onProgress?.();
     }
@@ -180,7 +191,7 @@ async function compileVitestWorkerArtifacts(
     const schemaPlugin = createStateSchemaInlinePlugin(root);
     return [
       createPublicSessionCardAssetsPlugin(root, recordInput),
-      createPublicSessionLocalesPlugin(root, recordInput, loadLocales),
+      createPublicSessionLocalesPlugin(root, (file) => recordInput(file, true), loadLocales),
       createSqliteSchemaAssetsPlugin(root, recordInput),
       {
         ...schemaPlugin,
@@ -382,43 +393,52 @@ async function compileVitestWorkerArtifacts(
       },
       {
         name: "openclaw:quickjs-package-boundary",
-        resolveId(id, importer) {
-          if (
-            id !== "quickjs-wasi" ||
-            !importer ||
-            path.resolve(importer) !==
-              path.join(root, "extensions/code-mode-quickjs/src/code-mode.worker.ts")
-          ) {
-            return null;
-          }
-          const dependency = createRequire(importer).resolve(id);
-          recordInput(dependency);
-          return { id: pathToFileURL(dependency).href, external: "absolute" };
+        resolveId: {
+          filter: exactIdFilter("quickjs-wasi"),
+          handler(id, importer) {
+            if (
+              id !== "quickjs-wasi" ||
+              !importer ||
+              path.resolve(importer) !==
+                path.join(root, "extensions/code-mode-quickjs/src/code-mode.worker.ts")
+            ) {
+              return null;
+            }
+            const dependency = createRequire(importer).resolve(id);
+            recordInput(dependency);
+            return { id: pathToFileURL(dependency).href, external: "absolute" };
+          },
         },
       },
       {
         name: "openclaw:lancedb-package-boundary",
-        resolveId(id, importer) {
-          if (id !== "@lancedb/lancedb" || !importer) {
-            return null;
-          }
-          const dependency = createRequire(importer).resolve(id);
-          recordInput(dependency);
-          return { id: pathToFileURL(dependency).href, external: "absolute" };
+        resolveId: {
+          filter: exactIdFilter("@lancedb/lancedb"),
+          handler(id, importer) {
+            if (id !== "@lancedb/lancedb" || !importer) {
+              return null;
+            }
+            const dependency = createRequire(importer).resolve(id);
+            recordInput(dependency);
+            return { id: pathToFileURL(dependency).href, external: "absolute" };
+          },
         },
       },
       {
         name: "openclaw:discord-voice-package-boundary",
-        resolveId(id, importer) {
-          if (!importer || !id.startsWith(".")) {
-            return null;
-          }
-          const source = path.resolve(path.dirname(importer), id).replace(/\.js$/u, ".ts");
-          if (source !== path.join(root, "extensions/discord/src/voice/sdk-runtime.ts")) {
-            return null;
-          }
-          recordInput(source);
-          return { id: pathToFileURL(source).href, external: "absolute" };
+        resolveId: {
+          filter: relativeImportFilter("sdk-runtime.ts"),
+          handler(id, importer) {
+            if (!importer || !id.startsWith(".")) {
+              return null;
+            }
+            const source = path.resolve(path.dirname(importer), id).replace(/\.js$/u, ".ts");
+            if (source !== path.join(root, "extensions/discord/src/voice/sdk-runtime.ts")) {
+              return null;
+            }
+            recordInput(source);
+            return { id: pathToFileURL(source).href, external: "absolute" };
+          },
         },
       },
       ...commonPlugins,
@@ -427,12 +447,7 @@ async function compileVitestWorkerArtifacts(
   const compileShared = async () => {
     await build({
       ...config,
-      ...(preset === "tooling"
-        ? {}
-        : {
-            minify: getSharedRuntimeProcessMinify(),
-            plugins: [createCompactModuleLabelsPlugin(), config.plugins],
-          }),
+      ...(preset === "tooling" ? {} : { minify: getSharedRuntimeProcessMinify() }),
       outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames },
     });
     reportPhase("shared entries compiled");
@@ -496,26 +511,29 @@ async function compileVitestWorkerArtifacts(
       plugins: [
         {
           name: "openclaw:fixture-module-boundaries",
-          resolveId(id, importer) {
-            if (!importer || !id.startsWith(".")) {
-              return null;
-            }
-            const source = path
-              .resolve(path.dirname(importer), id)
-              .replace(/\.([cm]?)js$/u, ".$1ts");
-            if (!fixtureBoundaries.has(source)) {
-              return null;
-            }
-            return {
-              id: pathToFileURL(
-                path.join(
-                  outDir,
-                  legacyOutputPrefix,
-                  path.relative(root, source).replace(/\.[cm]?ts$/u, ".js"),
-                ),
-              ).href,
-              external: "absolute",
-            };
+          resolveId: {
+            filter: relativeImportFilter(...preservedSources),
+            handler(id, importer) {
+              if (!importer || !id.startsWith(".")) {
+                return null;
+              }
+              const source = path
+                .resolve(path.dirname(importer), id)
+                .replace(/\.([cm]?)js$/u, ".$1ts");
+              if (!fixtureBoundaries.has(source)) {
+                return null;
+              }
+              return {
+                id: pathToFileURL(
+                  path.join(
+                    outDir,
+                    legacyOutputPrefix,
+                    path.relative(root, source).replace(/\.[cm]?ts$/u, ".js"),
+                  ),
+                ).href,
+                external: "absolute",
+              };
+            },
           },
         },
         ...createInputPlugins(legacyOutputPrefix),
@@ -577,7 +595,7 @@ async function compileVitestWorkerArtifacts(
 
 async function prepareVitestWorkerManifest(
   directory: string,
-  inputs: Record<string, string>,
+  inputs: VitestWorkerManifest["inputs"],
   outputs: Record<string, string>,
   started: number,
   {

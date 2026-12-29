@@ -16,7 +16,7 @@ scenario:
     - The session transcript contains exactly one user turn and one terminal assistant turn.
   docsRefs:
     - docs/gateway/protocol.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/gateway/agent-turn/agent-dedupe.ts
     - src/gateway/server-methods/agent.ts

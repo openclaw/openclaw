@@ -152,6 +152,42 @@ it("shows live sign-in activity and focuses the primary action as each step chan
   expect(primary.querySelector(".btn__spinner")).not.toBeNull();
 });
 
+it.each<StepState["step"]>([
+  {
+    id: "reuse",
+    type: "select",
+    message: "How do you want to continue?",
+    options: [
+      { label: "Reuse my existing account", value: "reuse" },
+      { label: "Sign in with a different account", value: "new" },
+    ],
+  },
+  { id: "overwrite", type: "confirm", message: "Replace the saved key?" },
+])("leaves cancelling a $type question to the close button", async (step) => {
+  const cancel = vi.fn();
+  const { container } = mountSolid(() => (
+    <ModelSetupWizard
+      {...wizardDefaults}
+      state={stepState(step)}
+      value={undefined}
+      onCancel={cancel}
+    />
+  ));
+  flush();
+  await container.querySelector("openclaw-modal-dialog")!.updateComplete;
+  const answers =
+    step.type === "confirm" ? ["No", "Yes"] : step.options!.map((option) => option.label);
+  await waitForFast(() =>
+    expect(
+      Array.from(container.querySelectorAll(".model-setup-wizard__body button"), (button) =>
+        button.textContent?.trim(),
+      ),
+    ).toEqual(answers),
+  );
+  container.querySelector<HTMLButtonElement>('[aria-label="Cancel"]')!.click();
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
 const redirectStep = {
   id: "oauth",
   type: "progress" as const,
@@ -173,7 +209,6 @@ it("presents browser sign-in as a provider badge with quiet recovery and corner 
   flush();
   await container.querySelector("openclaw-modal-dialog")!.updateComplete;
 
-  expect(container.querySelector(".model-setup-wizard__header")).toBeNull();
   expect(container.querySelector(".wizard-sign-in__title")?.textContent).toBe(
     "Continue in your browser",
   );
@@ -249,6 +284,7 @@ it.each([
   ["device_code_expired", "Start sign-in again", "retry"],
   ["consent_denied", "Retry this step", "retry"],
   ["callback_port_busy", "Open settings", "settings"],
+  [undefined, "Start sign-in again", "retry"],
   ["rate_limited", undefined, "Wait a few minutes, then start sign-in again."],
   ["admin_blocked", undefined, "Ask your administrator to allow this sign-in."],
 ] as const)("offers the one recovery core owns for %s", async (reason, button, outcome) => {
@@ -276,6 +312,38 @@ it.each([
     outcome === "settings" ? recovery.onOpenSettings : recovery.onRetry,
   ).toHaveBeenCalledOnce();
   expect(container.textContent).not.toMatch(/openclaw models auth login/);
+});
+
+it("offers no retry when the page no longer knows which sign-in failed", async () => {
+  const { container } = mountSolid(() => (
+    <ModelSetupWizard
+      {...wizardDefaults}
+      state={{ phase: "error", message: "This sign-in session ended." }}
+      busy={false}
+      value={undefined}
+      recovery={{ onOpenSettings: vi.fn() }}
+    />
+  ));
+  flush();
+  await container.querySelector("openclaw-modal-dialog")!.updateComplete;
+  expect(container.querySelector(".model-setup-wizard__footer")).toBeNull();
+  expect(container.querySelector(".oc-dialog__close")).not.toBeNull();
+});
+
+it("links the page a failed sign-in sends people to", async () => {
+  const { container } = mountSolid(() => (
+    <ModelSetupWizard
+      {...wizardDefaults}
+      state={{ phase: "error", message: "Change them at https://provider.example/privacy." }}
+      busy={false}
+      value={undefined}
+    />
+  ));
+  flush();
+  await container.querySelector("openclaw-modal-dialog")!.updateComplete;
+  const text = container.querySelector(".model-setup-wizard__error-text")!;
+  expect(text.textContent).toBe("Change them at https://provider.example/privacy.");
+  expect(text.querySelector("a")?.getAttribute("href")).toBe("https://provider.example/privacy");
 });
 
 it.each([

@@ -145,8 +145,19 @@ it.each([true, false])(
     );
     expect(prompt).toContain('- "ops-a"');
     expect(prompt.includes(description)).toBe(!search);
+    expect(prompt.includes("If a result fits, read it by its returned name")).toBe(search);
   },
 );
+
+it("uses search result locations when only file reads are available", () => {
+  const prompt = renderSkills(["skills_search", "read"], "");
+  expect(prompt).toContain(
+    "search with `skills_search` unless you can read a clear match directly",
+  );
+  expect(prompt).toContain("Use the exact name or a few workflow keywords");
+  expect(prompt).toContain("If a result fits, read it by its returned location");
+  expect(prompt).not.toContain("skills_read");
+});
 
 it("adds Ultra orchestration only when sessions_spawn is callable", () => {
   const base: PromptOptions = { toolNames: ["sessions_spawn"], subagentDelegationMode: "prefer" };

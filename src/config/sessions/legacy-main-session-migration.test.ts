@@ -297,7 +297,6 @@ it.each(["doctor-fix", "detect"] as const)(
         ]);
         return;
       }
-      expect(transcriptReads.length).toBeGreaterThan(0);
       expect(new Set(transcriptReads.flatMap((read) => read.parameters))).toEqual(
         new Set(["agent:main:two", "agent:ops:two"]),
       );

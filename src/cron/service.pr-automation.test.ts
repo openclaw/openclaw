@@ -182,11 +182,13 @@ it.each([false, true])(
     const respond = vi.fn();
     const releaseCore = createDeferredCore();
     const releaseArchiveEffects = createDeferredCore();
+    let archiveUpdated = false;
     const cron = fixture.creator.context.cron;
     const updateWithPrecondition = cron.updateWithPrecondition.bind(cron);
     const archiveUpdate = !replaced
       ? vi.spyOn(cron, "updateWithPrecondition").mockImplementation(async (...args) => {
           const result = await updateWithPrecondition(...args);
+          archiveUpdated = true;
           await releaseArchiveEffects.promise;
           return result;
         })
@@ -213,14 +215,13 @@ it.each([false, true])(
         await fixture.seed(replacementSession);
       }
       await fixture.execution.update(fixture.selected.id, { enabled: true });
-      const event = await fixture.tick(false);
+      const tick = await fixture.startTick();
+      if (replaced) {
+        expect(await tick.finished).toMatchObject({ jobId: fixture.selected.id, status: "ok" });
+      } else {
+        await vi.waitFor(() => expect(archiveUpdated).toBe(true), { timeout: 10_000 });
+      }
       releaseArchiveEffects.resolve();
-      expect(event).toMatchObject({
-        jobId: fixture.selected.id,
-        ...(replaced
-          ? { status: "ok" }
-          : { status: "error", error: "Cron job disabled by operator." }),
-      });
       expect(runEmbeddedAgentMock).toHaveBeenCalledOnce();
       await expectDefined(archiveRequest, "archive request");
       const stored = accessor.loadSessionEntry(fixture.sessionRef);
@@ -242,7 +243,17 @@ it.each([false, true])(
         releaseCore.resolve();
         await teardown;
         expect(stopped).toHaveBeenCalledOnce();
+        await vi.waitFor(async () =>
+          expect(
+            (await fixture.creator.read()).find((job) => job.id === fixture.selected.id),
+          ).toMatchObject({
+            id: fixture.selected.id,
+            enabled: false,
+            state: { lastRunStatus: "error", lastError: "Cron job disabled by operator." },
+          }),
+        );
       }
+      await tick.core;
     } finally {
       releaseArchiveEffects.resolve();
       releaseCore.resolve();

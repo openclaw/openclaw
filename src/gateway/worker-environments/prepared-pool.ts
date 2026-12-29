@@ -1,3 +1,4 @@
+import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import type { WorkerProviderPreparedIntent } from "./preparation-identity.js";
 import { readWorkerPreparation } from "./preparation-identity.schema.js";
 import * as pool from "./prepared-pool-admission.js";
@@ -7,6 +8,7 @@ import {
   matchingPreparedPoolPresenceDemand,
 } from "./prepared-pool-presence.js";
 import { readWorkerProjectSnapshot } from "./project-preparation.js";
+import { nodeWorkerPaused } from "./provider-node-admission.js";
 import type { WorkerEnvironmentRecord as Environment } from "./store.js";
 import { boundedWorkerError } from "./worker-error.js";
 import type { WorkerProjectSnapshot } from "./workspace-git-base.js";
@@ -67,19 +69,28 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
     await store.ready();
     await presence.ready();
     signal.throwIfAborted();
+    let paused = false;
+    if (!gatewaySubsystems.nodes) {
+      const source = options.resolveHumanPresenceDemand?.();
+      const id = source && options.getConfig().cloudWorkers?.profiles?.[source.profileId]?.provider;
+      paused = Boolean(id && nodeWorkerPaused(options.resolveProvider(id), source?.executionMode));
+    }
     const admission = (presenceInFlight ??= (async () => {
       presenceAdmitted = false;
       const previousDemand = presence.current();
       try {
-        await presence.maintain();
+        await presence.maintain(paused);
         presenceAdmitted = true;
       } finally {
         presenceInFlight = undefined;
-        if (previousDemand || presence.current()) {
+        if (paused || previousDemand || presence.current()) {
           await scheduleInventory();
         }
       }
     })());
+    if (paused) {
+      return admission;
+    }
     const results = await Promise.allSettled([admission, scheduleInventory()]);
     for (const result of results) {
       if (result.status === "rejected") {
@@ -113,12 +124,24 @@ export function createPreparedWorkerPool(options: pool.PoolOptions) {
       return;
     }
     const provider = options.resolveProvider(record.providerId);
+    if (nodeWorkerPaused(provider, record.profileSnapshot.executionMode)) {
+      return;
+    }
     await provider?.notePreparedDemand?.(
       { leaseId: record.leaseId, profile: pool.snapshotSettings(record) },
       { preparationKey: preparation.key, demandAtMs },
     );
   };
   const candidates = (intent: WorkerProviderPreparedIntent) => {
+    if (
+      !gatewaySubsystems.nodes &&
+      nodeWorkerPaused(
+        options.resolveProvider(intent.providerId),
+        intent.profileSnapshot.executionMode,
+      )
+    ) {
+      return [];
+    }
     const preparation =
       intent.profileSnapshot.runtimePreparation ?? intent.profileSnapshot.project?.preparation;
     return preparation

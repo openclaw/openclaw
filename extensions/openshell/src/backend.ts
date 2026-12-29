@@ -1,18 +1,11 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
-import {
-  listAgentWorkspaceMemoryResourceIds,
-  normalizeMemoryArtifactRelativePath,
-  withAgentWorkspaceMemoryCopy,
-  type AgentWorkspaceMemoryCopyV1,
-} from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
-import { isNotFoundPathError, lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
-import { resolveEffectiveEnableState } from "openclaw/plugin-sdk/plugin-config-runtime";
+import { hasNodeErrorCode, lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
+import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import type {
   CreateSandboxBackendParams,
   OpenClawConfig,
@@ -41,7 +34,12 @@ import {
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
-import type { OpenShellFsBridgeContext, OpenShellSandboxBackend } from "./backend.types.js";
+import type {
+  OpenShellFsBridgeContext,
+  OpenShellMirrorSyncContext,
+  OpenShellSandboxBackend,
+  OpenShellSkillsWorkspacePublication,
+} from "./backend.types.js";
 import { createOpenShellSshSession, runOpenShellCli, type OpenShellExecContext } from "./cli.js";
 import { resolveOpenShellPluginConfig, type ResolvedOpenShellPluginConfig } from "./config.js";
 import {
@@ -49,11 +47,15 @@ import {
   withOpenShellCreationSource,
 } from "./creation-source.js";
 import { OpenShellFsBridge } from "./fs-bridge.js";
+import { LEGACY_SKILLS_PUBLICATION_PROBE_PYTHON } from "./legacy-skills-probe.js";
 import {
   captureMirrorBaseline,
   createMirrorShadowMatcher,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+  isMirrorHostOnlyPath,
   isMirrorWorkdir,
+  isOwnedMirrorStage,
+  mirrorPublicationExcludes,
   type MirrorBaselineCapture,
   removeDownloadedWorkspacePath,
   replaceDirectoryContents,
@@ -61,16 +63,21 @@ import {
 } from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
-  orderOpenShellWorkspaceRoots,
+  openShellPublicationPlan,
   resolveOpenShellWorkspaceRoot,
   resolveRemoteMaterializedSkillsWorkspaceDir,
   workspaceShadowPaths,
-  type OpenShellWorkspaceRoot,
 } from "./workspace-roots.js";
+
+type OpenShellSkillsPublicationStore = Pick<
+  PluginStateKeyedStore<OpenShellSkillsWorkspacePublication, 2>,
+  "lookup" | "register" | "delete"
+>;
 
 type CreateOpenShellSandboxBackendFactoryParams = {
   config: OpenClawConfig;
   pluginConfig: ResolvedOpenShellPluginConfig;
+  getPublicationStore?: () => OpenShellSkillsPublicationStore;
 };
 
 type PendingExec = {
@@ -83,39 +90,142 @@ type OpenShellWorkspaceLease = {
   release: () => void;
 };
 
-type MemoryResourceResolutionContext = {
-  resourceIds: readonly string[];
-  commands: Map<string, Promise<SandboxBackendCommandResult>>;
-  resetRoots?: readonly string[];
-  replacedResourceIds: Set<string>;
-};
-type StagedWorkspaceUpload = {
-  copies: AgentWorkspaceMemoryCopyV1["copies"];
-  publish: () => Promise<void>;
-};
+type StagedWorkspaceUpload = { publish: () => Promise<void> };
 
 const openShellWorkspaceOperations = new Map<string, Promise<void>>();
+const openShellSkillsPublicationStates = new Map<string, OpenShellSkillsWorkspacePublication>();
+const openShellSkillsPublicationAvailableEntries = new Map<string, ReadonlySet<string>>();
+const pendingPublishedSkillsWrites = new Set<string>();
+const persistedPartialInventories = new WeakSet<ReadonlySet<string>>();
+const openShellLegacySkillsInspectionPending = new Set<string>();
+type OpenShellSkillsPublicationInspection = {
+  state: OpenShellSkillsWorkspacePublication;
+  availableEntries?: ReadonlySet<string>;
+};
+
+function openShellSkillsPublicationStoreKey(execContext: OpenShellExecContext): string {
+  return createHash("sha256")
+    .update(openShellRuntimeIdentityKey(execContext), "utf8")
+    .digest("hex");
+}
+
+function isOpenShellSkillsWorkspacePublication(
+  value: unknown,
+): value is OpenShellSkillsWorkspacePublication {
+  return value === "uploaded" || value === "empty" || value === "absent" || value === "incomplete";
+}
+
+async function writeOpenShellSkillsPublicationState(
+  execContext: OpenShellExecContext,
+  publicationStore: OpenShellSkillsPublicationStore | undefined,
+  value: OpenShellSkillsWorkspacePublication,
+): Promise<void> {
+  const key = openShellRuntimeIdentityKey(execContext);
+  const storeKey = openShellSkillsPublicationStoreKey(execContext);
+  openShellLegacySkillsInspectionPending.delete(key);
+  openShellSkillsPublicationAvailableEntries.delete(key);
+  pendingPublishedSkillsWrites.delete(key);
+  if (publicationStore) {
+    try {
+      await publicationStore.register(storeKey, value);
+    } catch {
+      if (value !== "incomplete") {
+        pendingPublishedSkillsWrites.add(key);
+      }
+    }
+  }
+  openShellSkillsPublicationStates.set(key, value);
+}
+
+async function deleteOpenShellSkillsPublicationState(
+  execContext: OpenShellExecContext,
+  publicationStore?: OpenShellSkillsPublicationStore,
+): Promise<void> {
+  const key = openShellRuntimeIdentityKey(execContext);
+  openShellSkillsPublicationStates.delete(key);
+  openShellSkillsPublicationAvailableEntries.delete(key);
+  pendingPublishedSkillsWrites.delete(key);
+  openShellLegacySkillsInspectionPending.delete(key);
+  if (publicationStore) {
+    await publicationStore.delete(openShellSkillsPublicationStoreKey(execContext));
+  }
+}
+
+function openShellRuntimeIdentityKey(execContext: OpenShellExecContext): string {
+  const { config, sandboxName } = execContext;
+  return JSON.stringify([
+    config.gatewayEndpoint ?? "",
+    config.gateway ?? "",
+    config.workspace ?? process.env.OPENSHELL_WORKSPACE ?? "",
+    sandboxName,
+  ]);
+}
 let openShellDetachedCreateSupport: { key: string; promise: Promise<boolean> } | undefined;
 const REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT =
   'for root in "$@"; do if [ -d "$root" ] && [ -n "$(ls -A "$root")" ]; then printf "1\\n"; exit 0; fi; done; printf "0\\n"';
-const OPEN_SHELL_CANONICAL_ROOT_PYTHON = `
-import os, sys
-current = os.path.abspath(sys.argv[1])
-missing = []
-while True:
-    try:
-        os.lstat(current)
-    except FileNotFoundError:
-        parent, name = os.path.split(current)
-        if parent == current:
-            raise
-        missing.append(name)
-        current = parent
-    else:
-        os.stat(os.path.join(current, "."))
-        sys.stdout.write(os.path.join(os.path.realpath(current, strict=True), *reversed(missing)))
-        break
-`;
+async function hostSkillsPublicationEntries(
+  root: string,
+  guestKeys: ReadonlySet<string>,
+  signal?: AbortSignal,
+): Promise<{ availableEntries: Set<string>; hasUnpublished: boolean } | undefined> {
+  signal?.throwIfAborted();
+  const rootStats = await lstatIfExists(root, "ENOENT");
+  if (!rootStats?.isDirectory() || rootStats.isSymbolicLink()) {
+    return undefined;
+  }
+  const availableEntries = new Set<string>();
+  let hasUnpublished = false;
+  const walk = async (directory: string, relative: string): Promise<void> => {
+    signal?.throwIfAborted();
+    const isExcluded = mirrorPublicationExcludes(root, relative);
+    const children = await fs.readdir(directory, { encoding: "buffer", withFileTypes: true });
+    for (const child of children) {
+      signal?.throwIfAborted();
+      if (!child.isFile() && !child.isDirectory()) {
+        continue;
+      }
+      const name = child.name.toString("utf8");
+      if (!Buffer.from(name, "utf8").equals(child.name)) {
+        continue;
+      }
+      const rel = relative ? `${relative}/${name}` : name;
+      const full = path.join(directory, name);
+      const key = `${child.isDirectory() ? "d" : "f"}:${rel}`;
+      try {
+        if (await isExcluded(name)) {
+          continue;
+        }
+        if (!guestKeys.has(key)) {
+          if (!child.isDirectory() || !(await isOwnedMirrorStage(full))) {
+            hasUnpublished = true;
+          }
+          continue;
+        }
+        const stats = await lstatIfExists(full, "ENOENT");
+        if (!stats || (child.isDirectory() ? !stats.isDirectory() : !stats.isFile())) {
+          hasUnpublished = true;
+          continue;
+        }
+        if (stats.isDirectory() && (await isOwnedMirrorStage(full))) {
+          hasUnpublished = true;
+          continue;
+        }
+        if (stats.isDirectory()) {
+          await walk(full, rel);
+        }
+        availableEntries.add(key);
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!hasNodeErrorCode(error, "EACCES") && !hasNodeErrorCode(error, "EPERM")) {
+          throw error;
+        }
+        hasUnpublished = true;
+      }
+    }
+  };
+  await walk(root, "");
+  return { availableEntries, hasUnpublished };
+}
 const OPEN_SHELL_GUEST_MUTATION_PYTHON = `
 import os, sys
 guest = sys.argv.pop(1)
@@ -203,13 +313,95 @@ export function createOpenShellSandboxBackendFactory(
       scopeKey: createParams.scopeKey,
       registeredRuntimeIds: createParams.registeredRuntimeIds,
     });
+    const execContext: OpenShellExecContext = { config: params.pluginConfig, sandboxName };
+    const runtimeKey = openShellRuntimeIdentityKey(execContext);
+    openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
+    const mirrorMode = params.pluginConfig.mode === "mirror";
+    const canPublishSkills =
+      mirrorMode &&
+      createParams.cfg.workspaceAccess === "rw" &&
+      Boolean(createParams.skillsWorkspaceDir);
+    const hasPublicationStoreProvider = Boolean(params.getPublicationStore);
+    let publicationStore: OpenShellSkillsPublicationStore | undefined;
+    if (canPublishSkills) {
+      try {
+        publicationStore = params.getPublicationStore?.();
+      } catch {
+        publicationStore = undefined;
+      }
+    }
+    const storeKey = openShellSkillsPublicationStoreKey(execContext);
+    const registeredRuntime = createParams.registeredRuntimeIds?.includes(sandboxName) ?? false;
+    const currentMemoryState = openShellSkillsPublicationStates.get(runtimeKey);
+    if (canPublishSkills) {
+      if (!publicationStore) {
+        if (hasPublicationStoreProvider) {
+          openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+          if (registeredRuntime) {
+            openShellLegacySkillsInspectionPending.add(runtimeKey);
+          }
+        }
+      } else if (
+        !registeredRuntime ||
+        currentMemoryState === undefined ||
+        currentMemoryState === "incomplete"
+      ) {
+        // Reconcile unresolved attachments with the durable row, but require a
+        // fresh guest inspection before using it even when the row is settled.
+        let lookupFailed = false;
+        let stored: unknown = undefined;
+        try {
+          stored = await publicationStore.lookup(storeKey);
+        } catch {
+          lookupFailed = true;
+        }
+        if (lookupFailed) {
+          openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+          if (registeredRuntime) {
+            openShellLegacySkillsInspectionPending.add(runtimeKey);
+          }
+        } else if (stored === undefined) {
+          if (registeredRuntime) {
+            openShellLegacySkillsInspectionPending.add(runtimeKey);
+            openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+          } else {
+            openShellSkillsPublicationStates.set(runtimeKey, "absent");
+            try {
+              await publicationStore.register(storeKey, "absent");
+            } catch {
+              openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+            }
+          }
+        } else if (
+          isOpenShellSkillsWorkspacePublication(stored) &&
+          (registeredRuntime || stored === "absent")
+        ) {
+          openShellSkillsPublicationStates.set(runtimeKey, stored);
+          if (registeredRuntime) {
+            openShellLegacySkillsInspectionPending.add(runtimeKey);
+          } else {
+            openShellLegacySkillsInspectionPending.delete(runtimeKey);
+          }
+        } else {
+          openShellSkillsPublicationStates.set(runtimeKey, "absent");
+          openShellLegacySkillsInspectionPending.delete(runtimeKey);
+          try {
+            await publicationStore.delete(storeKey);
+            await publicationStore.register(storeKey, "absent");
+          } catch {
+            openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+          }
+        }
+      }
+    }
     const impl = new OpenShellSandboxBackendImpl({
       config: params.config,
       createParams,
-      execContext: { config: params.pluginConfig, sandboxName },
+      execContext,
       legacyRuntimeAdopted,
       remoteWorkspaceDir: params.pluginConfig.remoteWorkspaceDir,
       remoteAgentWorkspaceDir: params.pluginConfig.remoteAgentWorkspaceDir,
+      ...(publicationStore === undefined ? {} : { publicationStore }),
     });
     return impl.asHandle();
   };
@@ -217,6 +409,7 @@ export function createOpenShellSandboxBackendFactory(
 
 export function createOpenShellSandboxBackendManager(params: {
   pluginConfig: ResolvedOpenShellPluginConfig;
+  getPublicationStore?: () => OpenShellSkillsPublicationStore;
 }): SandboxBackendManager {
   return {
     async describeRuntime({ entry, config }) {
@@ -248,6 +441,14 @@ export function createOpenShellSandboxBackendManager(params: {
       if (result.code !== 0) {
         throw new Error(result.stderr.trim() || "openshell sandbox delete failed");
       }
+      if (execContext.config.mode === "mirror") {
+        try {
+          const publicationStore = params.getPublicationStore?.();
+          await deleteOpenShellSkillsPublicationState(execContext, publicationStore);
+        } catch {
+          // Preserve settlement of the completed remote deletion; stale metadata is cleared on the next runtime creation.
+        }
+      }
     },
   };
 }
@@ -256,7 +457,237 @@ class OpenShellSandboxBackendImpl {
   private handle: OpenShellSandboxBackend | null = null;
   private ensurePromise: Promise<void> | null = null;
   private remoteSeedPending = false;
-  private readonly workspaceAdmission = new AsyncLocalStorage<{ active: boolean }>();
+
+  private getSkillsWorkspacePublication(): OpenShellSkillsWorkspacePublication | undefined {
+    return openShellSkillsPublicationStates.get(
+      openShellRuntimeIdentityKey(this.params.execContext),
+    );
+  }
+
+  private getSkillsWorkspacePublicationAvailableEntries(): ReadonlySet<string> | undefined {
+    return openShellSkillsPublicationAvailableEntries.get(
+      openShellRuntimeIdentityKey(this.params.execContext),
+    );
+  }
+
+  private async setSkillsWorkspacePublication(
+    value: OpenShellSkillsWorkspacePublication | undefined,
+  ): Promise<void> {
+    if (this.params.execContext.config.mode !== "mirror") {
+      return;
+    }
+    if (value === undefined) {
+      await deleteOpenShellSkillsPublicationState(
+        this.params.execContext,
+        this.params.publicationStore,
+      );
+      return;
+    }
+    await writeOpenShellSkillsPublicationState(
+      this.params.execContext,
+      this.params.publicationStore,
+      value,
+    );
+  }
+
+  private legacySkillsInspectionSignal(signal?: AbortSignal): AbortSignal {
+    const timeoutMs = this.params.execContext.config.timeoutMs;
+    if (timeoutMs <= 0) {
+      return signal ?? new AbortController().signal;
+    }
+    const deadline = AbortSignal.timeout(timeoutMs);
+    return signal ? AbortSignal.any([signal, deadline]) : deadline;
+  }
+
+  async resolveLegacySkillsWorkspacePublication(
+    signal?: AbortSignal,
+    allowTransient = false,
+  ): Promise<void> {
+    const runtimeKey = openShellRuntimeIdentityKey(this.params.execContext);
+    if (!openShellLegacySkillsInspectionPending.has(runtimeKey)) {
+      const settled = openShellSkillsPublicationStates.get(runtimeKey);
+      if (
+        pendingPublishedSkillsWrites.has(runtimeKey) &&
+        settled &&
+        settled !== "incomplete" &&
+        this.params.publicationStore
+      ) {
+        signal?.throwIfAborted();
+        try {
+          await this.params.publicationStore.register(
+            openShellSkillsPublicationStoreKey(this.params.execContext),
+            settled,
+          );
+          pendingPublishedSkillsWrites.delete(runtimeKey);
+        } catch {
+          // Retry on the next admission without replaying the upload.
+        }
+      }
+      return;
+    }
+    let inspection: OpenShellSkillsPublicationInspection;
+    try {
+      inspection = await this.inspectLegacySkillsWorkspacePublication(
+        this.legacySkillsInspectionSignal(signal),
+      );
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
+      openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+      openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
+      return;
+    }
+    const previous = openShellSkillsPublicationAvailableEntries.get(runtimeKey);
+    const alreadyPartial =
+      inspection.state === "incomplete" &&
+      previous !== undefined &&
+      persistedPartialInventories.has(previous);
+    let persisted = true;
+    if (this.params.publicationStore && !alreadyPartial) {
+      try {
+        await this.params.publicationStore.register(
+          openShellSkillsPublicationStoreKey(this.params.execContext),
+          inspection.state,
+        );
+      } catch {
+        // A read-only probe, unlike a destructive publication, needs no durable
+        // commit to describe the current view. Reinspect on every subsequent use.
+        persisted = false;
+        if (!allowTransient) {
+          openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+          openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
+          return;
+        }
+      }
+    }
+    signal?.throwIfAborted();
+    if (persisted && inspection.state !== "incomplete") {
+      openShellLegacySkillsInspectionPending.delete(runtimeKey);
+    }
+    openShellSkillsPublicationStates.set(runtimeKey, inspection.state);
+    if (inspection.availableEntries && (inspection.state === "incomplete" || !persisted)) {
+      if (persisted && this.params.publicationStore) {
+        persistedPartialInventories.add(inspection.availableEntries);
+      }
+      openShellSkillsPublicationAvailableEntries.set(runtimeKey, inspection.availableEntries);
+    } else {
+      openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
+    }
+  }
+
+  private async inspectLegacySkillsWorkspacePublication(
+    signal?: AbortSignal,
+  ): Promise<OpenShellSkillsPublicationInspection> {
+    signal?.throwIfAborted();
+    const getResult = await this.runCli(
+      ["sandbox", "get", this.params.execContext.sandboxName, "--output", "json"],
+      undefined,
+      undefined,
+      signal,
+    );
+    signal?.throwIfAborted();
+    if (getResult.code !== 0) {
+      if (this.params.legacyRuntimeAdopted) {
+        throw this.buildLegacyRuntimeUnavailableError(getResult.stderr.trim());
+      }
+      if (/\bsandbox not found\b/iu.test(getResult.stderr)) {
+        return { state: "absent" };
+      }
+      throw new Error(getResult.stderr.trim() || "openshell sandbox get failed");
+    }
+    if (!hasTrustedOpenShellCreationSource(getResult.stdout)) {
+      throw new Error(
+        `OpenShell sandbox ${JSON.stringify(this.params.execContext.sandboxName)} has no verified creation-source provenance.`,
+      );
+    }
+    if (this.params.legacyRuntimeAdopted) {
+      const phase = parseOpenShellSandboxPhase(getResult.stdout);
+      if (!phase) {
+        throw this.buildLegacyRuntimeUnavailableError(
+          "OpenShell did not report a lifecycle phase for this sandbox.",
+        );
+      }
+      if (phase !== "Ready") {
+        throw this.buildLegacyRuntimeUnavailableError(`OpenShell reports phase "${phase}".`);
+      }
+    }
+    const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
+      this.params.remoteWorkspaceDir,
+    );
+    const result = await this.runRemoteShellScriptInternal({
+      script: 'python_script="$1"; shift; python3 -c "$python_script" "$@"',
+      args: [LEGACY_SKILLS_PUBLICATION_PROBE_PYTHON, remoteSkillsWorkspaceDir],
+      allowFailure: true,
+      signal,
+    });
+    if (result.code !== 0) {
+      throw new Error("legacy skills publication probe failed");
+    }
+    const output = result.stdout.toString("utf8").trim();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(output);
+    } catch {
+      throw new Error("legacy skills publication probe returned an invalid result");
+    }
+    if (!parsed || typeof parsed !== "object" || !("status" in parsed)) {
+      throw new Error("legacy skills publication probe returned an invalid result");
+    }
+    if (parsed.status === "absent") {
+      return { state: "absent" };
+    }
+    if (parsed.status !== "entries" || !("entries" in parsed) || !Array.isArray(parsed.entries)) {
+      throw new Error("legacy skills publication probe returned an invalid result");
+    }
+    const guestKeys = new Set<string>();
+    const entries: unknown[] = parsed.entries;
+    for (const entry of entries) {
+      if (
+        !entry ||
+        typeof entry !== "object" ||
+        !("type" in entry) ||
+        (entry.type !== "d" && entry.type !== "f" && entry.type !== "unrepresentable") ||
+        !("path" in entry) ||
+        typeof entry.path !== "string"
+      ) {
+        throw new Error("legacy skills publication probe returned an invalid result");
+      }
+      if (entry.type === "unrepresentable") {
+        guestKeys.add(`u:${entry.path}/`);
+      } else {
+        guestKeys.add(`${entry.type}:${entry.path}`);
+      }
+    }
+    const skillsWorkspaceDir = this.params.createParams.skillsWorkspaceDir;
+    if (!skillsWorkspaceDir) {
+      return { state: "incomplete" };
+    }
+    const hostEntries = await hostSkillsPublicationEntries(skillsWorkspaceDir, guestKeys, signal);
+    if (hostEntries === undefined) {
+      return { state: guestKeys.size === 0 ? "empty" : "incomplete" };
+    }
+    const { availableEntries, hasUnpublished } = hostEntries;
+    if (!hasUnpublished && availableEntries.size === guestKeys.size) {
+      return { state: "uploaded", availableEntries };
+    }
+    availableEntries.add("d:");
+    for (const key of guestKeys) {
+      if (availableEntries.has(key)) {
+        continue;
+      }
+      availableEntries.delete("d:");
+      const relative = key.slice(2);
+      for (
+        let slash = relative.indexOf("/");
+        slash >= 0;
+        slash = relative.indexOf("/", slash + 1)
+      ) {
+        availableEntries.delete("d:" + relative.slice(0, slash));
+      }
+    }
+    return { state: "incomplete", availableEntries };
+  }
 
   constructor(
     private readonly params: {
@@ -266,6 +697,7 @@ class OpenShellSandboxBackendImpl {
       legacyRuntimeAdopted: boolean;
       remoteWorkspaceDir: string;
       remoteAgentWorkspaceDir: string;
+      publicationStore?: OpenShellSkillsPublicationStore;
     },
   ) {}
 
@@ -291,7 +723,6 @@ class OpenShellSandboxBackendImpl {
       workdirRoots: [this.params.remoteWorkspaceDir, this.params.remoteAgentWorkspaceDir],
       remoteWorkspaceDir: this.params.remoteWorkspaceDir,
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
-      resolveMemoryResource: (remotePath, signal) => this.resolveMemoryResource(remotePath, signal),
       buildExecSpec: async ({ command, workdir, env, usePty }) => {
         const pending = await this.prepareExec({ command, workdir, env, usePty });
         return {
@@ -318,187 +749,26 @@ class OpenShellSandboxBackendImpl {
     return handle;
   }
 
-  private async resolveMemoryResource(
-    remotePath: string,
-    signal?: AbortSignal,
-    resolution?: MemoryResourceResolutionContext,
-  ) {
-    const worker = this.params.execContext.config.worker;
-    if (!worker) {
-      return undefined;
-    }
-    const segments = remotePath.split("/");
-    if (
-      !segments.some((_, index) =>
-        normalizeMemoryArtifactRelativePath(segments.slice(index).join("/")),
-      )
-    ) {
-      return undefined;
-    }
-    const fileTransfer = resolveEffectiveEnableState({
-      id: "file-transfer",
-      origin: "bundled",
-      rootConfig: this.params.config,
-      enabledByDefault: true,
-    }).enabled
-      ? asOptionalRecord(this.params.config.plugins?.entries?.["file-transfer"]?.config)
-      : undefined;
-    const retained = (
-      resolution?.resourceIds ?? (await listAgentWorkspaceMemoryResourceIds())
-    ).flatMap((id) => {
-      const parsed: unknown = safeParseJson(id);
-      return Array.isArray(parsed) &&
-        parsed.length === 3 &&
-        parsed[0] === "node" &&
-        typeof parsed[1] === "string" &&
-        typeof parsed[2] === "string"
-        ? [{ nodeId: parsed[1], remoteRoot: parsed[2] }]
-        : [];
-    });
-    const configured = [
-      ...Object.values(asOptionalRecord(fileTransfer?.workspaces) ?? {}),
-      ...retained,
-    ].flatMap((value) => {
-      const entry = asOptionalRecord(value);
-      return typeof entry?.remoteRoot === "string" &&
-        path.posix.isAbsolute(entry.remoteRoot) &&
-        typeof entry.nodeId === "string"
-        ? [{ nodeId: entry.nodeId, root: path.posix.resolve(entry.remoteRoot) }]
-        : [];
-    });
-    if (configured.length === 0) {
-      return undefined;
-    }
-    const run = (command: SandboxBackendCommandParams) => {
-      if (!resolution) {
-        return this.runRemoteShellScript(command);
-      }
-      const key = JSON.stringify([command.script, command.args]);
-      let pending = resolution.commands.get(key);
-      if (!pending) {
-        pending = this.runRemoteShellScriptInternal(command);
-        resolution.commands.set(key, pending);
-      }
-      return pending;
-    };
-    const result = await run({
-      script: 'exec env "$1" "$2" "$3" node identity --json',
-      args: [
-        `OPENCLAW_STATE_DIR=${worker.stateDir}`,
-        `OPENCLAW_CONFIG_PATH=${path.posix.join(worker.stateDir, "openclaw.json")}`,
-        worker.nodeCommand,
-      ],
-      allowFailure: true,
-      signal,
-    });
-    const identity = asOptionalRecord(safeParseJson(result.stdout.toString("utf8")));
-    if (
-      result.code !== 0 ||
-      typeof identity?.deviceId !== "string" ||
-      !/^[a-f0-9]{64}$/.test(identity.deviceId)
-    ) {
-      throw new Error("Could not identify the OpenShell canonical workspace node");
-    }
-    const matches = new Map<string, { version: 1; id: string; relativePath: string }>();
-    const roots = new Set(
-      configured.filter((entry) => entry.nodeId === identity.deviceId).map((entry) => entry.root),
-    );
-    for (const configuredRoot of roots) {
-      const resolved = await run({
-        script: 'python_script="$1"; shift; exec python3 -c "$python_script" "$@"',
-        args: [OPEN_SHELL_CANONICAL_ROOT_PYTHON, configuredRoot],
-        allowFailure: true,
-        signal,
-      });
-      const observedRoot = resolved.stdout.toString("utf8");
-      let canonicalRoot = observedRoot;
-      const containingReset = resolution?.resetRoots?.find(
-        (root) => root !== configuredRoot && isOpenShellRemotePathInside(root, configuredRoot),
-      );
-      if (containingReset) {
-        const enclosing = await run({
-          script: 'python_script="$1"; shift; exec python3 -c "$python_script" "$@"',
-          args: [OPEN_SHELL_CANONICAL_ROOT_PYTHON, containingReset],
-          allowFailure: true,
-          signal,
-        });
-        if (enclosing.code !== 0 || enclosing.stdout.toString("utf8") !== containingReset) {
-          throw new Error("Could not validate the OpenShell mirror reset root");
-        }
-        canonicalRoot = configuredRoot;
-      }
-      if ((!containingReset && resolved.code !== 0) || !path.posix.isAbsolute(canonicalRoot)) {
-        if (normalizeMemoryArtifactRelativePath(path.posix.relative(configuredRoot, remotePath))) {
-          throw new Error("Could not resolve the OpenShell canonical workspace root");
-        }
-        continue;
-      }
-      const relativePath = normalizeMemoryArtifactRelativePath(
-        path.posix.relative(canonicalRoot, remotePath),
-      );
-      if (!relativePath) {
-        continue;
-      }
-      if (canonicalRoot !== configuredRoot) {
-        throw new Error(
-          "File Transfer canonical workspace must use its resolved root: " + canonicalRoot,
-        );
-      }
-      const id = JSON.stringify(["node", identity.deviceId, canonicalRoot]);
-      if (containingReset && (resolved.code !== 0 || observedRoot !== canonicalRoot)) {
-        resolution?.replacedResourceIds.add(id);
-      }
-      matches.set(id, { version: 1, id, relativePath });
-    }
-    if (matches.size > 1) {
-      throw new Error("OpenShell memory mutation overlaps multiple canonical workspaces");
-    }
-    return matches.values().next().value;
-  }
-
-  private createRemoteMemoryReader(sandbox?: OpenShellFsBridgeContext): SandboxFsBridge {
-    const { createParams, remoteWorkspaceDir, remoteAgentWorkspaceDir, execContext } = this.params;
-    return createRemoteShellSandboxFsBridge({
-      sandbox: sandbox ?? {
-        workspaceDir: createParams.workspaceDir,
-        agentWorkspaceDir: createParams.agentWorkspaceDir,
-        skillsWorkspaceDir: createParams.skillsWorkspaceDir,
-        workspaceAccess: createParams.cfg.workspaceAccess,
-        containerName: execContext.sandboxName,
-        containerWorkdir: remoteWorkspaceDir,
-        docker: createParams.cfg.docker,
-      },
-      runtime: {
-        remoteWorkspaceDir,
-        remoteAgentWorkspaceDir,
-        runRemoteShellScript: (command) => this.runRemoteShellScriptInternal(command),
-      },
-    });
-  }
-
   private createMirrorFsBridge(sandbox: OpenShellFsBridgeContext): SandboxFsBridge {
-    const remote = this.createRemoteMemoryReader(sandbox);
     const bridge = new OpenShellFsBridge(sandbox, {
+      publicationPlan: this.publicationPlan(),
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
+      skillsWorkspacePublication: () => this.getSkillsWorkspacePublication(),
+      skillsWorkspacePublicationAvailableEntries: () =>
+        this.getSkillsWorkspacePublicationAvailableEntries(),
+      resolveLegacySkillsWorkspacePublication: (signal, allowTransient) =>
+        this.resolveLegacySkillsWorkspacePublication(signal, allowTransient),
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),
-      syncLocalPathToRemote: (localPath, remotePath) =>
-        this.syncLocalPathToRemote(localPath, remotePath),
+      syncLocalPathToRemote: (localPath, remotePath, context) =>
+        this.syncLocalPathToRemote(localPath, remotePath, context),
     });
     return {
       get pathMappings() {
         return bridge.pathMappings;
       },
       resolvePath: (params) => bridge.resolvePath(params),
-      withMemoryMutation: (operation, signal) => this.runWorkspaceOperation(operation, signal),
-      resolveMemoryResource: (params) =>
-        this.runWorkspaceOperation(
-          () => this.resolveMemoryResource(bridge.resolvePath(params).containerPath, params.signal),
-          params.signal,
-        ),
-      readMemoryResource: (params) =>
-        remote.readFile({ ...params, filePath: bridge.resolvePath(params).containerPath }),
       readFile: (params) =>
         this.runWorkspaceOperation(() => bridge.readFile(params), params.signal),
       readDirectory: (params) =>
@@ -511,6 +781,40 @@ class OpenShellSandboxBackendImpl {
       remove: (params) => this.runWorkspaceOperation(() => bridge.remove(params), params.signal),
       rename: (params) => this.runWorkspaceOperation(() => bridge.rename(params), params.signal),
       stat: (params) => this.runWorkspaceOperation(() => bridge.stat(params), params.signal),
+      statCopySource: (params) =>
+        this.runWorkspaceOperation(() => bridge.statCopySource(params), params.signal),
+      copySourceAdmission: {
+        readPublishedDirectory: async ({ filePath, signal }) => {
+          if (!bridge.usesPublishedDirectory(filePath)) {
+            return undefined;
+          }
+          const guest = createRemoteShellSandboxFsBridge({
+            sandbox,
+            runtime: this.asHandle(),
+            mirrorListing: bridge.publishedDirectoryRules(filePath),
+          });
+          if (!guest.copySourceAdmission) {
+            throw new Error("OpenShell guest directory admission is unavailable");
+          }
+          const containerPath = bridge.resolvePath({ filePath }).containerPath;
+          const entries = await guest.copySourceAdmission.readDirectory({
+            filePath: containerPath,
+            signal,
+            expectedPolicyPath: containerPath,
+          });
+          return bridge.eligiblePublishedEntries(filePath, entries);
+        },
+        resolvePolicyPaths: (params) =>
+          this.runWorkspaceOperation(
+            () => bridge.copySourceAdmission.resolvePolicyPaths(params),
+            params.signal,
+          ),
+        readDirectory: (params) =>
+          this.runWorkspaceOperation(
+            () => bridge.copySourceAdmission.readDirectory(params),
+            params.signal,
+          ),
+      },
     };
   }
 
@@ -519,30 +823,19 @@ class OpenShellSandboxBackendImpl {
     signal?: AbortSignal,
   ): Promise<T> {
     signal?.throwIfAborted();
-    if (this.workspaceAdmission.getStore()?.active) {
-      return operation();
-    }
     const lease = await this.acquireWorkspaceLease();
-    const admission = { active: true };
     try {
       signal?.throwIfAborted();
-      return await this.workspaceAdmission.run(admission, operation);
+      return await operation();
     } finally {
-      admission.active = false;
       lease.release();
     }
   }
 
   private async acquireWorkspaceLease(): Promise<OpenShellWorkspaceLease> {
-    const { config, sandboxName } = this.params.execContext;
     const keys = [
       `host:${await canonicalPathFromExistingAncestor(this.params.createParams.workspaceDir)}`,
-      `runtime:${JSON.stringify([
-        config.gatewayEndpoint ?? "",
-        config.gateway ?? "",
-        config.workspace ?? process.env.OPENSHELL_WORKSPACE ?? "",
-        sandboxName,
-      ])}`,
+      `runtime:${openShellRuntimeIdentityKey(this.params.execContext)}`,
     ].toSorted();
     const acquired = createDeferred<() => void>();
     void enqueueKeyedTask({
@@ -762,6 +1055,7 @@ class OpenShellSandboxBackendImpl {
   ): Promise<SandboxBackendCommandResult> {
     const session = await createOpenShellSshSession({
       context: this.params.execContext,
+      ...(params.signal === undefined ? {} : { signal: params.signal }),
     });
     try {
       return await runSshSandboxCommand({
@@ -782,10 +1076,19 @@ class OpenShellSandboxBackendImpl {
     }
   }
 
-  async syncLocalPathToRemote(localPath: string, remotePath: string): Promise<void> {
+  async syncLocalPathToRemote(
+    localPath: string,
+    remotePath: string,
+    context: OpenShellMirrorSyncContext,
+  ): Promise<void> {
     await this.ensureSandboxExists();
     await this.maybeSeedRemoteWorkspace();
     const target = this.resolveRemoteTarget(remotePath);
+    const localRelative = path.relative(context.localRoot, localPath);
+    const localParts = localRelative ? localRelative.split(path.sep) : [];
+    if (await isMirrorHostOnlyPath(context.localRoot, localParts, context.depthOffset)) {
+      throw new Error(`OpenShell mirror path is host-only and cannot be synced: ${remotePath}`);
+    }
     const stats = await lstatIfExists(localPath, "ENOENT");
     if (!stats || stats.isSymbolicLink()) {
       await this.removeRemotePath(remotePath, { recursive: true, ignoreMissing: true });
@@ -804,43 +1107,14 @@ class OpenShellSandboxBackendImpl {
           : path.posix.dirname(target.relativePath),
       ],
     });
-    const destination = await this.resolveMemoryResource(remotePath);
-    if (!destination) {
-      await this.uploadFileToRemote(localPath, remotePath);
-      return;
-    }
-    const sourceWorkspaceDir = this.workspaceUploadRoots()
-      .toReversed()
-      .find((root) => isOpenShellRemotePathInside(root.remote, remotePath))?.local;
-    if (!sourceWorkspaceDir) {
-      throw new Error("OpenShell mirror source has no workspace owner");
-    }
-    const reader = this.createRemoteMemoryReader();
-    await withAgentWorkspaceMemoryCopy({
-      version: 1,
-      copies: [
-        {
-          sourceWorkspaceDir,
-          sourceRelativePath: path
-            .relative(sourceWorkspaceDir, localPath)
-            .split(path.sep)
-            .join("/"),
-          content: await fs.readFile(localPath),
-          destination,
-          readDestination: async () => {
-            try {
-              return await reader.readFile({ filePath: remotePath });
-            } catch (error) {
-              if (isNotFoundPathError(error)) {
-                return undefined;
-              }
-              throw error;
-            }
-          },
-        },
-      ],
-      publish: () => this.uploadFileToRemote(localPath, remotePath),
-    });
+    await withTempWorkspace(
+      { rootDir: resolveOpenShellTmpRoot(), prefix: "openclaw-openshell-upload-" },
+      async ({ dir }) => {
+        const stagedPath = path.join(dir, path.basename(localPath));
+        await fs.copyFile(localPath, stagedPath);
+        await this.uploadFileToRemote(stagedPath, remotePath);
+      },
+    );
   }
 
   private async uploadFileToRemote(localPath: string, remotePath: string): Promise<void> {
@@ -857,12 +1131,18 @@ class OpenShellSandboxBackendImpl {
     );
   }
 
-  private async runCli(args: string[], failureMessage?: string, timeoutMs?: number) {
+  private async runCli(
+    args: string[],
+    failureMessage?: string,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ) {
     const result = await runOpenShellCli({
       context: this.params.execContext,
       args,
       cwd: this.params.createParams.workspaceDir,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(signal === undefined ? {} : { signal }),
     });
     if (failureMessage && result.code !== 0) {
       throw new Error(result.stderr.trim() || failureMessage);
@@ -1061,30 +1341,20 @@ class OpenShellSandboxBackendImpl {
     );
   }
 
-  private workspaceUploadRoots(): Array<{
-    remote: string;
-    local: string;
-    owner: "workspace" | "agent";
-  }> {
+  private publicationPlan() {
     const { createParams, remoteWorkspaceDir, remoteAgentWorkspaceDir } = this.params;
-    const roots: OpenShellWorkspaceRoot<string>[] = [
-      { remote: remoteWorkspaceDir, owner: "workspace", value: createParams.workspaceDir },
-    ];
-    if (
-      createParams.cfg.workspaceAccess !== "none" &&
-      path.resolve(createParams.agentWorkspaceDir) !== path.resolve(createParams.workspaceDir)
-    ) {
-      roots.push({
-        remote: remoteAgentWorkspaceDir,
-        owner: "agent",
-        value: createParams.agentWorkspaceDir,
-      });
-    }
-    return orderOpenShellWorkspaceRoots(roots).map(({ remote, owner, value: local }) => ({
-      remote,
-      local,
-      owner,
-    }));
+    return openShellPublicationPlan({
+      workspaceDir: createParams.workspaceDir,
+      agentWorkspaceDir: createParams.agentWorkspaceDir,
+      skillsWorkspaceDir: createParams.skillsWorkspaceDir,
+      workspaceAccess: createParams.cfg.workspaceAccess,
+      remoteWorkspaceDir,
+      remoteAgentWorkspaceDir,
+    });
+  }
+
+  private workspaceUploadRoots() {
+    return this.publicationPlan().workspaces;
   }
 
   private async syncWorkspaceToRemote(
@@ -1098,16 +1368,10 @@ class OpenShellSandboxBackendImpl {
         await this.withStagedSkillsUpload(
           async (skills) => {
             const all = skills ? [...plans, skills] : plans;
-            await withAgentWorkspaceMemoryCopy({
-              version: 1,
-              copies: all.flatMap((plan) => plan.copies),
-              publish: async () => {
-                for (const plan of all) {
-                  await plan.publish();
-                }
-                published?.();
-              },
-            });
+            for (const plan of all) {
+              await plan.publish();
+            }
+            published?.();
           },
           roots.map((uploadRoot) => uploadRoot.remote),
         );
@@ -1133,7 +1397,6 @@ class OpenShellSandboxBackendImpl {
           stage(index + 1, [
             ...plans,
             {
-              copies: plan.copies,
               publish: async () => {
                 await this.resetRemoteUploadRoot(root.remote, containingRoot?.remote);
                 await plan.publish();
@@ -1141,32 +1404,42 @@ class OpenShellSandboxBackendImpl {
             },
           ]),
         workspaceShadowPaths(root.remote, roots.slice(index + 1)),
-        roots.map((uploadRoot) => uploadRoot.remote),
       );
     };
     await stage(0, []);
   }
 
   private async resetRemoteUploadRoot(remote: string, containingRoot?: string): Promise<void> {
+    const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
+      this.params.remoteWorkspaceDir,
+    );
+    const normalizedRemote = normalizeRemotePath(remote);
+    const normalizedRemoteSkills = normalizeRemotePath(remoteSkillsWorkspaceDir);
+    const affectsSkills =
+      this.params.createParams.cfg.workspaceAccess === "rw" &&
+      Boolean(this.params.createParams.skillsWorkspaceDir) &&
+      isOpenShellRemotePathInside(normalizedRemote, normalizedRemoteSkills);
+    if (affectsSkills) {
+      await this.setSkillsWorkspacePublication("incomplete");
+    }
     await this.runRemoteShellScriptInternal({
       script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\nfind "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +`,
       args: [remote, containingRoot ?? remote, containingRoot ? "1" : "0"],
     });
+    if (affectsSkills && normalizedRemote !== normalizedRemoteSkills) {
+      await this.setSkillsWorkspacePublication("absent");
+    }
   }
 
   private async withStagedSkillsUpload(
     run: (plan: StagedWorkspaceUpload | undefined) => Promise<void>,
     resetRoots: readonly string[] = [],
   ): Promise<void> {
-    if (
-      this.params.createParams.cfg.workspaceAccess !== "rw" ||
-      !this.params.createParams.skillsWorkspaceDir
-    ) {
+    const skills = this.publicationPlan().skills;
+    if (!skills) {
       return await run(undefined);
     }
-    const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
-      this.params.remoteWorkspaceDir,
-    );
+    const remoteSkillsWorkspaceDir = skills.remote;
     await this.runRemoteShellScriptInternal({
       script: ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT,
       args: [
@@ -1176,33 +1449,34 @@ class OpenShellSandboxBackendImpl {
         "1",
       ],
     });
-    const stats = await lstatIfExists(this.params.createParams.skillsWorkspaceDir, "ENOENT");
+    const stats = await lstatIfExists(skills.local, "ENOENT");
     const clear = () =>
       this.resetRemoteUploadRoot(remoteSkillsWorkspaceDir, this.params.remoteWorkspaceDir);
     if (!stats?.isDirectory() || stats.isSymbolicLink()) {
-      return await run({ copies: [], publish: clear });
+      await run({
+        publish: async () => {
+          await clear();
+          await this.setSkillsWorkspacePublication("empty");
+        },
+      });
+      return;
     }
-    await this.withStagedUpload(
-      this.params.createParams.skillsWorkspaceDir,
-      remoteSkillsWorkspaceDir,
-      undefined,
-      (plan) =>
-        run({
-          copies: plan.copies,
-          publish: async () => {
-            await clear();
-            await plan.publish();
-          },
-        }),
-      [],
-      resetRoots,
+    await this.withStagedUpload(skills.local, remoteSkillsWorkspaceDir, undefined, (plan) =>
+      run({
+        publish: async () => {
+          await clear();
+          await this.setSkillsWorkspacePublication("incomplete");
+          await plan.publish();
+          await this.setSkillsWorkspacePublication("uploaded");
+        },
+      }),
     );
   }
 
   private async syncSkillsWorkspaceToRemote(): Promise<void> {
     await this.withStagedSkillsUpload(async (plan) => {
       if (plan) {
-        await withAgentWorkspaceMemoryCopy({ version: 1, ...plan });
+        await plan.publish();
       }
     });
   }
@@ -1242,7 +1516,6 @@ class OpenShellSandboxBackendImpl {
     baseline: MirrorBaselineCapture | undefined,
     run: (plan: StagedWorkspaceUpload) => Promise<void>,
     shadows: readonly string[] = [],
-    resetRoots: readonly string[] = [],
   ): Promise<void> {
     await withTempWorkspace(
       { rootDir: resolveOpenShellTmpRoot(), prefix: "openclaw-openshell-upload-" },
@@ -1260,69 +1533,9 @@ class OpenShellSandboxBackendImpl {
         if (baseline) {
           await captureMirrorBaseline(stagedRoot, baseline, localPath);
         }
-        const resolution: MemoryResourceResolutionContext | undefined = this.params.execContext
-          .config.worker
-          ? {
-              resourceIds: await listAgentWorkspaceMemoryResourceIds(),
-              commands: new Map(),
-              resetRoots,
-              replacedResourceIds: new Set(),
-            }
-          : undefined;
-        const reader = resolution && this.createRemoteMemoryReader();
         const entries = (await fs.readdir(stagedRoot)).toSorted();
-        const copies: Array<AgentWorkspaceMemoryCopyV1["copies"][number]> = [];
-        let publishing = false;
-        for (const entry of entries) {
-          const collect = async (relativePath: string): Promise<void> => {
-            const stagedPath = path.join(stagedRoot, relativePath);
-            const stats = await fs.lstat(stagedPath);
-            if (stats.isDirectory()) {
-              for (const name of (await fs.readdir(stagedPath)).toSorted()) {
-                await collect(path.join(relativePath, name));
-              }
-              return;
-            }
-            if (!stats.isFile() || !relativePath.endsWith(".md") || !resolution || !reader) {
-              return;
-            }
-            const sourceRelativePath = relativePath.split(path.sep).join("/");
-            const target = path.posix.join(remotePath, sourceRelativePath);
-            const destination = await this.resolveMemoryResource(target, undefined, resolution);
-            if (!destination) {
-              return;
-            }
-            copies.push({
-              sourceWorkspaceDir: localPath,
-              sourceRelativePath,
-              content: await fs.readFile(stagedPath),
-              destination,
-              readDestination: async () => {
-                if (!publishing && resolution.replacedResourceIds.has(destination.id)) {
-                  return undefined;
-                }
-                try {
-                  const destinationStats = await reader.stat({ filePath: target });
-                  return destinationStats?.type === "file"
-                    ? await reader.readFile({ filePath: target })
-                    : undefined;
-                } catch (error: unknown) {
-                  if (isNotFoundPathError(error)) {
-                    return undefined;
-                  }
-                  throw error;
-                }
-              },
-            });
-          };
-          if (resolution) {
-            await collect(entry);
-          }
-        }
         await run({
-          copies,
           publish: async () => {
-            publishing = true;
             for (const entry of entries) {
               await this.uploadFileToRemote(
                 path.join(stagedRoot, entry),

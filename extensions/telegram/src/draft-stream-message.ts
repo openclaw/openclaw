@@ -1,5 +1,5 @@
 import type { Bot } from "grammy";
-import type { Message, MessageEntity } from "grammy/types";
+import type { InlineKeyboardMarkup, Message, MessageEntity } from "grammy/types";
 import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
 import { withTelegramNativeQuoteFallback } from "./reply-parameters.js";
 import {
@@ -84,9 +84,11 @@ export async function editTelegramDraftMessage(params: {
   messageId: number;
   page: TelegramTextDeliveryPage;
   linkPreviewParams: NonNullable<Parameters<Bot["api"]["editMessageText"]>[3]>;
+  replyMarkup?: InlineKeyboardMarkup;
   request: <T>(send: () => Promise<T>) => Promise<T>;
   warn?: (message: string) => void;
 }): Promise<TelegramDraftMessageSnapshot> {
+  const markup = params.replyMarkup ? { reply_markup: params.replyMarkup } : {};
   const delivery = await deliverDraftPage<unknown>({
     page: params.page,
     context: "stream preview edit",
@@ -98,12 +100,14 @@ export async function editTelegramDraftMessage(params: {
           chat_id: params.chatId,
           message_id: params.messageId,
           rich_message: richMessage,
+          ...markup,
         });
       }
       const other = {
         ...(parseMode ? { parse_mode: parseMode } : {}),
         ...(entities?.length ? { entities } : {}),
         ...params.linkPreviewParams,
+        ...markup,
       };
       return Object.keys(other).length > 0
         ? params.api.editMessageText(params.chatId, params.messageId, text, other)

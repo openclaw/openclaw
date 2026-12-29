@@ -47,6 +47,8 @@ import {
 } from "./provider-model-shared.js";
 
 export { LiveModelCatalogHttpError, runLiveProviderCatalog };
+export { hasDefaultedInput } from "../config/model-provider-rows.js";
+export { resolveOpenAICompatibleModelDefaults } from "../agents/bundled-model-identity-facts.js";
 export { fetchLiveProviderModelIds, getCachedLiveProviderModelRows };
 export {
   fetchLiveProviderModelRows,
@@ -63,15 +65,22 @@ export type {
 } from "./provider-catalog-live-acquisition.internal.js";
 export { clearLiveCatalogCacheForTests } from "./provider-catalog-shared.js";
 export {
+  applySelectedLiveModelAudioDecision,
   buildOpenAICompatibleLiveModels,
+  collectEligibleLiveModelCapabilities,
+  readEligibleOpenAICompatibleLiveModelId,
+  readLiveModelAudioInputDecision,
   readLiveModelCatalogBooleanField,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
+  readLiveModelContextWindow,
 } from "./provider-catalog-live-normalize.internal.js";
 export {
   listProviderCatalogSnapshotEntries,
+  normalizeProjectedCatalogModelCompat,
   projectProviderCatalogSnapshotRows,
   projectUpstreamProviderCatalogSnapshot,
+  toProjectedCatalogRuntimeModel,
   type ProviderCatalogSnapshot,
 } from "./provider-catalog-snapshot.internal.js";
 export type {

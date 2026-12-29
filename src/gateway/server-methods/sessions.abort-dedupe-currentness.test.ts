@@ -23,6 +23,7 @@ import { getAgentJobSession, waitForAgentJob } from "../agent-turn/agent-job.js"
 import { dispatchAgentRunFromGateway } from "../agent-turn/agent-run-dispatch.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { cancelGatewayWorkerSessionWork } from "../server-worker-placement-cancel.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { withGatewaySessionEntry } from "../session-utils-store.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
@@ -90,13 +91,17 @@ function expectStopped(respond: RespondFn, runId: string) {
 }
 
 it.each([
-  { method: "sessions.abort", hidden: false },
-  { method: "chat.abort", hidden: false },
-  { method: "chat.abort", hidden: true },
+  { method: "sessions.abort", hidden: false, rotated: false },
+  { method: "sessions.abort", hidden: false, rotated: true },
+  { method: "chat.abort", hidden: false, rotated: false },
+  { method: "chat.abort", hidden: false, rotated: true },
+  { method: "chat.abort", hidden: true, rotated: false },
 ] as const)(
-  "$method stops direct-agent residual exec without rewriting its completed receipt (hidden=$hidden)",
-  async ({ method, hidden }) => {
-    const { scope, runId, key, context, register } = await abortTarget(`${method}-${hidden}`);
+  "$method stops direct-agent residual exec without rewriting its completed receipt (hidden=$hidden, new session id=$rotated)",
+  async ({ method, hidden, rotated }) => {
+    const { scope, runId, key, context, register } = await abortTarget(
+      `${method}-${hidden}-${rotated}`,
+    );
     const ownerDeviceId = "completed-exec-owner";
     const registration = register({ ownerDeviceId, controlUiVisible: !hidden });
     const releaseExecution = await startExecution(registration);
@@ -204,7 +209,19 @@ it.each([
         expect(command.cancellationRequested).not.toBe(true);
         expect(context.dedupe.get(key)).toBe(receipt);
       }
-      const stopped = await stop(ownerDeviceId);
+      if (rotated) {
+        const sessionId = `${scope.sessionId}-next`;
+        await replaceSessionEntry(scope, { sessionId, updatedAt: 2 });
+        await cancelGatewayWorkerSessionWork(context, {
+          sessionId,
+          sessionKeys: [scope.sessionKey],
+          agentId: scope.agentId,
+          assertCurrent() {},
+        });
+        expect(command.exited).toBe(false);
+        expect(command.cancellationRequested).not.toBe(true);
+      }
+      const stopped = await stop(ownerDeviceId, !rotated);
       expect(stopped).toHaveBeenCalledOnce();
       expect(stopped.mock.calls[0]?.slice(0, 2)).toEqual([
         true,

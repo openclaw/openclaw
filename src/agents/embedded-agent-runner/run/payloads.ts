@@ -21,6 +21,7 @@ import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
 import { readAssistantTextBlocksForPhase } from "../../../shared/chat-message-content.js";
 import { resolveProviderFailure } from "../../../shared/provider-failure-notice.js";
+import { stripProviderErrorDetails } from "../../../shared/provider-run-failure-presentation.js";
 import { sanitizeAssistantVisibleText } from "../../../shared/text/assistant-visible-text.js";
 import { trimTextPreservingCode } from "../../../shared/text/text-projection.js";
 import { extractTtsDirectiveFacts } from "../../../tts/directive-facts.js";
@@ -33,7 +34,7 @@ import { classifyOAuthRefreshFailure } from "../../auth-profiles/oauth-refresh-f
 import { resolveAssistantFailoverFacts } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatAssistantErrorText,
-  formatUserFacingAssistantErrorText,
+  formatUserFacingAssistantError,
   SYNTHESIZED_TIMEOUT_ERROR_TEXT,
 } from "../../embedded-agent-helpers/error-text.js";
 import { normalizeTextForComparison } from "../../embedded-agent-helpers/messaging-dedupe.js";
@@ -251,23 +252,27 @@ export function buildEmbeddedRunPayloads(params: {
       authMode: params.authMode,
       sandboxRuntime: params.sandboxRuntime,
     };
-    const errorText =
-      assistantForPayload && lastAssistantNeedsErrorSurface
-        ? suppressFailureArtifacts
-          ? undefined
-          : lastAssistantErrored || rawErrorMessage
-            ? repeatedToolError
-              ? formatUserFacingAssistantErrorText(assistantForPayload, errorContext)
-              : (providerLoginRecovery?.hint ??
-                renderRateLimitRetryExhaustion(rateLimitRetriesExhausted) ??
-                formatUserFacingAssistantErrorText(assistantForPayload, errorContext))
-            : formatAssistantErrorText(assistantForPayload, errorContext)
-        : undefined;
+    let errorText: string | undefined;
+    let providerAuthored = false;
+    if (assistantForPayload && lastAssistantNeedsErrorSurface && !suppressFailureArtifacts) {
+      if (!lastAssistantErrored && !rawErrorMessage) {
+        errorText = formatAssistantErrorText(assistantForPayload, errorContext);
+      } else if (providerLoginRecovery?.hint) {
+        errorText = providerLoginRecovery.hint;
+      } else {
+        const formatted = formatUserFacingAssistantError(assistantForPayload, errorContext);
+        providerAuthored = formatted.providerAuthored === true;
+        errorText =
+          repeatedToolError || providerAuthored
+            ? formatted.text
+            : (renderRateLimitRetryExhaustion(rateLimitRetriesExhausted) ?? formatted.text);
+      }
+    }
     const deferAssistantTimeoutError =
       params.deferAssistantTimeoutError === true &&
       rawErrorMessage !== undefined &&
       isTimeoutErrorMessage(rawErrorMessage) &&
-      errorText === SYNTHESIZED_TIMEOUT_ERROR_TEXT;
+      stripProviderErrorDetails(errorText ?? "") === SYNTHESIZED_TIMEOUT_ERROR_TEXT;
     if (errorText && !deferAssistantTimeoutError) {
       const failureFacts = resolveAssistantFailoverFacts(assistantForPayload, errorContext);
       const selectedError =
@@ -304,6 +309,9 @@ export function buildEmbeddedRunPayloads(params: {
       replyItems.push(
         setReplyPayloadMetadata(errorPayload, {
           terminalProviderError: true,
+          ...(providerAuthored && failure?.failoverReason === "rate_limit"
+            ? { providerNoticeSentence: errorText }
+            : {}),
           ...(assistantForPayload &&
           (rawErrorMessage ||
             assistantForPayload.errorCode ||
@@ -313,6 +321,7 @@ export function buildEmbeddedRunPayloads(params: {
                 providerFailure: {
                   reason: failureFacts?.reason ?? null,
                   rawError: rawErrorMessage,
+                  code: assistantForPayload.errorCode,
                   ...(typeof assistantForPayload.retryAfterMs === "number" &&
                   Number.isFinite(assistantForPayload.retryAfterMs) &&
                   assistantForPayload.retryAfterMs > 0
@@ -475,6 +484,10 @@ export function buildEmbeddedRunPayloads(params: {
   };
   let textStart = 0;
   for (const segment of params.answerSegments ?? []) {
+    if (segment.replyRetained) {
+      textStart = segment.textEnd;
+      continue;
+    }
     const replyStart = replyItems.length;
     appendSegmentAnswer({
       assistantTexts: params.assistantTexts.slice(textStart, segment.textEnd),

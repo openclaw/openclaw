@@ -6,7 +6,7 @@ import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { openSubmenu } from "../../../test-helpers/session-menu.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createChatMobileHostFixture } from "../chat-mobile-host.test-support.ts";
-import { chatPaneLayoutModel } from "./chat-header-panel-actions.tsx";
+import { chatPaneLayoutModel } from "./chat-header-layout-model.ts";
 import "./chat-header-session-menu.ts";
 import type { HeaderSessionMenuPage } from "./chat-header-session-menu-mobile.tsx";
 import { chatPaneHeaderSessionMenu, mountChatPaneHeader } from "./chat-pane-header.test-support.ts";

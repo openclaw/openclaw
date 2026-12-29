@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AgentsCreateResult } from "../../packages/gateway-protocol/src/schema/agents-create.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as configJournal from "../config/config-journal-snapshot.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -318,14 +319,12 @@ it(
             await expectNotCreated("bot-read-only");
 
             const detachedOwner = await connectDevice("detached-owner", ["operator.admin"]);
-            const detachedReached = createDeferredCore();
-            const detachedRelease = createDeferredCore();
+            const detachedGate = createEnteredGate();
             const detachedFinished = createDeferredCore();
             const detachedResponses: boolean[] = [];
             observation.beforeDetachedChat = async (options) => {
               if ((options.params as { agentId?: string }).agentId === "bot-detached-revoked") {
-                detachedReached.resolve();
-                await detachedRelease.promise;
+                await detachedGate.hold();
               }
             };
             observation.detachedChatSettled = (options) => {
@@ -345,7 +344,7 @@ it(
                 createParams("bot-detached-revoked"),
               );
               expect(created.onboarding?.status).toBe("completed");
-              await withinTest(detachedReached.promise, signal);
+              await withinTest(detachedGate.entered, signal);
               expect(requests.slice(beforeDetached)).toEqual([
                 { method: "POST", url: "/v1/responses" },
               ]);
@@ -353,14 +352,14 @@ it(
                 deviceId: detachedOwner.identity.deviceId,
                 role: "operator",
               });
-              detachedRelease.resolve();
+              detachedGate.release();
               await withinTest(detachedFinished.promise, signal);
               expect(detachedResponses).toContain(false);
               expect(requests.slice(beforeDetached)).toEqual([
                 { method: "POST", url: "/v1/responses" },
               ]);
             } finally {
-              detachedRelease.resolve();
+              detachedGate.release();
               observation.beforeDetachedChat = async () => {};
               observation.detachedChatSettled = () => {};
               observation.detachedChatResponse = () => {};

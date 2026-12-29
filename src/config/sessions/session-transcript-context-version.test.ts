@@ -11,5 +11,7 @@ it("requires exactly one new event in the same transcript generation", () => {
   expect(isNextSessionTranscriptWatermark(before, before)).toBe(false);
   expect(isNextSessionTranscriptWatermark(before, { ...next, maxSeq: 7 })).toBe(false);
   expect(isNextSessionTranscriptWatermark(before, null)).toBe(false);
-  expect(isNextSessionTranscriptWatermark({ ...before, maxSeq: null }, next)).toBe(false);
+  expect(
+    isNextSessionTranscriptWatermark({ ...before, maxSeq: null }, { ...next, maxSeq: 1 }),
+  ).toBe(false);
 });

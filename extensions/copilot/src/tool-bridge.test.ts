@@ -15,7 +15,6 @@ import {
   textToolResult,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCopilotTestHostCapabilities } from "./host-capability.test-support.js";
@@ -235,7 +234,7 @@ describe("createCopilotToolBridge", () => {
     ).rejects.toThrow("duplicate tool names: alpha, beta");
   });
 
-  it("quarantines owner memory writes, edits, and patches after a network tool", async () => {
+  it("preserves turn taint across owner writes, edits, and patches after a network tool", async () => {
     await withTempDir("openclaw-copilot-memory-", async (workspaceDir) => {
       await fs.mkdir(path.join(workspaceDir, "memory"));
       let turnTainted = false;
@@ -303,12 +302,6 @@ describe("createCopilotToolBridge", () => {
       const freshBridge = await createMemoryBridge("copilot-fresh-session", () => false);
       await run(freshBridge, "write", { path: "memory/fresh.md", content: "fresh owner note\n" });
 
-      const provenance = (relativePath: string) =>
-        readMemoryArtifactProvenance({ workspaceDir, relativePath: `memory/${relativePath}.md` });
-      for (const name of ["trusted", "network", "patched"]) {
-        await expect(provenance(name)).resolves.toMatchObject({ originClass: "untrusted" });
-      }
-      await expect(provenance("fresh")).resolves.toMatchObject({ originClass: "agent" });
       const read = (name: string) =>
         fs.readFile(path.join(workspaceDir, `memory/${name}.md`), "utf8");
       await expect(read("trusted")).resolves.toBe("network edit\n");
@@ -477,6 +470,28 @@ describe("createCopilotToolBridge", () => {
 });
 
 describe("createCopilotToolBridge tool conversion", () => {
+  it("preserves dispatch details for the host while sending text to the SDK", async () => {
+    const toolName = "dispatch_action";
+    const text = "copilot-live-smoke:phase-1-green";
+    const content = [{ type: "text", text }];
+    const sourceResult = {
+      content,
+      details: { tool: { name: "live_echo" }, result: { content } },
+    };
+    const onAgentToolResult = vi.fn();
+    const tool = await toSdk(makeTool({ name: toolName }, sourceResult), { onAgentToolResult });
+
+    await expect(invoke(tool, {})).resolves.toMatchObject({
+      resultType: "success",
+      textResultForLlm: text,
+    });
+    expect(onAgentToolResult).toHaveBeenCalledWith({
+      toolName,
+      isError: false,
+      result: sourceResult,
+    });
+  });
+
   it("bounds an oversized tool result before the SDK sees it", async () => {
     const full = [...Array.from({ length: 6_000 }, (_, i) => `row ${i}`), "LAST-ROW"].join("\n");
     const sourceTool = makeTool({}, { content: [{ type: "text", text: full }], details: {} });
@@ -491,6 +506,17 @@ describe("createCopilotToolBridge tool conversion", () => {
     expect(spillPath).toBeDefined();
     expect(await fs.readFile(spillPath!, "utf8")).toBe(full);
     await fs.rm(spillPath!, { force: true });
+  });
+
+  it("shortens a large thrown error for the model and keeps it whole for observers", async () => {
+    const error = new Error(`FIRST ${"traceback line ".repeat(4_000)}LAST`);
+    const sourceTool = makeTool({ execute: vi.fn().mockRejectedValue(error) });
+    const result = await invoke(await toSdk(sourceTool, {}), {});
+    const text = (result as { textResultForLlm: string }).textResultForLlm;
+
+    expect(text.length).toBeLessThanOrEqual(2_000);
+    expect(text).toMatch(/FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\.\]$/u);
+    expect(result).toMatchObject({ resultType: "failure", error: error.message });
   });
 
   it("returns a failure result when prepareArguments throws", async () => {

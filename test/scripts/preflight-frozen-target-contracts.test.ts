@@ -65,17 +65,13 @@ function fixture(
     "scripts/lib/plugin-prerelease-test-plan.mts",
     "scripts/plan-release-workflow-matrix.mjs",
     "scripts/plan-targeted-docker-lane-groups.mjs",
+    "scripts/lib/update-compat-contract.mjs",
   ]);
   if (support) {
     cpSync(join(repo, "scripts/e2e/lib"), join(toolingRoot, "scripts/e2e/lib"), {
       recursive: true,
     });
-    for (const file of [
-      "update-compat-contract.mjs",
-      "openclaw-e2e-instance.sh",
-      "docker-e2e-watchdog.mjs",
-      "direct-run.mjs",
-    ]) {
+    for (const file of ["openclaw-e2e-instance.sh", "docker-e2e-watchdog.mjs", "direct-run.mjs"]) {
       copyFileSync(join(repo, "scripts/lib", file), join(toolingRoot, "scripts/lib", file));
     }
   }
@@ -134,7 +130,7 @@ function fixture(
   return { root, selected, tooling, run, bin };
 }
 
-function survivorFiles(version = "2026.8.35", recipe = "config-recipe.mts") {
+function survivorFiles(version = "2026.8.35") {
   const dir = "scripts/e2e/lib/upgrade-survivor";
   const inertModule = [
     'import { writeFileSync } from "node:fs";',
@@ -146,7 +142,7 @@ function survivorFiles(version = "2026.8.35", recipe = "config-recipe.mts") {
     [`${dir}/run.sh`]: "printf executed > selected-code-executed\nexit 97\n",
     [`${dir}/assertions.mjs`]: inertModule,
     [`${dir}/probe-gateway.mjs`]: inertModule,
-    [`${dir}/${recipe}`]: inertModule,
+    [`${dir}/config-recipe.mts`]: inertModule,
   };
   for (const section of [
     "agents",

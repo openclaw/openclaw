@@ -90,9 +90,7 @@ describe("People error copy", () => {
       "unsupported",
     ]) {
       const error = { code, message: "internal failure", retryable: true };
-      expect(peopleError(error, "load", unchanged).message).toBe(
-        "Could not load people. Refresh this page to try again.",
-      );
+      expect(peopleError(error, "load", unchanged).message).toBe("Could not load remote access.");
       expect(peopleError(error, "update", unchanged).message).toBe(
         "Could not confirm the access update. Refresh this page and check who has access before making another change.",
       );
@@ -132,4 +130,14 @@ describe("People error copy", () => {
     expect(peopleError({ secret: "do not serialize" }, "load", unchanged).diagnostic).toBe("");
     expect(peopleError(null, "load", unchanged).diagnostic).toBe("");
   });
+});
+
+it("redacts v2 node invitation fragments and explains membership conflicts", () => {
+  const failure = Object.assign(
+    new Error("openclaw-node://fixture.example/join#v=2&secret=do-not-log"),
+    { details: { code: "membership_changed" } },
+  );
+  const result = peopleError(failure, "update", (text) => text);
+  expect(result.message).toContain("review the current access");
+  expect(result.diagnostic).not.toMatch(/secret|do-not-log|openclaw-node/);
 });

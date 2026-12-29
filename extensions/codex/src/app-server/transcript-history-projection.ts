@@ -1,13 +1,11 @@
 import { Buffer } from "node:buffer";
-import {
-  isTranscriptOnlyOpenClawAssistantMessage,
-  type AgentMessage,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { AssistantMessage, Usage } from "openclaw/plugin-sdk/llm";
 import type { SessionTranscriptMessageEntry } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { readCodexAsyncQuestions } from "./async-questions.js";
+import { projectCodexModelHistory } from "./codex-model-history.js";
 import {
   codexProviderRefusalDiagnostics,
   readCodexProviderRefusal,
@@ -468,12 +466,8 @@ export function projectBoundedCodexVisibleSessionHistory(
   entries: readonly SessionTranscriptMessageEntry[],
 ): JsonValue[] {
   const projected: ProjectedCodexHistoryMessage[] = [];
-  for (const { message } of entries) {
-    if (
-      (message.role !== "user" && message.role !== "assistant") ||
-      !("content" in message) ||
-      isTranscriptOnlyOpenClawAssistantMessage(message)
-    ) {
+  for (const message of projectCodexModelHistory(entries.map((entry) => entry.message))) {
+    if ((message.role !== "user" && message.role !== "assistant") || !("content" in message)) {
       continue;
     }
     if (

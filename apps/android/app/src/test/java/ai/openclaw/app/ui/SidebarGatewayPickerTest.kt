@@ -4,6 +4,7 @@ import ai.openclaw.app.AndroidScreenshotFixture
 import ai.openclaw.app.AndroidScreenshotScene
 import ai.openclaw.app.AppearanceThemeFamily
 import ai.openclaw.app.AppearanceThemeMode
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
@@ -223,7 +224,7 @@ class SidebarGatewayPickerTest {
     actions.assertCountEquals(1)
     composeRule.runOnIdle {
       scopes.value = listOf("operator.read", "operator.write")
-      ReflectionHelpers.getField<MutableStateFlow<NodeRuntime.GatewayControlPage?>>(runtime, "_gatewayControlPage").value = null
+      ReflectionHelpers.getField<MutableStateFlow<GatewayControlPage?>>(runtime, "_gatewayControlPage").value = null
     }
     actions.onFirst().assertIsEnabled().performClick()
     drainWithMainLooper { withTimeout(5_000) { model.chatSessionKey.first { it == "agent:main:dashboard:catalog-chat" } } }

@@ -12,13 +12,17 @@ const context: ProviderModelProfileClassesContext = Object.freeze({
 });
 
 describe("Anthropic model profile identity classes", () => {
+  it.each(["opus", " SONNET "])("binds %s to the shared 5.6 profile", (modelId) => {
+    expect(resolveModelProfileClasses({ ...context, classes: [], modelId })).toEqual([
+      "openclaw:anthropic-opus-sonnet-5-6",
+    ]);
+  });
+
   it.each([
     ["claude-opus-5-5", "opus"],
-    ["opus", "opus"],
     ["anthropic/CLAUDE.OPUS.5.5", "opus"],
     ["us.anthropic.claude-opus-5-5-v1:0", "opus"],
     ["claude-sonnet-5-5", "sonnet"],
-    [" SONNET ", "sonnet"],
     ["sonnet-5.5", "sonnet"],
     ["routing-claude-sonnet-5-5", "sonnet"],
     ["team/claude-sonnet-5-5-20261101", "sonnet"],

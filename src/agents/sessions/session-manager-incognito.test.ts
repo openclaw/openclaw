@@ -25,8 +25,10 @@ import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-ag
 import { rewriteTranscriptEntriesInSessionManager } from "../embedded-agent-runner/transcript-rewrite.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { withSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
 import { SessionTranscriptMessageCommittedError } from "./session-manager-message-error.js";
+import { keepPendingResults } from "./session-manager-view-types.js";
 import {
   appendSessionTranscriptNote,
   withSessionManagerWrite,
@@ -79,7 +81,7 @@ async function create(name: string) {
       authority,
     ),
   ).toMatchObject({ kind: "committed" });
-  return { target, binding, run: <T>(run: () => T) => runWithSessionActorStorage(binding, run) };
+  return { target, binding };
 }
 async function withCommitRevocation(
   target: SessionTranscriptRuntimeTarget,
@@ -145,6 +147,40 @@ it("persists deduplicated messages, metadata, suffixes, rewrites, branches, and 
       ?.readSession(target.sessionKey, authority)?.entry,
   ).toMatchObject({ sessionId: branchedId, compactionCount: 1 });
   expect((await SessionManager.openAsync(currentTarget)).getBranch()).toEqual(manager.getBranch());
+});
+
+it("keeps a pending background result between trimmed replies", async () => {
+  const { target } = await create("pending-result-trim");
+  const manager = await SessionManager.openAsync(target);
+  const user = await manager.appendMessageAsync(makeUserMessage("Continue", 1));
+  const reply = (timestamp: number) =>
+    makeAgentAssistantMessage({ content: [], stopReason: "error", timestamp });
+  await manager.appendMessageAsync(reply(2));
+  const result = await manager.appendMessageAsync(
+    Object.assign(makeAgentAssistantMessage({ content: [{ type: "text", text: "Finding" }] }), {
+      api: "openclaw-transcript",
+      provider: "openclaw",
+      model: "automation-result",
+      excludeFromContext: true as const,
+      openclawModelPlacement: "pending" as const,
+    }),
+  );
+  await manager.appendMessageAsync(reply(4));
+
+  expect(
+    await manager.removeTrailingEntriesAsync(
+      (entry) => entry.type === "message" && entry.message.role === "assistant",
+      { [keepPendingResults]: true },
+    ),
+  ).toBe(2);
+
+  for (const view of [manager, await SessionManager.openAsync(target)]) {
+    expect(view.getBranch().map((entry) => [entry.id, entry.parentId])).toEqual([
+      [user, null],
+      [result, user],
+    ]);
+    expect(view.getLeafId()).toBe(result);
+  }
 });
 
 it("rolls back fresh-message refusal and checks queued caller authority before mutation", async () => {

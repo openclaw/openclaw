@@ -283,6 +283,7 @@ type SessionTranscriptAssistantAppendOptions = {
   updateMode?: SessionTranscriptUpdateMode;
   config?: OpenClawConfig;
   beforeMessageWrite?: AssistantBeforeMessageWrite;
+  onCommitAttempt?: () => void;
   assertCurrent?: () => void;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
   prepareDisplayContent?: () => Promise<Array<Record<string, unknown>> | undefined>;
@@ -501,6 +502,7 @@ async function appendExactAssistantMessageWithSource(
     await waitForSessionTranscriptProjection(target);
   }
   let equivalentAssistant: { messageId: string; assertCurrent: () => void } | undefined;
+  params.onCommitAttempt?.();
   const turn = await persistSessionTranscriptTurn(target, {
     assertCurrent: params.assertCurrent,
     cwd: entry.spawnedCwd,

@@ -160,7 +160,7 @@ it("restarts a legacy series once, then keeps it when the boundary returns", asy
   });
   const runs = [];
   for (const maxBytes of [8_192, 65_536, 8_192, 65_536]) {
-    const { prepared, manager } = await session.run("P1", maxBytes);
+    const { prepared, manager } = await session.run(`P${runs.length + 2}`, maxBytes);
     runs.push({ prepared, compaction: hasCompaction(manager) });
   }
   expect(runs).toMatchObject([
@@ -218,16 +218,13 @@ it("keeps the first history's series after a rewind past a later compaction", as
   const rewindTo = expectDefined(checkpoint?.id, "checkpoint");
   const writer = await session.open();
   await writer.appendCompactionAsync("Later summary.", rewindTo, 1_000);
-  expect((await session.run("P1")).prepared).toMatchObject({
-    restart: true,
-    seriesStatus: "restarted:history",
-  });
+  expect((await session.run("P2")).prepared).toMatchObject({ restart: true, systemPrompt: "P2" });
   const rewound = await session.open();
   await rewound.branchAsync(rewindTo);
   await rewound.appendMessageAsync(makeUserMessage("Rewound turn", 3));
-  const third = await session.run("P1");
+  const third = await session.run("P3");
   expect(third.manager.getBoundaryCount()).toBe(1);
-  expect(third.prepared).toMatchObject({ restart: false, seriesStatus: "pinned" });
+  expect(third.prepared).toMatchObject({ restart: false, systemPrompt: "P1" });
 });
 
 it("restarts at a reset even though the window holds a checkpoint of the earlier history", async () => {

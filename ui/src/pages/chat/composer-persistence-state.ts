@@ -16,7 +16,7 @@ import {
   storageTargetForComposer,
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import type { DurableChatComposerSnapshot } from "./durable-composer-persistence.ts";
 import type { ChatDraftWithRecall } from "./input-history.ts";
 
@@ -118,7 +118,7 @@ export function retainCreatedIncognitoComposerScope(
   const owner = captureChatComposerOwner(state);
   createdPrivateScopes.set(state, {
     isCurrent: isCurrent ?? (() => isChatComposerOwnerCurrent(state, owner)),
-    key: storedChatOutboxScopeKey(resolveUiConversationIdentity(state, state.sessionKey)),
+    key: storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, state.sessionKey)),
   });
 }
 
@@ -133,7 +133,7 @@ export function isIncognitoComposerScope(
     Boolean(
       state.selectedChatSessionIncognito &&
       state.sessionKey &&
-      storedChatOutboxScopeKey(resolveUiConversationIdentity(state, state.sessionKey)) ===
+      storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, state.sessionKey)) ===
         storedChatOutboxScopeKey(scope),
     )
   );
@@ -141,7 +141,7 @@ export function isIncognitoComposerScope(
 
 export function resolveChatComposerDurableScope(
   state: DurableChatComposerPersistenceState,
-  scope: StoredChatOutboxScope = resolveUiConversationIdentity(state, state.sessionKey),
+  scope: StoredChatOutboxScope = resolveStoredUiConversationIdentity(state, state.sessionKey),
 ) {
   const recoveryScope = readOfflineStorageScope(state);
   if (!recoveryScope) {

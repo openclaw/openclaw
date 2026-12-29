@@ -33,12 +33,14 @@ import {
   readSessionPinnedTools,
 } from "./embedded-agent-runner/session-prompt-state.js";
 import { describeSessionToolDefinition } from "./embedded-agent-runner/session-tool-definition.js";
+import { collectPluginToolRoutes } from "./harness/prompt-tool-policy.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface-bridge.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import { createMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
 import { normalizeMcpToolCatalog } from "./mcp-tool-metadata.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
+import * as schemaHints from "./tool-schema-hints.js";
 import {
   addClientToolsToToolCatalog,
   clearToolSearchCatalog,
@@ -54,6 +56,47 @@ import {
 
 describe("catalog reuse across run lifetimes", () => {
   afterEach(resetCodeModeTestState);
+
+  it("walks each rendered schema once across fresh runs and never walks it for callable names", () => {
+    const config = { tools: { codeMode: { enabled: true } } };
+    const hints = vi.spyOn(schemaHints, "compactToolInputHint");
+    const parameters = publishRuntimeToolInputSchema({
+      type: "object",
+      properties: { value: { type: "string" } },
+    }).schema as AnyAgentTool["parameters"];
+    const target = {
+      ...fakeTool("count_catalog_hint", "Synthetic oversized catalog metadata.".repeat(33_000)),
+      parameters,
+    };
+    let firstPrompt: string | undefined;
+    try {
+      for (const [run, agentId] of ["main", "other", "main", "other"].entries()) {
+        const surface = createAgentHarnessToolSurfaceRuntimeCore({
+          config,
+          modelToolsEnabled: true,
+          sessionKey: `agent:${agentId}:hint-count-${run % 3}`,
+          runId: `hint-count-${run}`,
+        });
+        try {
+          const prepared = surface.compactTools([{ ...target }]);
+          const ref = expectDefined(surface.toolSearchCatalogRef, "Code Mode catalog ref");
+          const entries = expectDefined(ref.current, "Code Mode catalog").entries;
+          expect(prepared.catalog.catalogReused).toBe(false);
+          collectPluginToolRoutes(prepared.tools, entries);
+          expect(hints).toHaveBeenCalledTimes(run === 0 ? 0 : 1);
+          const prompt = prepared.promptToolPolicy.apply().toolSchemaDirectoryPrompt;
+          expect(prompt).toContain("- count_catalog_hint { value?: string } -> ?");
+          firstPrompt ??= prompt;
+          expect(prompt).toBe(firstPrompt);
+        } finally {
+          surface.cleanup();
+        }
+      }
+      expect(hints).toHaveBeenCalledExactlyOnceWith(parameters);
+    } finally {
+      hints.mockRestore();
+    }
+  });
 
   it("keeps a restored Code Mode exec bound to JavaScript while retaining direct tools", async () => {
     const h = createCodeModeHarness();

@@ -59,6 +59,7 @@ describe("ClawHub publication status", () => {
     });
     expect(summary.failedNames).toEqual(["@openclaw/failed"]);
     expect(summary.allPublished).toBe(false);
+    expect(summary.publishedNames).toEqual(["@openclaw/public"]);
     expect(summary.outstanding).toEqual([
       { name: "@openclaw/missing", version, state: "absent" },
       { name: "@openclaw/staging", version, state: "pending", stage: "staging" },

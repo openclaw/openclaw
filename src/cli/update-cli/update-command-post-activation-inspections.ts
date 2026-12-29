@@ -53,9 +53,6 @@ export async function runPostActivationInspections(params: {
     defaultRuntime.error(step.advisory.message);
     return { ...params.result, steps: [...params.result.steps, step] };
   };
-  if (!params.gatewayReady) {
-    return incomplete("Gateway readiness was not verified");
-  }
   try {
     const inlineReceipt = params.result.postUpdate?.plugins?.doctorLint?.deferredInspectionCheckIds;
     const selectors = UpdateDoctorDeferredInspectionCheckIdsSchema.safeParse(
@@ -71,6 +68,9 @@ export async function runPostActivationInspections(params: {
     const checkIds = selectors.data;
     if (checkIds.length === 0) {
       return params.result;
+    }
+    if (!params.gatewayReady) {
+      return incomplete("Gateway readiness was not verified");
     }
     const args = [
       "doctor",

@@ -4,6 +4,7 @@ import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import type { GatewayComputerService } from "../desktop/computer-service.js";
+import { computerCapabilities } from "../desktop/computer.test-support.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
@@ -126,6 +127,25 @@ describe("Gateway computer RPC", () => {
     expect(owners[0]).toBe(owners[1]);
     expect(sideEffect).toHaveBeenCalledOnce();
   });
+  it("keeps the status action list readable by older clients", async () => {
+    const computerUse = computerCapabilities({ id: "test", label: "Desktop", generation: "test" }, [
+      "type",
+      "run_steps",
+    ]);
+    const service = {
+      status: async () => ({ configured: true, available: true, computerUse }),
+      invoke: vi.fn(),
+    };
+    const client = createClient();
+    expect((await invoke("computer.status", {}, service, { client }))?.[1]).toMatchObject({
+      computerUse: { actions: ["type"] },
+    });
+    const current = { ...client, connect: { ...client.connect, caps: ["computer-run-steps"] } };
+    expect((await invoke("computer.status", {}, service, { client: current }))?.[1]).toMatchObject({
+      computerUse: { actions: ["type", "run_steps"] },
+    });
+  });
+
   it("separates readable capability discovery from computer input authority", () => {
     expect([
       authorizeOperatorScopesForMethod("computer.status", ["operator.read"]),

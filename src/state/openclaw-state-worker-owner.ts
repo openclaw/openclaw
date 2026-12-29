@@ -17,6 +17,7 @@ import {
   SqliteWorkerError,
 } from "../infra/sqlite-worker-store.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners } from "../shared/listeners.js";
@@ -47,6 +48,7 @@ function createSharedStateWorkerOwner() {
   const moduleUrl = resolveRuntimeProcessEntrypointUrl("sharedStateStore");
   const stores = new Set<Entry>();
   const activeEntries = new Set<Entry>();
+  const operationDrains = new WeakMap<Entry, ReturnType<typeof createDeferredCore<void>>>();
   const retireWhenReleased = new Set<Entry>();
   const retiring = new Map<Entry, { pending?: Promise<void> }>();
   const refreshPressureSubscription = createStateWorkerMemoryPressureSubscription(
@@ -185,6 +187,8 @@ function createSharedStateWorkerOwner() {
       entry.activeOperations -= 1;
       if (entry.activeOperations === 0) {
         activeEntries.delete(entry);
+        operationDrains.get(entry)?.resolve();
+        operationDrains.delete(entry);
       }
       refreshPressureSubscription();
       if (!stores.has(entry)) {
@@ -279,27 +283,45 @@ function createSharedStateWorkerOwner() {
       assertOwned: () => void,
       identity: DatabasePathIdentity,
       maintenanceScope?: OpenClawDatabaseMaintenanceScope,
+      waitForAcceptedOperations = false,
     ) {
       const expectedIdentity = { ...identity };
       assertOwned();
       if (!expectedIdentity.key.startsWith("file:")) {
         return undefined;
       }
-      const assertCurrent = () => {
-        assertOwned();
+      const findUnsettledEntry = () => {
         for (const entry of activeEntries) {
           if (
             matches(entry, expectedIdentity) &&
             entry.store &&
             !isSqliteWorkerStoreAvailable(entry.store)
           ) {
-            throw new SqliteWorkerError(
-              "Shared-state cleanup is waiting for accepted operations to settle",
-              "unavailable",
-            );
+            return entry;
           }
         }
+        return undefined;
       };
+      const assertCurrent = () => {
+        assertOwned();
+        if (findUnsettledEntry()) {
+          throw new SqliteWorkerError(
+            "Shared-state cleanup is waiting for accepted operations to settle",
+            "unavailable",
+          );
+        }
+      };
+      if (waitForAcceptedOperations) {
+        for (let entry = findUnsettledEntry(); entry; entry = findUnsettledEntry()) {
+          let drain = operationDrains.get(entry);
+          if (!drain) {
+            drain = createDeferredCore();
+            operationDrains.set(entry, drain);
+          }
+          await drain.promise;
+          assertOwned();
+        }
+      }
       assertCurrent();
       for (const entry of new Set([...stores, ...retiring.keys()])) {
         if (

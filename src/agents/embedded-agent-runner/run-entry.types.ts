@@ -16,6 +16,7 @@ import type {
   ModelFallbackRouteResolution,
 } from "../model-fallback.types.js";
 import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
+import type { SessionSuspensionParams } from "../session-suspension.js";
 import type { RunEntryGoalUsage } from "./run-entry-goal-usage.js";
 import type {
   RunEntryCandidatePlan,
@@ -27,6 +28,7 @@ import type {
   RunEntryTerminalBehavior,
 } from "./run-entry-terminal.js";
 import type { AuthProfileFailurePolicy } from "./run/auth-profile-failure-policy.types.js";
+import type { RunModelWorkState } from "./run/retry-budget.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
 export type RunEntryModelResolve = {
@@ -45,6 +47,8 @@ export type ResolvedRunEntryModelSelection = {
 } & Pick<PluginHookBeforeModelResolveResult, "fallbacksOverride">;
 
 export type RunEntryCandidateOptions = ModelFallbackProbeOptions & {
+  previousAttempts?: readonly FallbackAttempt[];
+  modelWorkState?: RunModelWorkState;
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   modelFallbacksOverride?: string[];
   agentHarnessRuntimeOverride: string | undefined;
@@ -90,6 +94,7 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
     pinnedHarnessId?: string;
     resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
     cyberAccessProgram?: CyberAccessProgram;
+    onCliSlotSuspension?: (suspension: SessionSuspensionParams) => void;
   } & ModelManifestNormalizationContext;
   identity: {
     runId: string;
@@ -124,6 +129,8 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
         reconcile: (candidate: { provider: string; model: string }) => Promise<void>;
       };
   abortSignal?: AbortSignal;
+  /** Private completion exchanges stay in the model transcript but out of user-facing history. */
+  privateCompletion?: true;
   onFallbackStep?: (step: ModelFallbackStepFields) => void | Promise<void>;
   onAcceptedTerminal?: () => void | (() => void) | Promise<void | (() => void)>;
   runCandidate: (provider: string, model: string, options: RunEntryCandidateOptions) => Promise<T>;

@@ -263,6 +263,29 @@ it("uses the prepared prefix, effective headers and shared routing", async () =>
   });
 });
 
+it("inherits the normalized provider route when the decision model has no endpoint", async () => {
+  const ctx = context({
+    models: {
+      providers: {
+        OpenRouter: {
+          baseUrl: "https://proxy.example.test/tenant/v1",
+          models: [],
+          params: { provider: { data_collection: "deny", allow_fallbacks: true } },
+        },
+      },
+    },
+  });
+  delete ctx.model.baseUrl;
+  ctx.model.params = { provider: { only: ["typesafe"], allow_fallbacks: false } };
+  await provider.evaluate(batch, ctx);
+  expect(readRequestBody().provider).toEqual({
+    data_collection: "deny",
+    only: ["typesafe"],
+    allow_fallbacks: false,
+  });
+  expect(sentRequest().url).toBe("https://proxy.example.test/tenant/v1/systemone");
+});
+
 it.each(["on", "off"] as const)("rejects reasoning %s before HTTP", async (reasoning) => {
   for (const modelId of [defaultModelId, ...parallelModels]) {
     const ctx = context();

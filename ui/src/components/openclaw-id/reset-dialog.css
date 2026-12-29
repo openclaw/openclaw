@@ -1,0 +1,62 @@
+.id-reset__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.id-reset__body p,
+.id-reset__body .openclaw-id-approval__number {
+  margin: 0;
+}
+
+.id-reset__counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 6px 24px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.id-reset__counts > div,
+.id-reset__confirm,
+.id-reset__approval,
+.id-reset__copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.id-reset__counts dt {
+  color: var(--muted);
+}
+
+.id-reset__counts dd {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.id-reset__confirm {
+  align-items: baseline;
+  font-weight: 500;
+}
+
+.id-reset__approval {
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.id-reset__approval > div {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.id-reset__copy {
+  flex-wrap: wrap;
+  margin-block: 8px 0;
+}

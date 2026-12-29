@@ -9,7 +9,6 @@ it.each([
 ])("keeps %s independent of selected worker execution", (entry) => {
   expect(
     findSourceImportBackedges(`src/gateway/worker-environments/${entry}`, [
-      "src/gateway/worker-environments/worker-turn-execution.ts",
       "src/gateway/worker-environments/workspace-result-finalize.ts",
       "src/gateway/worker-environments/placement-sandbox.ts",
     ]),

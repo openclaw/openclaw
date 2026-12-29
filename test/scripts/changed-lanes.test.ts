@@ -34,6 +34,7 @@ import {
   createNpmLockGuardCommand,
   delegationFailedBeforeRunning,
 } from "../../scripts/check-changed.mts";
+import { isConfigurableTimeoutSource } from "../../scripts/lib/changed-path-facts.mjs";
 import { findTypecheckInertPaths } from "../../scripts/lib/typecheck-inert.mts";
 import { resolveNpmRunner } from "../../scripts/npm-runner.mts";
 import { captureEnv } from "../../src/test-utils/env.js";
@@ -59,6 +60,7 @@ const tsxImport = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).h
 const sourceRatchets = [
   "check:env-var-count",
   "check:assertion-safety",
+  "check:configurable-timeouts",
   "check:test-timeout-race-ratchet",
   "check:test-mock-exports",
 ];
@@ -363,6 +365,45 @@ if (require.main === module) {
 afterEach(cleanupCorepackPnpmShimDir);
 
 describe("scripts/changed-lanes", () => {
+  it.each(
+    Object.entries({
+      "apps/ios/Client.swift": true,
+      "apps/android/Client.kt": true,
+      "crates/client/src/request.rs": true,
+      "scripts/download.sh": true,
+      Dockerfile: true,
+      "scripts/lib/android-screenshot-diagnostics.sh": false,
+      "apps/android/scripts/voice-e2e.sh": false,
+      "scripts/bench-control-ui-interactions.ts": true,
+      "apps/android/scripts/capture-session-snooze.mjs": true,
+    }),
+  )("selects deadline checks when only %s changes", (file, selected) => {
+    const plan = createChangedCheckPlan(detectChangedLanes([file]), { staged: true });
+    expect(checkArgs(plan, "check:configurable-timeouts")).toEqual(
+      selected ? ["check:configurable-timeouts", "--staged", "--base", "HEAD"] : undefined,
+    );
+  });
+
+  it.each(
+    Object.entries({
+      "src/gateway/live-agent-probes.ts": false,
+      "src/gateway/gateway-cli-backend.live-helpers.ts": false,
+      "src/gateway/gateway-cli-backend.live-probe-helpers.ts": false,
+      "scripts/lib/live-docker-auth.sh": false,
+      "scripts/lib/codex-live-docker-security.sh": false,
+      "scripts/live-docker-normalize-config.ts": false,
+      "extensions/qa-lab/src/live-transports/slack/slack-live.message-observations.ts": true,
+      "src/cli/root-help-live-config.ts": true,
+      "src/gateway/server-live-state.ts": true,
+      "apps/ios/Sources/SessionKey.swift": true,
+      "apps/ios/Tests/ActiveChatSessionPresentationTests.swift": false,
+      "src/gateway/gateway-cli-backend.live.test.ts": false,
+      "apps/macos/README.md": false,
+    }),
+  )("scopes production deadline enforcement for %s", (file, production) => {
+    expect(isConfigurableTimeoutSource(file)).toBe(production);
+  });
+
   it.each(["changed-lanes", "check-changed"])("prints %s help before running checks", (script) => {
     const result = runRepoScript(`scripts/${script}.mjs`, ["--help"], {
       ...createNestedGitEnv(),
@@ -1089,6 +1130,16 @@ describe("scripts/changed-lanes", () => {
     ).toEqual([["--import", "tsx", "scripts/run-stylelint.mts", ...styles]]);
   });
 
+  it("keeps live Docker tooling checks without the production timeout check for its shell helper", () => {
+    const result = detectChangedLanes(["scripts/lib/live-docker-auth.sh"]);
+    const plan = createChangedCheckPlan(result);
+    expectLanes(result.lanes, { liveDockerTooling: true });
+    expect(plan.commands.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(["live Docker shell syntax", "live Docker scheduler dry run"]),
+    );
+    expect(checkArgs(plan, "check:configurable-timeouts")).toBeUndefined();
+  });
+
   it("routes live Docker ACP tooling changes through a focused gate", () => {
     const result = detectChangedLanes([
       "scripts/lib/live-docker-auth.sh",
@@ -1157,6 +1208,11 @@ describe("scripts/changed-lanes", () => {
       "release-metadata:check",
       "--staged",
     ]);
+  });
+
+  it("treats the update recovery guide as release metadata", () => {
+    const result = detectChangedLanes(["docs/cli/update/repair-and-recovery.md"]);
+    expectLanes(result.lanes, { docs: true, releaseMetadata: true });
   });
 
   it("passes release metadata base and head refs as options", () => {
@@ -1332,7 +1388,11 @@ describe("scripts/changed-lanes", () => {
     ],
     [["src/state/openclaw-agent-schema.sql"], [["sqlite:sessions-schema:check"]]],
     [
-      ["scripts/swift-build-cache-metadata.py"],
+      ["scripts/swift-build-cache-metadata.mjs"],
+      [["test:serial", "test/scripts/swift-build-cache-metadata.test.ts"], ["test:macos:ci"]],
+    ],
+    [
+      ["scripts/lib/swift-build-cache-posix.c"],
       [["test:serial", "test/scripts/swift-build-cache-metadata.test.ts"], ["test:macos:ci"]],
     ],
     [

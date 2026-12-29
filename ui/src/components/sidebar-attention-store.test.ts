@@ -5,11 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
+import { createApplicationConfigCapability } from "../app/config.ts";
 import { createConnectionBootstrapCoordinator } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import type { SidebarAttentionStore } from "../app/sidebar-attention-store.ts";
-import { outboxStorageScope } from "../lib/chat/outbox-payload-store.runtime.ts";
+import { listStoredChatOutboxes } from "../lib/chat/outbox-store-projection.ts";
+import { outboxStorageScope } from "../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../lib/chat/outbox-store.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
 import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
@@ -17,6 +19,7 @@ import {
   admitStoredChatComposerQueueItemResult,
   updateStoredChatComposerQueueItems,
 } from "../pages/chat/composer-queue-persistence.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { createUpdateRunFixture } from "../test-helpers/update-run.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
@@ -26,7 +29,14 @@ import {
   loadDismissals,
   resolveSidebarAttentionKey,
 } from "./sidebar-attention-dismissals.ts";
-import { sidebarInboxTabCounts } from "./sidebar-attention-entries.ts";
+import {
+  inboxEntryIdentity,
+  inboxSeenId,
+  isNewInboxEntry,
+  sidebarInboxEntryDismissals,
+  sidebarInboxEntryMembers,
+  sidebarInboxTabCounts,
+} from "./sidebar-attention-entries.ts";
 import {
   createStore,
   cronPage,
@@ -125,6 +135,360 @@ describe("sidebar attention source publication", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  const healthSnapshot = (fields: Record<string, unknown> = {}) => ({
+    ok: true,
+    ts: Date.now(),
+    durationMs: 4,
+    channels: {},
+    channelOrder: [],
+    channelLabels: {},
+    ...fields,
+  });
+  function runtimeGateway(
+    read: () => unknown,
+    role = "operator.admin",
+    health: () => unknown = () => healthSnapshot(),
+  ) {
+    const request = respond({
+      "system.info": read,
+      health,
+      "cron.list": () => cronPage(),
+      "models.authStatus": () => emptyAuth(),
+    });
+    const harness = gateway(request, true);
+    const connect = (
+      scope = role,
+      methods = ["system.info", "health", "sessions.create", "chat.send"],
+    ) =>
+      harness.update({
+        phase: "connected",
+        hello: {
+          ...harness.gateway.snapshot.hello!,
+          auth: { role: "operator", scopes: [scope] },
+          features: { methods, events: ["health"] },
+        },
+      });
+    connect();
+    const attention = activate(harness);
+    return { ...harness, connect, attention, request };
+  }
+
+  it("reports the running Node security patch once without an update and waits for a verified fix", async () => {
+    let nodeVersion = "v26.15.0";
+    const harness = runtimeGateway(() => ({ runtime: "node", nodeVersion }));
+    await waitLabels("Gateway Node.js security patch");
+    expect(harness.attention.entries[0]).toMatchObject({
+      category: "system",
+      requiresAction: true,
+      dismissal: null,
+      detail: "Running v26.15.0 · Recommended 26.15.1+",
+      action: { canOpenChat: true, facts: [expect.stringContaining("26.15.1")] },
+    });
+    repeatEvent(() => harness.emitEvent("health", { ok: true }));
+    harness.update({ sessionKey: "other" });
+    await settleRefresh();
+    expect(harness.request.mock.calls.filter(([name]) => name === "system.info")).toHaveLength(1);
+    nodeVersion = "unknown";
+    harness.connect();
+    await settleRefresh();
+    expectLabels("Gateway Node.js security patch");
+    nodeVersion = "v26.15.1";
+    harness.connect();
+    await waitLabels();
+  });
+
+  it("defers hidden checks and keeps a known risk when a reconnect check fails", async () => {
+    vi.useFakeTimers();
+    const visibility = visibilityControl();
+    visibility("hidden");
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ runtime: "node", nodeVersion: "v24.23.0" })
+      .mockRejectedValueOnce(new Error("temporarily offline"))
+      .mockResolvedValue({ runtime: "node", nodeVersion: "v24.24.0" });
+    const harness = runtimeGateway(read);
+    expect(read).not.toHaveBeenCalled();
+    visibility("visible");
+    await vi.advanceTimersByTimeAsync(0);
+    expectLabels("Gateway Node.js security patch");
+    harness.update({ phase: "reconnecting", hello: null });
+    harness.connect("operator.admin", ["system.info"]);
+    await vi.advanceTimersByTimeAsync(0);
+    repeatEvent(() => harness.emitEvent("health", { ok: true }));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(harness.attention.entries[0]).toMatchObject({
+      action: { canOpenChat: false },
+      detail: expect.stringContaining("24.24.0"),
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    harness.emitEvent("health", { ok: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(3);
+    expectLabels();
+  });
+
+  it("isolates Gateway health by admin access and rejects late results after revocation", async () => {
+    const late = pending({ runtime: "node", nodeVersion: "v24.23.0" });
+    const harness = runtimeGateway(() => late.promise, "operator.read");
+    await settleRefresh();
+    expect(harness.request.mock.calls.some(([name]) => name === "system.info")).toBe(false);
+    harness.connect("operator.admin");
+    await waitForFast(() =>
+      expect(harness.request.mock.calls.some(([name]) => name === "system.info")).toBe(true),
+    );
+    harness.connect("operator.read");
+    late.resolve({ runtime: "node", nodeVersion: "v24.23.0" });
+    harness.emitEvent("health", { plugins: { errors: [{ id: "plugin" }] } });
+    await settleRefresh();
+    expectLabels();
+  });
+
+  it("coalesces actionable plugin health events without relaying plugin errors and clears independently", async () => {
+    const harness = runtimeGateway(() => ({ runtime: "node", nodeVersion: "v24.23.0" }));
+    await waitLabels("Gateway Node.js security patch");
+    repeatEvent(() =>
+      harness.emitEvent("health", {
+        plugins: { errors: [{ id: "plugin", error: "private diagnostics" }], unavailable: [] },
+      }),
+    );
+    expect(sidebarInboxTabCounts(harness.attention.entries).system).toBe(2);
+    expect(JSON.stringify(harness.attention.entries)).not.toContain("private diagnostics");
+    for (const invalid of [
+      {},
+      healthSnapshot({ ts: 0 }),
+      { ok: true, ts: 1 },
+      healthSnapshot({ plugins: { errors: null } }),
+    ]) {
+      harness.emitEvent("health", invalid);
+      expect(sidebarInboxTabCounts(harness.attention.entries).system).toBe(2);
+    }
+    harness.emitEvent("health", healthSnapshot());
+    expectLabels("Gateway Node.js security patch");
+    harness.connect("operator.read");
+    expectLabels();
+  });
+
+  it.each(["bun", "unknown", undefined])(
+    "never infers Node from the compatibility version (%s)",
+    async (runtime) => {
+      const read = vi.fn(() => ({ runtime, nodeVersion: "v26.12.1" }));
+      runtimeGateway(read);
+      await settleRefresh();
+      expect(read).toHaveBeenCalledOnce();
+      expectLabels();
+    },
+  );
+
+  it("reads passive health on connection, deduplicates account signals and clears independently", async () => {
+    const health = healthSnapshot({
+      channels: {
+        discord: {
+          accounts: {
+            one: { tokenStatus: "configured_unavailable" },
+            two: { botTokenStatus: "configured_unavailable", lastError: "private credential" },
+          },
+        },
+        telegram: { healthState: "ingress-unavailable", running: true },
+        signal: {
+          healthState: "not-running",
+          lifecycle: "stopped",
+          running: false,
+          restartPending: false,
+          reconnectAttempts: 10,
+        },
+      },
+      configReload: { hotReloadStatus: "disabled" },
+      eventLoop: { degraded: true, degradedSinceMs: 59_999 },
+    });
+    const harness = runtimeGateway(
+      () => ({ runtime: "bun", nodeVersion: "v26.12.1" }),
+      "operator.admin",
+      () => health,
+    );
+    const kinds = () =>
+      harness.attention.entries
+        .flatMap((entry) => (entry.type === "attention" ? [entry.kind] : []))
+        .toSorted();
+    await waitForFast(() =>
+      expect(kinds()).toEqual([
+        "channelAuth",
+        "channelIngress",
+        "channelRecovery",
+        "configWatcher",
+      ]),
+    );
+    expect(
+      harness.request.mock.calls
+        .filter(([method]) => method === "health")
+        .map(([, params]) => params),
+    ).toEqual([{ probe: false }]);
+    repeatEvent(() => harness.emitEvent("health", health));
+    expect(kinds()).toHaveLength(4);
+    harness.emitEvent(
+      "health",
+      healthSnapshot({
+        channels: {
+          discord: { probe: { timedOut: true } },
+          telegram: { running: true },
+          signal: { configured: false },
+        },
+      }),
+    );
+    expect(kinds()).toEqual(["channelAuth", "configWatcher"]);
+    expect(JSON.stringify(harness.attention.entries)).not.toContain("private credential");
+    harness.emitEvent(
+      "health",
+      healthSnapshot({
+        channels: {
+          discord: { running: true, tokenStatus: "available" },
+          signal: { running: false, reconnectAttempts: 10, restartPending: true },
+          telegram: { ingressUnavailable: true },
+        },
+        configReload: { hotReloadStatus: "active" },
+        eventLoop: { degraded: true, degradedSinceMs: 60_000 },
+      }),
+    );
+    expect(kinds()).toEqual(["channelIngress", "gatewayOverload"]);
+    harness.emitEvent(
+      "health",
+      healthSnapshot({
+        channels: {
+          discord: { enabled: false, tokenStatus: "configured_unavailable" },
+          telegram: { lifecycle: "recovering", ingressUnavailable: true },
+          signal: {
+            running: false,
+            restartPending: false,
+            reconnectAttempts: 2,
+            healthState: "not-running",
+          },
+          slack: { lifecycle: "stopped", running: false, tokenStatus: "configured_unavailable" },
+        },
+        configReload: { hotReloadStatus: "off" },
+        eventLoop: { degraded: false },
+      }),
+    );
+    expectLabels();
+  });
+
+  it("keeps the recurring Gateway, automation and credential warnings new after a visit", async () => {
+    const request = respond({
+      "system.info": () => ({}),
+      health: () => healthSnapshot({ eventLoop: { degraded: true, degradedSinceMs: 80_000 } }),
+      "cron.list": () => cronPage(),
+      "cron.listSuspended": () => ({
+        jobs: [{ id: "digest", name: "Morning digest", revision: "rev1", wasEnabled: true }],
+      }),
+      "models.authStatus": () => missingAuth(1),
+    });
+    const harness = gateway(request, true);
+    harness.update({
+      phase: "connected",
+      hello: {
+        ...harness.gateway.snapshot.hello!,
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: ["system.info", "health"], events: ["health"] },
+      },
+    });
+    const config = createApplicationConfigCapability({ resourceBasePath: "" });
+    store = createStore(harness.gateway, undefined, undefined, {
+      current: { ...config.current, openclawIdEnabled: true },
+      subscribe: () => () => undefined,
+    });
+    store.activate(SidebarAttentionStoreOwner);
+    const warnings = () =>
+      store!.entries.filter(
+        (entry) =>
+          entry.type === "attention" &&
+          ["gatewayOverload", "automationReset", "modelAuthExpired"].includes(entry.kind),
+      );
+    await waitForFast(() => expect(warnings()).toHaveLength(3));
+
+    const visited = new Set(store.entries.flatMap((entry) => inboxSeenId(entry) ?? []));
+    expect(warnings().map((entry) => isNewInboxEntry(entry, visited))).toEqual([true, true, true]);
+  });
+
+  it("prefers a live health event to the late passive read and ignores incomplete samples", async () => {
+    const initial = pending(healthSnapshot());
+    const harness = runtimeGateway(
+      () => ({}),
+      "operator.admin",
+      () => initial.promise,
+    );
+    await settleRefresh();
+    harness.emitEvent(
+      "health",
+      healthSnapshot({ eventLoop: { degraded: true, degradedSinceMs: 80_000 } }),
+    );
+    initial.resolve(healthSnapshot());
+    await settleRefresh();
+    harness.emitEvent("health", { ok: true, ts: 0, channels: {}, eventLoop: { degraded: false } });
+    expectLabels("Gateway overload");
+    harness.emitEvent("health", healthSnapshot({ eventLoop: { degraded: false } }));
+    expectLabels();
+  });
+
+  it.each([true, false])(
+    "uses health received while connecting in a hidden tab on return (complete: %s)",
+    async (complete) => {
+      const visibility = visibilityControl();
+      visibility("hidden");
+      const fallback = pending(healthSnapshot());
+      const harness = runtimeGateway(
+        () => ({}),
+        "operator.admin",
+        () => fallback.promise,
+      );
+      const overloaded = healthSnapshot({ eventLoop: { degraded: true, degradedSinceMs: 80_000 } });
+      harness.emitEvent("health", complete ? overloaded : { ok: true });
+      expectCalls(harness.request, 0, ["health", "system.info"]);
+      visibility("visible");
+      await settleRefresh();
+      expectLabels(...(complete ? ["Gateway overload"] : []));
+      expectCalls(harness.request, complete ? 0 : 1, ["health"]);
+      expectCalls(harness.request, 1, ["system.info"]);
+      fallback.resolve(overloaded);
+      await settleRefresh();
+      expectLabels("Gateway overload");
+    },
+  );
+
+  it("samples only the state volume on visible ticks and waits for disk headroom before clearing", async () => {
+    vi.useFakeTimers();
+    const visibility = visibilityControl();
+    const mib = 1024 ** 2;
+    let diskAvailableBytes: number | undefined = 300 * mib;
+    const read = vi.fn(() => ({
+      diskTotalBytes: 64 * 1024 * mib,
+      diskAvailableBytes,
+      disks: [{ availableBytes: 0, totalBytes: 1024 * mib }],
+    }));
+    const harness = runtimeGateway(read);
+    await vi.advanceTimersByTimeAsync(0);
+    expectLabels("Gateway disk space is critical");
+    visibility("hidden");
+    const tick = async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+      harness.emitEvent("tick", {});
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    await tick();
+    expect(read).toHaveBeenCalledOnce();
+    diskAvailableBytes = undefined;
+    visibility("visible");
+    await vi.advanceTimersByTimeAsync(0);
+    expectLabels("Gateway disk space is critical");
+    diskAvailableBytes = 1100 * mib;
+    await tick();
+    expectLabels("Gateway disk space is critical");
+    diskAvailableBytes = 1800 * mib;
+    await tick();
+    expectLabels();
+    diskAvailableBytes = 0;
+    await vi.advanceTimersByTimeAsync(240_000);
+    await tick();
+    expectLabels("Gateway disk space is critical");
   });
 
   it("keeps health attention across a same-client blip but clears it for another identity", async () => {
@@ -302,7 +666,8 @@ describe("sidebar attention source publication", () => {
       harness.emitEvent("chat.metadata.changed", { authChanged: true });
       await settleRefresh();
     };
-    await waitLabels("OpenAI");
+    await vi.dynamicImportSettled();
+    expectLabels("OpenAI");
     attention.dismiss(attention.entries[0]!.dismissal!);
     await select({ profileId: "second" });
     await select(failed);
@@ -575,9 +940,7 @@ describe("sidebar attention source publication", () => {
           retry();
           throw new GatewayRequestError({ code: "UNAVAILABLE", message: "Try again" });
         }
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Automation not found",
+        throw gatewayRequestError("INVALID_REQUEST", "Automation not found", {
           details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
         });
       },
@@ -631,9 +994,7 @@ describe("sidebar attention source publication", () => {
       localStorage.setItem(deferredKey, newerTimestamp);
     }
     acknowledgement.reject(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "Automation not found",
+      gatewayRequestError("INVALID_REQUEST", "Automation not found", {
         details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
       }),
     );
@@ -1330,21 +1691,32 @@ describe("sidebar attention source publication", () => {
       sendState: "held" as const,
       sendRunId: "run-review",
     };
-    expect(
-      admitStoredChatComposerQueueItemResult(
-        host,
-        captureChatOutboxAdmission(host, host.sessionKey),
-        row,
-      ),
-    ).toBe("admitted");
+    for (const item of [row, { ...row, id: "local-review-2", createdAt: 2 }]) {
+      expect(
+        admitStoredChatComposerQueueItemResult(
+          host,
+          captureChatOutboxAdmission(host, host.sessionKey),
+          item,
+        ),
+      ).toBe("admitted");
+    }
+    const storedOutboxes = listStoredChatOutboxes(host);
+    const storedRows = storedOutboxes[0]?.queue ?? [];
+    const storedRow = storedRows[0];
+    expect(storedRow).toMatchObject({
+      id: row.id,
+      text: row.text,
+      sessionKey: host.sessionKey,
+      agentId: "main",
+    });
     store = activate(harness);
     await import("../lib/chat/outbox-attention.ts");
     await waitForFast(() =>
       expect(store?.entries.map((entry) => entry.type)).toEqual(["outbox", "attention"]),
     );
     const hello = harness.gateway.snapshot.hello;
-    const dismissal = store.entries[0]?.dismissal;
-    expect(dismissal?.kind).toBe("outbox");
+    const dismissals = sidebarInboxEntryDismissals(store.entries[0]!);
+    expect(dismissals.map(({ kind }) => kind)).toEqual(["outbox", "outbox"]);
     expect(JSON.stringify(store.entries[0])).not.toContain("private submission");
     harness.update({ phase: "reconnecting", hello: null });
     const calls = request.mock.calls.length;
@@ -1353,14 +1725,96 @@ describe("sidebar attention source publication", () => {
       all: 2,
       system: 2,
     });
-    store.dismiss(dismissal!);
+    store.dismiss(dismissals[0]!);
+    expect(store.entries.map((entry) => entry.type)).toEqual(["outbox", "attention"]);
+    expect(store.entries[0]?.members).toBeUndefined();
+    store.dismiss(dismissals[1]!);
     expect(store.entries.map((entry) => entry.type)).toEqual(["attention"]);
     expect(request.mock.calls).toHaveLength(calls);
     harness.update({ phase: "connected", hello });
     expect(store.entries.some((entry) => entry.type === "outbox")).toBe(false);
+    expect(listStoredChatOutboxes(host)).toEqual(storedOutboxes);
     expect(
-      updateStoredChatComposerQueueItems(host, host.sessionKey, [{ expected: row, next: null }]),
-    ).toBe(true);
+      updateStoredChatComposerQueueItems(
+        host,
+        host.sessionKey,
+        storedRows.map((expected) => ({ expected, next: null })),
+      ),
+    ).toBe("committed");
     expect(store.entries.map((entry) => entry.type)).toEqual(["attention"]);
+  });
+  it("collapses held Reef messages into one row per person and direction", async () => {
+    const review = (id: string, direction: string, peer = "mira") => ({
+      id,
+      direction,
+      peer,
+      reason: "Held",
+    });
+    const reviews = [
+      ...[1, 2, 3, 4].map((index) => review(`to-mira-${index}`, "outbound")),
+      review("from-mira", "inbound"),
+      review("to-nora", "outbound", "nora"),
+    ];
+    const request = respond({
+      "cron.list": () => cronPage(),
+      "models.authStatus": () => emptyAuth(),
+      "reef.reviews.list": () => reviews,
+      "channels.pairing.list": () => ({
+        accounts: [],
+        requests: [],
+        commandOwnerConfigured: true,
+        limits: { pendingPerAccount: 3, ttlMs: 60_000 },
+      }),
+    });
+    const harness = gateway(request);
+    harness.update({
+      hello: {
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: ["reef.reviews.list"] },
+      } as NonNullable<typeof harness.gateway.snapshot.hello>,
+    });
+    const { createChannelCapability } = await import("../lib/channels/index.ts");
+    const channels = createChannelCapability(harness.gateway);
+    store = createStore(
+      harness.gateway,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => channels,
+    );
+    store.activate(SidebarAttentionStoreOwner);
+    await waitLabels(
+      "4 messages to @mira need review",
+      "Review message from @mira",
+      "Review message to @nora",
+    );
+    const [group] = store.entries;
+    expect(
+      sidebarInboxEntryMembers(group!).map(
+        (entry) => entry.type === "attention" && entry.signature,
+      ),
+    ).toEqual(["to-mira-1", "to-mira-2", "to-mira-3", "to-mira-4"]);
+    expect(group).toMatchObject({
+      action: { routeId: "channels", hash: "#channelsPage.reefReviews.to-mira-1" },
+    });
+    expect(sidebarInboxTabCounts(store.entries)).toMatchObject({ all: 3, approvals: 3 });
+    const seen = new Set(sidebarInboxEntryMembers(group!).map((entry) => inboxSeenId(entry)!));
+    expect(isNewInboxEntry(group!, seen)).toBe(false);
+    seen.delete(inboxSeenId(sidebarInboxEntryMembers(group!)[3]!)!);
+    expect(isNewInboxEntry(group!, seen)).toBe(true);
+    const identity = inboxEntryIdentity(group!, 0, undefined);
+    reviews.splice(0, 3);
+    harness.emitEvent("tick", {});
+    await waitLabels(
+      "Review message to @mira",
+      "Review message from @mira",
+      "Review message to @nora",
+    );
+    expect(inboxEntryIdentity(store.entries[0]!, 0, undefined)).toBe(identity);
+    expect(store.entries[0]).toMatchObject({
+      action: { hash: "#channelsPage.reefReviews.to-mira-4" },
+    });
+    channels.dispose();
   });
 });

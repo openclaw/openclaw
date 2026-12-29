@@ -1,6 +1,7 @@
 import { cancel } from "@clack/prompts";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { removeProviderAuthProfilesWithLock } from "../../agents/auth-profiles.js";
 import { resolveDefaultTokenProfileId } from "../../agents/auth-profiles/identity.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
@@ -23,6 +24,7 @@ import {
   restorePriorAgentsDefaultsModelUnlessOptIn,
   resolveProviderMatch,
 } from "../../plugins/provider-auth-choice-helpers.js";
+import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import {
   createProviderAuthConfigPatch,
   writeProviderAuthConfig,
@@ -31,13 +33,17 @@ import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js"
 import { applyAuthProfileConfig } from "../../plugins/provider-auth-helpers.js";
 import { runProviderPluginAuthMethodUnpersisted } from "../../plugins/provider-auth-method.js";
 import { persistProviderAuthProfilesAfterLogin } from "../../plugins/provider-auth-persistence.js";
-import { sortProvidersForLogin } from "../../plugins/provider-login-options.js";
+import {
+  createSetupOnlyLoginError,
+  sortProvidersForLogin,
+} from "../../plugins/provider-login-options.js";
 import { applyPrimaryModel } from "../../plugins/provider-model-primary.js";
 import type {
   ProviderAuthMethod,
   ProviderAuthResult,
   ProviderPlugin,
 } from "../../plugins/types.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import {
   ProviderAuthConfigApplyError,
@@ -55,8 +61,14 @@ import {
 } from "../configure.shared.js";
 import { applyOnboardingUtilityModel, prepareAgentModelDefaults } from "../onboard-agent-target.js";
 import { repairModelSelectionRuntimePlugins } from "../runtime-plugin-install.js";
+import { offerSavedAuthProfileName } from "./auth-account-name.js";
 import { saveModelProviderApiKey } from "./auth-api-key.js";
-import { resolveModelsAuthContext, type ResolvedModelsAuthContext } from "./auth-context.js";
+import {
+  listProvidersWithTokenMethods,
+  resolveModelsAuthContext,
+  resolveRequestedLoginProviderOrThrow,
+  type ResolvedModelsAuthContext,
+} from "./auth-context.js";
 import { tryImportProviderCredential } from "./auth-credential-import.js";
 import { formatProviderAuthFailureForCli } from "./auth-login-gateway.js";
 import type {
@@ -113,32 +125,6 @@ const password = async (params: Parameters<typeof clackPassword>[0]) =>
 const select = async <T>(params: Parameters<typeof clackSelect<T>>[0]) =>
   guardCancel(await clackSelect(params));
 
-function listProvidersWithTokenMethods(providers: ProviderPlugin[]): ProviderPlugin[] {
-  return providers.filter((provider) => provider.auth.some((method) => method.kind === "token"));
-}
-
-export function resolveRequestedLoginProviderOrThrow(
-  providers: ProviderPlugin[],
-  rawProvider?: string,
-): ProviderPlugin | null {
-  const requested = rawProvider?.trim();
-  if (!requested) {
-    return null;
-  }
-  const matched = resolveProviderMatch(providers, requested);
-  if (matched) {
-    return matched;
-  }
-  const available = providers
-    .map((provider) => provider.id)
-    .filter(Boolean)
-    .toSorted((a, b) => a.localeCompare(b));
-  const availableText = available.length > 0 ? available.join(", ") : "(none)";
-  throw new Error(
-    `Unknown provider "${requested}". Loaded providers: ${availableText}. Verify plugins via \`${formatCliCommand("openclaw plugins list --json")}\`.`,
-  );
-}
-
 async function runProviderAuthMethod(
   params: Omit<ModelsAuthLoginFlowOptions, "provider" | "method" | "config"> &
     Omit<ResolvedModelsAuthContext, "providers"> & {
@@ -146,6 +132,7 @@ async function runProviderAuthMethod(
       method: ProviderAuthMethod;
       existingProfiles?: Readonly<Record<string, AuthProfileCredential>>;
       allowMissingReusedProfile?: boolean;
+      offerAccountName?: boolean;
     },
 ) {
   params.signal?.throwIfAborted();
@@ -356,7 +343,23 @@ async function runProviderAuthMethod(
     persistedProfiles.length > 0 && !params.sharedCredentials
       ? await allowLoginProviderModels(params, params.agentId, params.provider.id)
       : undefined;
+  if (params.offerAccountName && !resolvedIdentity.reconnect) {
+    await offerSavedAuthProfileName(persistedProfiles, store, login);
+  }
   return { result, profiles: persistedProfiles, authRefresh, modelAccess };
+}
+
+function resolvePasteTokenAgentFlag(rawAgent: string | undefined): string {
+  if (rawAgent === undefined) {
+    return "";
+  }
+  const selector = normalizeAgentIdSelectorStrict(rawAgent);
+  if (!selector.ok) {
+    throw new Error(
+      `--agent "${sanitizeTerminalText(rawAgent)}" is not a usable agent id. Run ${formatCliCommand("openclaw agents list")} to pick a configured agent, then retry.`,
+    );
+  }
+  return ` --agent ${selector.value}`;
 }
 
 export async function modelsAuthSetupTokenCommand(
@@ -364,8 +367,9 @@ export async function modelsAuthSetupTokenCommand(
   runtime: RuntimeEnv,
 ) {
   if (!process.stdin.isTTY) {
+    const agentFlag = resolvePasteTokenAgentFlag(opts.agent);
     throw new Error(
-      `setup-token requires an interactive TTY. In automation, use ${formatCliCommand("openclaw models auth paste-token --provider <provider>")} instead.`,
+      `setup-token requires an interactive TTY. In automation, use ${formatCliCommand(`openclaw models auth paste-token --provider <provider>${agentFlag}`)} instead.`,
     );
   }
 
@@ -485,6 +489,7 @@ async function pasteManualAuthCredential(
       agentId,
       agentDir,
       profileId: normalizeOptionalString(opts.profileId),
+      keepSharedKey: true,
     }));
   }
   await refreshRunningGatewayAuthState(agentId, "login", runtime);
@@ -504,6 +509,13 @@ async function pasteManualAuthCredential(
 }
 
 export async function modelsAuthAddCommand(opts: { agent?: string }, runtime: RuntimeEnv) {
+  if (!process.stdin.isTTY) {
+    const agentFlag = resolvePasteTokenAgentFlag(opts.agent);
+    throw new Error(
+      `models auth add requires an interactive TTY. In automation, use ${formatCliCommand(`openclaw models auth paste-token --provider <provider>${agentFlag}`)} when token auth is available.`,
+    );
+  }
+
   const context = await resolveModelsAuthContext({ rawAgentId: opts.agent });
   const tokenProviders = listProvidersWithTokenMethods(context.providers);
 
@@ -604,16 +616,19 @@ export async function runModelsAuthLoginFlowCore(
 
 export async function runModelsAuthLoginFlowForGateway(
   opts: ModelsAuthLoginFlowOptions,
+  offerAccountName: boolean,
 ): Promise<ModelsAuthLoginFlowResult> {
   return runModelsAuthLoginFlow(
     opts,
     (config) => opts.isRemote === false && isSharedGatewayForCliLogin(config),
+    offerAccountName,
   );
 }
 
 async function runModelsAuthLoginFlow(
   opts: ModelsAuthLoginFlowOptions,
   showScopeNote: (config: OpenClawConfig) => boolean | Promise<boolean>,
+  offerAccountName = false,
 ): Promise<ModelsAuthLoginFlowResult> {
   const requestedProviderId = opts.provider
     ? normalizeManualAuthProvider(opts.provider)
@@ -684,10 +699,32 @@ async function runModelsAuthLoginFlow(
     throw new Error("The selected provider login is no longer available.");
   }
 
+  // A login only saves a connection. A free start must also select its model, so setup owns it.
+  const setupOnly = opts.ownerPluginId
+    ? []
+    : resolveManifestDeclaredProviderAuthChoices({
+        config: context.config,
+        includeUntrustedWorkspacePlugins: false,
+      }).filter(
+        (choice) =>
+          choice.onboardingFree &&
+          normalizeProviderId(choice.providerId) === normalizeProviderId(selectedProvider.id),
+      );
+  const requestedSetup = setupOnly.find(
+    (choice) => choice.methodId === opts.method?.trim().toLowerCase(),
+  );
+  if (requestedSetup) {
+    throw createSetupOnlyLoginError(requestedSetup);
+  }
   const chosenMethod = opts.ownerPluginId
     ? selectedProvider.auth.find((method) => method.id === opts.method)
     : await pickAuthMethod({
-        provider: selectedProvider,
+        provider: {
+          ...selectedProvider,
+          auth: selectedProvider.auth.filter(
+            (method) => !setupOnly.some((choice) => choice.methodId === method.id),
+          ),
+        },
         requestedMethod: opts.method,
         prompter,
         config: context.config,
@@ -781,6 +818,7 @@ async function runModelsAuthLoginFlow(
     prompter,
     existingProfiles,
     allowMissingReusedProfile: forceLogin,
+    offerAccountName,
   });
   return {
     providerId: selectedProvider.id,
@@ -796,16 +834,22 @@ async function runModelsAuthLoginFlow(
   };
 }
 
-export async function modelsAuthLoginCommand(opts: ModelsAuthLoginOptions, runtime: RuntimeEnv) {
+export async function modelsAuthLoginCommand(
+  opts: ModelsAuthLoginOptions,
+  runtime: RuntimeEnv,
+  surface: "cli" | "tui" = "cli",
+) {
   if (!process.stdin.isTTY) {
+    const agentFlag = resolvePasteTokenAgentFlag(opts.agent);
     throw new Error(
-      `models auth login requires an interactive TTY. In automation, use ${formatCliCommand("openclaw models auth paste-token --provider <provider>")} when token auth is available.`,
+      `models auth login requires an interactive TTY. In automation, use ${formatCliCommand(`openclaw models auth paste-token --provider <provider>${agentFlag}`)} when token auth is available.`,
     );
   }
 
   const result = await runModelsAuthLoginFlow(
     { ...opts, runtime, prompter: createClackPrompter(process.stdout, opts.signal) },
     isSharedGatewayForCliLogin,
+    surface === "cli",
   ).catch((error: unknown) => {
     const failure = readProviderAuthFailure(error);
     throw failure

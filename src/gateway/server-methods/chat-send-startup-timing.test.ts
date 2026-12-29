@@ -134,24 +134,26 @@ test.each(["admission_wait", "workspace_readiness"] as const)(
         const spans = events.filter(
           (event) =>
             event.type === "diagnostic.phase.completed" &&
-            event.name === "chat.send.detail.dispatch." + phase,
+            event.name === "chat.send.detail.dispatch." + phase &&
+            !event.details?.interval,
         );
         expect(spans).toEqual([
           expect.objectContaining({
             durationMs: 2_500,
-            details: { stage: "startup", sessionId, runId },
+            details: { stage: "startup", sessionId, runId, intervals: 1 },
           }),
         ]);
         expect(
           events.filter(
             (event) =>
               event.type === "diagnostic.phase.completed" &&
-              event.name === "chat.send.detail.dispatch.accepted_handoff",
+              event.name === "chat.send.detail.dispatch.accepted_handoff" &&
+              !event.details?.interval,
           ),
         ).toEqual([
           expect.objectContaining({
             durationMs: 1_000,
-            details: { stage: "startup", sessionId, runId },
+            details: { stage: "startup", sessionId, runId, intervals: 1 },
           }),
         ]);
         expect(model).toHaveBeenCalledOnce();

@@ -29,8 +29,6 @@ export type ChatThinkingSelectState = {
   } & ({ kind: "anchored"; index: number } | { kind: "unanchored" });
   inherited: { value: string; displayLabel: string; named: boolean };
   options: Array<{ value: string; label: string }>;
-  modes: Array<{ value: string; label: string }>;
-  defaultOnly: boolean;
 };
 
 export function resolveThinkingProfileForSession(
@@ -87,11 +85,15 @@ export function resolveThinkingProfileForSession(
   if (!profile) {
     return undefined;
   }
+  const choices = candidates.find(
+    (candidate) =>
+      candidate?.thinkingLevels !== undefined || candidate?.thinkingOptions !== undefined,
+  );
   return {
     agentRuntime: profile.agentRuntime,
     thinkingLevels:
-      profile.thinkingLevels ??
-      profile.thinkingOptions?.map((label) => ({
+      choices?.thinkingLevels ??
+      choices?.thinkingOptions?.map((label) => ({
         id: normalizeThinkingOptionValue(label),
         label,
       })),
@@ -198,33 +200,41 @@ export function resolveChatThinkingSelectState(params: {
   const defaults = params.defaults ?? params.sessionsResult?.defaults;
   const profile = resolveThinkingProfileForSession(session, defaults, params.catalog);
   const seen = new Set<string>();
-  const levels: Array<{ value: string; label: string; fallback?: boolean }> = [];
+  const options: ChatThinkingSelectState["options"] = [];
+  let ultra: ChatThinkingSelectState["options"][number] | undefined;
+  let hasFallback = false;
   for (const level of profile?.thinkingLevels ?? []) {
     const value = normalizeThinkingOptionValue(level.id);
     if (!value || seen.has(value)) {
       continue;
     }
+    if (level.fallback) {
+      hasFallback = true;
+      continue;
+    }
     seen.add(value);
-    levels.push({
-      value,
-      label: formatThinkingOverrideLabel(value, level.label),
-      ...(level.fallback ? { fallback: true } : {}),
-    });
+    const option = { value, label: formatThinkingOverrideLabel(value, level.label) };
+    if (value === "ultra") {
+      ultra = option;
+    } else {
+      options.push(option);
+    }
   }
-  const effortLevels = levels.filter((level) => level.value !== "ultra");
   const nonReasoningOffOnly =
-    profile?.reasoning === false &&
-    levels.length > 0 &&
-    levels.every((level) => level.value === "off");
-  const options = nonReasoningOffOnly
-    ? []
-    : effortLevels.flatMap(({ value, label, fallback }) => (fallback ? [] : [{ value, label }]));
-  const modes = levels.flatMap(({ value, label }) => (value === "ultra" ? [{ value, label }] : []));
-  const defaultOnly = options.length === 0 && effortLevels.some((level) => level.fallback);
+    profile?.reasoning === false && !ultra && options.length === 1 && options[0]?.value === "off";
+  const useDefault = options.length === 0 && (hasFallback || ultra !== undefined);
+  if (nonReasoningOffOnly) {
+    options.length = 0;
+  } else if (useDefault) {
+    options.push({ value: "", label: t("chat.modelControls.default") });
+  }
+  if (ultra) {
+    options.push(ultra);
+  }
   const defaultLevel = profile?.thinkingDefault ?? "";
   const effectiveOverride = nonReasoningOffOnly && currentOverride === "off" ? "" : currentOverride;
   const defaultValue = normalizeThinkingOptionValue(defaultLevel);
-  const named = !defaultOnly || modes.some((mode) => mode.value === defaultValue);
+  const named = !useDefault || (ultra !== undefined && defaultValue === "ultra");
   const inherited = {
     value: defaultValue,
     displayLabel: named
@@ -233,7 +243,10 @@ export function resolveChatThinkingSelectState(params: {
     named,
   };
   const selectionValue = effectiveOverride || defaultValue;
-  const selectionIndex = options.findIndex((option) => option.value === selectionValue);
+  const selectionIndex =
+    !effectiveOverride && !named
+      ? 0
+      : options.findIndex((option) => option.value === selectionValue);
   const source = effectiveOverride ? "override" : "default";
   const displayLabel = effectiveOverride
     ? (options[selectionIndex]?.label ?? formatThinkingOverrideLabel(effectiveOverride))
@@ -245,8 +258,6 @@ export function resolveChatThinkingSelectState(params: {
         : { kind: "unanchored", source, value: selectionValue, displayLabel },
     inherited,
     options,
-    modes,
-    defaultOnly,
   };
 }
 

@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import {
@@ -18,6 +19,7 @@ import {
 import { resolveSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
+import { exactToolGrant } from "../../shared/tool-grant.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -536,6 +538,25 @@ describe("createPersistCronSessionEntry", () => {
     });
   });
 
+  it("keeps a literal grant out of the ordinary continuation list", async () => {
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const runSessionKey = "agent:main:cron:job:run:literal";
+    const cronSession = makeCronSession(makeSessionEntry(), storePath);
+    cronSession.lifecycleRevision = crypto.randomUUID();
+    const continuation = createCronRunContinuationSession({
+      cronSession,
+      runSessionKey,
+      toolsAllow: exactToolGrant(["write"]),
+    });
+    await continuation.initialize();
+    await continuation.seal({ basePersisted: true });
+    const saved = loadSessionEntry({ storePath, sessionKey: runSessionKey });
+    expect(saved?.cronRunContinuation).toMatchObject({
+      phase: "ready",
+      toolsAllow: [],
+    });
+  });
+
   it("retains the required base creator when a continuation is created after job ownership changes", async () => {
     const creator = { type: "human", source: "profile", id: "profile-original-creator" } as const;
     const lifecycleRevision = crypto.randomUUID();
@@ -617,12 +638,7 @@ describe("createPersistCronSessionEntry", () => {
     async (transcriptPresent) => {
       const dir = sessionDirs.make();
       const storePath = path.join(dir, "sessions.json");
-      const scope = {
-        agentId: "main",
-        sessionId: "run-session-id",
-        sessionKey: "agent:main:cron:completed",
-        storePath,
-      };
+      const scope = mainSessionTarget("run-session-id", "agent:main:cron:completed", storePath);
       if (transcriptPresent) {
         await appendTranscriptMessage(scope, { message: { role: "user", content: "cron prompt" } });
       }

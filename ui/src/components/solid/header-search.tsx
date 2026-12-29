@@ -113,7 +113,6 @@ type HeaderSearchProps = {
   leading?: JSX.Element;
   label: string;
   placeholder?: string;
-  clearLabel?: string;
   query: string;
   disabled?: boolean;
   autofocus?: "popover" | "menu";
@@ -244,7 +243,7 @@ export function HeaderSearch(props: HeaderSearchProps) {
           type="button"
           class="header-search__clear"
           data-form-control=""
-          aria-label={props.clearLabel ?? t("common.clearSearch")}
+          aria-label={t("common.clearSearch")}
         >
           <Icon name="x" />
         </button>

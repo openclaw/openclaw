@@ -488,6 +488,17 @@ describe("voice-call CLI status fallback", () => {
   }
   const continueTimeout = "voicecall continue timed out waiting for gateway operation";
 
+  it("starts a caller-first conversation through the Gateway without an opening message", async () => {
+    callGatewayFromCliMock.mockResolvedValue({ callId: "call-1" });
+    await run(["start", "--to", "+15550001111", "--mode", "conversation"]);
+    expect(callGatewayFromCliMock).toHaveBeenCalledWith(
+      "voicecall.start",
+      expect.anything(),
+      { to: "+15550001111", mode: "conversation" },
+      expect.anything(),
+    );
+  });
+
   it("caps oversized operation timeouts through the start command", async () => {
     callGatewayFromCliMock.mockResolvedValue({ callId: "call-1" });
     await run(["start", "--to", "+15550001111"], { ringTimeoutMs: Number.MAX_SAFE_INTEGER });

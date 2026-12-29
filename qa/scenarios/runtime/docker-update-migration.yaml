@@ -16,7 +16,7 @@ scenario:
     - Candidate update plus doctor cleans the legacy dependency roots and the final Gateway/status probes pass.
   docsRefs:
     - docs/cli/update.md
-    - docs/help/testing-updates-plugins.md
+    - contributing/help/testing-updates-plugins.md
     - contributing/reference/test.md
   codeRefs:
     - scripts/e2e/upgrade-survivor-docker.sh
