@@ -365,6 +365,7 @@ function finalizeCatalogAvailability(
   directTools: readonly AnyAgentTool[] = [],
   directClientTools: readonly CatalogTool[] = [],
   pinnedMcpAliases?: ReadonlySet<string>,
+  clientNames?: ReadonlySet<string>,
 ): ToolSearchCatalogEntry[] {
   const orderedEntries = entries.toSorted((a, b) => a.id.localeCompare(b.id));
   const directNames = new Set(
@@ -380,7 +381,9 @@ function finalizeCatalogAvailability(
   finalizeAgentToolAvailability(tools, { toolExecutionAllow });
   orderedEntries.forEach((entry, index) => {
     const requiresExactId =
-      directNames.has(entry.name) || pinnedMcpAliases?.has(entry.name) === true;
+      directNames.has(entry.name) ||
+      pinnedMcpAliases?.has(entry.name) === true ||
+      (entry.source !== "client" && clientNames?.has(normalizeToolPolicyName(entry.name)) === true);
     if (
       entry.parameters !== entry.tool.parameters ||
       entry.description !== entry.tool.description ||
@@ -427,6 +430,7 @@ function registerToolSearchCatalog(params: {
     directTools,
     directClientTools,
     metadata?.pinnedMcpAliases,
+    params.catalogRef.directClientToolNames,
   );
   const publication = prepareToolSearchCatalogDescriptors(entries);
   const sameRunCatalog =
@@ -519,6 +523,7 @@ export function restrictToolSearchCatalog(params: {
     metadata?.directTools?.filter((tool) => allowedDirectToolNames.has(tool.name)),
     metadata?.directClientTools?.filter((tool) => allowedDirectToolNames.has(tool.name)),
     metadata?.pinnedMcpAliases,
+    owner.directClientToolNames,
   );
   if (
     entries.length === current.entries.length &&
@@ -717,10 +722,9 @@ export function applyToolCatalogCompaction(
     return (
       (source === "mcp" && aliases?.has(tool.name)) ||
       (params.selectPluginTools !== undefined &&
-        ((getPluginToolMeta(tool) !== undefined &&
-          catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name)) === true) ||
-          (getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined &&
-            catalogRef.hasSessionToolListing === true &&
+        getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined &&
+        (catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name)) === true ||
+          (catalogRef.hasSessionToolListing === true &&
             !catalogRef.sessionPinnedToolNames?.has(tool.name)))) ||
       selected({ source, name: tool.name })
     );
@@ -744,7 +748,7 @@ export function applyToolCatalogCompaction(
       const resolve = catalogRef.resolvePluginNames;
       const mandatory = resolve ? tools.filter(required).map((t) => t.name) : [];
       const index =
-        resolve && new Map(marked.map((tool, position) => [tool.name, { tool, position }]));
+        resolve && new Map(tools.map((tool, position) => [tool.name, { tool, position }]));
       const project =
         resolve && index
           ? (extra: readonly string[]) => {
@@ -781,7 +785,7 @@ export function applyToolCatalogCompaction(
       if (project) {
         const pinned = new Set(aliases);
         for (const [name, live] of project(chosen)) {
-          if (direct.has(name) || pluginDefaults.has(name)) {
+          if (mandatory.includes(name) || pluginDefaults.has(name)) {
             for (const alias of live) {
               if (alias !== name) {
                 pinned.add(alias);

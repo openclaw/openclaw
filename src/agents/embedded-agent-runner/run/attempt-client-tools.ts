@@ -200,7 +200,7 @@ export function prepareEmbeddedAttemptClientTools(params: {
           directClientNames.has(name) &&
           params.uncompactedEffectiveTools.some(
             (t) =>
-              t.name === tool.name &&
+              normalizeToolPolicyName(t.name) === name &&
               getPluginToolMeta(t) !== undefined &&
               !getPluginToolMeta(t)?.mcp,
           )

@@ -139,6 +139,13 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       names = new Set();
       let mcpNames: Set<string> | undefined;
       const clients = catalogRef?.directClientToolNames;
+      const clientOwners =
+        clients &&
+        new Map(
+          tools
+            .filter((t) => clients.has(normalizeToolPolicyName(t.name)))
+            .map((t) => [normalizeToolPolicyName(t.name), getPluginToolMeta(t)]),
+        );
       const listed = new Map(definitions.map((tool) => [tool.name, tool.mcpIdentity]));
       const identities = new Map(listed);
       available = indexSessionTools(tools);
@@ -154,11 +161,15 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
           );
           if (mcpNames.has(name)) {
             (aliases ??= new Set()).add(name);
-          } else if (
-            !clients?.has(normalizeToolPolicyName(name)) ||
-            !getPluginToolMeta(available.get(name) ?? { name })
-          ) {
-            names.add(name);
+          } else {
+            const meta = clientOwners?.get(normalizeToolPolicyName(name));
+            if (
+              !meta ||
+              (meta.alwaysLoadedRank === undefined &&
+                !deferredBySelector?.({ source: "openclaw", name }))
+            ) {
+              names.add(name);
+            }
           }
         } else {
           placeVerified(name, mcpIdentity, listed.get(name) === mcpIdentity);
@@ -175,12 +186,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       if (additive && catalogRef && aliases?.size) {
         const { bindings, requesterChanged } = snapshot;
         const resolve = createSessionToolNameResolver(bindings, reserved, !requesterChanged);
-        catalogRef.resolvePluginNames = (marked, occupied) => {
+        catalogRef.resolvePluginNames = (active, occupied) => {
           const namesFor = resolve(() => [
             ...occupied(),
             ...(input.bundleTools.clientTools ?? []).map((t) => t.function.name),
           ]);
-          return new Map(marked.map((tool) => [tool.name, namesFor(tool)]));
+          return new Map(active.map((tool) => [tool.name, namesFor(tool)]));
         };
       }
     }
