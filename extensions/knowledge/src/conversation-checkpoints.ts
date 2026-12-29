@@ -1,4 +1,6 @@
+import { Check } from "typebox/value";
 import type { LoadedRecord } from "./model.js";
+import { requestId as requestIdSchema } from "./mutation-contract.js";
 
 export const checkpointTitle = "Knowledge scribe checkpoint · Learn from conversations";
 export const partPrefix = checkpointTitle + " · Part ";
@@ -129,10 +131,16 @@ function readPage({ lines }: Page, key: string, positions: number[]) {
   if ((uncertain && through === undefined) || entries.some((entry) => entry.through !== through)) {
     throw ambiguous(key);
   }
-  return { through, entries, rows, skippedAt };
+  const legacy = entries.findLast((entry) => Check(requestIdSchema, entry.requestId)) ?? entries[0];
+  return { through, entries, rows, skippedAt, listedAt: legacy?.listedAt };
 }
 
-function resolveCursor(key: string, entries: Entry[], receipts: Receipts): Cursor | undefined {
+function resolveCursor(
+  key: string,
+  entries: Entry[],
+  listedAt: number | undefined,
+  receipts: Receipts,
+): Cursor | undefined {
   const through = entries[0]?.through;
   if (through === undefined) {
     return undefined;
@@ -141,15 +149,7 @@ function resolveCursor(key: string, entries: Entry[], receipts: Receipts): Curso
     ? receipts.windowId(key, through)
     : undefined;
   const requestId = entries.find((entry) => entry.requestId === expected)?.requestId;
-  let listedAt: number | undefined;
-  let conflicting = false;
-  for (const entry of entries) {
-    if (entry.listedAt !== undefined) {
-      conflicting ||= listedAt !== undefined && listedAt !== entry.listedAt;
-      listedAt = Math.max(listedAt ?? -Infinity, entry.listedAt);
-    }
-  }
-  if (requestId && conflicting) {
+  if (requestId && entries.some((entry) => entry.listedAt !== listedAt)) {
     const verified = entries.find(
       (entry) =>
         entry.requestId === requestId &&
@@ -198,19 +198,22 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     nextPart = Math.max(nextPart, part + 1);
     for (const [n, line] of page.lines.entries()) {
       const keys = new Set<string>();
-      const [column, stamp] = line.split("\t", 2);
-      const fields =
-        column?.startsWith("agent:") &&
+      const [column, stamp, activity] = line.split("\t", 3);
+      if (
+        column &&
         stamp &&
+        activity !== undefined &&
         Number.isFinite(Date.parse(stamp)) &&
         !/\s/u.test(column)
-          ? [column]
-          : tokens(line);
-      for (const token of fields) {
-        if (token) {
-          keys.add(token);
-          if (/[:.]$/u.test(token)) {
-            keys.add(token.slice(0, -1));
+      ) {
+        keys.add(column);
+      } else {
+        for (const token of tokens(line)) {
+          if (token) {
+            keys.add(token);
+            if (/[:.]$/u.test(token)) {
+              keys.add(token.slice(0, -1));
+            }
           }
         }
       }
@@ -227,6 +230,7 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     let target: Location | undefined;
     let tail: Location | undefined = last && { page: last, rows: [] };
     let skippedAt = -Infinity;
+    let legacyListedAt: number | undefined;
     const entries: Entry[] = [];
     for (const [page, positions] of index.get(key) ?? []) {
       const parsed = readPage(page, key, positions);
@@ -244,11 +248,12 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
       }
       if (parsed.through > newest) {
         target = location;
+        legacyListedAt = parsed.listedAt;
         entries.length = 0;
       }
       entries.push(...parsed.entries);
     }
-    const cursor = resolveCursor(key, entries, receipts);
+    const cursor = resolveCursor(key, entries, legacyListedAt, receipts);
     if (skippedAt > (cursor?.through ?? -Infinity)) {
       throw ambiguous(key);
     }

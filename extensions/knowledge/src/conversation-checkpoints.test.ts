@@ -54,17 +54,17 @@ it.each(["", ":", ".", " —"])(
 );
 
 it("uses a verified observation only for its own window and marker, regardless of part order", () => {
-  for (const [id, marker, refresh, expected] of [
-    ["original", 5, "verified", 5],
-    ["original", 6, "verified", 20],
-    ["unrelated", 5, "verified", 20],
-    ["original", 5, "unpublished", 20],
+  for (const [id, marker, refresh, verified] of [
+    ["original", 5, "verified", true],
+    ["original", 6, "verified", false],
+    ["unrelated", 5, "verified", false],
+    ["original", 5, "unpublished", false],
   ] as const) {
     const legacy = `${key}\t${iso}\t${through + 20}\toriginal`;
     const observation = [key, iso, through + marker, id, refresh].join("\t");
-    for (const [root, tail] of [
-      [legacy, observation],
-      [observation, legacy],
+    for (const [root, tail, fallback] of [
+      [legacy, observation, marker],
+      [observation, legacy, 20],
     ] as const) {
       const pages = new Map([
         [2, note(2, tail)],
@@ -72,7 +72,7 @@ it("uses a verified observation only for its own window and marker, regardless o
       ]);
       expect(conversationCheckpoints(pages, receipts)(key).cursor).toEqual({
         through,
-        listedAt: through + expected,
+        listedAt: through + (verified ? 5 : fallback),
         requestId: "original",
       });
     }

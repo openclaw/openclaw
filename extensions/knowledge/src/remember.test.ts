@@ -390,6 +390,71 @@ it("reads legacy checkpoint parts and rolls over without editing a full checkpoi
   });
 });
 
+it("keeps a distinct tab-separated session whose key ends in punctuation during rollover", async () => {
+  const f = await fixture();
+  const through = 1_800_000_000_000;
+  const sessionKey = "agent:main:notes";
+  const neighbor = { sessionKey: sessionKey + ".", updatedAt: through - 1 };
+  const old = `${sessionKey}\t${new Date(through - 1).toISOString()}\t`;
+  const otherRow = `${neighbor.sessionKey}\t${new Date(neighbor.updatedAt).toISOString()}\t`;
+  for (const [title, body] of [
+    [checkpointTitle, old + "\n" + "x".repeat(10_000)],
+    [checkpointTitle + " · Part 2", otherRow],
+  ] as const) {
+    await f.service.save_page({ title, body, type: "note", requestId: randomUUID() }, f.owner);
+  }
+  const sources = [{ sessionKey, updatedAt: through }, neighbor];
+  const input = { sessionKey, through, lessons: [] };
+  const result = await f.service.finish_conversation(input, f.owner);
+  const saved = (await f.record(result.items![0]!.id)).record!;
+  expect(saved.title).toBe(checkpointTitle + " · Part 2");
+  expect(saved.body?.split("\n")).toContain(otherRow);
+  expect(await f.service.finish_conversation(input, f.owner)).toMatchObject({
+    alreadyPublished: true,
+    requestId: result.requestId,
+  });
+  const plan = {
+    pending: [],
+    covered: [
+      { ...sources[0], through },
+      { ...neighbor, through: neighbor.updatedAt },
+    ],
+  };
+  expect(await f.service.plan_conversations({ sources }, f.owner)).toMatchObject(plan);
+});
+
+it("plans unread history when a stale marker in the root matches the listing again", async () => {
+  const f = await fixture();
+  const through = 1_800_000_000_000;
+  const sessionKey = "agent:main:legacy-markers";
+  const source = { sessionKey, updatedAt: through + 20 };
+  for (const [title, marker] of [
+    [checkpointTitle, source.updatedAt],
+    [checkpointTitle + " · Part 2", through + 10],
+  ] as const) {
+    await f.service.save_page(
+      {
+        title,
+        body: [sessionKey, new Date(through).toISOString(), marker].join("\t"),
+        type: "note",
+        requestId: randomUUID(),
+      },
+      f.owner,
+    );
+  }
+  expect(await f.service.plan_conversations({ sources: [source] }, f.owner)).toEqual({
+    pending: [sessionKey],
+    covered: [],
+    previousCursors: [{ sessionKey, through }],
+  });
+  expect(
+    await f.service.plan_conversations(
+      { sources: [{ ...source, updatedAt: through + 10 }] },
+      f.owner,
+    ),
+  ).toEqual({ pending: [], covered: [{ ...source, updatedAt: through + 10, through }] });
+});
+
 it("keeps a legacy cursor when a continuation marks the same session skipped", async () => {
   const f = await fixture();
   const title = "Knowledge scribe checkpoint · Learn from conversations";
@@ -796,8 +861,8 @@ it.each([true, false])(
       alreadyPublished: true,
     });
     f.owner.tool.toolBindings = { knowledge_finish_conversation: () => source.updatedAt };
-    expect((await plan()).pending).toEqual([sessionKey]);
-    for (const delta of [10, 5]) {
+    expect((await plan()).pending).toEqual(root ? [sessionKey] : []);
+    for (const delta of [8, 5]) {
       source.updatedAt = through + delta;
       const refreshed = await f.service.finish_conversation(input, f.owner);
       expect(refreshed.requestId).toBe(first.requestId);
