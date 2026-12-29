@@ -626,6 +626,7 @@ export class SessionManager extends SessionManagerBranching {
         const branch = manager[sessionManagerReadTranscriptBranch]();
         const reader =
           !resolveSessionTranscriptReadFence(captured) &&
+          "maxEvents" in limits &&
           loadedModelWindow(branch, context, limits.maxEvents) &&
           getOwnedSessionTranscriptReader(captured);
         const writeToken =
