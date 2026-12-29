@@ -5,18 +5,34 @@ use std::{ffi::OsStr, path::Path};
 use tauri::Url;
 
 #[cfg(target_os = "linux")]
-fn generated_target<'a>(command: &'a Path, binary: &OsStr) -> Option<&'a Path> {
-    // Tauri writes exactly one quoted executable followed by %u. A user
-    // can keep the desktop ID and replace the command with a wrapper.
-    let value = command.to_str()?.strip_prefix('"')?.strip_suffix("\" %u")?;
+fn generated_target<'a>(
+    command: &'a str,
+    binary: &OsStr,
+    product: &str,
+    target: &Path,
+) -> Option<&'a Path> {
+    // Tauri writes one quoted executable and %u. The desktop ID can
+    // survive a user edit, so leave unrecognized commands alone.
+    let value = command.strip_prefix('"')?.strip_suffix("\" %u")?;
     let path = Path::new(value);
     if !path.is_absolute() || value.contains('"') {
         return None;
     }
-    let appimage = path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("AppImage"));
-    (path.file_name() == Some(binary) || appimage).then_some(path)
+    let name = path.file_name()?;
+    if name == binary || name == product || Some(name) == target.file_name() {
+        return Some(path);
+    }
+    // Recognize the product and versioned release names across upgrades.
+    let image = name
+        .to_str()?
+        .strip_suffix(".AppImage")?
+        .rsplit(' ')
+        .next()?;
+    let suffix = image.strip_prefix(product)?;
+    let versioned = suffix
+        .strip_prefix(['-', '_'])
+        .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()));
+    (suffix.is_empty() || versioned).then_some(path)
 }
 
 #[cfg(target_os = "linux")]
@@ -24,7 +40,10 @@ pub(crate) fn register_linux(
     app: &tauri::AppHandle,
     scheme: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use gtk::gio::{prelude::AppInfoExt, AppInfo};
+    use gtk::{
+        gio::{prelude::AppInfoExt, AppInfo},
+        glib::{KeyFile, KeyFileFlags},
+    };
     use tauri::Manager;
     use tauri_plugin_deep_link::DeepLinkExt;
 
@@ -44,41 +63,52 @@ pub(crate) fn register_linux(
     // Older xdg-utils can miss a valid quoted Exec. GIO can skip a missing
     // AppImage that is still in the xdg-mime cache. Respect both lookups.
     let current = AppInfo::default_for_uri_scheme(scheme);
-    if !default.is_empty() || current.is_some() {
-        let exe = tauri::utils::platform::current_exe()?;
-        let Some(name) = exe.file_name() else {
-            return Ok(());
-        };
-        let generated = format!("{}-handler.desktop", name.to_string_lossy());
-        let launcher = format!("{}.desktop", app.package_info().name);
-        if !default.is_empty() && default != generated && default != launcher {
-            return Ok(());
-        }
-        // Tauri's bundled launcher advertises the scheme, but its bare
-        // command drops the URL. A customized launcher must keep its choice.
-        let bare_launcher = |info: &AppInfo| {
-            info.id().as_deref() == Some(launcher.as_str())
-                && info.commandline().as_deref() == Some(Path::new(name))
-        };
-        let repair = match current {
-            None => default == generated,
-            Some(info) if info.id().as_deref() == Some(generated.as_str()) => {
-                if default == launcher && !AppInfo::all_for_type(&mime).iter().any(bare_launcher) {
-                    return Ok(());
-                }
-                // The previously selected AppImage may still be executable.
-                let appimage = app.env().appimage;
-                let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
-                info.name().as_str() == app.package_info().name
-                    && info.commandline().is_some_and(|command| {
-                        generated_target(&command, name).is_some_and(|old| old != target)
-                    })
+    let exe = tauri::utils::platform::current_exe()?;
+    let Some(name) = exe.file_name() else {
+        return Ok(());
+    };
+    let product = &app.package_info().name;
+    let generated = format!("{}-handler.desktop", name.to_string_lossy());
+    let launcher = format!("{product}.desktop");
+    if !default.is_empty() && default != generated && default != launcher {
+        return Ok(());
+    }
+    // The bare packaged launcher advertises the scheme but drops the URL.
+    let bare_launcher = |info: &AppInfo| {
+        info.id().as_deref() == Some(launcher.as_str())
+            && info.commandline().as_deref() == Some(Path::new(name))
+    };
+    let active = match current.as_ref() {
+        Some(info) if info.id().as_deref() == Some(generated.as_str()) => {
+            if default == launcher && !AppInfo::all_for_type(&mime).iter().any(bare_launcher) {
+                return Ok(());
             }
-            Some(info) => bare_launcher(&info),
-        };
-        if !repair {
+            true
+        }
+        Some(info) if bare_launcher(info) => false,
+        None if default != launcher => false,
+        _ => return Ok(()),
+    };
+
+    // Inspect the entry Tauri would rewrite even if GIO skipped it because
+    // its executable is missing. A temporarily unavailable wrapper is still
+    // a user choice, including when both lookups fall back to no handler.
+    let file = app.path().data_dir()?.join("applications").join(generated);
+    if file.try_exists()? {
+        let entry = KeyFile::new();
+        entry.load_from_file(&file, KeyFileFlags::NONE)?;
+        let command = entry.value("Desktop Entry", "Exec")?;
+        let appimage = app.env().appimage;
+        let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
+        if entry.value("Desktop Entry", "Name")?.as_str() != product
+            || !generated_target(&command, name, product, target)
+                .is_some_and(|old| !active || old != target)
+        {
             return Ok(());
         }
+    } else if active {
+        // A system entry with the same ID is outside the plugin's ownership.
+        return Ok(());
     }
     app.deep_link().register(scheme)?;
     Ok(())
@@ -198,21 +228,30 @@ mod tests {
     #[test]
     fn generated_targets_exclude_custom_commands_under_the_same_desktop_id() {
         let binary = OsStr::new("openclaw-desktop");
-        for target in ["/opt/openclaw-desktop", "/opt/Previous OpenClaw.AppImage"] {
+        let current = Path::new("/apps/My custom name");
+        for target in [
+            "/opt/openclaw-desktop",
+            "/opt/OpenClaw",
+            "/opt/OpenClaw-2026.12.23-amd64.AppImage",
+            "/opt/Previous OpenClaw.AppImage",
+            "/opt/My custom name",
+        ] {
             let command = format!("\"{target}\" %u");
             assert_eq!(
-                generated_target(Path::new(&command), binary),
+                generated_target(&command, binary, "OpenClaw", current),
                 Some(Path::new(target))
             );
         }
         for command in [
             "/opt/openclaw-wrapper %u",
             "\"/opt/openclaw-wrapper\" %u",
+            "\"/opt/LinkRouter.AppImage\" %u",
+            "\"/opt/OpenClaw-wrapper.AppImage\" %u",
             "\"/opt/openclaw-desktop\" --preview %u",
             "\"/opt/launcher\" \"/opt/OpenClaw.AppImage\" %u",
             "\"openclaw-desktop\" %u",
         ] {
-            assert_eq!(generated_target(Path::new(command), binary), None);
+            assert_eq!(generated_target(command, binary, "OpenClaw", current), None);
         }
     }
 
