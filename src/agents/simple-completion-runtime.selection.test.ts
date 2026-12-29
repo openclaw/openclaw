@@ -4,6 +4,7 @@ import * as manifestNormalization from "../plugins/manifest-model-id-normalizati
 import * as metadata from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import * as agentScope from "./agent-scope.js";
 import * as pluginLoadPlan from "./harness/runtime-plugin-load-plan.js";
 import * as preparedRuntime from "./prepared-model-runtime.js";
@@ -179,6 +180,19 @@ it.each([
     expect(modelResolver).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  [undefined, "openclaw models set <provider/model>"],
+  ["work", "openclaw --profile work models set <provider/model>"],
+])("returns the shared setup guidance for profile %s", async (profile, command) => {
+  await withEnvAsync({ OPENCLAW_PROFILE: profile }, async () => {
+    await expect(
+      acquireSimpleCompletionModelForAgent({ cfg: {}, agentId: "main" }),
+    ).resolves.toEqual({
+      error: `No model is configured. Choose one in Settings → Models, send \`/model <provider/model>\` in chat, or run \`${command}\`.`,
+    });
+  });
+});
 
 it("allows an explicit operation when required utility routing is disabled", () => {
   expectRoute(

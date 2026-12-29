@@ -1,4 +1,5 @@
 import { prepareModelForSimpleCompletion } from "@openclaw/ai/transports";
+import { formatCliCommand } from "../cli/command-format.js";
 import { requiredWorkerHelperError } from "../config/required-worker-profile.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { bindModelCompletionOwner, bindModelLlmRuntime } from "../llm/model-runtime-binding.js";
@@ -41,6 +42,7 @@ import {
 } from "./model-auth.js";
 import { applyAccountModelServiceTiers } from "./model-catalog-service-tiers.js";
 import { resolveModelRouteIntent } from "./model-runtime-policy.js";
+import { formatNoModelConfiguredMessage } from "./model-selection-config.js";
 import { resolveDefaultModelForAgent } from "./model-selection.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
 import {
@@ -533,7 +535,7 @@ export async function acquireSimpleCompletionModelForAgent(
 
 type SimpleCompletionAcquisitionParams = Omit<
   PrepareSimpleCompletionModelForAgentParams,
-  "agentId" | "modelRef" | "useUtilityModel" | "useAsyncModelResolution"
+  "agentId" | "modelRef" | "useAsyncModelResolution"
 > & {
   agentId?: string;
   profileFailover?: boolean;
@@ -565,9 +567,13 @@ async function acquireCommittedSimpleCompletionModel(
   }
   const agentId = params.agentId ?? resolveDefaultAgentId(params.cfg);
   const agentDir = params.agentDir?.trim() || resolveAgentDir(params.cfg, agentId);
+  const noModelConfiguredError = () =>
+    params.useUtilityModel === "required"
+      ? `No model configured for agent ${agentId}.`
+      : formatNoModelConfiguredMessage(formatCliCommand("openclaw models set <provider/model>"));
   const tentativeRequest = resolveRequest();
   if (!tentativeRequest) {
-    return { error: `No model configured for agent ${agentId}.` };
+    return { error: noModelConfiguredError() };
   }
   const tentativeSelection = tentativeRequest.selection;
   const workspaceDir = resolveAgentWorkspaceDir(params.cfg, agentId);
@@ -597,7 +603,7 @@ async function acquireCommittedSimpleCompletionModel(
   };
   let selection = resolveSelection();
   if (!selection) {
-    return { error: `No model configured for agent ${agentId}.` };
+    return { error: noModelConfiguredError() };
   }
   if (
     selection.provider !== tentativeSelection.provider ||
@@ -606,7 +612,7 @@ async function acquireCommittedSimpleCompletionModel(
     metadataSnapshot = resolveMetadata(resolvePluginIdScope(selection));
     selection = resolveSelection();
     if (!selection) {
-      return { error: `No model configured for agent ${agentId}.` };
+      return { error: noModelConfiguredError() };
     }
   }
   params.assertSelectionAllowed?.(selection);
