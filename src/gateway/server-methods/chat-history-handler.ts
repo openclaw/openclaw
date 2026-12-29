@@ -546,13 +546,21 @@ export async function handleChatHistoryRequest({
               return "run-changed" as const;
             }
             sessionInfo.activeLeafEntryId = delta.activeLeafEntryId;
+            let wakeOmitted = false;
             const boundedInFlightRun = boundInFlightRunSnapshotForChatHistory({
               snapshot: inFlightRun,
               messages: delta.messages,
               messagesBytes: delta.messagesBytes,
               encodeSnapshot: encodeResponse,
               maxBytes: maxResponseBytes - delta.activityBytes,
+              onBudgetMiss: (_bytes, source) => {
+                wakeOmitted ||= !source;
+              },
             });
+            if (wakeOmitted) {
+              respond(true, createChatHistoryReset("too-large"));
+              return undefined;
+            }
             const payload = {
               kind: "delta",
               messages: delta.messages,
