@@ -15,6 +15,7 @@ import {
 } from "../requester-final-attachment.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
+import { resolveSubagentYieldWaitSource } from "./subagent-registry-read.js";
 import {
   adoptSubagentRunForRequesterTurnInRuns,
   listUnsettledRequesterChildrenInRuns,
@@ -957,5 +958,45 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
         childSessionKey: "agent:main:subagent:old",
       }),
     ]);
+  });
+});
+
+describe("adopted requester waits", () => {
+  it.each([
+    { task: "original", owner: undefined, agent: "main", expected: "waiting" },
+    { task: "other", owner: "adopted", agent: "main", expected: "waiting" },
+    { task: "other", owner: "unrelated", agent: "main", expected: undefined },
+    { task: "original", owner: "adopted", agent: "other", expected: undefined },
+  ])("checks task $task, receipt $owner and agent $agent", ({ task, owner, agent, expected }) => {
+    const parent: SubagentRunRecord = {
+      ...makeRun("adopted"),
+      taskRunId: task,
+      childAgentId: "main",
+      childSessionIdentity: { sessionId: "session-parent", lifecycleRevision: "revision-parent" },
+      pauseReason: "sessions_yield",
+    };
+    const child: SubagentRunRecord = {
+      ...makeRun("helper"),
+      requesterSessionKey: parent.childSessionKey,
+      requesterAgentId: agent,
+      delivery: { status: "pending" },
+      requesterSettleWake: {
+        status: "pending",
+        attemptCount: 0,
+        requesterYieldBatch: true,
+        requesterRunId: "original",
+      },
+    };
+    try {
+      subagentRuns.set(parent.runId, parent);
+      subagentRuns.set(child.runId, child);
+      if (owner) {
+        vi.spyOn(subagentRuns, "getRequesterCompletion").mockReturnValue({ runId: owner });
+      }
+      expect(resolveSubagentYieldWaitSource(parent)).toBe(expected);
+    } finally {
+      subagentRuns.delete(child.runId);
+      subagentRuns.delete(parent.runId);
+    }
   });
 });

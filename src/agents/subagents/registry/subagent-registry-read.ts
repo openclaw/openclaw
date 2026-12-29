@@ -169,11 +169,18 @@ function resolveYieldWaitingChild(
   for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
     if (
       resolveRecordedRequester(child) !== agentId ||
-      child.requesterSettleWake?.requesterYieldBatch !== true ||
-      (child.requesterSettleWake.requesterRunId &&
-        child.requesterSettleWake.requesterRunId !== runId)
+      child.requesterSettleWake?.requesterYieldBatch !== true
     ) {
       continue;
+    }
+    const wakeRunId = child.requesterSettleWake.requesterRunId;
+    if (wakeRunId && wakeRunId !== runId) {
+      // Completion custody follows adoption, while the wake can still name the original task.
+      const owner = subagentRuns.getRequesterCompletion(child);
+      const requester = subagentRuns.get(runId);
+      if (owner?.runId !== runId && (requester?.taskRunId ?? requester?.runId) !== wakeRunId) {
+        continue;
+      }
     }
     const childSource = subagentRuns.isCompletionAuthorityRetired(child)
       ? "resume"
