@@ -8,6 +8,7 @@ import {
   type runSessionSideFork,
 } from "../../agents/session-side-fork.js";
 import { resolveMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
+import { applyMediaUnderstanding } from "../../media-understanding/apply.js";
 import {
   prepareSessionParticipantInput,
   sessionParticipantInput,
@@ -115,21 +116,27 @@ describe("handleBtwCommand", () => {
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=";
     const file = path.join(dir, "photo.png");
     await writeFile(file, Buffer.from(data, "base64"));
+    const note = path.join(dir, "note.txt");
+    await writeFile(note, "Room 42");
     params.ctx.media = [
       { path: file, contentType: "image/png", kind: "image", workspaceDir: dir },
-      { contentType: "text/plain", fileName: "note.txt" },
+      { path: note, contentType: "text/plain", workspaceDir: dir },
     ];
-    params.ctx.commandText = params.ctx.CommandBody;
-    params.ctx.agentText = '/btw describe this\n\n<file name="note.txt">Room 42</file>';
+    params.ctx.agentText = "/side describe this";
+    params.renderMediaBody = (
+      await applyMediaUnderstanding({
+        ctx: params.ctx,
+        cfg: params.cfg,
+        processingMode: "files-only",
+      })
+    ).renderMediaBody;
     params.ctx.ReplyToBody = "Which room?";
     params.ctx.ReplyToStructuredContext = [{ label: "Building", payload: { name: "Annex" } }];
     await run(params);
     const args = runnerArgs();
     expect(args.question).toBe("describe this");
     expect(args.prompt).toEqual({
-      sideQuestion: expect.stringMatching(
-        /Which room\?.*Annex.*\n\ndescribe this\n\n<file.*Room 42/s,
-      ),
+      sideQuestion: expect.stringMatching(/Which room\?.*Annex.*describe this.*<file.*Room 42/s),
     });
     expect(args.images).toEqual([{ type: "image", data, mimeType: "image/png" }]);
   });

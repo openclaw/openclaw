@@ -18,6 +18,7 @@ import {
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
+import { buildInboundMediaNoteProjection } from "../media-note.js";
 import type { MsgContext } from "../templating.js";
 import { extractBtwQuestion } from "./btw-command.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
@@ -31,11 +32,8 @@ const BTW_USAGE = "Type your side question after /btw.";
 const log = createSubsystemLogger("auto-reply/commands-btw");
 
 function buildSideQuestion(ctx: MsgContext, question: string): string {
-  const command = ctx.commandText?.trim();
-  const body =
-    ctx.media?.length && command && ctx.agentText?.includes(command)
-      ? ctx.agentText.replace(command, () => question)
-      : question;
+  const media = buildInboundMediaNoteProjection(ctx).text;
+  const body = media ? `${media}\n\n${question}` : question;
   if (
     !ctx.ReplyToBody &&
     !ctx.ReplyToQuoteText &&
@@ -155,7 +153,12 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
         reply = await runSessionSideFork({
           owner: "btw",
           concurrentOwner: true,
-          prompt: { sideQuestion: buildSideQuestion(params.ctx, question) },
+          prompt: {
+            sideQuestion: buildSideQuestion(
+              params.ctx,
+              params.renderMediaBody?.(question) ?? question,
+            ),
+          },
           tools: [],
           optionalTools: listReadOnlyCoreToolIds(),
           requester: {

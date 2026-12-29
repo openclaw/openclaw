@@ -26,7 +26,6 @@ import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
-import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
 import { hasStagedMediaFacts, isWorkspaceMediaCandidate } from "../../media/media-facts.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -219,8 +218,6 @@ async function resolveReplyFromConfig(
     );
     const optsWithSkillFilter =
       mergedSkillFilter !== undefined ? { ...opts, skillFilter: mergedSkillFilter } : opts;
-    let extractedFileImages: ExtractedFileImage[] | undefined;
-    let enableLocalPathSelfServe: ApplyMediaUnderstandingResult["enableLocalPathSelfServe"];
     const agentCfg = cfg.agents?.defaults;
     const agentEntry = resolveAgentConfig(cfg, agentId);
     const configuredThinkingDefault =
@@ -416,8 +413,9 @@ async function resolveReplyFromConfig(
     assertReplyPreprocessingActive(optsWithSkillFilter?.abortSignal);
     const utilityModelSelectionLocked = isModelSelectionLocked(preprocessingState?.sessionEntry);
 
+    let mediaResult: ApplyMediaUnderstandingResult | undefined;
     if (mediaUnderstandingRequested) {
-      const mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
+      mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
         applyMediaUnderstandingIfNeeded({
           ctx: finalized,
           recordAudioApiKeyFailures:
@@ -428,9 +426,8 @@ async function resolveReplyFromConfig(
           restrictToConfiguredAudio: utilityModelSelectionLocked,
         }),
       );
-      extractedFileImages = mediaResult?.extractedFileImages;
-      enableLocalPathSelfServe = mediaResult?.enableLocalPathSelfServe;
     }
+    const { extractedFileImages, enableLocalPathSelfServe, renderMediaBody } = mediaResult ?? {};
     let selectPreparedLinks: ((edited: string) => string) | undefined;
     if (linkUnderstandingRequested && !utilityModelSelectionLocked) {
       await traceGetReplyPhase("reply.apply_link_understanding", () =>
@@ -773,6 +770,7 @@ async function resolveReplyFromConfig(
         previousSessionResetMessages,
         sessionScope,
         isGroup,
+        renderMediaBody,
         opts: withExtractedFileImages(resolvedOpts, extractedFileImages),
         typing,
         defaultActivation: () => defaultActivation,
