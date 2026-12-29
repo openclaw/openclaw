@@ -46,6 +46,7 @@ import {
   createRequestGatewayMethodRegistry,
   handleGatewayRequest,
 } from "../server-methods.js";
+import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import {
   SESSION,
@@ -74,6 +75,7 @@ async function withSuccessor<T>(
   run: RequesterRun<T>,
   personalProfileId?: string,
   operatorAuthority?: AdmittedRunOperatorAuthority,
+  successorAuthority: "kept" | "lost" = "kept",
 ) {
   const originalRunId = "original-requester";
   const requesterTurn = {
@@ -164,7 +166,7 @@ async function withSuccessor<T>(
         );
         return await run(identity, admittedRun, creator);
       },
-      operatorAuthority,
+      successorAuthority === "kept" ? operatorAuthority : undefined,
     ),
   );
 }
@@ -426,6 +428,69 @@ describe("requester continuation persisted automation management", () => {
         },
         "fixture-operator",
       );
+    },
+  );
+
+  it.each(["kept", "lost"] as const)(
+    "never saves more access than the person had after a sub-agent finishes (authority=%s)",
+    async (successorAuthority) => {
+      const config: OpenClawConfig = { ...cfg, tools: { allow: [AUTOMATIONS_TOOL_NAME] } };
+      setRuntimeConfigSnapshot(config);
+      const fixture = createCronFixture(undefined, config);
+      const scopes = ["operator.read", "operator.write"];
+      const client = createOperatorClient({ profileId: "fixture-operator", scopes });
+      const captured = expectDefined(
+        await prepareGatewayOperatorRunAuthority({
+          client,
+          context: fixture.context,
+          sourceAuthority: null,
+        }),
+        "limited person",
+      );
+      try {
+        await withSuccessor(
+          false,
+          async (_identity, admitted, creator) => {
+            bindGatewayContextResolver(admitted, () => fixture.context);
+            try {
+              const tools = await createCreatorTransportTools({
+                transport: "embedded",
+                config,
+                admitted,
+                creator,
+                senderIsOwner: false,
+              });
+              await tools
+                .invoke(AUTOMATIONS_TOOL_NAME, {
+                  action: "add",
+                  job: {
+                    name: "Replacement",
+                    enabled: false,
+                    schedule: { kind: "every", everyMs: 60000 },
+                    sessionTarget: "isolated",
+                    payload: { kind: "agentTurn", message: "Check status" },
+                    delivery: { mode: "none" },
+                  },
+                })
+                .catch((error: unknown) => {
+                  if (successorAuthority === "kept") {
+                    throw error;
+                  }
+                });
+            } finally {
+              clearGatewayContextResolver(admitted);
+            }
+          },
+          "fixture-operator",
+          captured.authority,
+          successorAuthority,
+        );
+      } finally {
+        captured.release();
+      }
+      const jobs = await fixture.read();
+      expect(jobs).toHaveLength(successorAuthority === "kept" ? 1 : jobs.length);
+      expect(jobs.map((job) => job.scopeLimit)).toEqual(jobs.map(() => scopes));
     },
   );
 
