@@ -3,6 +3,7 @@ import { canonicalizeBase64 } from "@openclaw/media-core/base64";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { DEFAULT_IMAGE_MAX_DIMENSION_PX } from "../../agents/image-sanitization.js";
 import { COMPUTER_REF_WIDTH, SCREENSHOT_QUALITY } from "../../agents/tools/computer-tool-shared.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { createLocalImageProcessor } from "../../media/image-processor-config.js";
 import {
@@ -80,7 +81,8 @@ export async function checkGatewayComputerReadiness(options: {
     Boolean(options.env.DISPLAY) &&
     !options.env.WAYLAND_DISPLAY &&
     (!options.env.GDK_BACKEND || options.env.GDK_BACKEND === "x11");
-  const deadline = AbortSignal.timeout(60_000);
+  const timeoutMs = resolveTimeoutMs("desktop.readiness", 60_000);
+  const deadline = AbortSignal.timeout(timeoutMs);
   const cancelled = AbortSignal.any([options.signal, deadline]);
   const executionId = randomUUID();
   const title = "OpenClaw Desktop Check " + randomUUID();
@@ -124,10 +126,10 @@ export async function checkGatewayComputerReadiness(options: {
     assertCurrent();
     fixture =
       process.platform === "darwin"
-        ? openReadinessWindow({ title, field, env: options.env })
+        ? openReadinessWindow({ title, field, env: options.env }, timeoutMs)
         : await openNativeReadinessWindow(
             { title, field, signal: cancelled, assertCurrent },
-            openReadinessWindow,
+            (input) => openReadinessWindow(input, timeoutMs),
           );
     const signal = AbortSignal.any([cancelled, fixture.lost]);
     await racePromiseWithAbortSignal(fixture.ready, signal);
@@ -305,7 +307,7 @@ export async function checkGatewayComputerReadiness(options: {
   try {
     const results = await racePromiseWithAbortSignal(
       Promise.allSettled([fixture?.close(), release?.()]),
-      AbortSignal.timeout(35_000),
+      AbortSignal.timeout(resolveTimeoutMs("desktop.readiness-cleanup", 35_000)),
     );
     if (results.some((result) => result.status === "rejected")) {
       return { ready: false, step: "cleanup" };

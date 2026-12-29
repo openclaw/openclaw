@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolveConfigPath } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { readProcessMachineIdentity } from "../../infra/current-machine-identity.js";
 import {
@@ -35,7 +36,7 @@ if ($id -ne [guid]::Empty -and $sid) {
 }`;
   const result = await runExec(getWindowsPowerShellExePath(), buildEncodedPowerShellArgs(command), {
     baseEnv: resolveDiagnosticProcessEnv(process.env, "win32"),
-    timeoutMs: 10000,
+    timeoutMs: resolveTimeoutMs("desktop.windows-identity", 10_000),
     logOutput: false,
   }).catch(() => undefined);
   const value = result?.stdout.trim();

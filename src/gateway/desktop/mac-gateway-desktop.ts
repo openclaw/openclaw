@@ -5,10 +5,12 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { exchangePaths } from "../../infra/path-exchange.js";
 import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { monotonicDeadlineAfter, remainingMonotonicMs } from "../../shared/monotonic-time.js";
 import { VERSION } from "../../version.js";
 import { computerWorkerProfileEnv } from "./computer-launch.js";
 import {
@@ -92,7 +94,11 @@ function driver(app: string) {
 }
 
 async function verify(app: string, signal: AbortSignal) {
-  const opts = { signal, timeout: 60000, env: { PATH: "/usr/bin:/bin" } };
+  const opts = {
+    signal,
+    timeout: resolveTimeoutMs("desktop.mac-signature", 60_000),
+    env: { PATH: "/usr/bin:/bin" },
+  };
   for (const file of [app, path.join(app, "Contents/MacOS/OpenClaw"), driver(app)]) {
     if ((await fs.realpath(file)) !== file) {
       throw new Error("Unexpected Gateway desktop helper link");
@@ -199,7 +205,11 @@ async function install(
       );
       check(options);
       const copy = path.join(stage, local ? appName : member);
-      const opts = { signal, timeout: 120000, env: { PATH: "/usr/bin:/bin" } };
+      const opts = {
+        signal,
+        timeout: resolveTimeoutMs("desktop.mac-install", 120_000),
+        env: { PATH: "/usr/bin:/bin" },
+      };
       if (!local) {
         await downloadMacGatewayRelease(
           VERSION,
@@ -290,7 +300,11 @@ async function assertNoRunningHelper(signal: AbortSignal) {
         "-f",
         "OpenClawGatewayDesktop[.]app/Contents/MacOS/OpenClaw --gateway-desktop-host",
       ],
-      { signal, timeout: 5000, env: { PATH: "/usr/bin:/bin" } },
+      {
+        signal,
+        timeout: resolveTimeoutMs("desktop.mac-process-check", 5_000),
+        env: { PATH: "/usr/bin:/bin" },
+      },
     );
   } catch (error) {
     signal.throwIfAborted();
@@ -309,7 +323,7 @@ function assertHelperAvailable() {
   }
 }
 
-function start(app: string, home: string, request: string, options: Options) {
+function start(app: string, home: string, request: string, options: Options, remainingMs: number) {
   check(options);
   assertHelperAvailable();
   const child = spawn(
@@ -330,7 +344,11 @@ function start(app: string, home: string, request: string, options: Options) {
   let leased = false;
   let failed = false;
   let deadline: NodeJS.Timeout | undefined;
-  const startup = setTimeout(fail, request === "check" ? 20000 : 120000);
+  const responseMs =
+    request === "check"
+      ? resolveTimeoutMs("desktop.mac-check", 20_000)
+      : resolveTimeoutMs("desktop.mac-prompt", 120_000);
+  const startup = setTimeout(fail, Math.min(responseMs, remainingMs));
 
   function finish(clean: boolean) {
     if (finished) {
@@ -355,19 +373,25 @@ function start(app: string, home: string, request: string, options: Options) {
     stopping = true;
     clearTimeout(startup);
     response.reject(new MacGatewayDesktopError("startup"));
-    deadline = setTimeout(() => {
-      failed = true;
-      awaitingClose.add(child);
-      deadline = setTimeout(() => shutdown.resolve(false), 1000);
-      if (child.exitCode === null && child.signalCode === null) {
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          clearTimeout(deadline);
-          shutdown.resolve(false);
+    deadline = setTimeout(
+      () => {
+        failed = true;
+        awaitingClose.add(child);
+        deadline = setTimeout(
+          () => shutdown.resolve(false),
+          resolveTimeoutMs("desktop.mac-exit", 1_000),
+        );
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            clearTimeout(deadline);
+            shutdown.resolve(false);
+          }
         }
-      }
-    }, 6000);
+      },
+      resolveTimeoutMs("desktop.mac-stop", 6_000),
+    );
     child.stdin.end();
   }
   function fail() {
@@ -543,9 +567,15 @@ export async function acquireMacGatewayDesktop(options: Options): Promise<MacGat
   const app = await prepare(options, user.homedir, options.interactive ? "install" : "existing");
   const prompted = new Set<string>();
   let request = "check";
-  const deadline = Date.now() + 180000;
+  const deadline = monotonicDeadlineAfter(resolveTimeoutMs("desktop.mac-permissions", 180_000));
+  let lastPermission: keyof typeof steps | undefined;
   for (;;) {
-    const host = start(app, user.homedir, request, options);
+    const remainingMs = Math.ceil(remainingMonotonicMs(deadline));
+    if (remainingMs <= 0) {
+      check(options);
+      throw new MacGatewayDesktopError(lastPermission ?? "startup");
+    }
+    const host = start(app, user.homedir, request, options, remainingMs);
     let leased = false;
     try {
       const line = await host.response;
@@ -559,13 +589,16 @@ export async function acquireMacGatewayDesktop(options: Options): Promise<MacGat
         if (!prompted.has(line)) {
           options.onStep(line, steps[line]);
         }
-        if (!options.interactive || line === "console" || Date.now() >= deadline) {
+        if (!options.interactive || line === "console" || remainingMonotonicMs(deadline) <= 0) {
           throw new MacGatewayDesktopError(line);
         }
+        lastPermission = line;
         request = prompted.has(line) ? "check" : line;
         prompted.add(line);
         if (request === "check") {
-          await delay(2000, undefined, { signal: options.signal });
+          await delay(Math.min(2000, Math.max(0, remainingMonotonicMs(deadline))), undefined, {
+            signal: options.signal,
+          });
         }
         continue;
       }

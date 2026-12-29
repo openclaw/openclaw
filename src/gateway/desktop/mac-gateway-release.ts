@@ -3,6 +3,7 @@ import {
   collectNestedErrorCandidates,
   extractErrorCode,
 } from "@openclaw/normalization-core/error-coercion";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { readHostFreeMemoryBytes } from "../../infra/host-memory.js";
 import { readResponseWithLimit } from "../../infra/http-response-body.js";
@@ -126,7 +127,7 @@ export async function downloadMacGatewayRelease(
     ...guard,
     url: feed,
     maxRedirects: 0,
-    timeoutMs: 15000,
+    timeoutMs: resolveTimeoutMs("desktop.mac-feed", 15_000),
   }).catch(transferFailure);
   let xml: string;
   try {
@@ -165,7 +166,7 @@ export async function downloadMacGatewayRelease(
     url,
     policy: { hostnameAllowlist: ["github.com", "release-assets.githubusercontent.com"] },
     maxRedirects: 2,
-    timeoutMs: 300000,
+    timeoutMs: resolveTimeoutMs("desktop.mac-download", 300_000),
   }).catch(transferFailure);
   try {
     const reader = archive.response.body?.getReader();

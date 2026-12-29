@@ -180,6 +180,46 @@ async function expectJoinedFailure(
 }
 
 describe("Gateway computer process", () => {
+  it.each([undefined, 200, 500_000])(
+    "uses separate startup and Mac readiness timers (%s)",
+    async (ms) => {
+      const platform = mockProcessPlatform("darwin");
+      using acquire = vi.spyOn(mac, "acquireMacGatewayDesktop").mockResolvedValue({
+        env: {},
+        isCurrent: () => true,
+        release: async () => {},
+      });
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "desktop.startup": ms, "desktop.check": ms && ms + 1 }),
+      );
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      try {
+        const worker = createChildFixture();
+        await worker.child.ready;
+        expect(timers).toHaveBeenCalledWith(expect.any(Function), ms ?? 60_000);
+        const check = createChildFixture({ check: "verified" });
+        await check.child.ready;
+        expect(acquire).toHaveBeenCalledOnce();
+        expect(timers).toHaveBeenCalledWith(
+          expect.any(Function),
+          ms === undefined ? 480_000 : ms + 1,
+        );
+        for (const f of [worker, check]) {
+          const closing = f.child.close();
+          await f.stopReceived.promise;
+          f.exit();
+          f.extinction.resolve();
+          await closing;
+        }
+      } finally {
+        timers.mockRestore();
+        vi.unstubAllEnvs();
+        platform.mockRestore();
+      }
+    },
+  );
+
   it("checks the interactive Windows worker rather than the service login", async () => {
     const platform = mockProcessPlatform("win32");
     using launch = vi
@@ -193,6 +233,22 @@ describe("Gateway computer process", () => {
       expect(launch).toHaveBeenCalledOnce();
       expect(bound).toHaveBeenCalledOnce();
       const check = bound.mock.calls[0]![0];
+      vi.useFakeTimers();
+      try {
+        for (const ms of [undefined, 100, 80000]) {
+          vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "desktop.windows-login": ms }));
+          const result = check();
+          const rejected = expect(result).rejects.toThrow("Windows login check timed out");
+          const observation = observe(result);
+          await vi.advanceTimersByTimeAsync((ms ?? 60000) - 1);
+          expect(observation.settled).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
+          await rejected;
+        }
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
       for (const active of [true, false]) {
         const result = check();
         const message = f.messages.at(-1);
@@ -269,7 +325,13 @@ describe("Gateway computer process", () => {
       platform.mockRestore();
     }
   });
-  it.each(["nonzero", "late"])("rejects a %s Windows relay exit after checked", async (result) => {
+  it.each([
+    ["nonzero", undefined],
+    ["late", undefined],
+    ["late", 100],
+    ["late", 45_000],
+  ] as const)("rejects a %s Windows relay exit after checked (shutdown %s)", async (result, ms) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "desktop.shutdown": ms }));
     const platform = mockProcessPlatform("win32");
     using launch = vi
       .spyOn(nativeLaunch, "prepareNativeComputerLaunch")
@@ -285,7 +347,9 @@ describe("Gateway computer process", () => {
       await expectJoinedFailure(f, async () => {
         await f.stopReceived.promise;
         if (result === "late") {
-          await vi.advanceTimersByTimeAsync(30_000);
+          await vi.advanceTimersByTimeAsync((ms ?? 30_000) - 1);
+          expect(f.run.cancel).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1);
           expect(f.run.cancel).toHaveBeenCalledWith("manual-cancel");
         } else {
           f.exit(1);
@@ -293,6 +357,7 @@ describe("Gateway computer process", () => {
       });
     } finally {
       vi.useRealTimers();
+      vi.unstubAllEnvs();
       platform.mockRestore();
     }
   });

@@ -4,6 +4,7 @@ import type {
   WizardNextResult as ProtocolWizardNextResult,
   WizardStep as ProtocolWizardStep,
 } from "../../packages/gateway-protocol/src/index.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import {
   readProviderAuthFailure,
@@ -210,8 +211,6 @@ function createWizardSessionPrompter(session: WizardSession): WizardPrompter {
     },
   };
 }
-
-const DESKTOP_ANSWER_TIMEOUT_MS = 25 * 60_000;
 
 export class WizardSession {
   private readonly abortController = new AbortController();
@@ -657,9 +656,12 @@ export class WizardSession {
     this.pushStep(step);
     const expiry =
       (this.desktopResult || this.desktopOutcome) && clientCheckpoint
-        ? setTimeout(() => {
-            this.desktopAnswerExpired = this.cancel();
-          }, DESKTOP_ANSWER_TIMEOUT_MS)
+        ? setTimeout(
+            () => {
+              this.desktopAnswerExpired = this.cancel();
+            },
+            resolveTimeoutMs("desktop.answer", 1_500_000),
+          )
         : undefined;
     expiry?.unref?.();
     try {

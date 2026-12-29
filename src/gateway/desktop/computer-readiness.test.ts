@@ -15,7 +15,9 @@ vi.mock("./native-computer-launch.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./native-computer-launch.js")>()),
   openNativeReadinessWindow: async (
     { title, field }: { title: string; field: string },
-    open: typeof openReadinessWindow,
+    open: (
+      input: Parameters<typeof openReadinessWindow>[0],
+    ) => ReturnType<typeof openReadinessWindow>,
   ) => open({ title, field, env: {} }),
 }));
 afterEach(() => {
@@ -247,6 +249,27 @@ it.each(["darwin", "win32"] as const)("requires a new click on %s", async (platf
     "__close_execution",
   ]);
 });
+
+it.each([undefined, 5000, 95000])(
+  "uses the readiness budget for the window and a separate cleanup wait (%s)",
+  async (ms) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "desktop.readiness": ms, "desktop.readiness-cleanup": ms && ms + 1 }),
+    );
+    try {
+      const timers = vi.spyOn(AbortSignal, "timeout");
+      const f = setup();
+      expect(await f.run()).toEqual({ ready: true });
+      expect(timers).toHaveBeenCalledWith(ms ?? 60000);
+      expect(timers).toHaveBeenCalledWith(ms === undefined ? 35000 : ms + 1);
+      expect(openReadinessWindow).toHaveBeenCalledWith(expect.anything(), ms ?? 60000);
+      expect(f.close).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("requires a fresh targeted observation per click and key and reads back both characters", async () => {
   const f = setup();

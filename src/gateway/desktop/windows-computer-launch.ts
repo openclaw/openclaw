@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { resolveConfigPath, resolveIncludeRoots, resolveStateDir } from "../../config/paths.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveEffectiveHomeDir, resolveOsHomeDir } from "../../infra/home-dir.js";
 import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { getWindowsPowerShellExePath } from "../../infra/windows-install-roots.js";
@@ -132,7 +133,7 @@ async function probeWindowsConsole(env: NodeJS.ProcessEnv, query: string, signal
     buildEncodedPowerShellArgs(consoleProbe + query),
     {
       baseEnv: resolveDiagnosticProcessEnv(env, "win32"),
-      timeoutMs: 10000,
+      timeoutMs: resolveTimeoutMs("desktop.windows-console", 10_000),
       logOutput: false,
       signal,
     },
@@ -192,8 +193,8 @@ try {
   $send = [Desktop]::ForwardInput($source, $worker.StandardInput.BaseStream)
   $receive = $worker.StandardOutput.BaseStream.CopyToAsync($sink)
   if ([Threading.Tasks.Task]::WaitAny($send, $receive) -eq 0) { $worker.StandardInput.Close() }
-  if (!$receive.Wait(10000)) { throw 'Worker did not stop' }
-  if (!$worker.WaitForExit(5000) -or $worker.ExitCode -ne 0) { throw 'Worker stopped' }
+  if (!$receive.Wait(@drain@)) { throw 'Worker did not stop' }
+  if (!$worker.WaitForExit(@exit@) -or $worker.ExitCode -ne 0) { throw 'Worker stopped' }
 } finally {
   if (!$worker.HasExited) { $worker.Kill() }
   $worker.Dispose()
@@ -226,7 +227,7 @@ try {
   $client = @'
 if ($identity.User.Value -ne '@user@' -or $current -ne @session@) { exit 1 }
 $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', '@name@', 'InOut', 'Asynchronous', 'Identification')
-$pipe.Connect(10000)
+$pipe.Connect(@connect@)
 [uint32]$server = 0
 if (![Desktop]::GetNamedPipeServerProcessId($pipe.SafePipeHandle.DangerousGetHandle(), [ref]$server) -or $server -ne @server@) { exit 1 }
 $expectedLogin = @login@L
@@ -246,7 +247,7 @@ $source = $sink = $pipe
       if ($cause.HResult -in @(0x80041320, 0x80041326, 0x80041328)) { $requested = $false }
       throw
     }
-    if (!$pending.AsyncWaitHandle.WaitOne(20000)) { throw 'Login unavailable' }
+    if (!$pending.AsyncWaitHandle.WaitOne(@accept@)) { throw 'Login unavailable' }
     $pipe.EndWaitForConnection($pending)
     [uint32]$clientSession = 0
     if (![Desktop]::GetNamedPipeClientSessionId($pipe.SafePipeHandle.DangerousGetHandle(), [ref]$clientSession) -or $clientSession -ne $console) { throw 'Console changed' }
@@ -312,7 +313,16 @@ export async function prepareWindowsComputerLaunch(
   const launch = Buffer.from(
     JSON.stringify({ exe, args: args.map((arg) => `"${arg}"`).join(" "), profile }),
   ).toString("base64");
-  const body = runWorker.replace("@launch@", launch);
+  const body = runWorker
+    .replace("@launch@", launch)
+    .replace("@drain@", String(resolveTimeoutMs("desktop.windows-drain", 10_000)))
+    .replace("@exit@", String(resolveTimeoutMs("desktop.windows-exit", 5_000)));
+  const scheduled = () =>
+    relay
+      .replace("@task@", task)
+      .replace("@owner@", owner)
+      .replace("@connect@", String(resolveTimeoutMs("desktop.windows-connect", 10_000)))
+      .replace("@accept@", String(resolveTimeoutMs("desktop.windows-accept", 20_000)));
   const command = `
 $source = [Console]::OpenStandardInput()
 $sink = [Console]::OpenStandardOutput()
@@ -326,7 +336,7 @@ ${body}
 }
 . $probe
 if (!$console -or $console -eq [uint32]::MaxValue) { throw 'No console' }
-${route === "direct" ? ". $body" : relay.replace("@task@", task).replace("@owner@", owner)}
+${route === "direct" ? ". $body" : scheduled()}
 } catch {
   ${route === "relay" ? `if (!$requested) { [Console]::WriteLine('{"type":"relayStopped"}') }` : ""}
   [Console]::WriteLine('{"type":"error","message":"COMPUTER_DRIVER_UNAVAILABLE: Sign in locally as the Gateway user, unlock Windows, close any secure prompt and retry. Check Task Scheduler and Windows PowerShell if this persists."}')
@@ -360,7 +370,7 @@ $folder.DeleteTask('${task}', 0)
     try {
       await runExec(shell, buildEncodedPowerShellArgs(script), {
         baseEnv,
-        timeoutMs: 10000,
+        timeoutMs: resolveTimeoutMs("desktop.windows-cleanup", 10_000),
         logOutput: false,
       });
       if (

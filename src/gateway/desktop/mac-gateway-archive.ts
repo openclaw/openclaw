@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import { captureRuntimeWorkerSource } from "../../infra/runtime-worker-generation.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
@@ -20,7 +21,12 @@ export async function verifyMacGatewayArchive(
     maxWorkers: 1,
   });
   try {
-    return (await pool.run(input, { signal, timeoutMs: 60_000 })) === true;
+    return (
+      (await pool.run(input, {
+        signal,
+        timeoutMs: resolveTimeoutMs("desktop.mac-archive", 60_000),
+      })) === true
+    );
   } finally {
     await pool.close();
   }

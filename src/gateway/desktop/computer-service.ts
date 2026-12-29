@@ -26,7 +26,7 @@ import { monotonicDeadlineAfter, remainingMonotonicMs } from "../../shared/monot
 import { parseNodeWorkerComputerInput } from "../../worker/node-computer-protocol.js";
 import type { AcceptedGatewaySource } from "../config-reload-status.types.js";
 import { computerRunOwner } from "./computer-owner.js";
-import { DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS } from "./computer-process-timeout.js";
+import { computerInvokeTimeoutMs } from "./computer-process-timeout.js";
 import { startComputerHostProcess, type ComputerHostProcess } from "./computer-process.js";
 import {
   ComputerHostFinalizationError,
@@ -698,7 +698,7 @@ export function createGatewayComputerService(options: {
           assertCurrent,
         });
       };
-      const timeoutMs = request.timeoutMs ?? DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS;
+      const timeoutMs = computerInvokeTimeoutMs(request.timeoutMs);
       const admit = (timeoutSignal?: AbortSignal) => {
         const deadline = monotonicDeadlineAfter(timeoutMs);
         const remainingBudget = () => {
@@ -730,7 +730,7 @@ export function createGatewayComputerService(options: {
         ? runAbortableTimeout(admit, timeoutMs, "Gateway computer invocation").then(
             ({ response }) => response,
           )
-        : dispatch(request.timeoutMs);
+        : dispatch(timeoutMs);
       execution.requests.set(request.idempotencyKey, { input: signature, result });
       try {
         return await result;

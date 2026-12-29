@@ -193,6 +193,63 @@ it.each([
     expect(options.onStop).toHaveBeenCalledOnce();
   },
 );
+it.each([undefined, 500, 210_000])(
+  "charges Mac permission retries to one deadline (%s)",
+  async (ms) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "desktop.mac-permissions": ms, "desktop.mac-signature": ms }),
+    );
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const { options } = fixture("accessibility", "accessibility", JSON.stringify(endpoint));
+    options.onStep.mockImplementationOnce(() => {
+      now = (ms ?? 180_000) - 20;
+    });
+    mac.delay.mockImplementationOnce(async (delay: number) => {
+      now += delay;
+    });
+    await expect(acquireMacGatewayDesktop(options)).rejects.toMatchObject({
+      reason: "accessibility",
+    });
+    expect(mac.delay).toHaveBeenCalledWith(
+      20,
+      undefined,
+      expect.objectContaining({ signal: options.signal }),
+    );
+    expect(mac.spawn).toHaveBeenCalledTimes(2);
+    expect(mac.run).toHaveBeenCalledWith(
+      "/usr/bin/codesign",
+      expect.anything(),
+      expect.objectContaining({ timeout: ms ?? 60_000 }),
+    );
+  },
+);
+
+it.each([200, 8500])("waits for a confirmed Mac close after the stop budget (%i)", async (ms) => {
+  vi.stubEnv(
+    "OPENCLAW_TIMEOUTS",
+    JSON.stringify({ "desktop.mac-stop": ms, "desktop.mac-exit": ms + 1 }),
+  );
+  const { options, children } = fixture(JSON.stringify(endpoint));
+  const lease = await acquireMacGatewayDesktop(options);
+  const child = children[0]!;
+  child.stdin.removeAllListeners("finish");
+  vi.useFakeTimers();
+  try {
+    const rejected = expect(lease.release()).rejects.toMatchObject({ reason: "cleanup" });
+    await vi.advanceTimersByTimeAsync(ms - 1);
+    expect(child.kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+    await vi.advanceTimersByTimeAsync(ms + 1);
+    await rejected;
+  } finally {
+    child.emit("close", 1, null);
+    vi.useRealTimers();
+  }
+});
+
 it("reports startup failure when the helper closes before replying to Configure", async () => {
   const { checkNativeGatewayDesktop } = await import("./computer-process.js");
   const { spawn } =
@@ -918,49 +975,67 @@ it("removes the staged archive without extracting if consent ends during verific
   await expect(fs.stat(mac.cleanup.mock.calls[0]![0])).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it("authenticates the exact Sparkle archive before extraction and installs only the helper", async () => {
-  vi.spyOn(memory, "readHostFreeMemoryBytes").mockReturnValue(1);
-  const cleanup = releaseFixture();
-  mac.verify.mockReturnValueOnce(true);
-  const { options } = fixture(JSON.stringify(endpoint));
-  const lease = await acquireMacGatewayDesktop(options);
-  await lease.release();
-  expect(mac.fetch.mock.calls.map(([request]) => request.url)).toEqual([
-    "https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.xml",
-    releaseUrl,
-  ]);
-  expect(cleanup).toHaveBeenCalledTimes(2);
-  expect(mac.verify).toHaveBeenCalledWith(
-    {
-      publicKey: "AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=",
-      signatureBase64Url: signature,
-      path: expect.stringMatching(/release[.]zip$/u),
-      size: 3,
-    },
-    options.signal,
-  );
-  expect(mac.run).toHaveBeenCalledAfter(mac.verify);
-  expect(mac.run.mock.calls[0]?.[1].at(-1)).toBe(
-    "OpenClaw.app/Contents/Helpers/OpenClawGatewayDesktop.app",
-  );
-  expect(mac.run.mock.calls.map(([file]) => file)).toEqual([
-    "/usr/bin/tar",
-    "/usr/bin/codesign",
-    "/usr/bin/codesign",
-    "/usr/sbin/spctl",
-    "/usr/bin/plutil",
-  ]);
-  const requirement = mac.run.mock.calls[1]?.[1][3];
-  expect(requirement).toContain('identifier "ai.openclaw.gateway-desktop"');
-  expect(requirement).toContain('certificate leaf[subject.OU] = "FWJYW4S8P8"');
-  expect(mac.rename).toHaveBeenCalledWith(
-    expect.stringMatching(/OpenClaw[.]app\/Contents\/Helpers\/OpenClawGatewayDesktop[.]app$/),
-    expect.stringContaining("GatewayDesktop/" + VERSION + "/OpenClawGatewayDesktop.app"),
-  );
-  expect(mac.rename).toHaveBeenCalledAfter(mac.run);
-  expect(mac.spawn).toHaveBeenCalledAfter(mac.rename);
-  expect(mac.cleanup).toHaveBeenCalledOnce();
-});
+it.each([undefined, 5000, 350_000])(
+  "authenticates the exact Sparkle archive before extraction and installs only the helper (budget %s)",
+  async (ms) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "desktop.mac-feed": ms,
+        "desktop.mac-download": ms && ms + 1,
+        "desktop.mac-install": ms && ms + 2,
+      }),
+    );
+    vi.spyOn(memory, "readHostFreeMemoryBytes").mockReturnValue(1);
+    const cleanup = releaseFixture();
+    mac.verify.mockReturnValueOnce(true);
+    const { options } = fixture(JSON.stringify(endpoint));
+    const lease = await acquireMacGatewayDesktop(options);
+    await lease.release();
+    expect(mac.fetch.mock.calls.map(([request]) => request.timeoutMs)).toEqual([
+      ms ?? 15000,
+      ms === undefined ? 300000 : ms + 1,
+    ]);
+    expect(mac.run.mock.calls[0]?.[2]).toMatchObject({
+      timeout: ms === undefined ? 120000 : ms + 2,
+    });
+    expect(mac.fetch.mock.calls.map(([request]) => request.url)).toEqual([
+      "https://raw.githubusercontent.com/openclaw/openclaw/main/appcast.xml",
+      releaseUrl,
+    ]);
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    expect(mac.verify).toHaveBeenCalledWith(
+      {
+        publicKey: "AGCY8w5vHirVfGGDGc8Szc5iuOqupZSh9pMj/Qs67XI=",
+        signatureBase64Url: signature,
+        path: expect.stringMatching(/release[.]zip$/u),
+        size: 3,
+      },
+      options.signal,
+    );
+    expect(mac.run).toHaveBeenCalledAfter(mac.verify);
+    expect(mac.run.mock.calls[0]?.[1].at(-1)).toBe(
+      "OpenClaw.app/Contents/Helpers/OpenClawGatewayDesktop.app",
+    );
+    expect(mac.run.mock.calls.map(([file]) => file)).toEqual([
+      "/usr/bin/tar",
+      "/usr/bin/codesign",
+      "/usr/bin/codesign",
+      "/usr/sbin/spctl",
+      "/usr/bin/plutil",
+    ]);
+    const requirement = mac.run.mock.calls[1]?.[1][3];
+    expect(requirement).toContain('identifier "ai.openclaw.gateway-desktop"');
+    expect(requirement).toContain('certificate leaf[subject.OU] = "FWJYW4S8P8"');
+    expect(mac.rename).toHaveBeenCalledWith(
+      expect.stringMatching(/OpenClaw[.]app\/Contents\/Helpers\/OpenClawGatewayDesktop[.]app$/),
+      expect.stringContaining("GatewayDesktop/" + VERSION + "/OpenClawGatewayDesktop.app"),
+    );
+    expect(mac.rename).toHaveBeenCalledAfter(mac.run);
+    expect(mac.spawn).toHaveBeenCalledAfter(mac.rename);
+    expect(mac.cleanup).toHaveBeenCalledOnce();
+  },
+);
 it.each(["absent", "wrong-version", "wrong-host", "truncated", "oversized", "invalid-signature"])(
   "rejects release before extraction: %s",
   async (reason) => {

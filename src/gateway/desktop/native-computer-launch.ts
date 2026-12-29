@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { resolveDiagnosticProcessEnv } from "../../infra/process-env.js";
 import { runExec } from "../../process/exec.js";
 import {
@@ -84,7 +85,7 @@ async function linuxLogin(signal?: AbortSignal, boundId?: string) {
     try {
       const result = await runExec(`/usr/bin/${command}`, args, {
         baseEnv: { PATH: "/usr/bin:/bin", ...bus },
-        timeoutMs: 5000,
+        timeoutMs: resolveTimeoutMs("desktop.linux-session", 5_000),
         maxBuffer: 8192,
         logOutput: false,
         signal,
@@ -179,7 +180,7 @@ async function linuxDesktop(env: NodeJS.ProcessEnv, signal?: AbortSignal) {
     if ((await query("test", "-x", "/usr/bin/xdpyinfo")) !== undefined) {
       const info = await runExec("/usr/bin/xdpyinfo", ["-queryExtensions"], {
         baseEnv: { DISPLAY: display, XAUTHORITY: desktop.XAUTHORITY, HOME: env.HOME },
-        timeoutMs: 5000,
+        timeoutMs: resolveTimeoutMs("desktop.x11-probe", 5_000),
         maxBuffer: 256 * 1024,
         logOutput: false,
         signal,

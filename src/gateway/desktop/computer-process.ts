@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DesktopPermissionId } from "../../../packages/gateway-protocol/src/schema/computer.js";
+import { resolveTimeoutMs } from "../../config/timeout-defaults.js";
 import { withSelectedSqliteLibraryEnv } from "../../infra/bun-sqlite-library.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import {
@@ -16,7 +17,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { monotonicDeadlineAfter, remainingMonotonicMs } from "../../shared/monotonic-time.js";
 import { createPendingRequestRegistry } from "../../shared/pending-request-registry.js";
 import type { PreparedComputerLaunch } from "./computer-launch.js";
-import { DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS } from "./computer-process-timeout.js";
+import { computerInvokeTimeoutMs } from "./computer-process-timeout.js";
 import {
   ComputerHostFinalizationError,
   parseComputerHostOutput,
@@ -26,9 +27,11 @@ import {
 } from "./computer-protocol.js";
 import type { MacGatewayDesktopLease } from "./mac-gateway-desktop.js";
 
-const STARTUP_TIMEOUT_MS = 60_000;
-const CHECK_TIMEOUT_MS = 120_000;
-const SHUTDOWN_TIMEOUT_MS = 30_000;
+function desktopCheckTimeoutMs() {
+  return process.platform === "darwin"
+    ? resolveTimeoutMs("desktop.check", 480_000)
+    : resolveTimeoutMs("desktop.check", 120_000);
+}
 const MAX_MESSAGE_CHARS = 32 * 1024 * 1024;
 
 export type ComputerHostProcess = ReturnType<typeof startComputerHostProcess>;
@@ -38,7 +41,8 @@ export async function checkNativeGatewayDesktop(options: {
   assertCurrent(): void;
   update(message: string, permission?: DesktopPermissionId): void;
 }) {
-  const deadline = monotonicDeadlineAfter(CHECK_TIMEOUT_MS);
+  const timeoutMs = desktopCheckTimeoutMs();
+  const deadline = monotonicDeadlineAfter(timeoutMs);
   let assertLogin: PreparedComputerLaunch["assertLogin"];
   const child = startComputerHostProcess({
     onLoginBound(check) {
@@ -48,7 +52,7 @@ export async function checkNativeGatewayDesktop(options: {
     },
     env: process.env,
     pluginIds: ["cua-computer"],
-    check: options,
+    check: { ...options, timeoutMs },
     assertCurrent: () => options.assertCurrent(),
   });
   let capabilities: ComputerUseCapabilityDescriptor;
@@ -81,7 +85,11 @@ export function startComputerHostProcess(params: {
   pluginIds: string[];
   native?: boolean;
   onLoginBound?(check: NonNullable<PreparedComputerLaunch["assertLogin"]>): void;
-  check?: { signal: AbortSignal; update(message: string, permission?: DesktopPermissionId): void };
+  check?: {
+    timeoutMs?: number;
+    signal: AbortSignal;
+    update(message: string, permission?: DesktopPermissionId): void;
+  };
   assertCurrent(): void;
 }) {
   const supervisor = getProcessSupervisor();
@@ -151,10 +159,13 @@ export function startComputerHostProcess(params: {
             run.cancel("manual-cancel");
           }
         }
-        const timer = setTimeout(() => {
-          failure ??= new Error("DESKTOP_CHECK_FAILED:cleanup");
-          run?.cancel("manual-cancel");
-        }, SHUTDOWN_TIMEOUT_MS).unref();
+        const timer = setTimeout(
+          () => {
+            failure ??= new Error("DESKTOP_CHECK_FAILED:cleanup");
+            run?.cancel("manual-cancel");
+          },
+          resolveTimeoutMs("desktop.shutdown", 30_000),
+        ).unref();
         try {
           exit = await run.wait();
         } catch (error) {
@@ -288,7 +299,7 @@ export function startComputerHostProcess(params: {
     };
     const entry = pending.add(id, {
       value: undefined,
-      timeoutMs: DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS,
+      timeoutMs: resolveTimeoutMs("desktop.windows-login", 60_000),
       timeoutError: () => new Error("COMPUTER_DRIVER_UNAVAILABLE: Windows login check timed out."),
       dispose: () => operationSignal?.removeEventListener("abort", abort),
     });
@@ -316,10 +327,8 @@ export function startComputerHostProcess(params: {
         ),
       ),
     params.check
-      ? process.platform === "darwin"
-        ? 480_000
-        : CHECK_TIMEOUT_MS
-      : STARTUP_TIMEOUT_MS,
+      ? (params.check.timeoutMs ?? desktopCheckTimeoutMs())
+      : resolveTimeoutMs("desktop.startup", 60_000),
   ).unref();
   void ready.promise.then(
     () => clearTimeout(startupTimer),
@@ -409,7 +418,7 @@ export function startComputerHostProcess(params: {
       };
       const entry = pending.add(id, {
         value: undefined,
-        timeoutMs: request.timeoutMs ?? DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS,
+        timeoutMs: computerInvokeTimeoutMs(request.timeoutMs),
         timeoutError: () => new Error("Gateway computer invocation timed out"),
         onTimeout: () => {
           timedOut = true;

@@ -987,6 +987,39 @@ describe("Gateway computer service", () => {
     },
   );
 
+  it.each([
+    [15, undefined, 15],
+    [90_000, undefined, 90_000],
+    [10, 80_000, 80_000],
+    [90_000, 20, 20],
+  ] as const)(
+    "passes only the unspent invocation budget (%i, %s)",
+    async (configured, override, expected) => {
+      selectInteractive();
+      const gate = createDeferredCore<boolean>();
+      const read = vi.fn(async () => true);
+      using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(read);
+      await f.service.status();
+      read.mockReturnValueOnce(gate.promise);
+      using child = vi.spyOn(f.children[0]!, "invoke");
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "desktop.invoke": configured }));
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      try {
+        const result = f.service.invoke({ ...f.click("budget"), timeoutMs: override });
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(child).not.toHaveBeenCalled();
+        gate.resolve(true);
+        await result;
+        expect(child.mock.calls[0]?.[0].timeoutMs).toBe(1);
+        expect(capture).toHaveBeenCalledOnce();
+      } finally {
+        gate.resolve(true);
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("charges queued clicks and fresh consent to the invocation timeout", async () => {
     selectInteractive();
     const read = vi.fn(async () => true);

@@ -73,7 +73,7 @@ def press():
     pressed = armed and state == 1 and g.gtk_window_is_active(w)
     return 0
 g.g_signal_connect_data(entry, b'button-press-event', press, None, None, 0)
-deadline = time.monotonic() + 65
+deadline = time.monotonic() + int(sys.argv[4]) / 1000
 @c.CFUNCTYPE(c.c_int)
 def tick():
     global state, armed
@@ -129,7 +129,7 @@ $field.Add_MouseDown({
 })
 $field.Add_TextChanged({if ($field.Focused -and $field.Text -ceq 'ok') { [Console]::WriteLine('verified') }})
 $timer = New-Object Windows.Forms.Timer
-$end = [DateTime]::UtcNow.AddSeconds(65)
+$end = [DateTime]::UtcNow.AddMilliseconds($fixture.windowMs)
 $timer.Interval = 20
 $timer.Add_Tick({
   if ([DateTime]::UtcNow -ge $end) { $form.Close(); return }
@@ -170,7 +170,7 @@ function run(args) {
   app.activateIgnoringOtherApps(true)
   w.makeKeyAndOrderFront(null)
   function send(line) { $.NSFileHandle.fileHandleWithStandardOutput.writeData($(line + '\n').dataUsingEncoding($.NSUTF8StringEncoding)) }
-  const end = Date.now() + 65000
+  const end = Date.now() + Number(args[3])
   const input = $.NSFileHandle.fileHandleWithStandardInput
   let requested = false, armed = false, pressed = false
   const observer = $.NSNotificationCenter.defaultCenter.addObserverForNameObjectQueueUsingBlock(
@@ -201,15 +201,19 @@ function run(args) {
 }
 `;
 
-export function openReadinessWindow({
-  title,
-  field,
-  env: session,
-}: {
-  title: string;
-  field: string;
-  env: NodeJS.ProcessEnv;
-}) {
+export function openReadinessWindow(
+  {
+    title,
+    field,
+    env: session,
+  }: {
+    title: string;
+    field: string;
+    env: NodeJS.ProcessEnv;
+  },
+  readinessMs: number,
+) {
+  const windowMs = readinessMs + 5_000;
   const env: NodeJS.ProcessEnv = resolveDiagnosticProcessEnv(session);
   const marker = markerImage(field);
   const launch = () => {
@@ -226,11 +230,15 @@ export function openReadinessWindow({
         ]) {
           env[name] = session[name];
         }
-        return spawn("/usr/bin/python3", ["-I", "-c", gtk, title, field, marker], { env });
+        return spawn(
+          "/usr/bin/python3",
+          ["-I", "-c", gtk, title, field, marker, String(windowMs)],
+          { env },
+        );
       case "darwin":
         return spawn(
           "/usr/bin/osascript",
-          ["-l", "JavaScript", "-e", appKit, title, field, marker],
+          ["-l", "JavaScript", "-e", appKit, title, field, marker, String(windowMs)],
           {
             env,
           },
@@ -265,7 +273,7 @@ export function openReadinessWindow({
   child.stdin.on("error", () => lost.abort());
   child.stderr.resume();
   if (process.platform === "win32") {
-    child.stdin.write(JSON.stringify({ title, field, marker }) + "\n");
+    child.stdin.write(JSON.stringify({ title, field, marker, windowMs }) + "\n");
   }
   createInterface({ input: child.stdout }).on("line", (line) => {
     if (line === "ready") {

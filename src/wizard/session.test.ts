@@ -458,6 +458,35 @@ describe("WizardSession", () => {
     );
   });
 
+  test.each([
+    [undefined, 1_500_000],
+    [1, 1],
+    [1_600_000, 1_600_000],
+    [0, 1_500_000],
+    [2_147_000_000, 2_147_000_000],
+    [2_147_000_001, 1_500_000],
+  ] as const)(
+    "expires unanswered desktop prompts at the configured budget %s",
+    async (configured, expected) => {
+      vi.useFakeTimers();
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "desktop.answer": configured }));
+      onTestFinished(() => {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      });
+      const session = new WizardSession(async (prompter, _signal, owner) => {
+        owner.beginDesktopSetup();
+        await prompter.confirm({ message: "Continue?" });
+      });
+      await nextStep(session);
+      await vi.advanceTimersByTimeAsync(expected - 1);
+      expect(session.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expectTerminal(session, "cancelled");
+      expect(session.didDesktopAnswerExpire()).toBe(true);
+    },
+  );
+
   test("expires an abandoned interactive session", async () => {
     vi.useFakeTimers();
     onTestFinished(() => {

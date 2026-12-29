@@ -170,6 +170,32 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
     },
   );
 
+  it.each([
+    [undefined, 5000, 5000],
+    [100, 100, 101],
+    [8500, 8500, 8501],
+  ] as const)(
+    "uses independent Linux session and XTEST waits (%s)",
+    async (value, session, x11) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "desktop.linux-session": value, "desktop.x11-probe": value && value + 1 }),
+      );
+      const { query } = fixture();
+      await prepareNativeComputerLaunch(launch);
+      expect(query).toHaveBeenCalledWith(
+        "/usr/bin/loginctl",
+        expect.any(Array),
+        expect.objectContaining({ timeoutMs: session }),
+      );
+      expect(query).toHaveBeenCalledWith(
+        "/usr/bin/xdpyinfo",
+        ["-queryExtensions"],
+        expect.objectContaining({ timeoutMs: x11 }),
+      );
+    },
+  );
+
   it("rechecks only the bound login and seat before reuse", async () => {
     const { seat, replies, query } = fixture();
     const { assertLogin } = await prepareNativeComputerLaunch(launch);
@@ -253,10 +279,17 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
         ...launch.env,
         OPENCLAW_PROFILE: "fixture",
         OTHER: "unrelated",
+        OPENCLAW_TIMEOUTS: JSON.stringify({
+          "desktop.readiness": 95000,
+          "desktop.x11-probe": 0,
+          "desktop.invoke": 600,
+          unrelated: 22,
+        }),
         NODE_OPTIONS: "unrelated",
         GDK_BACKEND: "wayland",
       },
     });
+    expect(env.OPENCLAW_TIMEOUTS).toBe(JSON.stringify({ "desktop.readiness": 95000 }));
     expect(env.OTHER).toBeUndefined();
     expect(env.NODE_OPTIONS).toBeUndefined();
     expect(env.OPENCLAW_PROFILE).toBe("fixture");
@@ -361,6 +394,52 @@ describe.runIf(process.platform === "linux")("native computer seat", () => {
     expect(query).not.toHaveBeenCalled();
   });
 });
+
+it.each([undefined, 250, 30_000])("bounds Windows identity verification (%s)", async (ms) => {
+  const { computerBinding } = await import("./computer-consent.js");
+  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "desktop.windows-identity": ms }));
+  vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+  const run = vi.spyOn(commands, "runExec").mockResolvedValue({ stdout: "", stderr: "" });
+  expect(await withMockedWindowsPlatform(() => computerBinding())).toBeNull();
+  expect(run.mock.calls[0]?.[2]).toMatchObject({ timeoutMs: ms ?? 10000 });
+});
+
+it.each([undefined, 250, 30_000])(
+  "passes Windows relay budgets through launch and confirmed cleanup (%s)",
+  async (ms) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify(
+        ms === undefined
+          ? {}
+          : {
+              "desktop.windows-console": ms,
+              "desktop.windows-cleanup": ms + 1,
+              "desktop.windows-connect": ms + 2,
+              "desktop.windows-accept": ms + 3,
+              "desktop.windows-drain": ms + 4,
+              "desktop.windows-exit": ms + 5,
+            },
+      ),
+    );
+    vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+    const run = vi
+      .spyOn(commands, "runExec")
+      .mockResolvedValueOnce({ stdout: "relay", stderr: "" })
+      .mockResolvedValue({ stdout: "", stderr: "" });
+    const plan = await prepareWindowsComputerLaunch(launch);
+    const script = Buffer.from(plan.argv.at(-1) ?? "", "base64").toString("utf16le");
+    expect(script).toContain(`$pipe.Connect(${ms === undefined ? 10000 : ms + 2})`);
+    expect(script).toContain(`WaitOne(${ms === undefined ? 20000 : ms + 3})`);
+    expect(script).toContain(`$receive.Wait(${ms === undefined ? 10000 : ms + 4})`);
+    expect(script).toContain(`$worker.WaitForExit(${ms === undefined ? 5000 : ms + 5})`);
+    await plan.cleanup?.();
+    expect(run.mock.calls.map((call) => call[2])).toMatchObject([
+      { timeoutMs: ms ?? 10000 },
+      { timeoutMs: ms === undefined ? 10000 : ms + 1 },
+    ]);
+  },
+);
 
 it("finishes a same-console launch without Task Scheduler", async () => {
   vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
