@@ -1,10 +1,4 @@
-<<<<<<< HEAD
-519d7e37af82502bbf7df519eb73e28f3cc507bc1f575aed5f70d3dccdc5bc3f  config-baseline.json
+517bd191aaca8cb9066da84fa21027eec6ca15958acd688fe5a13cb124f1e090  config-baseline.json
 68ed2491ed207a762c7a54e64f46b29035afb6e1a90e8bbccb2fbfa1641ca407  config-baseline.core.json
-5d3dc0ce1a4c2118655ca9b6fc840ed440475cf8af61d85241c10bf0c95ed0eb  config-baseline.channel.json
-=======
-c59dbb43281484edf2f63a7af8eea2bb0624e2df0f357a1b7bc3b158e8627a38  config-baseline.json
-a75fcc492e08fb82c7dc8a9b8787591a42c6cc705a6e5bc742d0e41dd6646e23  config-baseline.core.json
 5ada2d3005ea3a96f5b767a5e2f1655b7d1dc5c3d930d31bbfdc83260186f40f  config-baseline.channel.json
->>>>>>> origin/main
 942138891cbe85801bfa5097df8332b2b68be5c04a25cce7b6959007dfe102b0  config-baseline.plugin.json
