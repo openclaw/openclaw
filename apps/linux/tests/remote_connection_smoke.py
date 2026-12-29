@@ -79,6 +79,7 @@ li { margin: 14px 0; }
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        page: __PAGE__,
         nativeConnectAuth: auth?.nativeConnectAuth === true &&
           typeof window.OpenClawNativeGatewayAuth?.postMessage === "function",
         gatewayMatches: auth?.gatewayUrl === __GATEWAY_URL__,
@@ -98,7 +99,7 @@ li { margin: 14px 0; }
     heading.textContent = result.heading;
     heading.className = result.passed ? "pass" : "fail";
   } catch {
-    heading.textContent = "FAIL: fixture verification unavailable";
+    heading.textContent = "FAIL: fixture verification unavailable (page __PAGE__)";
     heading.className = "fail";
   }
 })();
@@ -183,11 +184,13 @@ def verify_reconnect(launch, payload, connected):
     else:
         code = "PASS"
     passed = code == "PASS"
+    heading = f"PASS: {launch.phase} reconnect" if passed else f"FAIL: {code}"
     return {
         "phase": launch.phase,
+        "page": launch.page_number,
         "passed": passed,
         "code": code,
-        "heading": f"PASS: {launch.phase} reconnect" if passed else f"FAIL: {code}",
+        "heading": f"{heading} (page {launch.page_number})",
         "checks": {**checks, **(saved or {})},
     }
 
@@ -203,7 +206,6 @@ class GatewayFixture(ThreadingHTTPServer):
         self.launch = None
 
     def request(self, client, frame):
-        # A stale socket or an HTTP report alone cannot satisfy a new launch.
         launch = client.launch
         if launch is not self.launch:
             return None
@@ -230,7 +232,6 @@ class GatewayFixture(ThreadingHTTPServer):
                 "agents": [{"id": "main"}],
             }
         if method == "config.get":
-            # Reaching the startup RPC also proves that the client accepted hello.
             launch.finish_connection(True)
             return {"config": {}}
         return None
@@ -252,13 +253,20 @@ class ReconnectLaunch:
         self.connected = threading.Event()
         self.matched = False
         self.lock = threading.Lock()
-        self.completed = threading.Event()
+        self.page_number = 0
         self.page = PAGE.replace("__FIXTURE_LABEL__", label).replace(
             "__CHECK_LABELS__", json.dumps(CHECK_LABELS)
         ).replace(
             "__GATEWAY_URL__", json.dumps(original["gateway"]["remote"]["url"])
         ).replace("__PHASE__", json.dumps(phase)).encode()
         self.result = None
+
+    def next_page(self):
+        with self.lock:
+            self.page_number += 1
+            if self.result and self.result["passed"]:
+                self.result = None
+            return self.page.replace(b"__PAGE__", str(self.page_number).encode())
 
     def config_checks(self):
         return config_checks(self.config_path, self.original, self.credential, self.values)
@@ -285,7 +293,7 @@ def fixture_handler():
             elif self.path == FIXTURE_PATH and self.headers.get("Upgrade", "").lower() == "websocket":
                 super().do_GET()
             elif self.path == FIXTURE_PATH:
-                self.reply(200, self.launch.page, "text/html; charset=utf-8")
+                self.reply(200, self.launch.next_page(), "text/html; charset=utf-8")
             elif self.path == "/favicon.ico":
                 self.reply(204)
             else:
@@ -307,7 +315,7 @@ def fixture_handler():
             connected = launch.connected.wait(15) and launch.matched
             result = None
             with launch.lock:
-                if launch is self.server.launch:
+                if launch is self.server.launch and payload.get("page") == launch.page_number:
                     result = verify_reconnect(launch, payload, connected)
                     if launch.result is None or (launch.result["passed"] and not result["passed"]):
                         launch.result = result
@@ -316,17 +324,17 @@ def fixture_handler():
                 self.reply(410)
                 return
             self.reply(200, json.dumps(result).encode(), "application/json")
-            launch.completed.set()
 
     return FixtureHandler
 
 
-def wait_heading(app, launch, Atspi, GLib):
-    deadline = time.monotonic() + 30
+def wait_heading(app, launch, Atspi, GLib, deadline):
     while time.monotonic() < deadline:
         if app.poll() is not None:
             raise SmokeFailure("Native app exited before fixture proof was visible")
-        result = launch.result
+        with launch.lock:
+            result = launch.result
+            page = launch.page_number
         try:
             desktop = Atspi.get_desktop(0)
             for index in range(desktop.get_child_count()):
@@ -342,13 +350,14 @@ def wait_heading(app, launch, Atspi, GLib):
                     visited += 1
                     if visited > 500:
                         raise SmokeFailure("Native accessibility tree exceeded 500 nodes")
-                    # Match semantic controls, not unstable WebKit numeric roles.
-                    if (
-                        node.get_localized_role_name() == "heading"
-                        and node.get_name() == result["heading"]
-                        and node.get_state_set().contains(Atspi.StateType.VISIBLE)
-                    ):
-                        return result
+                    if node.get_localized_role_name() == "heading":
+                        name = node.get_name()
+                        states = node.get_state_set()
+                        if states.contains(Atspi.StateType.VISIBLE) and states.contains(Atspi.StateType.SHOWING):
+                            if name == f"FAIL: fixture verification unavailable (page {page})":
+                                raise SmokeFailure("Dashboard verification request failed")
+                            if result and result is launch.result and name == result["heading"]:
+                                return result
                     pending.extend(
                         node.get_child_at_index(child)
                         for child in range(node.get_child_count())
@@ -357,7 +366,7 @@ def wait_heading(app, launch, Atspi, GLib):
             # WebKit replaces the initial setup view during saved reconnect.
             pass
         time.sleep(0.1)
-    raise SmokeFailure("Timed out waiting for credential-free native fixture heading")
+    raise SmokeFailure("Timed out waiting for the current dashboard to verify")
 
 
 def capture(screenshot):
@@ -448,23 +457,13 @@ def drive(binary, source, credential, label, artifacts):
             captured = None
             try:
                 deadline = time.monotonic() + 30
-                while not launch.completed.wait(0.1):
-                    if app.poll() is not None:
-                        raise SmokeFailure("Native app exited before auth bootstrap")
-                    if time.monotonic() >= deadline:
-                        raise SmokeFailure("Native auth bootstrap did not reach HTTP fixture")
-                # A refresh can change a pass to a failure once, even while
-                # WebKit paints. Publish only the matching heading and image.
                 image = Path.home() / "reconnect.png"
                 while True:
-                    result = wait_heading(app, launch, Atspi, GLib)
+                    result = wait_heading(app, launch, Atspi, GLib, deadline)
                     capture(image)
-                    if result is launch.result:
+                    if result is wait_heading(app, launch, Atspi, GLib, deadline):
+                        captured = result.copy()
                         break
-                screenshot = f"{stem}-{phase}-{'passed' if result['passed'] else 'failed'}.png"
-                shutil.copyfile(image, artifacts / screenshot)
-                captured = {**result, "screenshot": screenshot}
-                print(json.dumps(result), flush=True)
             except (OSError, subprocess.SubprocessError, ValueError) as error:
                 raise SmokeFailure("Native screenshot capture failed") from error
             finally:
@@ -474,12 +473,22 @@ def drive(binary, source, credential, label, artifacts):
                     with launch.lock:
                         fixture.launch = None
                         latest = launch.result
+                        if captured and captured["page"] != launch.page_number:
+                            captured = None
                     if captured is not None and result is not latest:
                         captured["after_capture"] = latest
                     observation = captured or latest
                     if observation is not None:
                         report["phases"].append(observation)
-            # Also catch a write during native shutdown, before rotating.
+            if captured is None:
+                raise SmokeFailure("Dashboard changed after capture. Run the check again.")
+            screenshot = f"{stem}-{phase}-{'passed' if captured['passed'] else 'failed'}.png"
+            try:
+                shutil.copyfile(image, artifacts / screenshot)
+            except OSError as error:
+                raise SmokeFailure("Cannot save the screenshot. Check the artifact directory.") from error
+            captured["screenshot"] = screenshot
+            print(json.dumps(result), flush=True)
             final = launch.config_checks()
             if final is None:
                 raise SmokeFailure("Cannot read saved config after native shutdown")
