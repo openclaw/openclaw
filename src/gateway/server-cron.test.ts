@@ -1457,8 +1457,9 @@ describe("buildGatewayCronService", () => {
               execution: { jobId: job.id, sessionId, sessionKey, runId: "chat-run" },
             });
             const drainFailure = new Error("forced cleanup failed");
+            const drain = createDeferred<never>();
             if (drainFails) {
-              vi.mocked(abortAndDrainEmbeddedAgentRunByRunId).mockRejectedValueOnce(drainFailure);
+              vi.mocked(abortAndDrainEmbeddedAgentRunByRunId).mockReturnValueOnce(drain.promise);
             }
             const timedOutCleanup = cleanup?.({
               job,
@@ -1470,9 +1471,13 @@ describe("buildGatewayCronService", () => {
                 runId: "cron-run",
               },
             });
-            await (drainFails
-              ? expect(timedOutCleanup).rejects.toBe(drainFailure)
-              : timedOutCleanup);
+            if (drainFails) {
+              expect(cancel).toHaveBeenCalledExactlyOnceWith(timedOut.id, "manual-cancel");
+              drain.reject(drainFailure);
+              await expect(timedOutCleanup).rejects.toBe(drainFailure);
+            } else {
+              await timedOutCleanup;
+            }
 
             expect(cancel).toHaveBeenCalledExactlyOnceWith(timedOut.id, "manual-cancel");
             expect(timedOut.exited).toBe(true);
