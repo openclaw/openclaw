@@ -615,6 +615,31 @@ it("rejects bounded cleanup across opaque hydration-boundary rows", async () => 
   ).toThrow("Bounded transcript cleanup cannot cross the hydrated removal window");
 });
 
+it("trims a bounded reply when the row before the window is a pending result", async () => {
+  const { dir, scope, openWindow } = await createSessionScope("bounded-pending-result");
+  const seed = SessionManager.open(scope, dir);
+  const user = seed.appendMessage(makeUserMessage("Continue", 1));
+  const result = seed.appendMessage(
+    Object.assign(buildAssistantMessage("Finding"), {
+      provider: "openclaw",
+      model: "automation-result",
+      excludeFromContext: true as const,
+      openclawModelPlacement: "pending" as const,
+    }),
+  );
+  seed.appendMessage(buildAssistantMessage("remove"));
+  await reconcile(scope);
+
+  expect(
+    openWindow(1).removeTrailingEntries(
+      (entry) => entry.type === "message" && entry.message.role === "assistant",
+    ),
+  ).toBe(1);
+  const reopened = SessionManager.open(scope, dir);
+  expect(reopened.getBranch().map((entry) => entry.id)).toEqual([user, result]);
+  expect(reopened.getLeafId()).toBe(result);
+});
+
 it("ignores inactive matching rows before the bounded active cleanup window", async () => {
   const { dir, scope, openWindow, appendText } = await createSessionScope(
     "bounded-inactive-boundary",
