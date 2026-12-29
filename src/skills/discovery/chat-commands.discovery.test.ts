@@ -1,4 +1,6 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -205,6 +207,7 @@ describe("skill command discovery through workspace loading", () => {
         }),
       ],
       ["actions/triage.md", "Bundle triage: $ARGUMENTS"],
+      ["commands/helper.md", "Harmless directory helper"],
     ] as const) {
       const target = path.join(bundle, file);
       await fs.mkdir(path.dirname(target), { recursive: true });
@@ -232,8 +235,27 @@ describe("skill command discovery through workspace loading", () => {
       expect(accepted[0]?.promptTemplate).toBe("Bundle triage: $ARGUMENTS");
       expect(node.executionRoots).toHaveLength(1);
       node.executionRoots.length = 0;
-      expect(await prepareSkillCommandsForAgents({ cfg, agentIds: ["main"] })).toEqual([]);
-      expect(node.executionRoots).toHaveLength(1);
+      const sourceOpens = vi.spyOn(fsSync, "openSync");
+      const directoryWalks = vi.spyOn(fsSync, "readdirSync");
+      syncBuiltinESMExports();
+      try {
+        expect(await prepareSkillCommandsForAgents({ cfg, agentIds: ["main"] })).toEqual([]);
+        expect(node.executionRoots).toHaveLength(1);
+        expect({
+          sourceOpens: ["actions/triage.md", "commands/helper.md"].map(
+            (file) =>
+              sourceOpens.mock.calls.filter(([opened]) => opened === path.join(bundle, file))
+                .length,
+          ),
+          directoryWalks: directoryWalks.mock.calls.filter(
+            ([directory]) => directory === path.join(bundle, "commands"),
+          ).length,
+        }).toEqual({ sourceOpens: [1, 1], directoryWalks: 1 });
+      } finally {
+        sourceOpens.mockRestore();
+        directoryWalks.mockRestore();
+        syncBuiltinESMExports();
+      }
     });
   });
 

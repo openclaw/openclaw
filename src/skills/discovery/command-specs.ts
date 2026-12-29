@@ -156,18 +156,28 @@ export function buildWorkspaceSkillCommandSpecs(
   const eligible = opts?.entries
     ? filterSkillEntries(opts.entries, loadOptions)
     : loadVisibleSkills(workspaceDir, loadOptions);
+  const bundleInputs = prepareWorkspaceBundleCommands(workspaceDir, loadOptions.skillFilter, opts);
   const { specs, missingNamedCommands } = assembleWorkspaceSkillCommandSpecs(
     workspaceDir,
     eligible,
     loadOptions.skillFilter,
+    bundleInputs,
     opts,
   );
   if (!missingNamedCommands) {
     return specs;
   }
+  const unrestrictedOptions = resolveCommandSkillLoadOptions({
+    ...opts,
+    includeAllowlistHidden: true,
+  });
+  const unrestricted = opts?.entries
+    ? filterSkillEntries(opts.entries, unrestrictedOptions)
+    : loadVisibleSkills(workspaceDir, unrestrictedOptions);
   return recoverNamedCommands(
     specs,
-    buildWorkspaceSkillCommandSpecs(workspaceDir, { ...opts, includeAllowlistHidden: true }),
+    assembleWorkspaceSkillCommandSpecs(workspaceDir, unrestricted, undefined, bundleInputs, opts)
+      .specs,
     missingNamedCommands,
   );
 }
@@ -187,10 +197,12 @@ export async function prepareWorkspaceSkillCommandSpecs(
     assertCurrent,
   );
   assertCurrent?.();
+  const bundleInputs = prepareWorkspaceBundleCommands(workspaceDir, loadOptions.skillFilter, opts);
   const { specs, missingNamedCommands } = assembleWorkspaceSkillCommandSpecs(
     workspaceDir,
     selection.entries,
     loadOptions.skillFilter,
+    bundleInputs,
     opts,
   );
   if (!missingNamedCommands) {
@@ -202,6 +214,7 @@ export async function prepareWorkspaceSkillCommandSpecs(
       workspaceDir,
       await selection.prepareUnfiltered(),
       undefined,
+      bundleInputs,
       opts,
     ).specs,
     missingNamedCommands,
@@ -231,10 +244,160 @@ function recoverNamedCommands(
   );
 }
 
+type BundleCommandInput = {
+  kind: "directory" | "named";
+  name: string;
+  description: string;
+  descriptionOverride?: string;
+  promptTemplate: string;
+  bundleFormat: "claude" | "cursor";
+  sourceFilePath: string;
+};
+
+function readBundleCommandSource(filePath: string) {
+  let raw: string;
+  try {
+    raw = readRegularFileSync({
+      filePath,
+      maxBytes: BUNDLE_COMMAND_MAX_BYTES,
+    }).buffer.toString("utf-8");
+  } catch (error) {
+    bundleCommandsLogger.warn(
+      `skipping unreadable bundle command file ${filePath}: ${formatErrorMessage(error)}`,
+    );
+    return undefined;
+  }
+  const frontmatter = parseFrontmatterBlock(raw);
+  if (!parseFrontmatterBool(frontmatter["user-invocable"], true)) {
+    return undefined;
+  }
+  const promptTemplate = stripFrontmatterBlock(raw);
+  if (!promptTemplate) {
+    return undefined;
+  }
+  return {
+    name: normalizeOptionalString(frontmatter.name),
+    promptTemplate,
+    description:
+      normalizeOptionalString(frontmatter.description) || toDefaultDescription(promptTemplate),
+  };
+}
+
+function prepareWorkspaceBundleCommands(
+  workspaceDir: string,
+  skillFilter: readonly string[] | undefined,
+  opts?: WorkspaceSkillCommandOptions,
+): BundleCommandInput[] {
+  if (
+    opts?.libraryOnly ||
+    skillFilter?.length === 0 ||
+    !hasExplicitPluginConfig(opts?.config?.plugins)
+  ) {
+    return [];
+  }
+  const registry = loadPluginManifestRegistryForPluginRegistry({
+    workspaceDir,
+    config: opts?.config,
+    includeDisabled: true,
+  });
+  const normalizedPlugins = normalizePluginsConfig(opts?.config?.plugins);
+  const inputs: BundleCommandInput[] = [];
+  const namedCommands: Array<{
+    command: ReturnType<typeof readBundleNamedCommands>[number];
+    rootDir: string;
+    bundleFormat: "claude" | "cursor";
+  }> = [];
+  for (const record of registry.plugins) {
+    if (
+      record.format !== "bundle" ||
+      (record.bundleFormat !== "claude" && record.bundleFormat !== "cursor") ||
+      !(record.bundleCapabilities ?? []).includes("commands")
+    ) {
+      continue;
+    }
+    const activationState = resolveEffectivePluginActivationState({
+      id: record.id,
+      origin: record.origin,
+      channelIds: record.channels,
+      config: normalizedPlugins,
+      rootConfig: opts?.config,
+    });
+    if (!activationState.activated) {
+      continue;
+    }
+    for (const relativeRoot of readBundleCommandPaths(record.rootDir, record.bundleFormat)) {
+      const commandRoot = path.resolve(record.rootDir, relativeRoot);
+      if (!fs.existsSync(commandRoot)) {
+        continue;
+      }
+      if (!isPathInsideWithRealpath(record.rootDir, commandRoot, { requireRealpath: true })) {
+        continue;
+      }
+      for (const filePath of listMarkdownFilesRecursive(commandRoot)) {
+        const parsed = readBundleCommandSource(filePath);
+        if (!parsed) {
+          continue;
+        }
+        const name = parsed.name || toDefaultCommandName(commandRoot, filePath);
+        if (!name) {
+          continue;
+        }
+        inputs.push({
+          kind: "directory",
+          name,
+          description: parsed.description,
+          promptTemplate: parsed.promptTemplate,
+          bundleFormat: record.bundleFormat,
+          sourceFilePath: filePath,
+        });
+      }
+    }
+    for (const command of readBundleNamedCommands(record.rootDir, record.bundleFormat)) {
+      namedCommands.push({ command, rootDir: record.rootDir, bundleFormat: record.bundleFormat });
+    }
+  }
+  const parsedSources = new Map<string, { promptTemplate: string; description: string }>();
+  for (const input of namedCommands.length > 0 ? inputs : []) {
+    parsedSources.set(canonicalizePath(input.sourceFilePath), {
+      promptTemplate: input.promptTemplate,
+      description: input.description,
+    });
+  }
+  for (const { command, rootDir, bundleFormat } of namedCommands) {
+    const filePath = path.resolve(rootDir, command.source);
+    if (
+      !fs.existsSync(filePath) ||
+      !isPathInsideWithRealpath(rootDir, filePath, { requireRealpath: true })
+    ) {
+      continue;
+    }
+    const sourcePath = canonicalizePath(filePath);
+    let parsed = parsedSources.get(sourcePath);
+    if (!parsed) {
+      parsed = readBundleCommandSource(filePath);
+      if (!parsed) {
+        continue;
+      }
+      parsedSources.set(sourcePath, parsed);
+    }
+    inputs.push({
+      kind: "named",
+      name: command.name,
+      description: command.description ?? parsed.description,
+      descriptionOverride: command.description,
+      promptTemplate: parsed.promptTemplate,
+      bundleFormat,
+      sourceFilePath: filePath,
+    });
+  }
+  return inputs;
+}
+
 function assembleWorkspaceSkillCommandSpecs(
   workspaceDir: string,
   eligible: SkillEntry[],
   skillFilter: readonly string[] | undefined,
+  bundleInputs: readonly BundleCommandInput[],
   opts?: WorkspaceSkillCommandOptions,
 ): WorkspaceSkillCommandAssembly {
   const used = new Set<string>();
@@ -330,115 +493,10 @@ function assembleWorkspaceSkillCommandSpecs(
     specs.push(spec);
   }
 
-  if (
-    !opts?.libraryOnly &&
-    skillFilter?.length !== 0 &&
-    hasExplicitPluginConfig(opts?.config?.plugins)
-  ) {
-    const registry = loadPluginManifestRegistryForPluginRegistry({
-      workspaceDir,
-      config: opts?.config,
-      includeDisabled: true,
-    });
-    const normalizedPlugins = normalizePluginsConfig(opts?.config?.plugins);
-    const namedCommands: Array<{
-      command: ReturnType<typeof readBundleNamedCommands>[number];
-      rootDir: string;
-      bundleFormat: "claude" | "cursor";
-    }> = [];
-    for (const record of registry.plugins) {
-      if (
-        record.format !== "bundle" ||
-        (record.bundleFormat !== "claude" && record.bundleFormat !== "cursor") ||
-        !(record.bundleCapabilities ?? []).includes("commands")
-      ) {
-        continue;
-      }
-      const activationState = resolveEffectivePluginActivationState({
-        id: record.id,
-        origin: record.origin,
-        channelIds: record.channels,
-        config: normalizedPlugins,
-        rootConfig: opts?.config,
-      });
-      if (!activationState.activated) {
-        continue;
-      }
-      for (const relativeRoot of readBundleCommandPaths(record.rootDir, record.bundleFormat)) {
-        const commandRoot = path.resolve(record.rootDir, relativeRoot);
-        if (!fs.existsSync(commandRoot)) {
-          continue;
-        }
-        if (!isPathInsideWithRealpath(record.rootDir, commandRoot, { requireRealpath: true })) {
-          continue;
-        }
-        for (const filePath of listMarkdownFilesRecursive(commandRoot)) {
-          let raw: string;
-          try {
-            raw = readRegularFileSync({
-              filePath,
-              maxBytes: BUNDLE_COMMAND_MAX_BYTES,
-            }).buffer.toString("utf-8");
-          } catch (error) {
-            bundleCommandsLogger.warn(
-              `skipping unreadable bundle command file ${filePath}: ${formatErrorMessage(error)}`,
-            );
-            continue;
-          }
-          const frontmatter = parseFrontmatterBlock(raw);
-          if (!parseFrontmatterBool(frontmatter["user-invocable"], true)) {
-            continue;
-          }
-          const promptTemplate = stripFrontmatterBlock(raw);
-          if (!promptTemplate) {
-            continue;
-          }
-          const rawName =
-            normalizeOptionalString(frontmatter.name) ||
-            toDefaultCommandName(commandRoot, filePath);
-          if (!rawName) {
-            continue;
-          }
-          const name = claimName(rawName, true);
-          if (skillFilter && !skillFilter.includes(rawName)) {
-            continue;
-          }
-          const description =
-            normalizeOptionalString(frontmatter.description) ||
-            toDefaultDescription(promptTemplate);
-          specs.push({
-            name,
-            skillName: rawName,
-            description,
-            modelVisible: false,
-            promptTemplate,
-            bundleFormat: record.bundleFormat,
-            sourceFilePath: filePath,
-          });
-        }
-      }
-      for (const command of readBundleNamedCommands(record.rootDir, record.bundleFormat)) {
-        namedCommands.push({ command, rootDir: record.rootDir, bundleFormat: record.bundleFormat });
-      }
-    }
-    const parsedSources = new Map<string, { promptTemplate: string; description: string }>();
-    for (const spec of namedCommands.length > 0 ? specs : []) {
-      if (spec.sourceFilePath && spec.promptTemplate) {
-        parsedSources.set(canonicalizePath(spec.sourceFilePath), {
-          promptTemplate: spec.promptTemplate,
-          description: spec.description,
-        });
-      }
-    }
-    for (const { command, rootDir, bundleFormat } of namedCommands) {
-      const filePath = path.resolve(rootDir, command.source);
-      if (
-        !fs.existsSync(filePath) ||
-        !isPathInsideWithRealpath(rootDir, filePath, { requireRealpath: true })
-      ) {
-        continue;
-      }
-      const sourcePath = canonicalizePath(filePath);
+  for (const command of bundleInputs) {
+    if (command.kind === "named") {
+      hasNamedMapCommands = true;
+      const sourcePath = canonicalizePath(command.sourceFilePath);
       const sameName = specs.find(
         (spec) =>
           spec.skillName === command.name &&
@@ -446,55 +504,28 @@ function assembleWorkspaceSkillCommandSpecs(
           canonicalizePath(spec.sourceFilePath) === sourcePath,
       );
       if (sameName) {
-        hasNamedMapCommands = true;
-        sameName.description = command.description ?? sameName.description;
+        sameName.description = command.descriptionOverride ?? sameName.description;
         continue;
       }
-      let parsed = parsedSources.get(sourcePath);
-      if (!parsed) {
-        let raw: string;
-        try {
-          raw = readRegularFileSync({
-            filePath,
-            maxBytes: BUNDLE_COMMAND_MAX_BYTES,
-          }).buffer.toString("utf-8");
-        } catch (error) {
-          bundleCommandsLogger.warn(
-            `skipping unreadable bundle command file ${filePath}: ${formatErrorMessage(error)}`,
-          );
-          continue;
-        }
-        const frontmatter = parseFrontmatterBlock(raw);
-        const promptTemplate = stripFrontmatterBlock(raw);
-        if (!promptTemplate || !parseFrontmatterBool(frontmatter["user-invocable"], true)) {
-          continue;
-        }
-        parsed = {
-          promptTemplate,
-          description:
-            normalizeOptionalString(frontmatter.description) ||
-            toDefaultDescription(promptTemplate),
-        };
-        parsedSources.set(sourcePath, parsed);
-      }
-      const name = claimName(command.name, true);
-      const skillName = name === sanitizeSkillCommandName(command.name) ? command.name : name;
-      hasNamedMapCommands = true;
-      if (skillFilter && !skillFilter.includes(skillName)) {
-        continue;
-      }
-      specs.push(
-        recordNamedBundleCommand({
-          name,
-          skillName,
-          description: command.description ?? parsed.description,
-          modelVisible: false,
-          promptTemplate: parsed.promptTemplate,
-          bundleFormat,
-          sourceFilePath: filePath,
-        }),
-      );
     }
+    const name = claimName(command.name, true);
+    const skillName =
+      command.kind === "named" && name !== sanitizeSkillCommandName(command.name)
+        ? name
+        : command.name;
+    if (skillFilter && !skillFilter.includes(skillName)) {
+      continue;
+    }
+    const spec: SkillCommandSpec = {
+      name,
+      skillName,
+      description: command.description,
+      modelVisible: false,
+      promptTemplate: command.promptTemplate,
+      bundleFormat: command.bundleFormat,
+      sourceFilePath: command.sourceFilePath,
+    };
+    specs.push(command.kind === "named" ? recordNamedBundleCommand(spec) : spec);
   }
   if (!hasNamedMapCommands || !skillFilter?.length) {
     return { specs };
