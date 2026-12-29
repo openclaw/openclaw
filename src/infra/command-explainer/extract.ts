@@ -68,8 +68,8 @@ type CommandArgument = {
   text: string;
   value: string;
   span: SourceSpan;
-  node: TreeSitterNode;
-  fragments?: TreeSitterNode[];
+  node: TreeSitterNode | { type: "word"; text: "-"; startIndex: number };
+  fragments?: CommandArgument["node"][];
 };
 
 type CommandArgv = {
@@ -136,6 +136,7 @@ type FunctionAction =
     };
 
 type WalkState = {
+  heredocDashes?: Map<number, SourceSpan>;
   allowLiteralControlArguments: boolean;
   parse: BashCommandParser;
   wrapperPayloadDepth: number;
@@ -428,7 +429,11 @@ function parserOwnedCommandSpanRanges(node: TreeSitterNode): CommandSpanSourceRa
   return ranges;
 }
 
-function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boolean {
+function hasAmbiguousTokenSeparator(
+  node: TreeSitterNode,
+  source: string,
+  state: WalkState,
+): boolean {
   // Gaps inside double quotes are argument data. Nested substitutions are visited separately.
   if (node.type === "string") {
     return false;
@@ -442,7 +447,29 @@ function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boole
     if (node.type === "concatenation" && child.startIndex !== gapStart) {
       return true;
     }
-    if (!separator.test(source.slice(gapStart, child.startIndex))) {
+    const gap = source.slice(gapStart, child.startIndex);
+    if (
+      node.type === "redirected_statement" &&
+      child.type === "heredoc_redirect" &&
+      /^[ \t]+-[ \t]+$/u.test(gap)
+    ) {
+      let command = child.previousSibling;
+      while (command?.type === "list" || command?.type === "pipeline") {
+        command = command.lastChild;
+      }
+      if (command?.type !== "command" || command.endIndex !== gapStart) {
+        return true;
+      }
+      const offset = gap.indexOf("-");
+      const startIndex = gapStart + offset;
+      const startPosition = advancePosition(command.endPosition, gap.slice(0, offset));
+      (state.heredocDashes ??= new Map()).set(command.id, {
+        startIndex,
+        endIndex: startIndex + 1,
+        startPosition,
+        endPosition: advancePosition(startPosition, "-"),
+      });
+    } else if (!separator.test(gap)) {
       return true;
     }
     gapStart = child.endIndex;
@@ -1226,7 +1253,7 @@ function visitNode(
   } else if (node.type === "word" && /(?:\r\n|[\r\n])\\/.test(node.text)) {
     output.risks.push({ kind: "line-continuation", span });
   }
-  if (hasAmbiguousTokenSeparator(node, source)) {
+  if (hasAmbiguousTokenSeparator(node, source, state)) {
     output.risks.push({ kind: "ambiguous-token-separator", span });
   }
 
@@ -1283,7 +1310,11 @@ function visitNode(
   if (isCommandLikeNode(node)) {
     const nameNode = node.type === "command" ? node.childForFieldName("name") : null;
     const parsed = argvFromCommand(node, nameNode, state, output);
-    if (state.spanBase.joined && (!parsed || parsed.dynamicArguments.length)) {
+    const dash = state.heredocDashes?.get(node.id);
+    if (
+      (!parsed && dash) ||
+      (state.spanBase.joined && (!parsed || parsed.dynamicArguments.length))
+    ) {
       output.spanSeparatorDetected = true;
     }
     if (node.type === "command" && nameNode && !parsed) {
@@ -1308,6 +1339,18 @@ function visitNode(
         span: spanFromNode(nameNode, state.spanBase),
       });
     } else if (parsed) {
+      if (dash) {
+        const argumentSpan = translateSpan(dash, state.spanBase);
+        parsed.argv.push("-");
+        parsed.arguments.push({
+          text: "-",
+          value: "-",
+          span: argumentSpan,
+          node: { type: "word", text: "-", startIndex: dash.startIndex },
+        });
+        span.endIndex = argumentSpan.endIndex;
+        span.endPosition = argumentSpan.endPosition;
+      }
       const commandId = `command-${output.commands.length}`;
       const executableNode =
         node.type === "test_command" && node.firstChild?.type === "[" ? node.firstChild : nameNode;
@@ -1316,7 +1359,7 @@ function visitNode(
         context,
         executable: parsed.argv[0] ?? "",
         argv: parsed.argv,
-        text: node.text,
+        text: dash ? source.slice(node.startIndex, dash.endIndex) : node.text,
         span,
         executableSpan: executableNode
           ? spanFromNode(executableNode, state.spanBase)
@@ -1497,6 +1540,7 @@ function visitNode(
             }
             walk(wrapperPayload.command, wrapperTree.rootNode, output, "wrapper-payload", {
               ...state,
+              heredocDashes: undefined,
               actions,
               inFunction: Boolean(trapBody) || state.inFunction,
               handlerOwner: trapBody ? step : state.handlerOwner,

@@ -335,6 +335,9 @@ describe("command explainer tree-sitter runtime", () => {
     expect(source.slice(span?.startIndex, span?.endIndex)).toBe("> out.txt");
 
     await expectSourceRisk("cat <<EOF\nhello\nEOF", { kind: "heredoc" });
+    const stdin = await explainShellCommand("python3 -I - <<'EOF'\nprint(1)\nEOF");
+    expectCommand(stdin.topLevelCommands, ["python3", "-I", "-"]);
+    expect(stdin.risks.map((risk) => risk.kind)).toEqual(["heredoc"]);
     await expectSourceRisk('cat <<< "hello"', { kind: "here-string" });
   });
 
