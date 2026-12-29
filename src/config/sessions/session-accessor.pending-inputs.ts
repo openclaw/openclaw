@@ -574,10 +574,18 @@ async function stagePreparedPendingInput(
     }
     const meta = message["__openclaw"];
     const media = meta?.media;
+    const replayReceipt =
+      cancelledSourceTurn ??
+      (options.reclaimCancelledSourceTurn &&
+      !previous &&
+      existing?.consumed_event_id != null &&
+      existing.run_id === options.runId
+        ? existing
+        : undefined);
     if (
-      cancelledSourceTurn &&
+      replayReceipt &&
       !options.requestFingerprint &&
-      requestHash !== cancelledSourceTurn.request_hash &&
+      requestHash !== replayReceipt.request_hash &&
       Array.isArray(media) &&
       (meta?.mediaSourceRecorded === true || media.some((fact) => fact.source === "quote"))
     ) {
@@ -610,11 +618,14 @@ async function stagePreparedPendingInput(
           sourceTurnMediaRequestHash(
             legacyMessage,
             shape.map(source ? legacyIdentity : withoutQuote),
-          ) !== cancelledSourceTurn.request_hash
+          ) !== replayReceipt.request_hash
         ) {
           continue;
         }
-        requestHash = cancelledSourceTurn.request_hash;
+        requestHash = replayReceipt.request_hash;
+        if (!cancelledSourceTurn) {
+          break;
+        }
         redeliveredMedia = media.map(
           (fact, index) =>
             source?.locations[index] ??

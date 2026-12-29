@@ -611,3 +611,59 @@ it.each([false, true])(
     await settleUserTurnPendingInput(retry.recorder);
   },
 );
+
+const clip = async () => ({
+  ...(await download("abcd", false)).fact,
+  contentType: "video/mp4",
+  kind: "video" as const,
+  fileName: "sample.mp4",
+});
+const writeAsReleased = async (media: MediaFact[]) => {
+  const row = storedRow();
+  const message = parseSessionPendingInputMessage(String(row?.message_json));
+  const meta = message["__openclaw"];
+  assert(meta && Array.isArray(meta.media));
+  Reflect.deleteProperty(meta, "mediaSourceRecorded");
+  const verified = await identifyInboundMedia(meta.media);
+  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
+    .db.prepare(
+      "UPDATE session_pending_inputs SET request_hash = ?, message_json = ? WHERE input_id = ?",
+    )
+    .run(
+      sourceTurnMediaRequestHash(message, verified?.identities ?? media),
+      JSON.stringify(message),
+      String(row?.input_id),
+    );
+};
+
+it("replays an unchanged video already consumed by a collected turn before upgrade", async () => {
+  const video = await clip();
+  const first = attempt("source", [video]);
+  expect(await first.stage()).toBe(true);
+  const aggregate = createUserTurnTranscriptRecorder({
+    target: { ...scope(), sessionEntry: undefined },
+    input: { text: "collected", idempotencyKey: "aggregate:user" },
+    pendingInputSources: [first.recorder],
+  });
+  await aggregate.persistApproved();
+  await settleUserTurnPendingInput(aggregate);
+  await writeAsReleased([video]);
+  const receipt = storedRow();
+  await expect(attempt("source", [video]).stage()).resolves.toBeDefined();
+  expect(storedRow()).toEqual(receipt);
+});
+
+it("replays a reclaimed pre-upgrade quoted video after its receipt is retired", async () => {
+  const video = await clip();
+  await failFirstAppend([video]);
+  await writeAsReleased([video]);
+  const quoted = { ...video, source: "quote" as const };
+  const retry = await answer([quoted]);
+  await retry.recorder.persistApproved();
+  await settleUserTurnPendingInput(retry.recorder);
+  expect((await listSessionPendingInputs(scope())).items).toEqual([]);
+  const again = attempt("ingress-attempt-3", [quoted]);
+  await again.stage();
+  await again.recorder.persistApproved();
+  await settleUserTurnPendingInput(again.recorder);
+});

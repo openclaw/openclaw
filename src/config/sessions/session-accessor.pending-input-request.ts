@@ -222,14 +222,16 @@ function matchesLegacyCommittedMedia(
     "mediaSourceRecorded" in old ||
     !Array.isArray(old.media) ||
     !old.media.length ||
-    !Array.isArray(next.media) ||
-    old.media.some((item) => Object.hasOwn(asOptionalRecord(item) ?? {}, "source"))
+    !Array.isArray(next.media)
   ) {
     return false;
   }
   const metadata = { ...next };
   if (metadata.mediaSourceRecorded === true) {
     delete metadata.mediaSourceRecorded;
+  }
+  if (old.media.some((item) => Object.hasOwn(asOptionalRecord(item) ?? {}, "source"))) {
+    return stableStringify({ ...prepared, __openclaw: metadata }) === expected;
   }
   metadata.media = next.media.map((item) => {
     const fact = asOptionalRecord(item);

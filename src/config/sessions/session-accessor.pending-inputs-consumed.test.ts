@@ -925,6 +925,8 @@ it("matches only unchanged committed attachments written before source tracking"
   const current = { ...old, __openclaw: { media: [quoted], mediaSourceRecorded: true } };
   const direct = { ...old, __openclaw: { media: [fact], mediaSourceRecorded: true } };
   expect(retry({ ...old, __openclaw: { media: [quoted] } })).toBeTruthy();
+  expect(retry(current, { ...old, __openclaw: { media: [quoted] } })).toBeTruthy();
+  expect(() => retry(direct, { ...old, __openclaw: { media: [quoted] } })).toThrow("conflicts");
   expect(retry(current)).toBeTruthy();
   expect(retry(direct)).toBeTruthy();
   expect(() => retry({ ...current, content: "other" })).toThrow("conflicts");
