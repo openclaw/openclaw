@@ -414,10 +414,7 @@ export async function streamAgentResponse(
           if (message.stopReason === "aborted") {
             return { ...message, content: [{ type: "text", text: "" }] };
           }
-          if (
-            message.stopReason === "error" ||
-            message.content.some((block) => block.type === "toolCall")
-          ) {
+          if (message.content.some((block) => block.type === "toolCall")) {
             return message;
           }
           return prepareAssistantMessage({

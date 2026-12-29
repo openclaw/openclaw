@@ -561,6 +561,8 @@ it.each([
   { prior: 18, attempts: 1, kind: "stop-completion", live: false },
   { prior: 18, attempts: 1, kind: "stop-provider", live: false },
   { prior: 18, attempts: 1, kind: "provider-abort", live: false },
+  { prior: 18, attempts: 1, kind: "stop-error", live: false },
+  { prior: 18, attempts: 1, kind: "provider-error", live: false },
   { prior: 18, attempts: 1, kind: "silent", live: false },
 ] as const)(
   "settles a $kind answer after $prior reads (attempts=$attempts)",
@@ -579,6 +581,8 @@ it.each([
       "stop-completion": [result],
       "stop-provider": [result],
       "provider-abort": [result],
+      "stop-error": [result],
+      "provider-error": [result],
       silent: [note, finalAnswer("msg_silent", "NO_REPLY", null)],
     }[kind];
     const sent: string[] = [];
@@ -604,12 +608,17 @@ it.each([
               Array.from({ length: prior }, (_, i) => syncLookup(i)),
             );
           }
-          if (kind === "stop-provider" || kind === "provider-abort") {
+          if (
+            kind === "stop-provider" ||
+            kind === "provider-abort" ||
+            kind === "stop-error" ||
+            kind === "provider-error"
+          ) {
             const partial = makeAssistantMessage([{ type: "text", text: answer }]);
             return completedResponse(
               {
                 ...partial,
-                stopReason: "aborted",
+                stopReason: kind.endsWith("error") ? "error" : "aborted",
                 errorMessage: "Provider stopped",
                 usage: { ...partial.usage, input: 10, output: 2, totalTokens: 12 },
               },
@@ -644,7 +653,7 @@ it.each([
       await subscription.waitForPendingEvents();
       if (event.type === "message_update" && event.assistantMessageEvent.type === "text_end") {
         atTextEnd = [...sent];
-        if (kind === "stop-unmarked" || kind === "stop-marked" || kind === "stop-provider") {
+        if (kind.startsWith("stop-") && kind !== "stop-completion") {
           agent.abort();
         }
       }
@@ -661,10 +670,10 @@ it.each([
     expect(requests).toHaveLength(2);
     expect(reads).toHaveLength(prior);
     expect(atTextEnd).toEqual(live ? [answer] : []);
-    if (kind === "provider-abort") {
+    if (kind === "provider-abort" || kind === "provider-error") {
       expect(sent).toEqual([]);
       expect(agent.state.messages.findLast((m) => m.role === "assistant")).toMatchObject({
-        stopReason: "aborted",
+        stopReason: kind === "provider-error" ? "error" : "aborted",
         errorMessage: "Provider stopped",
         content: [{ type: "text", text: answer }],
         usage: { input: 10, output: 2, totalTokens: 12 },
