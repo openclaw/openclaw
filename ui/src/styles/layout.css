@@ -1911,9 +1911,8 @@ div.shell.shell--onboarding {
   align-items: center;
   justify-content: flex-end;
   gap: 2px;
-  min-width: max-content;
+  min-width: var(--sidebar-child-session-toggle-width, 40px);
   height: var(--sidebar-session-row-min-height);
-  flex: 0 0 var(--sidebar-child-session-toggle-width, 40px);
   margin-inline-start: 2px;
   padding: 0;
   padding-inline-end: 4px;
@@ -2101,10 +2100,11 @@ div.shell.shell--onboarding {
 
 .sidebar-recent-session__aside {
   position: absolute;
-  inset: 50% 6px auto auto;
+  top: 50%;
+  inset-inline-end: 6px;
   transform: translateY(-50%);
   pointer-events: none;
-  padding-right: 2px;
+  padding-inline-end: 2px;
 }
 
 .sidebar-recent-session:not(.sidebar-recent-session--single-line) > .sidebar-recent-session__link {
@@ -2112,18 +2112,23 @@ div.shell.shell--onboarding {
 }
 
 .sidebar-recent-session:not(.sidebar-recent-session--single-line) > .sidebar-recent-session__aside {
-  inset: calc(1px + max(24px, var(--sidebar-title-line-height)) / 2) 6px auto auto;
+  top: calc(1px + max(24px, var(--sidebar-title-line-height)) / 2);
 }
 
-.sidebar-recent-session.session-row-host:has(> .sidebar-child-session-toggle)
-  > .sidebar-recent-session__aside {
-  right: calc(var(--sidebar-child-session-toggle-width) + 4px);
+.sidebar-recent-session.session-row-host:has(> .sidebar-child-session-toggle) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+
+  & > .sidebar-recent-session__aside {
+    grid-column-end: 2;
+    inset-inline-end: 0;
+  }
 }
 
 .sidebar-recent-session:not(.sidebar-recent-session--single-line):where(:hover, :focus-within)
   .sidebar-recent-session__title-row,
 .sidebar-recent-session--single-line:is(:hover, :focus-within) .sidebar-recent-session__text {
-  padding-right: var(--session-row-actions-reserve);
+  padding-inline-end: var(--session-row-actions-reserve);
 }
 
 .shell:not(.shell--mobile-nav)
@@ -2852,7 +2857,8 @@ a:is(
 
   .sidebar-recent-session:not(.sidebar-recent-session--single-line)
     > .sidebar-recent-session__aside {
-    inset: 50% 4px auto auto;
+    top: 50%;
+    inset-inline-end: 4px;
   }
 
   .sidebar-recent-session > .sidebar-recent-session__link {
