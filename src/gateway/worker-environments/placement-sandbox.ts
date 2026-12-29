@@ -27,6 +27,7 @@ type PlacementSandbox = SandboxContext & {
         backendId: "node";
         backend?: SandboxBackendHandle;
         placementNodeId: string;
+        placementDeviceFolder?: true;
         placementEnvironmentId: string;
         placementSessionId: string;
         placementOwnerEpoch: number;

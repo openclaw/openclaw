@@ -255,8 +255,12 @@ async function resolveBackendValidatedSandboxWorkdir(params: {
 }): Promise<SandboxWorkdir | null> {
   const { sandbox } = params;
   if (sandbox.placement && sandbox.placementNodeId && sandbox.placementDeviceFolder) {
-    const candidate = resolveBackendContainerWorkdir(params);
-    const cwd = candidate && (await sandbox.validateWorkdir?.(candidate));
+    const root = sandbox.containerWorkdir;
+    const candidate = path.posix.resolve(root, params.workdir);
+    if (mapContainerWorkdirRelativeToRoot({ root, workdir: candidate }) === null) {
+      return null;
+    }
+    const cwd = await sandbox.validateWorkdir?.(candidate);
     return cwd ? { hostCwd: cwd, containerCwd: cwd } : null;
   }
   const workspaceHostCwd = await resolveExistingHostWorkdir(sandbox.workspaceDir);

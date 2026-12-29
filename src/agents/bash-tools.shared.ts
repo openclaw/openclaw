@@ -48,7 +48,9 @@ export function createBashSandboxConfig(
     finalizeExec: backend?.finalizeExec?.bind(backend),
     ...(sandbox.placement ? { placement: true as const } : {}),
     ...(sandbox.placementNodeId ? { placementNodeId: sandbox.placementNodeId } : {}),
-    ...(sandbox.placementDeviceFolder ? { placementDeviceFolder: true as const } : {}),
+    ...("placementDeviceFolder" in sandbox && sandbox.placementDeviceFolder === true
+      ? { placementDeviceFolder: true as const }
+      : {}),
   };
 }
 

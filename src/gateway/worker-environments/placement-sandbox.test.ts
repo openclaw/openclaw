@@ -1,4 +1,6 @@
-import { expect, it, vi } from "vitest";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveExecWorkdir } from "../../agents/bash-tools.exec-workdir.js";
 import { createBashSandboxConfig } from "../../agents/bash-tools.shared.js";
 import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
@@ -9,6 +11,7 @@ import type { WorkerEnvironmentService } from "./service.js";
 
 const environmentId = "worker:environment-1";
 const remoteWorkspaceDir = "/srv/openclaw/workspaces/session-1";
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function remoteExecPlacement() {
   return activePlacement("session-1", {
@@ -152,6 +155,7 @@ it("attaches the node sandbox backend and filesystem bridge for native OpenClaw 
 });
 
 it("validates a device folder on its paired node without a Gateway copy", async () => {
+  const workspaceDir = path.join(tempDirs.make("openclaw-device-folder-"), "node-only");
   const validateWorkdir = vi.fn(async (cwd: string) =>
     cwd === `${remoteWorkspaceDir}/missing` ? null : cwd,
   );
@@ -159,7 +163,7 @@ it("validates a device folder on its paired node without a Gateway copy", async 
     const context = await createPlacementSandbox({
       environments: { get: nodeEnvironment, openNodeSandboxProcess: vi.fn() },
       placement: { ...remoteExecPlacement(), workspaceBaseManifestRef },
-      workspaceDir: remoteWorkspaceDir,
+      workspaceDir,
       nativeTools: true,
     });
     const sandbox = { ...createBashSandboxConfig(context), validateWorkdir };
@@ -178,16 +182,21 @@ it("validates a device folder on its paired node without a Gateway copy", async 
     kind: "sandbox",
     containerCwd: remoteWorkspaceDir,
   });
-  await expect(resolve("src")).resolves.toMatchObject({
-    kind: "sandbox",
-    containerCwd: `${remoteWorkspaceDir}/src`,
-  });
+  const subdirs = ["src", String.raw`reports\2026`, "reports/2026"];
+  for (const subdir of subdirs) {
+    const cwd = `${remoteWorkspaceDir}/${subdir}`;
+    await expect(resolve(subdir)).resolves.toEqual({
+      kind: "sandbox",
+      hostCwd: cwd,
+      containerCwd: cwd,
+    });
+  }
   for (const requestedCwd of ["missing", "../other", `${remoteWorkspaceDir}-other`]) {
     await expect(resolve(requestedCwd)).resolves.toEqual({ kind: "unavailable", requestedCwd });
   }
   expect(validateWorkdir.mock.calls).toEqual([
     [remoteWorkspaceDir],
-    [`${remoteWorkspaceDir}/src`],
+    ...subdirs.map((subdir) => [`${remoteWorkspaceDir}/${subdir}`]),
     [`${remoteWorkspaceDir}/missing`],
   ]);
 });
