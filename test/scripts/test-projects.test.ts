@@ -267,6 +267,17 @@ describe("scripts/test-projects changed-target routing", () => {
     );
   });
 
+  it("selects the sealer suite for an archive reader implementation change alone", () => {
+    const source = "scripts/docker/install-sh-smoke/archive-reader.go";
+    const target = "test/scripts/install-smoke-candidate-payload.test.ts";
+    withTinyFileTree({ [source]: "package main\n", [target]: "export {};\n" }, (cwd) => {
+      expect(changedPlan([source], { cwd, boundedOwners: true })).toMatchObject({
+        mode: "targets",
+        targets: [target],
+      });
+    });
+  });
+
   it.each(["action.yml", "install-packages.sh", "setup-java.sh", "adoptium.asc"])(
     "selects SDK installation coverage for toolchain %s changes",
     (file) => {

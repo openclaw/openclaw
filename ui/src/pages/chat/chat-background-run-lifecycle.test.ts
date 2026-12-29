@@ -5,6 +5,7 @@ import {
   type SubagentCompletion,
 } from "../../../../src/shared/subagent-completion.ts";
 import { chatItemGroups } from "./chat-agent-run-grouping.ts";
+import { resetWorkingProgress, resolveWorkingProgress } from "./chat-progress.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps, makeMessage } from "./chat-thread.test-support.ts";
 import { readProjectedContinuation } from "./chat-turn-boundary.ts";
@@ -425,6 +426,68 @@ describe("self-woken continuation projection", () => {
       "ask",
       "announce",
     ]);
+  });
+
+  it("keeps a background wake in the answered block from its first live event", () => {
+    const sessionKey = "agent:main:dashboard:live-wake";
+    const liveFrames = (
+      messages: unknown[],
+      stream: string | null,
+      runId: string | null = "late",
+    ) => {
+      const items = buildChatItems(
+        createProps({
+          sessionKey,
+          messages,
+          runId,
+          soleActiveRunId: "late",
+          liveContinuation: { runId: "late", source: "exec" },
+          stream,
+          streamStartedAt: 3 * 60_000,
+          runWorking: true,
+          showToolCalls: true,
+        }),
+      );
+      return frames(
+        projectTranscriptChain(items, {
+          sessionKey,
+          messages,
+          activeRunId: runId,
+          activeRunIds: ["late"],
+          runWorking: true,
+          searchActive: false,
+        }),
+      );
+    };
+    const blocks = (...input: Parameters<typeof liveFrames>) =>
+      liveFrames(...input).map(({ key }) => key);
+    const saved = [...answeredTurn(), wake("exec", 3, "late"), result(4, "late")];
+    const [block] = blocks(saved, null);
+    expect(blocks(answeredTurn(), null)).toEqual([block]);
+    expect(blocks(answeredTurn(), "Command finished.")).toEqual([block]);
+    for (const stream of [null, "Command finished."]) {
+      resetWorkingProgress();
+      resolveWorkingProgress(sessionKey, "ask", 60_000, [], [], []);
+      expect(liveFrames(answeredTurn(), stream, null)).toMatchObject([
+        { key: block, runId: "late", outcome: { kind: "active" } },
+      ]);
+    }
+    expect(blocks(saved, "Command finished.")).toEqual([block]);
+
+    const steered = [
+      ...answeredTurn(),
+      row("next", 3, "next", { role: "user", content: "Also check the docs" }),
+    ];
+    expect(blocks(steered, "Command finished.")).toHaveLength(2);
+
+    const answeredNext = [
+      ...steered,
+      row("reply", 4, "next", { content: "Docs are fine", stopReason: "stop" }),
+    ];
+    const savedLate = [...answeredNext, wake("exec", 5, "late"), result(6, "late")];
+    const settled = blocks(savedLate, null);
+    expect(settled).toHaveLength(2);
+    expect(blocks(answeredNext, "Command finished.")).toEqual(settled);
   });
 
   it("opens an agent turn for a completion that arrives after the answer", () => {

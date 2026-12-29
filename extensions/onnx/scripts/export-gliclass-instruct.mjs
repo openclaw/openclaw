@@ -118,12 +118,14 @@ async function exportCheckpoint({ model, source, output }) {
   while (target !== "." && path.basename(target) === ".") {
     target = path.dirname(target);
   }
-  const present = await lstat(target).catch((error) => {
-    if (error.code === "ENOENT") {
-      return null;
+  let present;
+  try {
+    present = await lstat(target);
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      throw error;
     }
-    throw error;
-  });
+  }
   if (present) {
     throw new Error("Output already exists; choose a new directory.");
   }

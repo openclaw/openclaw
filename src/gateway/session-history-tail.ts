@@ -28,6 +28,8 @@ import {
   ChatTurnVisibility,
   isChatTurnActivity,
   isSilentChatTurnEnd,
+  readSessionSendInputRunId,
+  readToolUseIds,
 } from "./chat-turn-visibility.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import type {
@@ -289,7 +291,11 @@ export function readChatHistorySilentReply({
   return turns.outcome(runId) === "silent" ? { runId, messageId } : undefined;
 }
 
-type ChatHistoryRecoveryContext = { newer: unknown[]; keepActivityFor?: Set<string> };
+type ChatHistoryRecoveryContext = {
+  newer: unknown[];
+  keepActivityFor?: Set<string>;
+  sessionSendRuns?: Map<string, ReadonlySet<string>>;
+};
 
 export async function readChatHistoryRecoveryContext(params: {
   messages: unknown[];
@@ -329,6 +335,7 @@ export async function readChatHistoryRecoveryContext(params: {
       turns.observe(runId, message);
     }
   }
+  const olderCalls = new Map<string, string[]>();
   let scannedBytes = 0;
   let scannedMessages = 0;
   const filterAnnounces = createPreSessionStartAnnouncePairFilter(params.sessionStartedAt);
@@ -379,6 +386,17 @@ export async function readChatHistoryRecoveryContext(params: {
             continue;
           }
           context.newer.push(message);
+        } else {
+          const sentRunId = readSessionSendInputRunId(
+            message,
+            params.readers.subagentCoordination?.isSubagentSession,
+          );
+          if (sentRunId && firstRuns.has(sentRunId)) {
+            (context.sessionSendRuns ??= new Map()).set(
+              sentRunId,
+              new Set(olderCalls.get(sentRunId)),
+            );
+          }
         }
         if (isNewHistoryTurn(message)) {
           anchorId = undefined;
@@ -386,6 +404,10 @@ export async function readChatHistoryRecoveryContext(params: {
         }
         const runId = chatTurnRunId(message);
         turns.observe(runId, message);
+        if (!forward && runId) {
+          const { calls } = readToolUseIds(message);
+          olderCalls.set(runId, [...(olderCalls.get(runId) ?? []), ...calls]);
+        }
         if (!forward && runId && firstRuns.has(runId) && turns.outcome(runId) === "visible") {
           (context.keepActivityFor ??= new Set()).add(runId);
         }
@@ -524,6 +546,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
           : {}),
         turnBoundaryPending: projectedHistoryTurnBoundary(contextMessage),
         keepActivityFor: recoveryContext?.keepActivityFor,
+        sessionSendRuns: recoveryContext?.sessionSendRuns,
       },
     );
     if (newerContext.length > 0) {
@@ -571,7 +594,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       readOnly: params.readOnly,
       sessionStartedAt,
     });
-    if (!context.newer.length && !context.keepActivityFor) {
+    if (!context.newer.length && !context.keepActivityFor && !context.sessionSendRuns) {
       return result;
     }
     return project(rawMessages, overreadContextMessage, true, context);

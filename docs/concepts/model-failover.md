@@ -42,9 +42,9 @@ Some failures skip steps:
 
 Fallback lasts one turn, except after a rate limit or safety refusal ([session stickiness](#session-fallback-stickiness)).
 
-After tools finish, if a usage limit blocks the next step before any output and a fallback model remains, OpenClaw can try one more eligible account on the same model first.
+After tools finish, if a usage limit blocks the next step before any output and a fallback remains, OpenClaw can try one more eligible account on the same model first.
 
-OpenClaw stops if an action that is unsafe to repeat may have started. It skips CLI backends and native runtimes that cannot continue from finished tool calls.
+Fallbacks reuse finished tool results without repeating actions. OpenClaw stops if an unsafe action may still be running.
 
 ## Automatic cyber-policy escalation
 
@@ -296,21 +296,22 @@ You can change the model during a run with `/model`, `session_status(model=...)`
 
 ### History after a switch
 
-When another model takes over a conversation, OpenClaw sends it a shortened view of a long history. A short history is sent whole. The full transcript stays in the session.
+When another model takes over a conversation, OpenClaw sends a shortened view of long history. Short history is sent whole. The full transcript stays in the session.
 
-| Key                                                   | Default                                                                                | Meaning                                                                                                  |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `agents.defaults.contextHandoff.windowShare`          | 8% of the new model's context window: 64,000 bytes at 200k tokens, 320,000 bytes at 1M | Share of the window to use (`0 < share <= 1`).                                                           |
-| `agents.defaults.contextHandoff.maxBytes`             | Unset                                                                                  | Fixed limit such as `"256kb"`. `0` removes the limit, and with `windowShare` unset turns shortening off. |
-| `agents.defaults.compaction.maxActiveTranscriptBytes` |                                                                                        | A lower value shortens the view further.                                                                 |
+| Key                                                   | Default                                                                                      | Meaning                                                                                                  |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `agents.defaults.contextHandoff.windowShare`          | 8% of the new model's context window: up to 64,000 bytes at 200k tokens, 320,000 bytes at 1M | Share of the window to use (`0 < share <= 1`).                                                           |
+| `agents.defaults.contextHandoff.maxBytes`             | Unset                                                                                        | Fixed limit such as `"256kb"`. `0` removes the limit, and with `windowShare` unset turns shortening off. |
+| `agents.defaults.compaction.maxActiveTranscriptBytes` |                                                                                              | A lower value shortens the view further.                                                                 |
 
-- The view always includes the current request, the latest compaction summary, the first and latest user messages, the latest reply, and the latest tool call.
-- After a fallback, it includes the tool calls already made for the request, so the new model does not repeat them.
+- The view starts with the current request, the latest compaction summary, the first and latest user messages, the latest reply, and the latest tool call.
+- Up to a quarter holds your other messages. A compaction summary is extra, except in ACP agents or when you set a limit.
+- After fallback, it includes finished tool calls. CLI, Codex and ACP fallbacks cannot continue them: OpenClaw skips these, or fails without another.
 - Tool results over 4,000 characters are cut to a short note. The model can read the rest with `sessions_history` or `sessions_search`.
 
 The Control UI shows a **Context handoff** divider and, when known, both prompt sizes (for example `182.4k → 24.1k tokens`).
 
-Claude CLI, Codex, and ACP agents get the same view when they start a new native session. Other CLI backends and custom context engines handle history themselves. See also [Idle summary](/reference/prompt-caching#idle-summary).
+Claude CLI, Codex, and ACP agents get this view when starting a native session. Other CLI backends and custom context engines handle history themselves. See also [Idle summary](/reference/prompt-caching#idle-summary).
 
 ## User-visible fallback notices
 

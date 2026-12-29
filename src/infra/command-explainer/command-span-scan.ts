@@ -89,7 +89,7 @@ function maskedSource(source: string, ranges: readonly CommandSpanSourceRange[])
     }
     const startIndex = Math.max(cursor, range.startIndex);
     masked += source.slice(cursor, startIndex);
-    masked += " ".repeat(range.endIndex - startIndex);
+    masked += "x".repeat(range.endIndex - startIndex);
     cursor = range.endIndex;
   }
   return masked + source.slice(cursor);
@@ -104,6 +104,7 @@ function maskedSource(source: string, ranges: readonly CommandSpanSourceRange[])
 export function commandSpanHasSeparator(
   source: string,
   inertRanges: readonly CommandSpanSourceRange[] = [],
+  rejectRedirects = false,
 ): boolean {
   const masked = maskedSource(source, inertRanges);
   let index = 0;
@@ -220,7 +221,7 @@ export function commandSpanHasSeparator(
       continue;
     }
     if (char === "<" || char === ">") {
-      if (masked[index + 1] === "(") {
+      if (rejectRedirects || masked[index + 1] === "(") {
         return true;
       }
       wordStarted = true;
