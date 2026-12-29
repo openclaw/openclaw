@@ -888,6 +888,7 @@ final class NodeAppModel {
     private var pendingCompletion: AgentFinishedNotification?
     enum CompletionLaunch: Equatable {
         case resolving
+        case offline
         case deferred
         case opening(String)
     }
@@ -4436,7 +4437,7 @@ extension NodeAppModel {
         switch event {
         case .failed, .dropped:
             if self.completionLaunch == .resolving, role == .operator || self.connection.operator == .idle {
-                self.pendingCompletion = nil
+                self.completionLaunch = .offline
             }
             if self.connection.isPaused { self.stopReconnectingSessions() }
         default: break
@@ -8557,6 +8558,7 @@ extension NodeAppModel {
         guard let completionLaunch else { return nil }
         switch completionLaunch {
         case .deferred: return nil
+        case .offline: return .offline
         case .resolving:
             if self.pendingCompletion == nil { return .unavailable }
         case let .opening(key):
@@ -8566,7 +8568,7 @@ extension NodeAppModel {
         switch GatewayStatusBuilder.buildChat(appModel: self) {
         case .connected, .connecting: return nil
         case .disconnected: return self.isSceneActive ? .offline : nil
-        case .error: return .unavailable
+        case .error: return .offline
         }
     }
 
@@ -8584,14 +8586,16 @@ extension NodeAppModel {
               self.chatSessionRoutingRestoreTask == nil
         else { return }
         guard let route = await self.operatorGateway.currentRoute() else {
-            if self.completionLaunch != nil, self.pendingCompletion == completion { self.pendingCompletion = nil }
+            if self.completionLaunch == .resolving, self.pendingCompletion == completion {
+                self.completionLaunch = .offline
+            }
             return
         }
         guard self.pendingCompletion == completion else { return }
         let requestID = self.openChatRequestID
         let generation = self.operatorAuthorityGeneration
         defer {
-            if self.pendingCompletion == completion {
+            if self.pendingCompletion == completion, self.completionLaunch != .offline {
                 self.pendingCompletion = nil
                 if self.completionLaunch == .deferred { self.completionLaunch = nil }
             }
