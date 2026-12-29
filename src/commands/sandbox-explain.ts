@@ -14,6 +14,7 @@ import {
 } from "../agents/agent-scope.js";
 import { resolveSessionRuntimeExecutionMetadata } from "../agents/cli-runtime-execution.js";
 import { getSandboxBackendWorkdirResolver } from "../agents/sandbox/backend.js";
+import { resolveSandboxMemoryFlags } from "../agents/sandbox/config-contract.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { buildSandboxFsMounts } from "../agents/sandbox/fs-paths.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
@@ -152,10 +153,14 @@ export async function sandboxExplainCommand(
     : workspaceLayout.agentWorkspaceDir;
   const runtimeWorkdir = sessionIsSandboxed ? sandboxWorkdir : directRuntimeCwd;
   const workspaceSource = sessionIsSandboxed ? workspaceLayout.workspaceSource : "direct";
-  const usesLocalContainerMounts =
+  const isLocalContainerBackend =
     sandboxCfg.backend.toLowerCase() === "docker" || sandboxCfg.backend.toLowerCase() === "podman";
+  const configuredMemory =
+    sessionIsSandboxed && isLocalContainerBackend
+      ? resolveSandboxMemoryFlags(sandboxCfg.docker)
+      : undefined;
   const refusedBinds =
-    sessionIsSandboxed && usesLocalContainerMounts
+    sessionIsSandboxed && isLocalContainerBackend
       ? [
           ...iterateSandboxBindRefusals(
             {
@@ -168,7 +173,7 @@ export async function sandboxExplainCommand(
       : [];
   const refusedBindSpecs = new Set(refusedBinds.map(({ bind }) => bind));
   const workspaceMounts =
-    sessionIsSandboxed && usesLocalContainerMounts && sandboxWorkdir
+    sessionIsSandboxed && isLocalContainerBackend && sandboxWorkdir
       ? buildSandboxFsMounts({
           workspaceDir: workspaceLayout.workspaceDir,
           agentWorkspaceDir: workspaceLayout.agentWorkspaceDir,
@@ -272,6 +277,7 @@ export async function sandboxExplainCommand(
       mode: sandboxCfg.mode,
       scope: sandboxCfg.scope,
       backend: sandboxCfg.backend,
+      configuredMemory,
       workspaceAccess: sandboxCfg.workspaceAccess,
       workspaceRoot: sandboxCfg.workspaceRoot,
       effectiveHostWorkspaceRoot,
@@ -350,6 +356,12 @@ export async function sandboxExplainCommand(
       payload.sandbox.runtimeWorkdir ?? "(direct host)",
     )} ${key("workspaceSource:")} ${value(payload.sandbox.workspaceSource)}`,
   ];
+  if (configuredMemory) {
+    const { memory, memorySwap } = configuredMemory;
+    lines.push(
+      `  ${key("configured memory:")} ${value(memory ?? "unset")} ${key("memory + swap:")} ${value(memorySwap ?? "unset")}`,
+    );
+  }
   if (payload.sandbox.workspaceMounts.length > 0) {
     lines.push(`  ${key("workspaceMounts:")}`);
     for (const mount of payload.sandbox.workspaceMounts) {

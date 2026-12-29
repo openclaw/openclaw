@@ -279,6 +279,41 @@ describe("sandbox explain command", () => {
     ]);
   });
 
+  it.each([
+    ["podman", "agent", "512m", "1073741824"],
+    ["docker", "shared", "768m", "1073741824"],
+  ] as const)(
+    "reports configured %s memory flags for %s scope",
+    async (backend, scope, memory, memorySwap) => {
+      mockCfg = config(
+        { mode: "all", backend, scope, docker: { memory: "768m", memorySwap: 1073741824 } },
+        { builder: { workspace, sandbox: { docker: { memory: " 512m " } } } },
+      );
+
+      const { sandbox } = await explain({ agent: "builder" });
+      expect(sandbox.configuredMemory).toEqual({ memory, memorySwap });
+      const plain = await explain({ agent: "builder", json: false });
+      expect(plain).toContain(`configured memory: ${memory}`);
+      expect(plain).toContain(`memory + swap: ${memorySwap}`);
+    },
+  );
+
+  it("distinguishes omitted container flags from a direct or remote session", async () => {
+    mockCfg = config({ mode: "all", docker: { memory: " " } }, { builder: { workspace } });
+    const opts = { agent: "builder" };
+    expect((await explain(opts)).sandbox.configuredMemory).toEqual({
+      memory: null,
+      memorySwap: null,
+    });
+    expect(await explain({ ...opts, json: false })).toContain("configured memory: unset");
+
+    for (const sandbox of [{ mode: "off" }, { mode: "all", backend: "ssh" }] as const) {
+      mockCfg = config({ ...sandbox, docker: { memory: "1g" } }, { builder: { workspace } });
+      expect((await explain(opts)).sandbox).not.toHaveProperty("configuredMemory");
+      expect(await explain({ ...opts, json: false })).not.toContain("configured memory:");
+    }
+  });
+
   it("separates refused binds from mounts and uses effective per-agent flags", async () => {
     const outside = "/srv/shared/reference:/reference:ro";
     const reserved = `${workspace}/data:/workspace/data:ro`;
