@@ -9,7 +9,7 @@ import {
   PlatformMessageNotDispatchedError,
 } from "openclaw/plugin-sdk/error-runtime";
 import { getMatrixRuntime } from "../runtime.js";
-import { isMatrixForbiddenError } from "./errors.js";
+import { isMatrixForbiddenError, rethrowMatrixRoomPreparationError } from "./errors.js";
 import { resolveMatrixReplyToEventId, resolveMatrixThreadRootId } from "./relations.js";
 import type { MatrixClient } from "./sdk.js";
 import type { MatrixMessageWireDispatch } from "./sdk/message-wire-dispatch.js";
@@ -422,10 +422,7 @@ export async function reconcileMatrixUnknownSend(
     );
   } catch (error) {
     if (isMatrixForbiddenError(error)) {
-      throw new PlatformMessageNotDispatchedError(error.message, {
-        cause: error,
-        retryable: false,
-      });
+      rethrowMatrixRoomPreparationError(error);
     }
     if (error instanceof PlatformMessageNotDispatchedError && !error.retryable) {
       throw error;

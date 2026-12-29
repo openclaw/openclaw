@@ -28,7 +28,10 @@ export function isMatrixForbiddenError(error: unknown): error is MatrixError {
 
 export function rethrowMatrixRoomPreparationError(error: unknown): never {
   if (isMatrixForbiddenError(error)) {
-    throw new PlatformMessageNotDispatchedError(error.message, { cause: error, retryable: false });
+    throw new PlatformMessageNotDispatchedError(
+      `Matrix homeserver refused the send. Check the bot's room membership and send permissions. ${error.message}`,
+      { cause: error, retryable: false },
+    );
   }
   throw error;
 }

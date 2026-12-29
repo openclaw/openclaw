@@ -22,7 +22,10 @@ import {
   createMatrixRecoveryTestFixture,
   setMatrixRuntime,
 } from "../extensions/matrix/test-api.js";
-import { getDeliveryQueueEntryStatus } from "../src/infra/delivery-queue-sqlite.test-support.js";
+import {
+  getDeliveryQueueEntryStatus,
+  loadDeliveryQueueEntry,
+} from "../src/infra/delivery-queue-sqlite.test-support.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "../src/infra/outbound/delivery-queue-media-staging.js";
 import * as deliveryQueueStorage from "../src/infra/outbound/delivery-queue-storage.js";
 import { setQueuedEntryState } from "../src/infra/outbound/delivery-queue.test-helpers.js";
@@ -258,10 +261,24 @@ it.each([
               availableAt: Date.now() - 1,
             });
           }
+          const stageSettlement = deliveryQueueStorage.stageDeliveryFailureSettlement;
+          let firstSettlement: unknown;
           using settlementFailure = vi.spyOn(
             deliveryQueueStorage,
             "stageDeliveryFailureSettlement",
           );
+          settlementFailure.mockImplementation(async (...args) => {
+            const result = await stageSettlement(...args);
+            if (args[0].id === first) {
+              firstSettlement = loadDeliveryQueueEntry(
+                OUTBOUND_DELIVERY_QUEUE_NAME,
+                first,
+                stateDir,
+                "unfinished",
+              );
+            }
+            return result;
+          });
           if (mode === "saved-settlement-failure") {
             settlementFailure.mockRejectedValueOnce(new Error("Injected settlement write failure"));
           }
@@ -282,8 +299,21 @@ it.each([
               ? "pending"
               : "failed",
           );
+          if (mode === "wire" || mode === "media" || mode === "saved") {
+            expect(firstSettlement).toMatchObject({
+              settlement: {
+                error: expect.stringContaining(
+                  "Check the bot's room membership and send permissions",
+                ),
+              },
+            });
+          }
           expect(uploads).toBe(0);
           if (mode === "saved-settlement-failure" && retainedPlan) {
+            expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, later, stateDir)).toBe(
+              "completed",
+            );
+            expect(sends).toBe(1);
             expect(
               wirePaths.some((route) => route.endsWith("/" + retainedPlan.transactionId)),
             ).toBe(false);

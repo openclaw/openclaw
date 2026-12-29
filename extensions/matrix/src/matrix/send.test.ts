@@ -229,6 +229,7 @@ it.each([403, 503])(
         code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
         retryable: false,
         cause: refusal,
+        message: expect.stringContaining("Check the bot's room membership and send permissions"),
       });
     } else {
       expect(failure).toBe(refusal);

@@ -112,6 +112,9 @@ export async function reconcileUnknownQueuedDelivery(params: {
   } catch (error) {
     const message = formatErrorMessage(error);
     params.warn(`Delivery entry ${entry.id} unknown-send reconciliation failed: ${message}`);
+    if (error === "chat not found" || error === "user not found") {
+      return { status: "unresolved", error: message, retryable: false };
+    }
     const retryable =
       resolveDeliveryNotSentRetryability(error) ??
       (isRetryableDeliveryNotSentError(error) ||

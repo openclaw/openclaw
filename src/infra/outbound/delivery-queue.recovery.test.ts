@@ -1014,8 +1014,8 @@ describe("delivery-queue recovery", () => {
     });
   });
 
-  it.each(["returned", "thrown"] as const)(
-    "preserves eligible fallback for inconclusive returned results but not definitive thrown refusals: %s",
+  it.each(["returned", "legacy string", "legacy user string", "thrown"] as const)(
+    "preserves eligible fallback for inconclusive results but not definitive thrown refusals: %s",
     async (mode) => {
       const id = await enqueueUnknown({
         text: "possibly delivered original",
@@ -1031,6 +1031,8 @@ describe("delivery-queue recovery", () => {
             retryable: false,
           }),
         );
+      } else if (mode === "legacy string" || mode === "legacy user string") {
+        reconcile.mockRejectedValue(mode === "legacy string" ? "chat not found" : "user not found");
       } else {
         reconcile.mockResolvedValue({
           status: "unresolved",
@@ -1043,7 +1045,7 @@ describe("delivery-queue recovery", () => {
       try {
         await recover({ deliver });
         expect(reconcile).toHaveBeenCalledOnce();
-        if (mode === "returned") {
+        if (mode !== "thrown") {
           expect(deliver).toHaveBeenCalledOnce();
         } else {
           expect(deliver).not.toHaveBeenCalled();
@@ -1052,7 +1054,7 @@ describe("delivery-queue recovery", () => {
         await expectRemoved(id);
         await closeStateDatabaseForTest();
         await recover({ deliver });
-        expect(deliver).toHaveBeenCalledTimes(mode === "returned" ? 1 : 0);
+        expect(deliver).toHaveBeenCalledTimes(mode === "thrown" ? 0 : 1);
       } finally {
         unsubscribe();
       }
@@ -1121,7 +1123,9 @@ describe("delivery-queue recovery", () => {
       1,
     ],
     ["misleading prose", new Error("lookup timed out: chat not found"), 1],
-    ["unstructured string", "chat not found", 1],
+    ["legacy exact string", "chat not found", undefined],
+    ["legacy missing user string", "user not found", undefined],
+    ["longer string", "lookup timed out: chat not found", 1],
     [
       "typed retryable",
       new PlatformMessageNotDispatchedError("chat not found", { cause: undefined }),
