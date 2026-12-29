@@ -1224,12 +1224,25 @@ describe("runNodeDaemonInstall", () => {
       expectedSource: "inline",
     },
     {
-      name: "keeps the saved system CA choice over dotenv on Linux",
+      name: "prefers current system CA over the saved Linux setting",
       platform: "linux" as const,
       installed: "0",
       fallback: "1",
+      expected: "1",
+      expectedSource: "inline",
+    },
+    {
+      name: "prefers current system CA disabling over the saved setting",
+      installed: "1",
+      fallback: "0",
       expected: "0",
       expectedSource: "inline",
+    },
+    {
+      name: "prefers current empty CA over the saved setting",
+      installed: "1",
+      fallback: "",
+      expected: "",
     },
     ...(["darwin", "win32"] as const).map((platform) => ({
       name: `keeps dotenv before the saved system CA choice on ${platform}`,
@@ -1254,8 +1267,15 @@ describe("runNodeDaemonInstall", () => {
       name: "leaves an empty system CA setting in its environment file alone",
       installed: "",
       source: "file" as const,
-      fallback: "1",
       expected: "",
+    },
+    {
+      name: "prefers current system CA over an empty saved file setting",
+      installed: "",
+      source: "file" as const,
+      fallback: "1",
+      expected: "1",
+      expectedSource: "inline",
     },
     {
       name: "lets the shell override an empty saved system CA setting",
