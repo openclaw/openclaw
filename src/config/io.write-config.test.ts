@@ -1158,13 +1158,17 @@ itWithHome("only seeds idle compaction when creating a config file", async (home
   });
 });
 
-for (const idle of [true, false]) {
-  itWithHome(`preserves explicit idle: ${idle} on first write`, async (home) => {
+for (const [idle, expected] of [
+  [true, true],
+  [false, false],
+  [undefined, false],
+] as const) {
+  itWithHome(`writes idle: ${expected} for ${idle} on first write`, async (home) => {
     const configPath = homePath(home);
     await fastIO(home, { configPath }).writeConfigFile({
       agents: { defaults: { compaction: { idle } } },
     });
-    expect((await readConfig(configPath)).agents?.defaults?.compaction?.idle).toBe(idle);
+    expect((await readConfig(configPath)).agents?.defaults?.compaction?.idle).toBe(expected);
   });
 }
 

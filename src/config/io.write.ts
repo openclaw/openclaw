@@ -145,7 +145,7 @@ function initializeConfigPreferences(config: OpenClawConfig): OpenClawConfig {
       ...agents,
       defaults: {
         ...defaults,
-        compaction: { idle: false, ...defaults?.compaction },
+        compaction: { ...defaults?.compaction, idle: defaults?.compaction?.idle ?? false },
       },
     },
   });

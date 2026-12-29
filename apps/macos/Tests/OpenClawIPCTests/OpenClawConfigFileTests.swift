@@ -193,29 +193,26 @@ struct OpenClawConfigFileTests {
         }
     }
 
+    private func seedGatewayAuth(at url: URL, mode: String, token: String) throws {
+        try FileManager().createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let gateway: [String: Any] = ["mode": mode, "auth": ["mode": "token", "token": token]]
+        try JSONSerialization.data(withJSONObject: ["gateway": gateway]).write(to: url)
+    }
+
     @MainActor
     @Test
-    func `save dict preserves gateway auth unless explicitly allowed`() async {
+    func `save dict preserves gateway auth unless explicitly allowed`() async throws {
         let stateDir = FileManager().temporaryDirectory
             .appendingPathComponent("openclaw-state-\(UUID().uuidString)", isDirectory: true)
         let configPath = stateDir.appendingPathComponent("openclaw.json")
 
         defer { try? FileManager().removeItem(at: stateDir) }
 
+        try self.seedGatewayAuth(at: configPath, mode: "remote", token: "existing-token") // pragma: allowlist secret
         await TestIsolation.withEnvValues([
             "OPENCLAW_STATE_DIR": stateDir.path,
             "OPENCLAW_CONFIG_PATH": configPath.path,
         ]) {
-            OpenClawConfigFile.saveDict([
-                "gateway": [
-                    "mode": "remote",
-                    "auth": [
-                        "mode": "token",
-                        "token": "existing-token", // pragma: allowlist secret
-                    ],
-                ],
-            ])
-
             OpenClawConfigFile.saveDict([
                 "gateway": [
                     "mode": "local",
@@ -478,20 +475,11 @@ struct OpenClawConfigFileTests {
 
         defer { try? FileManager().removeItem(at: stateDir) }
 
+        try self.seedGatewayAuth(at: configPath, mode: "local", token: "test-token") // pragma: allowlist secret
         try await TestIsolation.withEnvValues([
             "OPENCLAW_STATE_DIR": stateDir.path,
             "OPENCLAW_CONFIG_PATH": configPath.path,
         ]) {
-            OpenClawConfigFile.saveDict([
-                "gateway": [
-                    "mode": "local",
-                    "auth": [
-                        "mode": "token",
-                        "token": "test-token", // pragma: allowlist secret
-                    ],
-                ],
-            ])
-
             let saved = OpenClawConfigFile.saveDict([
                 "gateway": [
                     "mode": "local",
