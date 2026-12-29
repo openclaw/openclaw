@@ -190,7 +190,7 @@ export function captureReplyToolAuthorityContinuation({
     (!imageDelivery ||
       !completionRequester ||
       !matchesImageSender(wakeRequesterOrigin, {
-        messageProvider: ingressChannel,
+        messageProvider: normalizeMessageChannel(ingressChannel),
         accountId: continuation.caller.agentAccountId,
         senderId: continuation.caller.senderId,
       }))
