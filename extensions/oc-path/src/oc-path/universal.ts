@@ -126,7 +126,7 @@ export function resolveOcPath(ast: OcAst, path: OcPath): OcMatch | null {
       return resolveJsoncInsertion(ast, insertion);
     }
     if (ast.kind === "jsonl") {
-      if (insertion.parentPath.section !== undefined) {
+      if (insertion.parentPath.section !== undefined || insertion.marker !== "+") {
         return null;
       }
       const lastLine = ast.lines.at(-1)?.line ?? 0;

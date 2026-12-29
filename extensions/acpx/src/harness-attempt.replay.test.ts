@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { inspect } from "node:util";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveStorePath, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
@@ -97,7 +98,18 @@ const UNREACHED_ATTEMPT_DEADLINE_MS = 2 ** 31 - 1;
 let sessionCount = 0;
 async function resumeAfterInterruptedRequest(
   steps: Step[],
-  status?: { sessionOrigin?: "new" | "resume"; backendSessionId?: string },
+  status?: {
+    sessionOrigin?: "new" | "resume";
+    backendSessionId?: string;
+    lastRequestId?: string;
+  },
+  host?: {
+    earlier: string | Error | undefined;
+    agent?: string;
+    refused?: string;
+    ensured?: unknown[];
+  },
+  recorded = true,
 ) {
   const agentId = "agent-1";
   sessionCount += 1;
@@ -114,6 +126,7 @@ async function resumeAfterInterruptedRequest(
     event: { type: "session", id: sessionId, version: 3, cwd: state.workspaceDir },
   });
   const ids = new Map<string, string>();
+  const entries = new Map<string, unknown>();
   let request = "";
   let timestamp = 0;
   for (const step of steps) {
@@ -133,16 +146,20 @@ async function resumeAfterInterruptedRequest(
       });
       continue;
     }
+    const message = messageFor(step, request, timestamp);
     const appended = await appendSessionTranscriptMessageByIdentity({
       ...scope,
-      message: messageFor(step, request, timestamp),
+      message,
       now: timestamp,
     });
     if (!appended) {
       throw new Error(`${step.name} was not appended`);
     }
     ids.set(step.name, appended.messageId);
-    request ||= `${appended.messageId}:acp:interrupted`;
+    entries.set(step.name, { type: "message", id: appended.messageId, message });
+    if (step.kind === "user") {
+      request ||= `${appended.messageId}:acp:interrupted`;
+    }
   }
   const current = ids.get("current") ?? "";
   const runtime = {
@@ -157,11 +174,10 @@ async function resumeAfterInterruptedRequest(
     setModel: vi.fn(async () => {}),
     close: vi.fn(async () => {}),
     shutdown: vi.fn(async () => {}),
-    ensureSession: vi.fn(async () => ({
-      sessionKey: "native-1",
-      runtimeSessionName: "native-1",
-      backend: "acpx",
-    })),
+    ensureSession: vi.fn(async (target: unknown) => {
+      host?.ensured?.push(target);
+      return { sessionKey: "native-1", runtimeSessionName: "native-1", backend: "acpx" };
+    }),
   } as unknown as CompleteAcpRuntime;
   let persisted = false;
   const attempt = {
@@ -171,6 +187,14 @@ async function resumeAfterInterruptedRequest(
       assertActive: () => {},
       requestApproval: vi.fn(),
       waitForApproval: vi.fn(),
+      ...(host && {
+        findAcpRequest: async () => {
+          if (host.earlier instanceof Error) {
+            throw host.earlier;
+          }
+          return host.earlier && entries.get(host.earlier);
+        },
+      }),
     },
     model: { api: "acp", id: "test-model", contextWindow: 128_000 },
     modelId: "test-model",
@@ -181,29 +205,38 @@ async function resumeAfterInterruptedRequest(
     sessionId,
     sessionKey: scope.sessionKey,
     timeoutMs: UNREACHED_ATTEMPT_DEADLINE_MS,
-    userTurnTranscriptRecorder: {
-      hasPersisted: () => persisted,
-      isBlocked: () => false,
-      getAdmissionReceipt: () => ({ entryId: current }),
-      resolveMessage: async () => undefined,
-      persistApproved: vi.fn(async () => {
-        persisted = true;
-      }),
-      markSentToProvider: vi.fn(),
-    },
+    suppressNextUserMessagePersistence: !recorded,
+    userTurnTranscriptRecorder: recorded
+      ? {
+          hasPersisted: () => persisted,
+          isBlocked: () => false,
+          getAdmissionReceipt: () => ({ entryId: current }),
+          resolveMessage: async () => undefined,
+          persistApproved: vi.fn(async () => {
+            persisted = true;
+          }),
+          markSentToProvider: vi.fn(),
+        }
+      : undefined,
     workspaceDir: state.workspaceDir,
   } as unknown as AgentHarnessAttemptParamsV2;
+  streamMock.consume.mockClear();
   const result = await runInHarnessToolAuthorityForTest(attempt, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
       runtime,
-      agent: "fixture",
+      agent: host?.agent ?? "fixture",
       harnessId: "acp-fixture",
       label: "Fixture ACP",
       command: ["fixture"],
       generationSignal: new AbortController().signal,
     }),
   );
+  if (host?.refused) {
+    expect(inspect(result.terminal)).toContain(host.refused);
+    expect(streamMock.consume).not.toHaveBeenCalled();
+    return () => 0;
+  }
   expect(streamMock.consume, inspect(result.terminal)).toHaveBeenCalledOnce();
   const text: string = streamMock.consume.mock.calls.at(-1)?.[0]?.turn?.text ?? "";
   return (marker: string) => text.split(marker).length - 1;
@@ -297,4 +330,129 @@ it.each([
   expect(count("EARLIER-ANSWER")).toBe(expected);
   expect(count("BOOTSTRAP-RULES")).toBe(expected);
   expect(count("CURRENT")).toBe(1);
+});
+
+const compactedAway = [
+  input("original", "ORIGINAL review the change", "run-0"),
+  reply("answer", "ANSWERED already", (request) => `${request}:acp:assistant`),
+  input("before", "MISSED-BEFORE queued note", "run-3"),
+  input("kept", "MISSED-KEPT kept note", "run-4"),
+  compaction("kept"),
+  input("after", "MISSED-AFTER later note", "run-5"),
+  input("current", "CURRENT question", "run-current"),
+];
+
+it.each([
+  { label: "its reply", steps: compactedAway, earlier: "answer", fullReads: 0 },
+  {
+    label: "only its prompt",
+    steps: compactedAway.filter((step) => step.kind === "compaction" || step.name !== "answer"),
+    earlier: "original",
+    fullReads: 0,
+  },
+  {
+    label: "its reply while the index rebuilds",
+    steps: compactedAway,
+    earlier: new Error("projection is rebuilding"),
+    fullReads: 1,
+  },
+])("replays the kept history when a compaction dropped $label", async (testCase) => {
+  const open = vi.spyOn(SessionManager, "openModelContextAsync");
+  const count = await resumeAfterInterruptedRequest(testCase.steps, undefined, {
+    earlier: testCase.earlier,
+  });
+  for (const marker of ["SUMMARY", "MISSED-KEPT", "MISSED-AFTER", "CURRENT"]) {
+    expect(count(marker), marker).toBe(1);
+  }
+  for (const marker of ["ORIGINAL", "ANSWERED", "MISSED-BEFORE"]) {
+    expect(count(marker), marker).toBe(0);
+  }
+  expect(open.mock.calls.filter(([, options]) => !options?.forkRead)).toHaveLength(
+    testCase.fullReads,
+  );
+});
+
+it("still refuses a request that is nowhere in a compacted chat", async () => {
+  const open = vi.spyOn(SessionManager, "openModelContextAsync");
+  await resumeAfterInterruptedRequest(
+    compactedAway,
+    { lastRequestId: "gone:acp:request" },
+    { earlier: undefined, refused: "ACP conversation history cannot be reconciled" },
+  );
+  expect(open.mock.calls.filter(([, options]) => !options?.forkRead)).toEqual([]);
+});
+
+it.each([
+  { label: "its own steer", between: [] },
+  {
+    label: "a steer of another turn",
+    between: [input("other", "OTHER-TURN on another agent", "run-3")],
+  },
+])("sends the same prompt as a full read when the first kept entry is $label", async (testCase) => {
+  const steps = [
+    input("original", "ORIGINAL review the change", "run-0"),
+    reply("partial", "PARTIAL looking", (request) => `${request}:acp:tool:t1:call`),
+    ...testCase.between,
+    steer("steer", "STEER also check the tests", "run-0"),
+    input("before", "MISSED-BEFORE queued note", "run-4"),
+    compaction("steer"),
+    input("after", "MISSED-AFTER later note", "run-5"),
+    input("current", "CURRENT question", "run-current"),
+  ];
+  const full = await resumeAfterInterruptedRequest(steps);
+  const looked = await resumeAfterInterruptedRequest(steps, undefined, { earlier: "original" });
+  const markers = ["STEER", "PARTIAL", "SUMMARY", "ORIGINAL", "MISSED-BEFORE", "MISSED-AFTER"];
+  const counts = (count: typeof full) => markers.map((marker) => [marker, count(marker)]);
+  expect(counts(looked)).toEqual(counts(full));
+});
+
+it.each([
+  { label: "keeps startup files out after an earlier ACP reply", earlier: "answer", expected: 0 },
+  { label: "adds startup files without an earlier ACP reply", earlier: undefined, expected: 1 },
+])("$label in a compacted antigravity chat", async ({ earlier, expected }) => {
+  await fs.writeFile(path.join(state.workspaceDir, "AGENTS.md"), "BOOTSTRAP-RULES\n");
+  const open = vi.spyOn(SessionManager, "openModelContextAsync");
+  const steps = compactedAway.filter(
+    (step) => earlier || step.kind === "compaction" || step.name !== "answer",
+  );
+  const ensured: unknown[] = [];
+  await resumeAfterInterruptedRequest(
+    steps,
+    { sessionOrigin: "resume" },
+    { earlier, agent: "antigravity", ensured },
+  );
+  expect(inspect(ensured, { depth: null }).split("BOOTSTRAP-RULES").length - 1).toBe(expected);
+  expect(open.mock.calls.filter(([, options]) => !options?.forkRead)).toEqual([]);
+});
+
+it.each([
+  {
+    label: "a received steer follows an older answer",
+    steps: [
+      reply("older", "OLDER answer", () => "run-0:other:assistant"),
+      input("original", "ORIGINAL review the change", "run-1"),
+      steer("steer", "STEER also check the tests", "run-1"),
+      compaction("steer"),
+      input("after", "MISSED-AFTER later note", "run-5"),
+      input("current", "CURRENT question", "run-current"),
+    ],
+    earlier: "original",
+    recorded: true,
+  },
+  {
+    label: "an automatic turn keeps no user message",
+    steps: [
+      input("original", "ORIGINAL review the change", "run-0"),
+      reply("answer", "ANSWERED already", (request) => `${request}:acp:assistant`),
+      compaction("answer"),
+    ],
+    earlier: "answer",
+    recorded: false,
+  },
+])("sends the same prompt as a full read when $label", async ({ steps, earlier, recorded }) => {
+  const full = await resumeAfterInterruptedRequest(steps, undefined, undefined, recorded);
+  const looked = await resumeAfterInterruptedRequest(steps, undefined, { earlier }, recorded);
+  const markers = ["OLDER", "ORIGINAL", "STEER", "ANSWERED", "SUMMARY", "MISSED-AFTER"];
+  const counts = (count: typeof full) => markers.map((marker) => [marker, count(marker)]);
+  expect(counts(looked)).toEqual(counts(full));
 });

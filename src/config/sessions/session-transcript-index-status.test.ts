@@ -13,7 +13,12 @@ import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../state/openclaw-agent-schema.js";
-import { drainTranscriptIndexStatus } from "./session-transcript-index-maintenance.js";
+import {
+  drainTranscriptIndexStatus,
+  resumeTranscriptIndexScan,
+  type TranscriptIndexScan,
+} from "./session-transcript-index-maintenance.js";
+import { scanTranscriptIndexPages } from "./session-transcript-index-scan.worker.js";
 import { maintainSessionTranscriptIndexStatus } from "./session-transcript-index-status.worker.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import {
@@ -509,6 +514,106 @@ it("limits orphan deletion per table while completing all sessions and FTS conte
   expect(counts(tables.slice(0, 3))).toEqual(Array.from({ length: 3 }, () => ({ count: 1288 })));
   expectStatus(settle(db));
   expect(counts(tables)).toEqual(Array.from({ length: 4 }, () => ({ count: 0 })));
+});
+
+function scanAhead(
+  reader: DatabaseSync,
+  { traversal }: ReturnType<typeof maintainSessionTranscriptIndexStatus>,
+  previous?: TranscriptIndexScan,
+  onRead?: () => void,
+) {
+  const scan = resumeTranscriptIndexScan(previous, traversal)!;
+  while (!scan.end && scan.sessionIds.length < 128) {
+    onRead?.();
+    const page = scanTranscriptIndexPages(reader, scan.through);
+    scan.sessionIds.push(...page.sessionIds);
+    scan.through = page.through;
+    scan.end = page.end;
+  }
+  return scan;
+}
+
+it("finishes a long traversal in two writer turns when a reader scans ahead", () => {
+  const { db, other } = pairedDatabases("index-scan-");
+  seedSessions(db, "s-", 2000);
+  db.exec(`UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-1500';
+    DELETE FROM transcript_events WHERE session_id = 's-1600';
+    DELETE FROM session_transcript_active_events WHERE session_id = 's-1600';
+    DELETE FROM session_transcript_index_state WHERE session_id = 's-1600';
+    INSERT INTO session_transcript_fts_rows (session_id) VALUES ('zz-orphan');`);
+  const turn = (scan?: TranscriptIndexScan) =>
+    transaction(db, () => maintainSessionTranscriptIndexStatus(db, false, undefined, scan));
+
+  const first = turn();
+  expect(first).toMatchObject({ hasMore: true, traversalComplete: false });
+  const scan = scanAhead(other, first);
+  expect(scan.sessionIds).toEqual(["s-1500", "zz-orphan"]);
+  // The writer's own changes after the scan stay tracked, even behind the scanned range.
+  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-300'");
+  const second = turn(scan);
+  expectStatus(withoutTraversal(second), ["s-1500", "s-300"]);
+  expect(db.prepare("SELECT session_id FROM session_transcript_fts_rows").all()).toEqual([]);
+});
+
+it("repeats the traversal when another connection writes behind a finished scan", () => {
+  const { db, other } = pairedDatabases("index-scan-sibling-");
+  seedSessions(db, "s-", 600);
+  const turn = (scan?: TranscriptIndexScan) =>
+    transaction(db, () => maintainSessionTranscriptIndexStatus(db, false, undefined, scan));
+  const first = turn();
+  const scan = scanAhead(other, first);
+  other.exec(
+    "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-400'",
+  );
+  const missed = turn(scan);
+  expectStatus(withoutTraversal(missed), [], true, true);
+  // A scan from the superseded traversal must not stand in for the new one.
+  const restarted = turn(scan);
+  expect(restarted).toMatchObject({ hasMore: true, traversalComplete: false });
+  expectStatus(withoutTraversal(turn(scanAhead(other, restarted))), ["s-400"]);
+});
+
+it("rechecks queued sessions inside a scanned range and stops at the writer's batch size", () => {
+  const { db, other } = pairedDatabases("index-scan-backlog-");
+  seedSessions(db, "s-", 900);
+  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1");
+  const turn = (scan?: TranscriptIndexScan) =>
+    transaction(db, () => maintainSessionTranscriptIndexStatus(db, false, undefined, scan));
+  let status = turn();
+  let turns = 1;
+  while (status.hasMore) {
+    expect(++turns).toBeLessThanOrEqual(Math.ceil(900 / 128) + 1);
+    status = turn(scanAhead(other, status));
+  }
+  expect(status.sessionIds).toHaveLength(900);
+  other.exec("UPDATE session_transcript_index_state SET needs_rebuild = 0");
+  status = turn();
+  let reads = 0;
+  let scan: TranscriptIndexScan | undefined;
+  for (turns = 0; status.hasMore; turns++) {
+    expect(turns).toBeLessThan(10);
+    scan = scanAhead(other, status, scan, () => reads++);
+    status = turn(scan);
+  }
+  expect(status.sessionIds).toEqual([]);
+  // The writer needs several turns, but the reader covers the sessions once.
+  expect(reads).toBe(1);
+});
+
+it("clears a queued last session that another connection deleted before the scan", () => {
+  const { db, other } = pairedDatabases("index-scan-deleted-tail-");
+  seedSessions(db, "s-");
+  db.exec("UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 's-299'");
+  expectStatus(settle(db), ["s-299"]);
+  other.exec(`PRAGMA foreign_keys = ON;
+    DELETE FROM session_transcript_index_state WHERE session_id = 's-299';
+    DELETE FROM session_transcript_active_events WHERE session_id = 's-299';
+    DELETE FROM session_nodes WHERE session_key = 'agent:main:s-299';`);
+  const turn = (scan?: TranscriptIndexScan) =>
+    transaction(db, () => maintainSessionTranscriptIndexStatus(db, false, undefined, scan));
+  const scan = scanAhead(other, turn());
+  expect(scan).toMatchObject({ sessionIds: [], through: "s-298", end: true });
+  expectStatus(withoutTraversal(turn(scan)));
 });
 
 it("cleans late orphans during continuous sibling commits and certifies readiness afterward", async () => {

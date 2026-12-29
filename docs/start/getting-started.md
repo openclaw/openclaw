@@ -178,11 +178,16 @@ on your computer first. Then:
 1. [Set up secure access for your phone](/platforms/ios#quick-start-pair-+-connect).
    A default Gateway listens only on its own computer, so it cannot create a
    mobile setup code until your phone has a route to it.
-2. Once the Gateway is running and the Dashboard is connected, open **Nodes**.
-   On the **Devices** page, choose **Connect a device**, then **Create setup code**.
+2. Once the Gateway is running and the Dashboard is connected, open
+   **Settings → Devices**, choose **Connect a device**, then **Create setup code**.
 3. Return to the OpenClaw app on your iPhone or iPad and tap **Scan QR**.
 
 ## If setup does not work
+
+If `npx` reports a missing macOS helper after you upgrade Node, run the
+`npm cache npx rm` command shown in the error with npm 11.2 or newer.
+It removes only that cached copy of OpenClaw. Rerun your original `npx`
+command with optional packages enabled.
 
 Run:
 

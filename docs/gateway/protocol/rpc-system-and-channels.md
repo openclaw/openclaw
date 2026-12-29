@@ -16,6 +16,7 @@ RPC methods for Gateway status, models, usage, memory, channels, plugins, sendin
 | Method                                             | Use                                                                                                                                                   |
 | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `health`                                           | Gateway health.                                                                                                                                       |
+| `health.ping` (`operator.read`)                    | Lightweight, payload-free acknowledgment of socket responsiveness; not a health diagnostic.                                                           |
 | `status`                                           | The same summary as `/status`. Sensitive fields need `operator.admin`.                                                                                |
 | `diagnostics.stability` (`operator.read`)          | Recent event counts, sizes, memory, and queue state. Contains session ids but no message text or secrets.                                             |
 | `gateway.identity.get`                             | The Gateway's device identity.                                                                                                                        |

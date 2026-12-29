@@ -406,6 +406,22 @@ export async function agentsListCommand(opts: {
     return;
   }
 
+  const unlisted: string[] = [];
+  if (opts.bindings) {
+    const listed = new Set(summaries.map((summary) => summary.id));
+    for (const [agentId, bindings] of bindingMap) {
+      if (!listed.has(agentId)) {
+        for (const binding of bindings) {
+          unlisted.push(
+            `  - ${sanitizeTerminalText(agentId)}: ${sanitizeTerminalText(describeBinding(binding))}`,
+          );
+        }
+      }
+    }
+    if (unlisted.length) {
+      unlisted.unshift("Routing rules for unlisted agents:");
+    }
+  }
   if (opts.tree) {
     const summaryById = new Map(summaries.map((summary) => [summary.id, summary]));
     const provenanceById = new Map(provenance.map((record) => [record.agentId, record]));
@@ -437,11 +453,11 @@ export async function agentsListCommand(opts: {
     };
     roots.forEach((summary) => append(summary, 0));
     summaries.forEach((summary) => append(summary, 0));
-    runtime.log(["Agents:", ...lines].join("\n"));
+    runtime.log(["Agents:", ...lines, ...unlisted].join("\n"));
     return;
   }
 
-  const lines = ["Agents:", ...summaries.map(formatSummary)];
+  const lines = ["Agents:", ...summaries.map(formatSummary), ...unlisted];
   lines.push("Routing rules map channel/account/peer to an agent. Use --bindings for full rules.");
   lines.push(
     `Channel status reflects local config/creds. For live health: ${formatCliCommand("openclaw channels status --probe")}.`,

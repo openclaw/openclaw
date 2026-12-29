@@ -16,6 +16,8 @@ const MESSAGES: Readonly<Record<string, string>> = {
     "Only the owner can see who has access. Open this page from an approved owner browser.",
   not_direct: "Use an approved owner browser to change access.",
   missing_capability: OWNER_BROWSER,
+  device_keys_unusable:
+    "This browser cannot approve access changes, so nothing was changed. Use another browser that is already set up for your account, such as one on a computer.",
   not_linked: "Turn on remote access on the computer that runs this claw before inviting people.",
   unconfigured:
     "Remote access is not set up for this claw. Ask the person who manages it to finish setup.",
@@ -102,7 +104,7 @@ export function peopleError(
   const code = errorCode(error);
   const fallback =
     action === "load"
-      ? "Could not load people. Refresh this page to try again."
+      ? "Could not load remote access."
       : action === "approve"
         ? "Could not confirm whether access was approved. Refresh this page and check the person's access before approving again."
         : "Could not confirm the access update. Refresh this page and check who has access before making another change.";

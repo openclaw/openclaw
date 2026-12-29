@@ -14,6 +14,29 @@ Find the replacement for a removed or deprecated API. Part of the [Plugin SDK mi
 
 The July 2026 sweep removed the root SDK and compat barrels, the extension API bridge, expired subpath aliases, unused subpaths, and typed-public access to bundled-only modules. Upgrade affected plugins before you upgrade the host.
 
+### Workspace memory cutover
+
+OpenClaw 2026.12.18, 2026.12.19, and 2026.12.20 shipped five exports from
+`openclaw/plugin-sdk/agent-workspace-runtime` that are absent from the newer host:
+`AgentWorkspaceMemoryCopyV1`, `admitAgentWorkspaceMemoryResource`,
+`listAgentWorkspaceMemoryResourceIds`, `normalizeMemoryArtifactRelativePath`, and
+`withAgentWorkspaceMemoryCopy`.
+
+The published OpenShell packages for 2026.12.18, 2026.12.19, and 2026.12.20 import
+three of these names. **Do not roll out the newer source host to a Gateway that
+relies on one of these packages** until you verify the replacement provider loads
+and runs a sandboxed turn with that host in staging. If the provider is pinned or
+its update fails, keep the working stable host and provider together. Discovery
+preserves configuration but cannot supply a missing sandbox backend.
+
+A local build can share the published 2026.12.20 package version and entry path.
+The source host identifies the incompatible npm entry by its content, not just
+its version. Passing discovery alone does not verify backend operation.
+
+Provider authors should use ordinary workspace access and own staged publication.
+Calling the old copy callback directly does not preserve its validation and rollback
+guarantees. This exception does not cover other exports or later SDK inventories.
+
 ### Channel, config, and infrastructure compatibility facades
 
 | Removed (September 30, 2026)                                     | Replacement                                                                                                                          |

@@ -358,7 +358,7 @@ suite.define(() => {
               const viewport = element.getBoundingClientRect();
               const assistant = [
                 ...element.querySelectorAll<HTMLElement>(
-                  '.chat-virtual-row:not([data-prepared-row]) .chat-bubble[data-entry-id^="sizing-message-"]',
+                  '.chat-virtual-row .chat-bubble[data-entry-id^="sizing-message-"]',
                 ),
               ].find((candidate) => {
                 const row = candidate.closest(".chat-virtual-row")!.getBoundingClientRect();
@@ -389,7 +389,7 @@ suite.define(() => {
             const viewport = element.getBoundingClientRect();
             const bubbles = Array.from(
               element.querySelectorAll<HTMLElement>(
-                '.chat-virtual-row:not([data-prepared-row]) .chat-bubble[data-entry-id^="sizing-message-"]',
+                '.chat-virtual-row .chat-bubble[data-entry-id^="sizing-message-"]',
               ),
             );
             const bubble = bubbles.findLast((candidate) => {
@@ -492,9 +492,7 @@ suite.define(() => {
             );
             await page.mouse.wheel(0, delta);
             await thread
-              .locator(
-                `.chat-virtual-row:not([data-prepared-row]) .chat-bubble[data-entry-id="${nextMessageId}"]`,
-              )
+              .locator(`.chat-virtual-row .chat-bubble[data-entry-id="${nextMessageId}"]`)
               .waitFor({ state: "visible" });
             await bubble
               .getByText("Recovered paragraph 1.", { exact: false })

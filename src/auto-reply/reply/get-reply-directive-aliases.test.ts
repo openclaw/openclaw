@@ -42,30 +42,6 @@ const directiveModel: ModelDefinitionConfig = makeConfiguredModel({
   maxTokens: 8192,
 });
 const directiveCatalog = [{ provider: "anthropic", ...directiveModel }];
-const directiveMetadata = createPluginMetadataSnapshotFixture();
-const preparedDirectiveCatalog: ModelCatalogSnapshot = {
-  entries: directiveCatalog,
-  routeVariants: directiveCatalog,
-};
-prepareModelCatalogThinkingPolicies({
-  catalog: preparedDirectiveCatalog,
-  metadataSnapshot: directiveMetadata,
-  pluginRegistry: {
-    ...createEmptyPluginRegistry(),
-    providers: [
-      {
-        pluginId: "anthropic",
-        source: "test",
-        provider: {
-          id: "anthropic",
-          label: "Anthropic",
-          auth: [],
-          resolveThinkingProfile: () => undefined,
-        },
-      },
-    ],
-  },
-});
 
 // mock-isolation: Observe parsed directive overrides without applying live session changes.
 vi.mock("./get-reply-directives-apply.js", () => ({
@@ -140,6 +116,30 @@ async function resolveModelDirective(params: {
       providers: {
         anthropic: { baseUrl: "https://directive.invalid", models: [directiveModel] },
       },
+    },
+  });
+  const directiveMetadata = createPluginMetadataSnapshotFixture();
+  const preparedDirectiveCatalog: ModelCatalogSnapshot = {
+    entries: directiveCatalog,
+    routeVariants: directiveCatalog,
+  };
+  prepareModelCatalogThinkingPolicies({
+    catalog: preparedDirectiveCatalog,
+    metadataSnapshot: directiveMetadata,
+    pluginRegistry: {
+      ...createEmptyPluginRegistry(),
+      providers: [
+        {
+          pluginId: "anthropic",
+          source: "test",
+          provider: {
+            id: "anthropic",
+            label: "Anthropic",
+            auth: [],
+            resolveThinkingProfile: () => undefined,
+          },
+        },
+      ],
     },
   });
   using ambientPolicy = vi
@@ -343,6 +343,18 @@ describe("reply directive resolution", () => {
     expect(turn.directives.hasModelDirective).toBe(selected);
     expect(turn.cleanedBody).toBe(cleaned);
   });
+
+  it.each(["--runtime", "runtime=", "harness=", "-s --runtime", "--ſession", "--runtime K"])(
+    "keeps a known alias with an invalid option in an explanation: %s",
+    async (option) => {
+      const task = `Explain the example /model fable ${option}`;
+      const { result, sessionEntry } = await resolveModelDirective({ body: `/think high ${task}` });
+      const turn = continued(result);
+      expect(turn.directives).toMatchObject({ hasModelDirective: false, thinkLevel: "high" });
+      expect(turn.cleanedBody).toBe(task);
+      expect(sessionEntry).toEqual(createSessionEntry());
+    },
+  );
 
   it.each(["/defaults please", "see https://example.test/default now"])(
     "does not treat %s as the /default shortcut",

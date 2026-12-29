@@ -213,6 +213,31 @@ describe("cancelled pending input dismissal", () => {
     expect(view.dismissButtons()).toHaveLength(1);
   });
 
+  it("dismisses a held command result that someone else started", async () => {
+    const held: PageItem = {
+      ...cancelledInput("held-result", "", 100),
+      endCause: "revoked",
+      message: {
+        role: "user",
+        content: [],
+        provenance: { kind: "internal_system", sourceTool: "exec" },
+        timestamp: 100,
+      },
+    };
+    const view = await setup(() => dismissed(["held-result"]), {
+      retained: { total: 1, items: [held] },
+    });
+    const button = expectDefined(
+      view.container.querySelector<HTMLButtonElement>(".chat-notice button"),
+      "Dismiss",
+    );
+    expect(button.getAttribute("aria-label") ?? button.textContent.trim()).toBe("Dismiss");
+    button.click();
+    await vi.waitFor(() => view.expectDismiss(["held-result"]));
+    view.rerender();
+    expect(view.hasRow("held-result")).toBe(false);
+  });
+
   it("restores only the row whose dismissal failed", async () => {
     const first = createDeferred<ChatPendingInputsDismissResult>();
     const second = createDeferred<ChatPendingInputsDismissResult>();

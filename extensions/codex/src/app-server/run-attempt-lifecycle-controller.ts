@@ -332,8 +332,8 @@ export function createCodexAttemptLifecycleController(
       }
       state.pendingTerminalDynamicToolRelease = undefined;
       independentTerminalRelease = undefined;
-      if (acceptedYield && resources.projectorRef.current) {
-        resources.projectorRef.current.locallyReleasedYieldCallId = acceptedYield.call.callId;
+      if (resources.projectorRef.current) {
+        resources.projectorRef.current.locallyReleasedCallId = (acceptedYield ?? value).call.callId;
       }
       if (modelResponse) {
         finishWaits(modelResponse, hasYield(modelResponse) ? "unobserved" : "unpaired");
@@ -546,10 +546,9 @@ export function createCodexAttemptLifecycleController(
     if (
       modelResponse &&
       modelResponse.threadId === threadId &&
-      (notification.method === "thread/compacted" ||
-        (notification.method === "rawResponseItem/completed" &&
-          isJsonObject(notificationParams.item) &&
-          notificationParams.item.type === "compaction") ||
+      ((notification.method === "rawResponseItem/completed" &&
+        isJsonObject(notificationParams.item) &&
+        notificationParams.item.type === "compaction") ||
         ((notification.method === "item/started" || notification.method === "item/completed") &&
           isJsonObject(notificationParams.item) &&
           notificationParams.item.type === "contextCompaction"))

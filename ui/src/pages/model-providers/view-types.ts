@@ -32,6 +32,6 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
   providerQuery?: string;
   catalogProviders: LoginProvider[];
   canConnect: (card: ModelProviderCard) => boolean;
-  onCatalogConnect: (providerId: string) => void;
+  onCatalogConnect: (providerId: string, trigger: HTMLButtonElement) => void;
   discoverDisabled: boolean;
 };
