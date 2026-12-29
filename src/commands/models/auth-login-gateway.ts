@@ -30,6 +30,7 @@ import { sleep } from "../../utils/sleep.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { WizardCancelledError, type WizardPrompter } from "../../wizard/prompts.js";
 import { answerGatewayWizardStep } from "../gateway-wizard-step.js";
+import { resolveAllowlistBlockedProviderHint } from "./auth-context.js";
 import { readGatewayApiKeyParams } from "./auth-gateway.js";
 import { normalizeManualAuthProvider } from "./auth-manual-input.js";
 
@@ -49,19 +50,30 @@ export async function readGatewayLoginParams(
   if (!snapshot.valid) {
     throw createInvalidConfigError(snapshot.path, formatInvalidConfigDetails(snapshot.issues));
   }
-  const choices = resolveManifestDeclaredProviderAuthChoices({
-    config: snapshot.runtimeConfig,
-    includeUntrustedWorkspacePlugins: false,
-    includeWorkspacePlugins: false,
-  }).filter(
-    (choice) =>
-      isProviderCliLoginChoiceStartable(choice) &&
-      (provider === undefined || choice.providerId === provider) &&
-      (!method || matchesProviderLoginMethod(choice, method)),
-  );
+  const loginChoices = (config = snapshot.runtimeConfig) =>
+    resolveManifestDeclaredProviderAuthChoices({
+      config,
+      includeUntrustedWorkspacePlugins: false,
+      includeWorkspacePlugins: false,
+    }).filter(
+      (choice) =>
+        isProviderCliLoginChoiceStartable(choice) &&
+        (provider === undefined || choice.providerId === provider) &&
+        (!method || matchesProviderLoginMethod(choice, method)),
+    );
+  const choices = loginChoices();
   if (!choices.length) {
+    const blockedHint = provider
+      ? resolveAllowlistBlockedProviderHint({
+          provider,
+          config: snapshot.runtimeConfig,
+          workspaceDir: "",
+          canSignInWith: (config) => loginChoices(config).length > 0,
+        })
+      : undefined;
     throw new Error(
-      "No Gateway-compatible login matches this provider and method. Choose a declared credential-only sign-in method, or stop the Gateway through its service owner and rerun this command offline.",
+      blockedHint ??
+        "No Gateway-compatible login matches this provider and method. Choose a declared credential-only sign-in method, or stop the Gateway through its service owner and rerun this command offline.",
     );
   }
   const prompter = createClackPrompter(process.stderr, signal);

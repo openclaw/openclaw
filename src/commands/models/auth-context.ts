@@ -3,7 +3,12 @@ import { resolveSharedMainAuthLoginTarget } from "../../agents/auth-profiles/sha
 import { normalizeProviderId } from "../../agents/model-ref-shared.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/config.js";
+import { normalizePluginsConfig } from "../../plugins/config-state.js";
+import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
+import { resolveManifestOwnerBasePolicyBlock } from "../../plugins/manifest-owner-policy.js";
 import { resolveProviderMatch } from "../../plugins/provider-auth-choice-helpers.js";
+import { isProviderAuthChoicePlatformSupported } from "../../plugins/provider-auth-choices.js";
+import { resolveOwningPluginIdsForProvider } from "../../plugins/providers.js";
 import { resolvePluginProvidersCore } from "../../plugins/providers.runtime.js";
 import {
   resolvePluginSetupProviderCore,
@@ -107,4 +112,64 @@ export async function resolveModelsAuthContext(params?: {
     workspaceDir,
     providers: authProviders,
   };
+}
+
+export function resolveAllowlistBlockedProviderHint(params: {
+  provider: string;
+  config: OpenClawConfig;
+  workspaceDir: string;
+  canSignInWith?: (config: OpenClawConfig) => boolean;
+}): string | undefined {
+  try {
+    const { config, workspaceDir, canSignInWith } = params;
+    const provider = normalizeProviderId(params.provider);
+    const { declaredProviderOwners, manifestRegistry, byPluginId } = loadManifestMetadataSnapshot({
+      config,
+      workspaceDir,
+    });
+    const owners =
+      declaredProviderOwners.get(provider) ??
+      resolveOwningPluginIdsForProvider({ provider, manifestRegistry }) ??
+      [];
+    const normalizedConfig = normalizePluginsConfig(config.plugins);
+    const blocked = [...owners]
+      .flatMap((id) => byPluginId.get(id) ?? [])
+      .filter((plugin) => {
+        if (
+          resolveManifestOwnerBasePolicyBlock({ plugin, normalizedConfig }) !== "not-in-allowlist"
+        ) {
+          return false;
+        }
+        if (canSignInWith) {
+          const allow = [...normalizedConfig.allow, plugin.id];
+          return canSignInWith({ ...config, plugins: { ...config.plugins, allow } });
+        }
+        const declared = plugin.providerAuthChoices ?? [];
+        const own = declared.filter((choice) => normalizeProviderId(choice.provider) === provider);
+        const credentialOnly = plugin.setup?.providers?.some(
+          (setup) => normalizeProviderId(setup.id) === provider && setup.authMethods?.length,
+        );
+        if (own.length === 0 && credentialOnly) {
+          return false;
+        }
+        const choices = own.length > 0 ? own : declared;
+        return choices.length > 0
+          ? choices.some((choice) => isProviderAuthChoicePlatformSupported(choice.platforms))
+          : plugin.origin !== "bundled";
+      });
+    const installed = blocked.filter((plugin) => plugin.origin !== "workspace");
+    const names = (installed.length > 0 ? installed : blocked).map(
+      (plugin) => `"${plugin.id}"${plugin.origin === "workspace" ? " (workspace plugin)" : ""}`,
+    );
+    if (names.length === 0) {
+      return undefined;
+    }
+    const add =
+      names.length === 1
+        ? `Add ${names[0]}`
+        : `More than one plugin provides it: ${names.join(", ")}. Add the one you want`;
+    return `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. ${add} to \`plugins.allow\`, then retry. The provider and method are checked once the plugin loads.`;
+  } catch {
+    return undefined;
+  }
 }

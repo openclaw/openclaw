@@ -9,6 +9,7 @@ import { GatewayTransportError } from "../../gateway/transport-error.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import { WizardCancelledError } from "../../wizard/prompts.js";
+import { resolveAllowlistBlockedProviderHint } from "./auth-context.js";
 import { readGatewayLoginParams, runGatewayLoginWizard } from "./auth-login-gateway.js";
 import { refreshRunningGatewayAuthState } from "./auth-refresh.js";
 
@@ -17,6 +18,8 @@ const gatewayMocks = vi.hoisted(() => ({
   callGateway: vi.fn(),
   isImplicitLocalGatewayTarget: vi.fn(),
 }));
+// mock-isolation: Supply the allowlist diagnostic without loading the real manifest snapshot.
+vi.mock("./auth-context.js", () => ({ resolveAllowlistBlockedProviderHint: vi.fn() }));
 vi.mock("../../gateway/call.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../gateway/call.js")>()),
   callGateway: gatewayMocks.callGateway,
@@ -111,6 +114,22 @@ it("maps normalized API-key method and agent to the exact plugin choice", async 
     agentId: "writer",
   });
   expect(prompts.select).not.toHaveBeenCalled();
+});
+
+it("names the allowlist blocker only when the retry would pass preflight", async () => {
+  vi.mocked(resolveAllowlistBlockedProviderHint).mockImplementation(({ config, canSignInWith }) =>
+    canSignInWith?.(config) ? "blocked by plugins.allow" : undefined,
+  );
+  const signIn = (method: string) => {
+    vi.mocked(resolveManifestDeclaredProviderAuthChoices).mockReturnValueOnce([]);
+    return readGatewayLoginParams(
+      { provider: "openai", method },
+      "login",
+      new AbortController().signal,
+    );
+  };
+  await expect(signIn("api-key")).rejects.toThrow("blocked by plugins.allow");
+  await expect(signIn("no-such-method")).rejects.toThrow("No Gateway-compatible login");
 });
 
 it("offers searchable sign-in choices in label order across plugin discovery groups", async () => {
