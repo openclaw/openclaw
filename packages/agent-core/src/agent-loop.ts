@@ -330,7 +330,7 @@ async function runLoop(
         streamFn,
         runtime,
       );
-      const { message } = streamed;
+      let { message } = streamed;
 
       const providerFailed = message.stopReason === "error" || message.stopReason === "aborted";
       if (!providerFailed && toolRepeatState.recovery) {
@@ -364,6 +364,13 @@ async function runLoop(
       const executedToolBatch = batches.length
         ? combineExecutedToolBatches(config, message, batches)
         : undefined;
+      if (streamed.commitAnswer) {
+        message = await streamed.commitAnswer(
+          executedToolBatch?.terminate && !streamed.continuationRequired
+            ? message
+            : { ...message, endTurn: false },
+        );
+      }
       const toolResults = executedToolBatch?.messages ?? [];
       turnTaint.observeTools(toolResults);
       hasMoreToolCalls =

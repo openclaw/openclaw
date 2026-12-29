@@ -171,6 +171,7 @@ export async function streamAgentResponse(
   executedIds: Set<string>;
   batches: ExecutedToolCallBatch[];
   continuationRequired: boolean;
+  commitAnswer?: (answer: AssistantMessage) => Promise<AssistantMessage>;
 }> {
   const sourceMessages = [...context.messages];
   const convertMessages = async (messages: AgentMessage[], projectionSignal = signal) => {
@@ -596,6 +597,7 @@ export async function streamAgentResponse(
               }),
             ),
           );
+          let commitAnswer: ((answer: AssistantMessage) => Promise<AssistantMessage>) | undefined;
           const canFinish = recoveryEnabled && hasFinalAnswerAfterToolCalls(finalMessage);
           if (
             canFinish &&
@@ -628,24 +630,45 @@ export async function streamAgentResponse(
               };
             });
             await executions;
-            if (finalMessage !== original && !executionFailure) {
-              finalMessage = await commitFragment(finalMessage);
+            if (finalMessage !== original) {
+              commitAnswer = commitFragment;
             }
           } else {
             if (canFinish && committedContentCount > 0) {
-              finalMessage = { ...finalMessage, openclawSplitAnswer: true };
+              await admissions;
             }
-            finalMessage = await commitFragment(finalMessage);
-            if (executedIds.size > 0) {
-              enqueueTools(finalMessage);
+            if (canFinish && responseHasDenial) {
+              finalMessage = { ...finalMessage, openclawSplitAnswer: true };
+              commitAnswer = commitFragment;
+            } else {
+              await commitFragment(finalMessage);
+              if (executedIds.size > 0) {
+                enqueueTools(finalMessage);
+              }
             }
             await executions;
+          }
+          const failure = executionFailure ?? batches.find((batch) => batch.fatal)?.fatal;
+          if (failure && commitAnswer) {
+            finalMessage = await commitAnswer({
+              ...finalMessage,
+              content: [],
+              stopReason: "error",
+              endTurn: false,
+            });
+            commitAnswer = undefined;
           }
           if (executionFailure) {
             throw executionFailure.error;
           }
           const continuationRequired = await steering.finish();
-          return { message: finalMessage, executedIds, batches, continuationRequired };
+          return {
+            message: finalMessage,
+            executedIds,
+            batches,
+            continuationRequired,
+            commitAnswer,
+          };
         }
       },
       runtime,

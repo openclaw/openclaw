@@ -17,6 +17,8 @@ import { createTypingSignaler } from "../auto-reply/reply/typing-mode.js";
 import { createTypingController } from "../auto-reply/reply/typing.js";
 import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-assistant-delivery.js";
 import { runAgentLoop } from "../plugin-sdk/agent-core.js";
+import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { isVisibleAssistantResultEventForRun } from "../sessions/transcript-visible-record.js";
 import { createTestAdmittedRunContext } from "./admitted-run-context.test-support.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./embedded-agent-runner/run/attempt-result.js";
 import { createEmbeddedRunContextRecoveryState } from "./embedded-agent-runner/run/context-recovery-state.js";
@@ -185,6 +187,7 @@ it.each(
       terminate: terminal,
     }));
     let index = 0;
+    const visibleAtContinuation: string[] = [];
     const { agent, requests } = captureAgent(
       [
         { ...makeTool("read", executed), parameters: Type.Object({ path: Type.String() }) },
@@ -193,6 +196,18 @@ it.each(
       {
         initialState: { model },
         streamFn: () => {
+          if (index === 2) {
+            for (const message of agent.state.messages) {
+              if (
+                isVisibleAssistantResultEventForRun(
+                  { message: attachSessionTranscriptRunId(message, "mixed") },
+                  "mixed",
+                )
+              ) {
+                visibleAtContinuation.push(extractStoredAssistantText(message) ?? "");
+              }
+            }
+          }
           const next = responses[index++];
           if (!next) {
             throw new Error("unexpected request");
@@ -210,6 +225,7 @@ it.each(
       { details: { deniedReason: "tool_repeat_limit" } },
     ]);
     if (!terminal) {
+      expect(visibleAtContinuation).toEqual([]);
       expect(requests[2]).toContainEqual(
         expect.objectContaining({
           role: "toolResult",
@@ -243,6 +259,66 @@ it.each(
     ]);
   },
 );
+
+it("retains completed request usage without publishing the answer after fatal tool settlement", async () => {
+  const { emit, subscription } = createSubscribedSessionHarness({ runId: "failed-settlement" });
+  onTestFinished(() => subscription.unsubscribe());
+  const responses: Request[] = [
+    Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+    {
+      terminalOnly: true,
+      items: [syncLookup(19), { ...lookupCall, async: false }, finalAnswer("msg_answer", answer)],
+    },
+  ];
+  const failure = new Error("attachment failed");
+  let actualFinal = false;
+  let count = 0;
+  await expect(
+    runAgentLoop(
+      [{ role: "user", content: "Find the counter.", timestamp: 1 }],
+      {
+        systemPrompt: "",
+        messages: [],
+        tools: [
+          { ...makeTool("read"), parameters: Type.Object({ path: Type.String() }) },
+          makeTool("lookup"),
+        ],
+      },
+      {
+        model,
+        toolRepeatRecoveryAttempts: 1,
+        convertToLlm: (history) =>
+          history.filter(
+            (m): m is Message =>
+              m.role === "user" || m.role === "assistant" || m.role === "toolResult",
+          ),
+      },
+      async (event) => {
+        if (
+          event.type === "message_end" &&
+          event.message.role === "toolResult" &&
+          event.message.toolName === "lookup"
+        ) {
+          throw failure;
+        }
+        if (
+          event.type === "message_end" &&
+          event.message.role === "assistant" &&
+          event.message.stopReason === "stop"
+        ) {
+          actualFinal = true;
+        }
+        emit(event);
+        await subscription.waitForPendingEvents();
+      },
+      undefined,
+      () => responsesStream("resp_" + count, responses[count++]!),
+    ),
+  ).rejects.toThrow("attachment failed");
+  expect(count).toBe(2);
+  expect(actualFinal).toBe(false);
+  expect(subscription.getUsageTotals()).toMatchObject({ input: 110, output: 22, total: 132 });
+});
 
 const visible = (text: string): Scenario["reply"] => ({ disposition: "visible", text });
 const scenario = (name: string, overrides: Partial<Omit<Scenario, "name">> = {}): Scenario => ({
