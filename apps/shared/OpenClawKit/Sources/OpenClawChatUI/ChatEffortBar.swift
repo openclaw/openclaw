@@ -17,7 +17,7 @@ struct ChatEffortBar: View {
         let lockReason = self.viewModel.composerPhoneEffortLockReason
         let showsInlineSpeed = self.viewModel.selectedModelSupportsFastMode
         // Saves happen in the background; only a missing permission locks the controls.
-        let isEnabled = lockReason == nil
+        let isEnabled = self.viewModel.composerEffortMutationAvailable
         VStack(alignment: .leading, spacing: 10) {
             if !options.isEmpty {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -146,7 +146,7 @@ struct ChatEffortSpeedPicker: View {
                 title
             }
         }
-        .disabled(self.viewModel.composerPhoneEffortLockReason != nil)
+        .disabled(!self.viewModel.composerEffortMutationAvailable)
         .accessibilityIdentifier("chat-effort-bar-speed")
     }
 }

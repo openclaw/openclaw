@@ -728,7 +728,7 @@ describe("release Telegram QA workflow", () => {
       }
       const result = spawnSync(
         "/bin/bash",
-        ["-ceu", `chown() { printf '%s\\0' "$@"; }\n${launcher.slice(start, end)}`],
+        ["--norc", "-ceu", `chown() { printf '%s\\0' "$@"; }\n${launcher.slice(start, end)}`],
         {
           encoding: "utf8",
           env: {

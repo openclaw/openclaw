@@ -10,7 +10,7 @@ import {
 import type { ArtifactDownloadResult, SessionWorkspaceGetResult } from "../../../api/types.ts";
 import { hasOperatorAdminAccess } from "../../../app/operator-access.ts";
 import { t } from "../../../i18n/index.ts";
-import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
 import { selectAssetPreview } from "../../../lib/asset-preview.ts";
 import { readBlobAsDataUrl } from "../../../lib/blob-data-url.ts";
 import { base64ToBytes } from "../../../lib/bytes-base64.ts";
@@ -52,7 +52,6 @@ import type {
 } from "./chat-sidebar-content-types.ts";
 
 export { downloadSessionFile };
-export { checkFileLinkAvailability } from "./chat-file-link-availability.ts";
 
 type WorkspaceFileOptions = {
   requestPath: string;
@@ -157,6 +156,7 @@ function createSessionWorkspaceFileContent(
   if (file.previewKind === "unsupported") {
     const source: FilePreviewSource = {
       path: filePath,
+      sizeBytes: file.size,
       absolutePath: workspaceBrowserFilePath(result.root, filePath),
       root: result.root,
       download,
@@ -539,7 +539,7 @@ function unsupportedFileSidebarContent(
   fallbackPath: string,
   download: (signal: AbortSignal) => Promise<SessionFileDownload | null>,
 ): Extract<SidebarContent, { kind: "markdown" }> {
-  registerFilePreviewEnglish();
+  registerFilePreviewOptionalEnglish();
   const filePath = file.workspacePath || file.path || fallbackPath;
   const updatedAt = formatFileUpdatedAt(file.updatedAtMs);
   const lines = [

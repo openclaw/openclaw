@@ -13,7 +13,7 @@ type RequestedDependencyTemplate = {
   repoRoot: string;
   templateRoot: string;
   baseCommit: string;
-  identityKey: string;
+  identityKey?: string;
   usedAt: number;
 };
 
@@ -163,7 +163,8 @@ export async function prewarmLocalWorkspaceTemplates(params: {
         if (await params.shouldDefer?.()) {
           return;
         }
-        if (identity.key !== request.identityKey || (await prepare(request))) {
+        const replaced = request.identityKey !== undefined && request.identityKey !== identity.key;
+        if (replaced || (await prepare(request))) {
           requestedTemplates.delete(key);
         }
       }

@@ -87,7 +87,9 @@ export function createModelProviderLogin(options: {
     requestFailedMessage: () => t("modelProviders.requestFailed"),
     sessionExpiredMessage: () => t("modelProviders.login.sessionExpired"),
     recovery: {
-      onRetry: () => signIn.restart(),
+      get onRetry() {
+        return signIn.restart;
+      },
       onOpenSettings: () => {
         reset();
         options.getScope().context.navigate("connection");
@@ -116,6 +118,7 @@ export function createModelProviderLogin(options: {
         signIn.authProviderId,
         signIn.mode === "activate",
         verifiedModelRef,
+        signIn.free,
       ),
   });
   const view = projectSource(null, {
@@ -505,11 +508,15 @@ export function createModelProviderLogin(options: {
       modelRef,
       signIn.authProviderId,
       completion.modelActivation?.modelName,
+      signIn.free,
     );
     notify();
   }
 
-  async function complete(completion: ModelSetupWizardCompletion): Promise<void> {
+  async function complete(
+    completion: ModelSetupWizardCompletion,
+    refreshing: Promise<string | null>,
+  ): Promise<void> {
     const { context, agentId } = options.getScope();
     const client = context.gateway.snapshot.client;
     const currentGeneration = generation;
@@ -547,16 +554,13 @@ export function createModelProviderLogin(options: {
           .join("\n") || undefined,
     };
     notify();
-    try {
-      await options.refresh(providerId);
-    } catch (error) {
-      if (currentGeneration === generation) {
-        refreshWarning = formatUiError(error, t("modelProviders.requestFailed"));
-        notify();
-      }
-    }
+    const error = await refreshing;
     if (currentGeneration !== generation || context.gateway.snapshot.client !== client) {
       return;
+    }
+    if (error) {
+      refreshWarning = error;
+      notify();
     }
     if (client && agentId && providerId) {
       completionCatalog.bind(context.gateway, { agentId });
@@ -619,17 +623,19 @@ export function createModelProviderLogin(options: {
               throw new Error(t("modelProviders.requestFailed"));
             }
             const completion = await task();
-            if (completion) {
-              invalidateModelAuthStatusRequests(mutationClient);
-              if (
-                currentGeneration === generation &&
-                options.getScope().context.gateway.snapshot.client === mutationClient &&
-                completion.isCurrent?.() !== false
-              ) {
-                showVerifiedStarter(completion);
-              }
+            if (!completion) {
+              return null;
             }
-            return completion;
+            invalidateModelAuthStatusRequests(mutationClient);
+            if (!isCurrent() || completion.isCurrent?.() === false) {
+              return null;
+            }
+            showVerifiedStarter(completion);
+            const refreshing = options.refresh(signIn.authProviderId).then(
+              () => null,
+              (error: unknown) => formatUiError(error, t("modelProviders.requestFailed")),
+            );
+            return { completion, refreshing };
           },
           {
             canDispatch: () =>
@@ -647,8 +653,8 @@ export function createModelProviderLogin(options: {
           return;
         }
         refreshWarning = mutation.refresh.ok ? null : mutation.refresh.error;
-        if (mutation.value && mutation.value.isCurrent?.() !== false) {
-          await complete(mutation.value);
+        if (mutation.value && mutation.value.completion.isCurrent?.() !== false) {
+          await complete(mutation.value.completion, mutation.value.refreshing);
         }
       } catch (error) {
         if (currentGeneration === generation) {
@@ -732,6 +738,7 @@ export function createModelProviderLogin(options: {
     },
     open,
     enter,
+    startChoice,
     invalidateInventory,
     reset: () => (signIn.active ? signIn.synchronize() : reset()),
   };

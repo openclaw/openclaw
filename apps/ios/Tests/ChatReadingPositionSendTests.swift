@@ -38,8 +38,20 @@ struct ChatReadingPositionSendTests {
         }
     }
 
+    /// Like SwiftUI's List, reports inserted rows before their height.
+    private final class LateHeightCollection: UICollectionView {
+        var lateHeight: CGSize?
+
+        override var contentSize: CGSize {
+            get { super.contentSize }
+            set {
+                if self.lateHeight == nil { super.contentSize = newValue } else { self.lateHeight = newValue }
+            }
+        }
+    }
+
     private final class Source: NSObject, UICollectionViewDataSource {
-        let count: Int
+        var count: Int
         let marker: ChatReadingPosition.Marker
 
         init(count: Int, marker: ChatReadingPosition.Marker) {
@@ -122,6 +134,53 @@ struct ChatReadingPositionSendTests {
         collection.layoutIfNeeded()
         #expect(collection.contentSize.height == 248)
         #expect(abs(collection.contentOffset.y - 124) <= 0.5, "Only growth above the answer moves the reader.")
+    }
+
+    @Test func `inserted rows move the reader only once their height counts`() async throws {
+        let layout = UICollectionViewFlowLayout()
+        layout.itemSize = CGSize(width: 393, height: 100)
+        layout.minimumLineSpacing = 0
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let collection = LateHeightCollection(frame: window.bounds, collectionViewLayout: layout)
+        collection.contentInsetAdjustmentBehavior = .never
+        collection.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
+        let position = ChatReadingPosition()
+        position.setMode(nil)
+        let marker = ChatReadingPosition.Marker(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        marker.owner = position
+        let source = Source(count: 30, marker: marker)
+        collection.dataSource = source
+        window.addSubview(collection)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let anchor = UIView()
+        collection.addSubview(anchor)
+        position.attach(from: anchor)
+        collection.layoutIfNeeded()
+        collection.contentOffset.y = 2100
+        collection.layoutIfNeeded()
+        try #require(marker.window != nil)
+        position.register(marker, key: .cell(.row(UUID())))
+
+        position.holdReadingRow()
+        collection.lateHeight = collection.contentSize
+        source.count = 60
+        UIView.performWithoutAnimation {
+            collection.performBatchUpdates {
+                collection.insertItems(at: (0..<30).map { IndexPath(item: $0, section: 0) })
+            }
+        }
+        collection.contentOffset.y = 0
+        try await Task.sleep(for: .milliseconds(100))
+        try #require(collection.contentSize.height == 3000)
+        #expect(collection.contentOffset.y == 0)
+
+        let height = try #require(collection.lateHeight)
+        collection.lateHeight = nil
+        collection.contentSize = height
+        collection.layoutIfNeeded()
+        #expect(collection.contentSize.height == 6000)
+        #expect(abs(collection.contentOffset.y - 5100) <= 0.5)
     }
 
     @Test func `a reused list stays at the end after layout adjusts only its offset`() {

@@ -89,14 +89,17 @@ direct inputs and file chooser triggers.
 
 Track [the upstream clipboard fix](https://github.com/novnc/noVNC/pull/2090). Remove the patch, its registration, and the exact-version guard exception when an unpatched release passes the Desktop panel and document browser suites (`test/vitest/vitest.ui-e2e.config.ts`) and the live view-only selection/type stress check. In `ui/src/e2e/desktop-document-mode.e2e.test.ts`, the real noVNC parser must render a new frame after both coalesced and fragmented clipboard messages without reconnecting. Only supported text in control mode should offer a copy action.
 
-`matrix-js-sdk@44.0.0` has an approved temporary patch for saved-sync verification replay. Classic sync propagates its existing cache provenance through ordinary client events, and the crypto listener ignores restored events. This preserves room history, sync cursors, ordinary event listeners, fresh verification events, and to-device processing while preventing cached verification requests from restarting after a clean client shutdown. Version 44.0.0 still routes restored events into crypto, so the patch remains necessary.
+`matrix-js-sdk@45.4.0` has two temporary verification fixes. Classic sync passes
+the cache flag through client events so restoring room history does not
+[reopen completed verifications](https://github.com/matrix-org/matrix-js-sdk/issues/5769).
+The patch preserves sync cursors and fresh verification events. It also logs
+late in-room verification failures after shutdown.
 
-The same patch lets CLI commands exit with pending request timers and catches
-late in-room verification failures after shutdown. Matrix
-[fixed the timers upstream](https://github.com/matrix-org/matrix-js-sdk/pull/5697).
-That change covers only the first of these two cases.
+Matrix [fixed HTTP request timers upstream](https://github.com/matrix-org/matrix-js-sdk/pull/5697)
+in 45.3.0. The CLI exit check now exercises the published timer code.
 
-The published integrity is `sha512-5wjcYMIX1aqhJC9hSUGjfSW+7SWEaLC8NUaek0xH5KGXqAO11M4Z5Mk7Voodsk+16Jm9PYB8/wMtyqIKFm0VAQ==`; the patch SHA-256 is `823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48`.
+The published integrity is `sha512-gwOHtDC8jMfxj/aHxYXwMhEO8mY7gDsOYrQwf+z7872W6/rMwgHgvsNygA+oFqTkhrKe/8aJWJ49hshScht59w==`. The patch SHA-256 is
+`7b30810df74019ad08e43c914ce3afb8bb721a1a0854194e6b80e9d1e4d6bcaa`.
 
 Remove the Matrix patch, its registration and its exact-version guard only when
 the same unpatched release passes all three checks.
@@ -211,14 +214,18 @@ The patch owns these temporary invariants and removal gates:
   keys; lock transitions rewrite metadata. Clearing the cache retires loaded
   manifests, pending entries, roots, keys and temporary transform paths so the
   next write cannot restore deleted targets. Invalidation covers the root and
-  selected projects. Remove these hunks when stock Vitest passes the five cache-generation
-  and invalidation regressions in `test/vitest-performance-config.test.ts`.
+  selected projects. When testing a release with [separate caches per lockfile](https://github.com/vitest-dev/vitest/pull/12186),
+  check that clearing a cache also discards pending writes. Remove these hunks
+  when stock Vitest passes the five cache-generation and invalidation regressions
+  in `test/vitest-performance-config.test.ts`.
 - **Graceful fork shutdown (`index.6pLw0FLK.js`,
   `init-forks.q4IoGYZe.js`, `plugin.d.Bx2wJglX.d.ts`, `dist/node.d.ts`):**
   built-in fork workers flush a `willExit` response, exit explicitly, and are
   joined before run completion. Deadline and abnormal-exit paths still fail and
   terminate the worker; custom transports remain parent-owned unless they opt
-  into the contract. Remove these hunks when stock Vitest passes
+  into the contract. The [upstream timeout fix](https://github.com/vitest-dev/vitest/pull/12249)
+  stops an unresponsive worker. Also check that the parent waits for a healthy
+  worker to exit. Remove these hunks when stock Vitest passes
   `test/scripts/vitest-fork-shutdown.test.ts`,
   `test/scripts/run-vitest-state-cleanup.test.ts`, and
   `test/scripts/run-vitest-profile.test.ts`.
@@ -249,8 +256,8 @@ dependency files manually. A clean `pnpm install --frozen-lockfile` must apply
 the recorded patch hash to the published integrity and reproduce every patched
 target hash above.
 
-`baileys@7.0.0-rc14` contains four independent repairs. Remove the patch and its
-registration only after all four work in the same release on supported runtimes.
+`baileys@7.0.1` still needs three media repairs. Remove the patch and its
+registration when one release passes all three checks on supported runtimes.
 
 The adapter for `audio-decode@3.12.0` must
 read the first decoded channel from `channelData[0]` and require the matching
@@ -260,7 +267,7 @@ omits voice-note waveforms. The existing Baileys owner retains waveform
 normalization, media preparation, and best-effort decoding errors.
 
 The patch SHA-256 is
-`4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069`.
+`76e91bca0dbf0f33758976821a437bd3b70f212f1ff6c7a367585d4493fadbbd`.
 The regression in `extensions/whatsapp/src/baileys-audio.test.ts` prepares a
 real Baileys voice-note payload from deterministic PCM and checks its complete
 64-byte waveform. Isolated dependency proof also covered Buffer, file, and
@@ -272,7 +279,8 @@ passes the same voice-note regression.
 
 The [Bun upload change](https://github.com/WhiskeySockets/Baileys/pull/3256)
 selects the existing Node HTTP uploader to preserve proxy agents and replayable
-redirect bodies. Also check diagnostics for upload errors without a stack.
+redirect bodies. [Baileys 7.3.1](https://github.com/WhiskeySockets/Baileys/blob/0a8550e56691ac99b1ca35d4f06cf5bd87c38132/packages/baileys/src/Utils/messages-media.ts#L1410)
+still omits the error message from upload warnings when the stack is missing.
 Retire the upload repair when unpatched Baileys passes
 `extensions/whatsapp/src/session.media-upload.test.ts` on Node and supported Bun.
 
@@ -281,8 +289,8 @@ stream. A truncated body must fail the download and leave the Gateway running.
 Retire it when the unpatched release passes the cut-short body case in
 `extensions/whatsapp/src/inbound/message-enrichment.test.ts`.
 
-The [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958)
-ships in [7.0.1](https://github.com/WhiskeySockets/Baileys/blob/v7.0.1/src/Socket/messages-recv.ts#L2014).
+Baileys now supplies the [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958)
+in [7.0.1](https://github.com/WhiskeySockets/Baileys/blob/v7.0.1/src/Socket/messages-recv.ts#L2014).
 Run `extensions/whatsapp/src/baileys-status.test.ts` to check that a receiving
 socket acknowledges an empty status and delivers the next message, both live
 and after reconnecting. The directory-only check in
@@ -300,8 +308,8 @@ Version 7.2.0 added the
 `ghostty-web@0.4.0` releases the selection manager’s document mousedown
 listener and retained target on disposal. It also adds an optional terminal
 `onCopy` callback after clipboard writing succeeds, including the fallback path.
-The Control UI uses that success notification for copy feedback; selection
-changes alone do not prove that anything reached the clipboard. The input
+The Control UI waits for [copy confirmation](https://github.com/coder/ghostty-web/issues/239).
+Selection changes alone cannot confirm a clipboard write. The input
 repair also forwards committed mobile text exactly once, including multiline
 input with bracketed paste enabled. Check that shortcuts, composition and
 paste do not duplicate input. Read-only and disposed terminals must send
@@ -348,27 +356,50 @@ The same Playwright patch removes graceful-fs's obsolete process-wide `cwd` and
 `chdir` cache. Importing the browser runtime leaves those functions owned by the
 host, and relative filesystem access continues to use the native implementation.
 Other graceful-fs behavior is unchanged.
-Upstream follow-up: [graceful-fs](https://github.com/isaacs/node-graceful-fs) should
-remove this historical process polyfill, then
-[Playwright](https://github.com/microsoft/playwright) can refresh its bundled copy.
+[Playwright declined to patch its bundled copy](https://github.com/microsoft/playwright/issues/44648#issuecomment-7569972569).
+Track the directory cache in [graceful-fs](https://github.com/isaacs/node-graceful-fs)
+and check which version Playwright bundles.
 Remove this hunk when `extensions/browser/src/browser/playwright-import.test.ts`
 passes with the published dependency.
 
-`@homebridge/ciao@1.3.12` adds an explicit `@homebridge/ciao/native.js` entry that
-does not install source-map-support. The historical root entry retains its
-published behavior. Responder diagnostics accept an optional typed logger;
-custom loggers receive separate responders, while default responder pooling is
-unchanged. Bonjour uses this entry and its existing plugin logger instead of
-replacing process-wide console functions. The published JavaScript, declarations,
-and source maps were regenerated from the upstream v1.3.12 TypeScript source.
+`@homebridge/ciao@1.4.0` still installs `source-map-support` at its package root
+and writes diagnostics to the process console. The `@homebridge/ciao/native.js`
+entry skips registration. Bonjour passes its plugin logger to `getResponder`
+so each advertiser owns its diagnostics. Callers without a logger still share
+responders. Both entries share Ciao’s debug setup, including the empty
+`DEBUG=` opt-out. The package root and conformance CLI keep stack trace handling.
 
-Upstream follow-up: offer the native-source-map entry and per-responder logger to
-[homebridge/ciao](https://github.com/homebridge/ciao). Remove the patch and its
-registration when an upstream release supports both contracts and passes
-`extensions/bonjour/src/ciao-runtime.test.ts` and `advertiser.test.ts` without the
-patch. The root and Bonjour packages bundle the patched dependency so npm installs
-and installed plugin artifacts retain the same entry and logger behavior as source
-installs.
+When a probe fails after a name conflict, Ciao retries with the new name
+but loses the pending rename event. The patch keeps the event with the
+service until probing succeeds. Bonjour then updates the `lanHost` TXT
+record before Ciao announces the new SRV target.
+
+[Ciao 1.4.0](https://github.com/homebridge/ciao/releases/tag/v1.4.0) closes
+sockets when shutdown overlaps binding. Its compiled service no longer
+imports the root entry, and the patch no longer changes macOS Wi-Fi detection.
+
+Keep 1.4.0 until a newer release covers [OpenClaw’s Node range](../package.json).
+[1.4.1 and 1.4.2](https://github.com/homebridge/ciao/blob/v1.4.2/package.json)
+exclude Node 27, so a frozen pnpm install with `engineStrict` fails before
+applying the patch. The patch includes the two
+[1.4.1](https://github.com/homebridge/ciao/releases/tag/v1.4.1) changes
+that report reannouncement errors through the logger instead of exiting
+the Gateway. Bonjour still enforces the 255-byte TXT entry limit.
+
+The JavaScript, declarations, and source maps were regenerated from
+[the published source](https://github.com/homebridge/ciao/tree/b99f900f93820967e67f5fc9953765b46abc3e51)
+with its locked TypeScript 6.0.3. Check the unmodified build against npm first.
+The patch SHA-256 is
+`c0736bab6153d8f02386a00cc4f81007f61df30e7ac7bdfcb6a71da6f2c7fecf`.
+
+Track [upstream support for a native entry and per-responder logging](https://github.com/homebridge/ciao/issues/87).
+Remove the patch and its registration when Ciao supports both, preserves
+rename events across probe retries, and passes
+`extensions/bonjour/src/ciao-runtime.test.ts` and `advertiser.test.ts`
+without it. Verify shutdown during binding, logger isolation, default pooling,
+a failed broadcast after a conflict, and TXT entries at and above the limit.
+Both the root and Bonjour packages
+bundle Ciao so installed artifacts retain the same behavior as source installs.
 
 `proper-lockfile@4.1.2` protects Crabline recorder writes and the CLI ready file.
 The patch uses native `node:fs` and installs exit and signal listeners only while
@@ -377,11 +408,10 @@ wrappers unloaded. Cleanup preserves application signal handlers, signal-exit
 v3/v4 observers and vetoes, separately installed lockfile copies, and the
 original termination signal. Release and compromise remove listeners when the last lock is gone.
 
-Upstream follow-up: submit the native-fs default and owned cleanup to
-`moxystudio/node-proper-lockfile`; keep the existing custom `fs` option. Remove
-this patch and its registration when an upstream version passes
-`extensions/qa-lab/src/proper-lockfile-runtime.test.ts`, including Crabline
-recorder writes, import identity, contention, stale recovery, compromise,
+Track the [proposal for native `node:fs` and cleanup after the last lock](https://github.com/moxystudio/node-proper-lockfile/issues/125).
+Keep the custom `fs` option. Remove this patch and its registration when an
+upstream version passes `extensions/qa-lab/src/proper-lockfile-runtime.test.ts`,
+including Crabline recorder writes, import identity, contention, stale recovery, compromise,
 normal exit, and signal cleanup. Its package file list explicitly retains the
 published changelog during patch regeneration. The upstream proposal to
 [defer signal listeners](https://github.com/moxystudio/node-proper-lockfile/pull/112)

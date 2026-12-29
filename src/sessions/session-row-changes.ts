@@ -113,11 +113,15 @@ export function isSessionStoreTopologyChange(change: SessionRowChange): boolean 
   );
 }
 
-export async function readWithSessionStoreTopology<T>(read: () => Promise<T>): Promise<T> {
+export async function readWithSessionStoreTopology<T>(
+  read: () => Promise<T>,
+  onDiscard?: () => void,
+): Promise<T> {
   let changed: boolean;
   const stop = sessionChanges.subscribeFacts((change) => {
     if (isSessionStoreTopologyChange(change)) {
       changed = true;
+      onDiscard?.();
     }
   });
   try {
@@ -274,22 +278,25 @@ export const sessionChanges = {
         beforePublicNotifications?.();
       } finally {
         for (const change of visible) {
+          let notification: SessionRowNotification;
           if ("sessionKey" in change) {
-            const {
-              facts: _facts,
-              factsInvalidated: _invalidated,
-              runtimeRunId: _runId,
-              ...notification
-            } = change;
-            notifyListeners(listeners, notification);
+            notification = { sessionKey: change.sessionKey };
+            if (Object.hasOwn(change, "agentId")) {
+              notification.agentId = change.agentId;
+            }
+            if (Object.hasOwn(change, "storePath")) {
+              notification.storePath = change.storePath;
+            }
+            if (Object.hasOwn(change, "scope")) {
+              notification.scope = change.scope;
+            }
           } else {
-            const {
-              factsInvalidated: _invalidated,
-              runtimeRunId: _runId,
-              ...notification
-            } = change;
-            notifyListeners(listeners, notification);
+            notification = { all: true, scope: change.scope };
           }
+          if (Object.hasOwn(change, "runtimeSession")) {
+            notification.runtimeSession = change.runtimeSession;
+          }
+          notifyListeners(listeners, notification);
         }
       }
     };

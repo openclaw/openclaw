@@ -181,12 +181,12 @@ If the call returns `UNAVAILABLE`, you are not subscribed; retry.
 | `fork: true` with `parentSessionKey`       | Copies the selected history into an independent child.                                                                                                                                                    |
 | `surface`                                  | `"side-chat"` for a fork that normally copies only the current model context, or `"plugin-dock"` for a plugin dock. Saved as `createdSurface`; grants no access.                                          |
 | `emitCommandHooks: true`, `succeedsParent` | With `parentSessionKey`: `succeedsParent: true` ends the parent with `session_end`; `false` keeps it and emits only `session_start`. Omitted keeps the legacy rollover. A fork cannot succeed its parent. |
-| `idempotencyKey`                           | Replays the same creation for five minutes. See below.                                                                                                                                                    |
+| `sidebarRoot: true`                        | Lists new sessions at the top level of the sidebar. `parentSessionKey` still supplies settings and hooks. Ignored when adopting existing sessions; rejected for hidden subagent runs.                     |
+| `idempotencyKey`                           | Replays creation for five minutes. Reuse only with identical parameters.                                                                                                                                  |
 
-- If the session is created but its first message is refused, the result has `runStarted: false` and `runError`. Keep the prompt and send it to the returned key.
-- If you use the key of a running session, the message is queued.
-- `creationReplayed: true` means the session already existed and this call started nothing. The first call may have started the work, so check before you send it again.
-- An `idempotencyKey` cannot be reused with other parameters.
+- `runStarted: false` with `runError`: creation succeeded but the first message was refused. Resend it to the returned key.
+- Running sessions queue the message.
+- `creationReplayed: true`: the session already existed. This call started nothing; check the original request before resending.
 
 `sessions.title.prepare`
 (`{ agentId, message, model?, catalogId?, incognito? }`, `operator.write`)
@@ -398,8 +398,8 @@ answers that are only `NO_REPLY` are removed. User text is never hidden.
 `chat.inject` (`operator.admin`) adds a message to the transcript. `chat.startup` opens a conversation. If
 it has no model details, load `models.list` separately.
 
-Pages hold up to 512 KiB of messages by default. `maxBytes` can lower that or raise it to 6 MiB. Send one of these as
-`cursor`, instead of `offset` or `messageId`:
+Pages hold up to 512 KiB of messages by default. `maxBytes` can lower that or raise it to 6 MiB. Empty
+thinking steps can exceed `limit`. Send one of these as `cursor`, instead of `offset` or `messageId`:
 
 | Cursor                       | Use                                                                                                                                                                                                                                                          |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

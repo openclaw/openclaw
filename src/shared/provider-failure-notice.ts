@@ -43,6 +43,10 @@ export type ProviderFailureNotice = {
   setting?: ProviderFailureSetting;
 };
 
+export function providerNoticeTitle(message: string): string {
+  return message.trim().split(/\r?\n/u, 1)[0]?.trim() ?? "";
+}
+
 export function resolveProviderFailureNotice(
   failure: ProviderFailure,
   options: {

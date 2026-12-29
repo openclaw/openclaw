@@ -18,6 +18,7 @@ import {
   parseAgentSessionKey,
 } from "openclaw/plugin-sdk/routing";
 import type { OpenClawPluginApi } from "../api.js";
+import { resolveCallRealtimeProvider } from "../fast-context-api.js";
 import { buildCallBriefInstructions } from "./call-brief.js";
 import { createCallDeliveryRuntime } from "./call-delivery-runtime.js";
 import {
@@ -259,9 +260,6 @@ export async function createVoiceCallRuntime(params: {
     stateRuntime,
     params.whenPublished,
   );
-  const realtimeVoiceRuntime = config.realtime.enabled
-    ? await import("./realtime-voice.runtime.js")
-    : null;
   const webhookServer = new VoiceCallWebhookServer(
     params.scheduler,
     config,
@@ -271,7 +269,7 @@ export async function createVoiceCallRuntime(params: {
     agentRuntime,
     log,
   );
-  if (realtimeVoiceRuntime) {
+  if (config.realtime.enabled) {
     const { RealtimeCallHandler } = await import("./webhook/realtime-handler.js");
     const resolveRealtimeInstructions = await createRealtimeInstructionsResolver({
       config,
@@ -284,14 +282,7 @@ export async function createVoiceCallRuntime(params: {
     };
     const resolveCallProvider = (agentId: string, numberRouteKey?: string) => {
       const effectiveConfig = resolveVoiceCallEffectiveConfig(config, numberRouteKey).config;
-      return realtimeVoiceRuntime.resolveConfiguredRealtimeVoiceProviderAsync({
-        configuredProviderId: effectiveConfig.realtime.provider,
-        providerConfigs: effectiveConfig.realtime.providers,
-        cfg,
-        agentId,
-        surface: "gateway-relay",
-        useProviderDefaultModel: true,
-      });
+      return resolveCallRealtimeProvider(cfg, agentId, effectiveConfig.realtime);
     };
     manager.getRealtimeConversationUnavailableReason = async (agentId, hasOpening) =>
       realtimeConversationUnavailableReason(
@@ -578,7 +569,7 @@ export async function createVoiceCallRuntime(params: {
     if (publicUrl) {
       provider.setPublicUrl?.(publicUrl);
     }
-    if (publicUrl && realtimeVoiceRuntime) {
+    if (publicUrl && config.realtime.enabled) {
       webhookServer.getRealtimeHandler()?.setPublicUrl(publicUrl);
     }
 
@@ -613,7 +604,7 @@ export async function createVoiceCallRuntime(params: {
       }
     }
 
-    if (realtimeVoiceRuntime) {
+    if (config.realtime.enabled) {
       log.info("[voice-call] Realtime voice enabled");
     }
 

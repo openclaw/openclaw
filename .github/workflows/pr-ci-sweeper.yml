@@ -39,13 +39,13 @@ jobs:
         with:
           fetch-depth: 1
           filter: blob:none
-          sparse-checkout: /scripts/ci-failure-clusters.py
+          sparse-checkout: /scripts/ci-failure-clusters.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Look for the same failed assertion on independent PRs
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci-failure-clusters.py >> "$GITHUB_STEP_SUMMARY"
+        run: node scripts/ci-failure-clusters.mjs >> "$GITHUB_STEP_SUMMARY"
 
   sweep:
     if: github.repository == 'openclaw/openclaw'

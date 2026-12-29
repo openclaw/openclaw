@@ -230,6 +230,7 @@ Code's `terminal_reason` semantics. OpenClaw reports a reply-less `result` with
 | `bundleMcp` / `bundleMcpMode`      | Opt into OpenClaw's loopback MCP tool bridge                                      |
 | `ownsNativeCompaction`             | Backend owns its own automatic compaction; OpenClaw defers                        |
 | `manualCompaction`                 | Atomic command, transport, and positive-acknowledgement contract                  |
+| `openInputSession`                 | Send image turns over an interactive stdio protocol                               |
 | `subscriptionAuthDispatch`         | Opted-in embedded runs on subscription credentials execute via this backend       |
 | `runtimeArtifact`                  | Bound a script launcher to its complete bundled package tree                      |
 
@@ -245,16 +246,16 @@ Context fields for `prepareExecution(ctx)` and `resolveExecutionArgs(ctx)`:
 ### Transports: `executeV2`
 
 `prepareExecution(ctx)` may return an `executeV2` transport when the backend owns
-the CLI's protocol or SDK integration. Implement `CliBackendExecuteV2` with
+the CLI protocol or SDK. Implement `CliBackendExecuteV2` with
 `CliBackendExecuteContextV2`. It receives the prepared command, arguments,
 optional `argv0`, environment, prompt, session, and tool availability, and yields
 the backend's structured stream records. Preserve the prepared command, `argv0`,
 and interpreter or script prefix in `args`.
 
 The older `execute` method, `CliBackendExecute`, and `CliBackendExecuteContext`
-are deprecated and still run; no removal release has been assigned. `executeV2`
-wins when both are present. Paired-node execution and manual compaction do not use
-your transport; OpenClaw runs the CLI process itself.
+are deprecated, with no removal release yet. `executeV2`
+wins when both are present. Paired-node execution and manual compaction always use
+OpenClaw's own CLI process.
 
 - **Private context:** optional `promptContext.prependContext` and
   `promptContext.appendContext` are separate from `prompt` and may repeat on

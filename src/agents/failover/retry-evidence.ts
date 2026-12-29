@@ -220,7 +220,7 @@ export function hasSharedRateLimitEvidence(message: string | undefined): boolean
   return Boolean(
     message &&
     (ORGANIZATION_MINUTE_LIMIT.test(message) ||
-      /\b(?:(?:organization|workspace|project)(?:['’]s|[- ]wide)?|provider[- ]wide)\s+(?:quota\b|(?:rate|usage|spend|token|request)\s*limit)/i.test(
+      /\b(?:(?:organization|workspace|project)(?:['’]s|[- ]wide)?|provider[- ]wide)\s+(?:(?:has\s+)?(?:reached|exceeded|exhausted|hit)\s+(?:(?:its|the)\s+)?)?(?:(?:daily|weekly|monthly)\s+)?(?:quota|allowance|(?:(?:rate|usage|spend(?:ing)?|token|request)\s*)?limit)s?\b/i.test(
         message,
       )),
   );

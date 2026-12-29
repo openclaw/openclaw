@@ -340,6 +340,7 @@ function createResponsesTransportExecutor(config: {
           request: params,
           resumingTool: context.messages.at(-1)?.role === "toolResult",
           missingDeadline: responsesOptions?.missingCompactedDeadline,
+          cachePrewarm: responsesOptions?.cachePrewarm,
           messages: context.messages,
         });
         if (

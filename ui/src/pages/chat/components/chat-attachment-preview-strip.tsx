@@ -8,6 +8,7 @@ import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts
 import { registerSessionNavigationEnglish } from "../../../i18n/locales/en-session-navigation.ts";
 import type { BrowserAnnotationAttachment, ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { payloads } from "../attachment-payload-lifecycle.ts";
 import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
 import type { ChatProps } from "../chat-view-frame.ts";
 import { isPastedTextAttachment } from "../pasted-text-card.ts";
@@ -36,10 +37,20 @@ function AttachmentImage(props: {
   buttonRef?: (element: HTMLButtonElement) => void;
 }) {
   const src = () => getChatAttachmentPreviewUrl(props.attachment);
+  const loaded = (event: Event & { currentTarget: HTMLImageElement }) => {
+    const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+    const payload = payloads.get(props.attachment.id);
+    if (payload && width && height && event.currentTarget.getAttribute("src") === src()) {
+      payload.imageSize = { width, height };
+    }
+  };
   return (
     <Show when={src()}>
       {(source) => (
-        <Show when={props.controls.onOpenImage} fallback={<img src={source()} alt={props.alt} />}>
+        <Show
+          when={props.controls.onOpenImage}
+          fallback={<img src={source()} alt={props.alt} onLoad={loaded} />}
+        >
           <button
             ref={[props.buttonRef]}
             type="button"
@@ -47,7 +58,7 @@ function AttachmentImage(props: {
             aria-label={t("chat.imageLightbox.open", { title: props.title })}
             onClick={() => props.controls.onOpenImage?.({ src: source(), title: props.title })}
           >
-            <img src={source()} alt={props.alt} />
+            <img src={source()} alt={props.alt} onLoad={loaded} />
           </button>
         </Show>
       )}

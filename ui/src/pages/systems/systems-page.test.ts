@@ -193,6 +193,56 @@ function nodeStats(
 }
 
 describe("Systems workspace", () => {
+  it("ignores a clipboard write that settles after the selected machine disappears", async () => {
+    let inventory = [host, offline];
+    const { controller } = harness(
+      async () => inventory,
+      () => [],
+    );
+    const { page } = await mount(controller);
+    await waitForSolid(() => expect(controller.loading()).toBe(false));
+    controller.select(offline.id);
+    await waitForContent(page, "h1", "Offline laptop");
+    const pending = Promise.withResolvers<void>();
+    const writeText = vi.fn(() => pending.promise);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      page.querySelector<HTMLButtonElement>(".systems-copy")!.click();
+      expect(writeText).toHaveBeenCalledOnce();
+      inventory = [host];
+      await controller.refresh("manual");
+      await waitForSolid(() => expect(page.querySelector(".systems-copy")).toBeNull());
+      pending.resolve();
+      await pending.promise;
+      await waitForSolid(() => expect(page.textContent).not.toContain("Couldn’t copy"));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reports a blocked identifier copy and clears the warning after a successful retry", async () => {
+    const { controller } = harness();
+    const { page } = await mount(controller);
+    await waitForSolid(() => expect(controller.loading()).toBe(false));
+    controller.select(offline.id);
+    await waitForContent(page, "h1", "Offline laptop");
+    const writeText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("blocked"))
+      .mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      const button = page.querySelector<HTMLButtonElement>(".systems-copy")!;
+      button.click();
+      await waitForSolid(() => expect(page.textContent).toContain("Couldn’t copy"));
+      button.click();
+      await waitForSolid(() => expect(page.textContent).not.toContain("Couldn’t copy"));
+      expect(writeText.mock.calls).toEqual([["offline"], ["offline"]]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     { includeGateway: false, expected: "—", online: 1 },
     { includeGateway: true, expected: "≥4", online: 2 },

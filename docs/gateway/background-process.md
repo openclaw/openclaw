@@ -53,7 +53,7 @@ Commands sent to a remote node (`host=node`) run to completion and never create 
 - A hidden subagent's services stop when the subagent finishes. To keep a service, start it from the parent session.
 - When a one-shot `openclaw agent --local` run ends, its services keep running and are printed.
 - Processes a command leaves behind (`cmd &`, `nohup`, `setsid`, `disown`, or a daemon such as `nginx`) are reported with a session ID, so you can stop them. Their later output is discarded; redirect it to a file to keep it.
-- On macOS, a process that leaves the command's process group (`setsid`, `tmux new -d`) is not tracked. Stop it yourself. It does not keep the command's [secret egress proxy](/gateway/secrets/secret-store-and-egress) access open, so later requests can fail with `407`.
+- On macOS, a process that leaves the command's process group (`setsid`, `tmux new -d`) is not tracked. Stop it yourself. It does not keep the command's [secret egress proxy](/gateway/secrets/secret-store-and-egress) access open, so later requests can fail with `407`. If it needs no stored secret, start it with [`secretProxy: false`](/gateway/secrets/secret-store-and-egress#run-a-command-without-the-proxy).
 - A `pty` request can fall back to a non-terminal process with a warning. OpenClaw cloud workers always do.
 
 ### Output retention
@@ -131,11 +131,12 @@ Otherwise the service runs as an ordinary command with no error, and a restart r
 - sandbox, node, worker, and Windows execution
 - incognito sessions
 - `pty: true`
-- any service while the [secret egress proxy](/gateway/secrets#secret-egress-proxy) is enabled
+- any service that uses the [secret egress proxy](/gateway/secrets#secret-egress-proxy). To survive a restart, start it with [`secretProxy: false`](/gateway/secrets/secret-store-and-egress#run-a-command-without-the-proxy)
 
 What to expect:
 
 - After a restart, `process` commands work with the same session IDs. The command is never run twice.
+- Removing a member of an OpenClaw ID v2 claw stops the services they started, also after a restart. The Gateway logs a warning if one may still run. Services started before this was recorded can lack a known starter. They keep running, and the warning lists their units and the command to stop them.
 - A host reboot, or logging out on macOS, ends durable services. OpenClaw does not enable linger.
 - Interactive input is refused. Use `pty: true` if the service needs input; it then runs as an ordinary command.
 - Output goes to a log under `$OPENCLAW_STATE_DIR/processes/`. The log has no size limit and can contain anything the command prints, including secrets. It is deleted when the finished session expires.
@@ -178,6 +179,7 @@ After a crash, detached processes may survive. Check for them before you repeat 
 
 - `process` sees commands from its own session and parent sessions of the same agent. It does not see sibling sessions or other agents. Participants can only list, poll, and read logs.
 - `kill` returns `cancellationRequested: true` before the process has stopped. Use `poll` to confirm. `finalizationFailed: true` means cleanup failed.
+- Use the full session ID, including the suffix after `:`. If you leave the suffix out, `process` does nothing and lists the full IDs of the matching commands you can access.
 - An unknown session ID does not prove that the process stopped.
 - `waitingForInput` appears when a session accepts input and has been idle for 15 seconds. Read `log` first, then send input.
 - `log` without `offset` and `limit` returns the last 200 lines. With only `offset`, it returns everything from that line.

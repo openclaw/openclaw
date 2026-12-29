@@ -180,6 +180,23 @@ export type CliBackendInputImage = {
   mimeType: string;
 };
 
+export type CliBackendInputSessionStdin = {
+  write: (data: string) => void;
+  end: () => void;
+};
+
+export type CliBackendInputSession = {
+  output?: CliBackendConfig["output"];
+  args: (args: readonly string[]) => readonly string[];
+  start: (io: {
+    stdin: CliBackendInputSessionStdin;
+    cwd: string;
+    promptSubmitted: () => void;
+    finished: () => void;
+  }) => void;
+  readStdout: (chunk: string) => string;
+};
+
 export type CliBackendTurnInterrupt = {
   interrupt(reason: "yield" | "source_reply"): Promise<void>;
 };
@@ -419,6 +436,11 @@ type CliBackendPluginBase = {
         output?: CliBackendConfig["output"];
       }
     | undefined;
+  openInputSession?: (input: {
+    prompt: string;
+    images: readonly CliBackendInputImage[];
+    cwd: string;
+  }) => CliBackendInputSession | undefined;
   validateExecution?: (input: {
     command: string;
     leadingArgv: readonly string[];

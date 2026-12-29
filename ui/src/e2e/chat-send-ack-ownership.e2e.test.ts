@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { exactButton } from "./chat-flow.test-support.ts";
+import { advancePastPointerSendGuard } from "./chat-run-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI input ACK ownership" });
@@ -15,6 +16,9 @@ suite.define(() => {
   ])("$ownership survives a steer $status receipt", async ({ ownership, status }) => {
     await suite.withPage({ viewport: { width: 1200, height: 800 } }, async ({ page }) => {
       const sessionKey = "agent:main:main";
+      if (ownership === "adopted-a") {
+        await page.clock.install();
+      }
       const gateway = await installMockGateway(page, { sessionKey });
       const chat = (payload: Record<string, unknown>) =>
         gateway.emitGatewayEvent("chat", { sessionKey, ...payload });
@@ -103,7 +107,7 @@ suite.define(() => {
         await chat({ runId, seq: 2, state: "delta", deltaText: " Still streaming." });
         await bubble(`${progress} Still streaming.`).waitFor();
         await composer.fill("");
-        await page.waitForTimeout(750);
+        await advancePastPointerSendGuard(page);
         await stop.click();
         const aborted = await gateway.waitForRequest("sessions.abort");
         expect(aborted.params).toEqual({ key: sessionKey, userInitiated: true });

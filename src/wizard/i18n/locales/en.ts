@@ -338,6 +338,11 @@ export const en = {
       laneCustomLabel: "Custom setup",
       laneCustomHint: "Walk through every setup option.",
       quickstartKeepRunningQuestion: "Keep OpenClaw running in the background?",
+      quickstartKeepRunningTitle: "Background service",
+      quickstartKeepRunningDetailsForeground:
+        "Yes: Installs and starts the Gateway as a background service so your apps and browser stay connected.\nNo: Keeps the Gateway in this terminal until you press Ctrl+C. You can install the background service later.",
+      quickstartKeepRunningDetails:
+        "Yes: Installs and starts the Gateway as a background service so your apps and browser stay connected.\nNo: Skips installing the background service. Install it later with the command below.",
       quickstartDashboard: "Dashboard: {url}",
       quickstartForeground: "Gateway is running in the foreground. Press Ctrl+C to stop.",
       quickstartBackground: "To keep the Gateway running in the background later: {command}",
@@ -362,6 +367,8 @@ export const en = {
       browserHandoffContinuing: "Dashboard connected — continuing in your browser.",
       browserHandoffCopy:
         "Open this URL in your browser:\n\n{url}\n\nWaiting for the dashboard to connect…",
+      browserHandoffCopyTerminal:
+        "Open this URL in your browser:\n\n{url}\n\nWaiting up to {duration} for the dashboard, then setup continues in this terminal.",
       browserHandoffOpening: "Opening the Control UI dashboard and waiting for it to connect…",
       browserHandoffReady: "Your browser is ready — I'll be in Settings.",
       browserHandoffTitle: "Continue in your browser",
@@ -394,7 +401,7 @@ export const en = {
       failureAuth: "Authentication failed. Sign in again or check the key.",
       failureBilling: "Billing is not active for this model or account.",
       failureFormat: "The model did not return a usable reply.",
-      failureRateLimit: "The provider is rate-limiting requests. Try again shortly.",
+      failureRateLimit: "The provider is limiting requests.",
       failureTimeout: "The completion timed out.",
       failureUnavailable: "This AI route is not available right now.",
       failureUnknown: "The completion failed for an unknown reason.",
@@ -403,6 +410,20 @@ export const en = {
       savedSignInModelNoProfile: "Enter only the model ID. The saved sign-in stays the same.",
       savedSignInModelNotFound:
         'This model was not found. To try another model with a saved sign-in, choose "{group}" below.',
+      howToStart: "Do you already pay for an AI subscription?",
+      howToStartSubscription: "Yes, use my subscription",
+      howToStartSubscriptionHint: "ChatGPT, Claude, Copilot and others",
+      howToStartFree: "No, start free",
+      howToStartFreeHint: "{provider} sign-in, no card needed",
+      howToStartApiKey: "I have an API key",
+      howToStartLocal: "Run a model on this computer",
+      howToStartSkip: "Skip for now",
+      freeStartTitle: "Start free",
+      freeStartDetails:
+        "You will sign in to {provider} in your browser. No card is needed.\nFree models have a daily limit, and some may use your messages for training. Avoid sending anything private.\nYou can connect a subscription or another provider at any time.",
+      savedFreeSignIn: "You already signed in to {provider}. How do you want to continue?",
+      savedFreeSignInCheck: "Reuse my existing account",
+      savedFreeSignInNew: "Sign in with a different account",
       foundNothing: "No existing AI access was detected on this machine.",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "Recommended installs",

@@ -1138,6 +1138,58 @@ it.each([
   },
 );
 
+it("delivers a Goal during the active reply with an earlier saving PDF", async ({ signal }) => {
+  const { host, attachments, dataUrls, wire, send } = stopFileFixture("First PDF");
+  const owner = chatOutboxOwner(host);
+  onTestFinished(owner.subscribe(host));
+  host.currentSessionId = "incarnation-a";
+  host.chatAttachments = [attachments[1]!];
+  const gate = holdPayloadWrite();
+  const first = handleSendChat(host, undefined, { followUpMode: "queue" });
+  onTestFinished(async () => {
+    gate.release.resolve();
+    await first;
+  });
+  await enteredBeforeSettling(gate.entered.promise, first);
+  const pdf = expectDefined([...owner.admissions.waitingRows()][0], "saving PDF");
+  host.chatAttachments = [];
+  const text = "Verify the release checklist";
+  handleChatDraftChange(host, text);
+  const intent = { kind: "session-goal-start", version: 1, issuedAtMs: 1_788_000_000_000 } as const;
+  send.mockImplementationOnce((params) => ({
+    runId: requireRecord(params, "Goal").idempotencyKey,
+    status: "started",
+    messageSeq: 1,
+  }));
+  const goal = handleSendChat(
+    host,
+    undefined,
+    { intent, followUpMode: "queue" },
+    new Event("click"),
+  );
+  expect(await withinTest(goal, signal)).toBe(true);
+  expect(wire()).toMatchObject([{ message: text, intent, sessionId: "incarnation-a" }]);
+  expect(wire()[0]).not.toHaveProperty("queueMode");
+  expect(wire()[0]?.attachments).toBeUndefined();
+  handleChatDraftChange(host, "Keep drafting");
+  gate.release.resolve();
+  expect(await withinTest(first, signal)).toBe(true);
+  expect(host.chatRunId).toBe("active-run");
+  expect(wire()).toHaveLength(1);
+  host.chatRunId = null;
+  await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+  expect(wire()).toMatchObject([
+    { message: text, intent },
+    {
+      message: "First PDF",
+      idempotencyKey: pdf.sendRunId,
+      attachments: [{ fileName: "brief.pdf", content: dataUrls[1]!.split(",")[1] }],
+    },
+  ]);
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+  expect(host.chatMessage).toBe("Keep drafting");
+});
+
 function submitComposerSteer(
   host: ChatHost,
   onOutboxAdmitted?: ChatSendSubmitOptions["onOutboxAdmitted"],

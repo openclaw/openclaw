@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
@@ -20,6 +21,20 @@ type NodeStartupTlsEnvironment = {
   NODE_EXTRA_CA_CERTS?: string;
   NODE_USE_SYSTEM_CA?: string;
 };
+
+export function anchorShellNodeExtraCaCerts<T extends EnvMap>(
+  env: T,
+  shellCa: string | undefined,
+  cwd = process.cwd(),
+): T {
+  const ca = env.NODE_EXTRA_CA_CERTS;
+  if (shellCa === undefined || ca !== shellCa || !ca.trim() || path.isAbsolute(ca)) {
+    return env;
+  }
+  const leadingDot = path.sep === "\\" ? /^(?:\.[\\/]+)+/u : /^(?:\.\/+)+/u;
+  const anchored = `${cwd}${path.sep}${ca.replace(leadingDot, "")}`;
+  return fs.existsSync(anchored) ? { ...env, NODE_EXTRA_CA_CERTS: anchored } : env;
+}
 
 export function resolveRetainedNodeExtraCaCerts(
   current: EnvMap,

@@ -1,8 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { ProgressContinuationDraft } from "../../../channels/progress-continuation.js";
-import { onAgentEventForRun, type AgentEventPayload } from "../../../infra/agent-events.js";
 import type { AcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import { formatSubagentProgressReference } from "../../agent-activity-presentation.js";
+import { followRunToolActivity } from "../../run-tool-activity.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isSubagentDeliveryClosed } from "./subagent-delivery-state.js";
 import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
@@ -47,30 +47,6 @@ function currentRow(
   );
 }
 
-function projectActivity(event: AgentEventPayload, itemId: string): ProgressItem | undefined {
-  const { data } = event;
-  if (
-    event.stream !== "item" ||
-    data.kind !== "tool" ||
-    data.hideFromChannelProgress === true ||
-    data.suppressChannelProgress === true ||
-    typeof data.name !== "string" ||
-    !/^[\w.:-]{1,120}$/.test(data.name) ||
-    typeof data.status !== "string" ||
-    !["running", "completed", "failed", "blocked", "skipped"].includes(data.status)
-  ) {
-    return undefined;
-  }
-  const status = data.status;
-  return {
-    itemId,
-    kind: "tool",
-    name: data.name,
-    phase: status === "running" ? "update" : "end",
-    status,
-  };
-}
-
 function projectChild(entry: SubagentRunRecord): ProgressItem {
   const paused = isSubagentPausedByYield(entry);
   const ended = entry.execution.status === "terminal" && !paused;
@@ -103,15 +79,6 @@ function projectChild(entry: SubagentRunRecord): ProgressItem {
   };
 }
 
-function follow(live: LiveDraft, runId: string, itemId: string): () => void {
-  return onAgentEventForRun(runId, (event) => {
-    const item = projectActivity(event, itemId);
-    if (item) {
-      live.draft.push(item);
-    }
-  });
-}
-
 function track(live: LiveDraft, entries: readonly SubagentRunRecord[]): void {
   for (const entry of entries) {
     const id = taskId(entry);
@@ -122,7 +89,7 @@ function track(live: LiveDraft, entries: readonly SubagentRunRecord[]): void {
       childSessionKey: entry.childSessionKey,
       childAgentId: entry.childAgentId,
       row: entry,
-      stopEvents: follow(live, entry.runId, `${id}:tool`),
+      stopEvents: followRunToolActivity(live.draft, entry.runId, `${id}:tool`),
     });
     liveByTask.set(id, live);
     live.draft.push(projectChild(entry));
@@ -155,7 +122,7 @@ function reconcile(live: LiveDraft): void {
     }
     if (row.runId !== member.row.runId) {
       member.stopEvents();
-      member.stopEvents = follow(live, row.runId, `${id}:tool`);
+      member.stopEvents = followRunToolActivity(live.draft, row.runId, `${id}:tool`);
     }
     member.row = row;
     live.draft.push(projectChild(row));
@@ -200,7 +167,7 @@ export async function withSubagentProgressDraft<T>(
     return await run();
   }
   liveByWake.set(wakeRunId, live);
-  const stopEvents = follow(live, wakeRunId, "requester:tool");
+  const stopEvents = followRunToolActivity(live.draft, wakeRunId, "requester:tool");
   try {
     return await run();
   } finally {

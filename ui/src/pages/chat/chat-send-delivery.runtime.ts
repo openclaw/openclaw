@@ -365,6 +365,10 @@ export async function sendPreparedChatQueueItem(
       }
 
       const sendTiming = getControlUiSendTiming(runId);
+      const steering =
+        isVisible() &&
+        hasDirectSessionRun(host) &&
+        (prepared.queueMode === "steer" || (prepared.intent && waitingForInjection === true));
       const finishTiming = (outcome: ReturnType<typeof classifyControlUiErrorOutcome>) => {
         if (outcome && isVisible()) {
           sendTiming?.finish(outcome);
@@ -388,9 +392,8 @@ export async function sendPreparedChatQueueItem(
             : expectedLeafEntryId === undefined && sendingItem.sessionId
               ? null
               : expectedLeafEntryId;
-        const steering = prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
         const steersSessionRun = steering && !host.chatRunId;
-        if (steering) {
+        if (steering && isVisible()) {
           const projectedMessage = buildSubmittedUserMessage();
           if (projectedMessage) {
             steerSubmission = host.chatSubmissions.retain({
@@ -662,7 +665,7 @@ export async function sendPreparedChatQueueItem(
         if (steerSubmission) {
           steerSubmission.pending = false;
         }
-        if (prepared.queueMode === "steer" && isVisible()) {
+        if ((prepared.queueMode === "steer" || steerSubmission) && isVisible()) {
           reduceChatSessionProjection(
             host,
             { type: "sendFailed", runId },

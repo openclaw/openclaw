@@ -6,10 +6,18 @@ read_when:
   - You are enabling the optional autoreview tool
 ---
 
-`autoreview` is an optional tool that lets a sandboxed agent run the
-[Auto Review skill](https://github.com/openclaw/agent-skills/tree/main/skills/autoreview)
-on its repository changes. The review runs on the Gateway, so provider credentials never
-enter the sandbox. The reviewer has no host tools and no access to your workspace.
+Choose the setup that matches where you run the review.
+
+- **Local Python skill.** Review a repository from your shell with the
+  [shared Auto Review skill](https://github.com/openclaw/agent-skills/tree/main/skills/autoreview).
+- **Native development CLI.** Build the standalone CLI and export its matching skill with the
+  [native Auto Review setup](https://github.com/openclaw/autoreview#install-the-matching-development-skill).
+- **OpenClaw sandbox.** Enable the bundled [Auto Review plugin](/plugins/reference/autoreview) and
+  install the shared Python skill or a native guest build. The plugin adds the optional
+  `autoreview` tool for sandboxed agents.
+
+For sandboxed reviews, the Gateway runs the reviewer and keeps provider credentials outside
+the sandbox. The reviewer has no host tools and no access to your workspace.
 
 ## Enable
 
@@ -24,7 +32,9 @@ deny rules still apply.
 }
 ```
 
-Install the Auto Review skill in one of these places:
+## Install a sandbox skill
+
+Install the shared Python skill or the complete native development skill in one of these places:
 
 - `~/.agents/skills/autoreview` for the Gateway user, if the Gateway uses its default state directory
 - A managed skill installation
@@ -38,6 +48,8 @@ The sandbox must:
 
 A skill named `autoreview` inside the repository does not count. If the tool is unavailable,
 check these points. Do not give the agent host shell access instead.
+
+### Native guest build
 
 Choose a native build for the **sandbox guest's OS and architecture**. Development build
 [`097c8b4`](https://github.com/openclaw/autoreview/blob/097c8b4082721a2fe5c25b5ddb0eb984925460af/skills/autoreview/SKILL.md)
@@ -61,7 +73,7 @@ defaults: `mode`, `base`, `commit`, `model`, `thinking`, `maxPriority`, `passes`
 `sourceContextFiles`. File paths are relative to the sandbox repository.
 
 - **Model:** you must be allowed to use an explicit `model`; otherwise the call fails. If you cannot use the skill's default model, your own default is used. A failed review is not retried with another model.
-- **Time:** `timeoutSeconds` limits each review pass and the whole call. Without it, each pass uses `agents.defaults.timeoutSeconds`. A review started from `/btw` has a ten-minute limit. Stop cancels the review.
+- **Time:** `timeoutSeconds` limits each review pass and the whole call. Host deadlines are capped at 2,147,000 seconds (about 24.9 days); larger values use that ceiling. Without it, each pass uses `agents.defaults.timeoutSeconds`. A review started from `/btw` has a ten-minute limit. Stop cancels the review.
 - **Result:** a report and a status. Findings are a normal result; a failed or incomplete review is an error.
 - **Size:** reports are limited to 8 MiB. Split a larger review. A large report from a direct tool call may need [Code Mode](/tools/code-mode).
 

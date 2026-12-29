@@ -173,14 +173,30 @@ it("loads dictation and Talk relay errors only with their owners", async () => {
   expect(en.chat.composer).toBe(composer);
 });
 
+it("loads search and decision labels when the decision picker opens first", async () => {
+  const { manager } = await loadI18n();
+  await import("../components/solid/decision-model-picker.tsx");
+  expect(manager.t("chat.modelControls.decisionLabel")).toBe("Decision model");
+  expect(manager.t("chat.modelControls.searchModels")).toBe("Search models");
+});
+
 it("loads picker auth copy without loading Settings and preserves later Settings copy", async () => {
   const { manager } = await loadI18n({
     channels: { hub: { setUp: "Einrichten" } },
     modelProviders: { status: { apiKey: "API-Schlüssel" } },
   });
+  await import("../pages/chat/components/chat-model-picker.tsx");
+  const emptySearch = "chat.modelControls.noMatchingModels";
+  expect(manager.t("chat.modelControls.searchModels")).toBe("Search models");
+  expect(manager.t(emptySearch)).toBe(emptySearch);
+  const decision = "chat.modelControls.decisionLabel";
+  expect(manager.t(decision)).toBe(decision);
   await manager.setLocale("de");
   await import("../pages/chat/components/chat-model-picker-panel.tsx");
 
+  expect(manager.t(emptySearch)).toBe("No models match your search");
+  expect(manager.t("chat.modelControls.audioInput")).toBe("Audio input");
+  expect(manager.t(decision)).toBe(decision);
   expect(manager.t("modelProviders.status.apiKey")).toBe("API-Schlüssel");
   expect(manager.t("channels.hub.setUp")).toBe("Einrichten");
   expect(manager.t("modelProviders.noMatches")).toBe("modelProviders.noMatches");
@@ -194,6 +210,8 @@ it("loads picker auth copy without loading Settings and preserves later Settings
   registerModelProviderAuthEnglish();
   expect(manager.t("modelProviders.noMatches")).toBe("No providers match your search.");
   expect(manager.t("modelProviders.status.ok")).toBe("Signed in");
+  expect(manager.t(decision)).toBe("Decision model");
+  expect(manager.t(emptySearch)).toBe("No models match your search");
 });
 
 it.each([false, true])(

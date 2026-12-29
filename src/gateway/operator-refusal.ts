@@ -40,9 +40,9 @@ const refusalCauses = {
     nextStep: "Ask the Gateway owner to do it.",
   },
   "session-owner-required": {
-    why: "This request is not from the owner's trusted agent to one of its independent workers.",
+    why: "The trusted agent cannot act for the Gateway owner on this request.",
     nextStep:
-      "Send to a worker this agent started, with mode followup or steer. Omit the user field.",
+      "Ask the Gateway owner to start a non-sandboxed turn with the trusted agent. Omit the user field.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
@@ -132,6 +132,10 @@ const refusalCauses = {
     why: "Running, enabling, or changing a host command requires administrator access.",
     nextStep: "Ask an administrator with operator.admin to perform this action.",
   },
+  "automation-owner-account-run": {
+    why: "This automation runs on its owner's personal account.",
+    nextStep: "Ask its owner or an administrator to run it.",
+  },
   "automation-shared-owner-required": {
     why: "Only the OpenClaw ID owner signed in as Shared owner with administrator access can take ownership this way.",
     nextStep: "Select an available personal profile instead.",
@@ -158,6 +162,11 @@ const refusalCauses = {
     why: "Its pinned inference account no longer exists.",
     nextStep:
       "Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
+  },
+  "automation-channel-and-gateway": {
+    why: "This automation has no recorded creator channel. Chat access alone can't renew its original Gateway authorization.",
+    nextStep:
+      'To run under the channel account, pause the original on the Automations page. Then recreate it in the original chat with the same tools and toolsAllowMode set to "exact".',
   },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
@@ -270,6 +279,15 @@ const automationEditMessages = {
     "This automation is paused until the new owner accepts it. Ask them to choose “Accept and use my account”.",
   changed:
     "This automation changed after it was approved. Create a new one with the instructions you want.",
+  owner: "Only this automation’s owner or an administrator can change it.",
+  takeOwnership:
+    "To change what this automation does, take ownership of it on the Automations page first.",
+  separately: "Change this automation’s owner and what it does in separate saves.",
+  enableSeparately: "Save this change first, then turn the automation on.",
+  ownerApproval:
+    "This automation changed after its owner approved it. Ask the owner to review and save it again.",
+  ownAuthorization:
+    "This automation has its own script, app or process authorization, so only its owner can change what it does. Make your own copy instead.",
   device:
     "You can’t save this automation on this device. Open it on a device signed in to the owner’s account.",
 };
@@ -304,6 +322,12 @@ export class GatewaySecretChangedRefusal extends OperatorRefusalError {
 }
 
 export class CronPermissionRefusal extends OperatorRefusalError {}
+
+export function refuseCronOwnerAccountRun(): CronPermissionRefusal {
+  return new CronPermissionRefusal("automation-owner-account-run", {
+    action: "run this automation",
+  });
+}
 
 export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalError {
   return new OperatorRefusalError("automation-account-missing", {

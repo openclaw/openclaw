@@ -46,7 +46,7 @@ import {
   getPendingStoredChatPickerPatch,
 } from "./chat-settings-patches.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
-import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
+import { hasOpenSessionTurn, isChatBusy } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
 export { settleDeliverySettings };
@@ -289,7 +289,7 @@ export async function deliverChatQueueItem(
         visible &&
         !admittedItem.queueMode &&
         !sendOptions.allowActiveRunSend &&
-        (isChatBusy(host) || hasDirectSessionRun(host))
+        (isChatBusy(host) || hasOpenSessionTurn(host))
       ) {
         const parked = finishChatDeliveryAdmission(host, admittedItem, storageMode, sendOptions);
         if (typeof parked === "string") {

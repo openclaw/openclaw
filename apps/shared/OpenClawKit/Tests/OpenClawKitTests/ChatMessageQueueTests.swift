@@ -191,27 +191,26 @@ struct ChatMessageQueueViewModelTests {
         }
     }
 
-    @Test func `an unsent message restored from the outbox waits until its chat request starts`() async throws {
+    @Test func `an unsent message restored on startup waits until its chat request starts`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
             try? databases.close()
             try? FileManager.default.removeItem(at: directory)
         }
+        let command = outboxTestCommand(
+            id: UUID().uuidString, text: "Here is the clip", createdAt: Date().timeIntervalSince1970)
+        #expect(await store.enqueueCommand(command))
         let transport = OutboxTestTransport(healthy: true)
-        let model = await makeOutboxViewModel(transport: transport, outbox: store)
-        defer { model.detachTransport() }
         let gate = OutboxTestGate()
         await transport.state.update {
             $0.sendGate = gate
             $0.staleHistoryRows = []
         }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
         model.load()
         await model.bootstrapTask?.value
         await waitForObservedState { model.hasRestoredOutboxMessages && model.healthOK }
-        let command = outboxTestCommand(
-            id: UUID().uuidString, text: "Here is the clip", createdAt: Date().timeIntervalSince1970)
-        #expect(await store.enqueueCommand(command))
-        await model.restoreOutboxMessages(session: model.currentSessionSnapshot())?.value
         await gate.waitUntilStarted()
         let message = try #require(model.messages.first { $0.idempotencyKey == "\(command.id):user" })
         #expect(model.outboxSendContextByMessageID[message.id]?.waitsForReply == true)
@@ -403,7 +402,7 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.held.map(\.id) == [message.id])
     }
 
-    @Test func `a released message keeps its place after the reply when the outbox lets it go`() {
+    @Test func `a released message keeps its place after the reply when the outbox lets it go`() async {
         let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         defer { model.detachTransport() }
         let question = OpenClawChatMessage(
@@ -471,6 +470,37 @@ struct ChatMessageQueueViewModelTests {
         #expect(model.messageQueue.transcript(model.messages).map(\.id) == gatewayOrder.map(\.id))
         model.handleOutboxChange(.confirmed(gatewayID: "gateway", id: "b"))
         #expect(model.messages.map(\.id) == gatewayOrder.map(\.id))
+
+        // Another message still waits: it stays behind the released one, not ahead of the reply.
+        model.replaceMessages([question, followUp, later, answer])
+        for (message, run) in [(followUp, "b"), (later, "c")] {
+            model.outboxCommandIDsByMessageID[message.id] = run
+            model.outboxMessageIDsByCommandID[run] = message.id
+            model.outboxStatesByMessageID[message.id] = .confirming
+            model.outboxSendContextByMessageID[message.id] = (mode: .followup, waitsForReply: true)
+        }
+        model.handleOutboxChange(.confirmed(gatewayID: "gateway", id: "b"))
+        #expect(model.messages.map(\.id) == [question, answer, followUp, later].map(\.id))
+
+        // Both were answered while the app was away: history brings them in order, and they stay there.
+        let followUpAnswer = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "text", text: "The tile museum is open on Saturday.")],
+            timestamp: 3,
+            idempotencyKey: "b")
+        let answered = [question, answer, followUp, followUpAnswer, later, laterAnswer]
+        model.replaceMessages(answered)
+        for (message, run) in [(followUp, "b"), (later, "c")] {
+            model.outboxCommandIDsByMessageID[message.id] = run
+            model.outboxMessageIDsByCommandID[run] = message.id
+            model.outboxStatesByMessageID[message.id] = .confirming
+            model.outboxSendContextByMessageID[message.id] = (mode: .followup, waitsForReply: true)
+        }
+        await model.confirmOutboxCommandsNow(in: answered)
+        for run in ["b", "c"] {
+            model.handleOutboxChange(.confirmed(gatewayID: "gateway", id: run))
+            #expect(model.messages.map(\.id) == answered.map(\.id))
+        }
     }
 
     enum MergedRow: CaseIterable { case withReceipts, beforeReceipts, offPage }

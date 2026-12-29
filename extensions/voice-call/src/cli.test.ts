@@ -269,6 +269,25 @@ describe("voice-call CLI status fallback", () => {
     }
   });
 
+  it("keeps standalone DTMF on the manager when the Gateway cannot be reached", async () => {
+    callGatewayFromCliMock.mockRejectedValue(gatewayTransportError());
+    const sendDtmf = vi.fn(async () => {
+      throw new Error("Synthetic carrier refusal");
+    });
+    const program = buildProgram(
+      {},
+      async () =>
+        ({
+          manager: { sendDtmf },
+          stop: async () => {},
+        }) as never,
+    );
+    await expect(
+      runCli(program, ["dtmf", "--call-id", "call-1", "--digits", "ww123#"]),
+    ).rejects.toThrow("Synthetic carrier refusal");
+    expect(sendDtmf).toHaveBeenCalledWith("call-1", "ww123#");
+  });
+
   it("explains a standalone webhook port collision", async () => {
     callGatewayFromCliMock.mockRejectedValue(gatewayTransportError());
     const ensureRuntime = vi.fn(async () => {

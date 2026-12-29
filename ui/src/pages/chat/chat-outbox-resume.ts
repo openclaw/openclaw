@@ -37,14 +37,15 @@ export function deferResumedChatQueueItem(
   host: ChatHost,
   scope: StoredChatOutboxScope,
   item: ChatQueueItem,
-  options?: { explicitSteer?: ChatQueueItem; submitSteer?: boolean },
+  options?: { explicitSteer?: ChatQueueItem; submitSteer?: boolean; allowActiveRunSend?: boolean },
 ): boolean {
   const steered =
     item.queueMode === "steer" &&
     (options?.submitSteer === true ||
       (options?.explicitSteer !== undefined &&
         sameQueuedDeliveryVersion(item, options.explicitSteer)));
-  const predecessor = chatOutboxOwner(host).admissions.deliveryBarrier(host, scope, item, steered);
+  const priority = steered || Boolean(item.intent && options?.allowActiveRunSend);
+  const predecessor = chatOutboxOwner(host).admissions.deliveryBarrier(host, scope, item, priority);
   if (!predecessor) {
     return false;
   }

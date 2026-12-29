@@ -95,7 +95,6 @@ it.each([
         awaitHistory: true,
         scheduleScroll: false,
       });
-      await vi.waitFor(() => expect(state.chatModelCatalog).toEqual(catalog.models));
       expect(composer()).toEqual(saved);
       history.resolve({
         sessionId: "session",
@@ -113,6 +112,7 @@ it.each([
         metadata: { commands: [] },
       });
       await pending;
+      await vi.waitFor(() => expect(state.chatModelCatalog).toEqual(catalog.models));
       await vi.waitFor(() => expect(composer()?.name).toBe("Saved model"));
       const remembered = composer();
       const liveModel = {
