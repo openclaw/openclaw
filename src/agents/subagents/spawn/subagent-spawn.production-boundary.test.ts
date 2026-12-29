@@ -915,13 +915,42 @@ describe("recursive spawn production boundary", () => {
     resumed: string,
   ) {
     const { prepareSystemAgentRunAdmission } = await import("../../admitted-run-context.js");
-    const { createMinimalRunAgentTurnParams } =
-      await import("../../../auto-reply/reply/agent-runner-execution.test-support.js");
+    const { createTestFollowupRun } =
+      await import("../../../auto-reply/reply/agent-runner.test-fixtures.js");
     const { prepareReplySubagentContinuation } =
       await import("../../../auto-reply/reply/agent-runner-subagent.js");
     const { bindGatewayContextResolver } =
       await import("../../../plugins/runtime/gateway-request-scope.js");
-    const turn = createMinimalRunAgentTurnParams();
+    const turn: import("../../../auto-reply/reply/agent-runner-execution.types.js").AgentTurnParams =
+      {
+        commandBody: "fix it",
+        followupRun: createTestFollowupRun(),
+        sessionCtx: { Provider: "whatsapp", MessageSid: "msg" },
+        opts: {},
+        typingSignals: {
+          mode: "message",
+          shouldStartImmediately: false,
+          shouldStartOnMessageStart: true,
+          shouldStartOnText: true,
+          shouldStartOnReasoning: false,
+          signalRunStart: vi.fn(async () => {}),
+          signalMessageStart: vi.fn(async () => {}),
+          signalTextDelta: vi.fn(async () => {}),
+          signalReasoningDelta: vi.fn(async () => {}),
+          signalToolStart: vi.fn(async () => {}),
+          signalExecutionActivity: vi.fn(async () => {}),
+        },
+        blockReplyPipeline: null,
+        blockStreamingEnabled: false,
+        resolvedBlockStreamingBreak: "message_end",
+        applyReplyToMode: (payload) => payload,
+        shouldEmitToolResult: () => true,
+        shouldEmitToolOutput: () => false,
+        pendingToolTasks: new Set<Promise<void>>(),
+        sessionKey: "main",
+        getActiveSessionEntry: () => undefined,
+        resolvedVerboseLevel: "off",
+      };
     turn.sessionKey = child.sessionKey;
     turn.storePath = bound.storePath;
     turn.getActiveSessionEntry = () => readSession(bound, child.sessionKey);
