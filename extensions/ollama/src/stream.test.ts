@@ -27,6 +27,7 @@ import {
   createOllamaStreamFn,
   isOllamaCompatProvider,
 } from "./stream-api.js";
+import type { OllamaLocalService } from "./stream-registration.js";
 import {
   createConfiguredOllamaCompatStreamWrapper,
   createConfiguredOllamaStreamFn,
@@ -816,28 +817,63 @@ describe("native Ollama reasoning", () => {
   });
 });
 
-it.each([STREAM_MODEL.baseUrl, "http://127.0.0.1:11435"])("vision auth at %s", async (baseUrl) => {
+it.each(
+  [STREAM_MODEL.baseUrl, "http://127.0.0.1:11435"].flatMap((baseUrl) => [
+    {
+      baseUrl,
+      mode: "authorization",
+      headerName: "authorization",
+      value: "Bearer vision-only",
+      bound: true,
+    },
+    { baseUrl, mode: "named", headerName: "x-api-key", value: "vision-only", bound: true },
+    { baseUrl, mode: "plain", headerName: "x-api-key", value: "vision-only", bound: false },
+  ]),
+)("keeps $mode vision auth scoped at $baseUrl", async ({ baseUrl, headerName, value, bound }) => {
   const model = { ...STREAM_MODEL, headers: { "x-chat-key": "chat-only" } };
+  const acquire = vi.fn<OllamaLocalService["acquire"]>(async () => ({ release: vi.fn() }));
   const options = {
     apiKey: "chat-only",
     headers: model.headers,
     requestEndpoint: {
       baseUrl,
-      headers: { authorization: "Bearer vision-only" },
-      originBoundHeaderNames: ["authorization"],
+      headers: { [headerName]: value },
+      ...(bound ? { originBoundHeaderNames: [headerName] } : {}),
     },
   };
   await successfulRequest(
     model,
     options,
     realContext,
-    createOllamaStreamFn(model.baseUrl, model.headers),
+    createConfiguredOllamaStreamFn({
+      model,
+      providerBaseUrl: model.baseUrl,
+      localService: { providerId: model.provider, acquire },
+    }),
   );
   const request = fetchWithSsrFGuardMock.mock.calls[0]?.[0];
+  const headers = new Headers(request.init.headers);
   expect(request.url).toBe(baseUrl + "/api/chat");
-  expect(request.originBoundHeaderNames).toEqual(["authorization"]);
-  expect(new Headers(request.init.headers).get("authorization")).toBe("Bearer vision-only");
-  expect(new Headers(request.init.headers).has("x-chat-key")).toBe(baseUrl === model.baseUrl);
+  expect(request.originBoundHeaderNames).toEqual(bound ? [headerName] : undefined);
+  expect(headers.get(headerName)).toBe(value);
+  expect(headers.get("authorization")).toBe(
+    headerName === "authorization" ? value : baseUrl === model.baseUrl ? "Bearer chat-only" : null,
+  );
+  expect(headers.has("x-chat-key")).toBe(baseUrl === model.baseUrl);
+  if (baseUrl === model.baseUrl) {
+    expect(acquire).toHaveBeenCalledOnce();
+    expect(acquire.mock.calls[0]?.[0]).toEqual({
+      providerId: model.provider,
+      baseUrl: model.baseUrl,
+      headers: {
+        "Content-Type": "application/json",
+        "x-chat-key": "chat-only",
+        Authorization: "Bearer chat-only",
+      },
+    });
+  } else {
+    expect(acquire).not.toHaveBeenCalled();
+  }
 });
 
 async function sentThinking(

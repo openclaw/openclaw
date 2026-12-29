@@ -529,26 +529,30 @@ function createRawOllamaStreamFn(
         );
         const exactModel = body.model;
         const requestBody = await applyProviderPayloadHook(options, body, model);
-        const headers =
-          omitNullRequestHeaders(
-            mergeTransportHeaders(
-              { "Content-Type": "application/json" },
-              providerOwnsEndpoint ? defaultHeaders : undefined,
-              providerOwnsEndpoint ? options?.headers : undefined,
-              endpoint?.headers,
-            ),
-          ) ?? {};
-        const endpointHasAuthorization =
-          endpoint?.headers &&
-          Object.keys(endpoint.headers).some((name) => name.toLowerCase() === "authorization");
-        if (
-          providerOwnsEndpoint &&
-          options?.apiKey &&
-          !endpointHasAuthorization &&
-          (!headers.Authorization || !isNonSecretApiKeyMarker(options.apiKey))
-        ) {
-          headers.Authorization = `Bearer ${options.apiKey}`;
-        }
+        const createHeaders = (endpointHeaders?: ModelRequestHeaders) => {
+          const headers =
+            omitNullRequestHeaders(
+              mergeTransportHeaders(
+                { "Content-Type": "application/json" },
+                providerOwnsEndpoint ? defaultHeaders : undefined,
+                providerOwnsEndpoint ? options?.headers : undefined,
+                endpointHeaders,
+              ),
+            ) ?? {};
+          const endpointHasAuthorization =
+            endpointHeaders &&
+            Object.keys(endpointHeaders).some((name) => name.toLowerCase() === "authorization");
+          if (
+            providerOwnsEndpoint &&
+            options?.apiKey &&
+            !endpointHasAuthorization &&
+            (!headers.Authorization || !isNonSecretApiKeyMarker(options.apiKey))
+          ) {
+            headers.Authorization = `Bearer ${options.apiKey}`;
+          }
+          return headers;
+        };
+        const headers = createHeaders(endpoint?.headers);
         const requestTimeoutMs = resolveOllamaRequestTimeoutMs(
           model,
           options as { requestTimeoutMs?: unknown; timeoutMs?: unknown } | undefined,
@@ -564,7 +568,11 @@ function createRawOllamaStreamFn(
           : undefined;
         const localServiceLease = await localService
           ?.acquire(
-            { providerId: localService.providerId, baseUrl, headers },
+            {
+              providerId: localService.providerId,
+              baseUrl,
+              headers: endpoint ? createHeaders() : headers,
+            },
             acquisitionDeadline?.signal,
           )
           .finally(acquisitionDeadline?.cleanup);

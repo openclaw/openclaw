@@ -947,47 +947,87 @@ describe("image tool implicit imageModel config", () => {
           : {}),
       },
     })),
-    {
-      name: "provider bearer with a URL-less named-auth model",
+    ...["provider", "image", "matching-image"].map((owner) => ({
+      name: `${owner} bearer with a URL-less named-auth model`,
+      models: [
+        ...(owner === "provider"
+          ? [
+              {
+                ...providerEntry,
+                request: {
+                  headers: { authorization: "stale" },
+                  auth: { mode: "authorization-bearer" as const, token: "vision-front" },
+                },
+              },
+            ]
+          : owner === "matching-image"
+            ? [providerEntry]
+            : []),
+        { ...modelEntry, request: { auth: namedAuth } },
+      ],
+      imageUrl: owner === "matching-image" ? providerEntry.baseUrl + "/" : "https://vision.example",
+      imageRequest: {
+        auth:
+          owner === "provider"
+            ? unavailableBearer
+            : { mode: "authorization-bearer" as const, token: "vision-front" },
+      },
+      timeoutMs: 300_000,
+      baseUrl: owner === "image" ? "https://vision.example" : providerEntry.baseUrl,
+      headers: { Authorization: "Bearer vision-front", "X-API-Key": "Key-vision-token" },
+    })),
+    ...["another-url", "provider-default", "provider-authorization"].map((override) => ({
+      name: "unused image-default bearer with " + override,
       models: [
         {
           ...providerEntry,
-          request: {
-            headers: { authorization: "stale" },
-            auth: { mode: "authorization-bearer" as const, token: "vision-front" },
-          },
+          ...(override === "provider-authorization"
+            ? { headers: { authorization: "vision-front" } }
+            : {}),
+          ...(override === "provider-default"
+            ? { request: { auth: { mode: "provider-default" as const } } }
+            : {}),
         },
         { ...modelEntry, request: { auth: namedAuth } },
       ],
-      imageUrl: "https://vision.example",
-      timeoutMs: 300_000,
-      baseUrl: providerEntry.baseUrl,
-      headers: { Authorization: "Bearer vision-front", "X-API-Key": "Key-vision-token" },
-    },
-    ...["legacy", "request", "auth"].map((override) => ({
-      name: "unused provider bearer replaced by model " + override + " Authorization",
-      models: [
-        { ...providerEntry, request: { auth: unavailableBearer } },
-        {
-          ...modelEntry,
-          headers: override === "legacy" ? { authorization: "vision-front" } : undefined,
-          request: {
-            headers: override === "request" ? { authorization: "vision-front" } : undefined,
-            auth:
-              override === "auth"
-                ? { mode: "header" as const, headerName: "authorization", value: "vision-front" }
-                : namedAuth,
-          },
-        },
-      ],
-      imageUrl: undefined,
+      imageUrl: override === "another-url" ? "https://vision.example" : providerEntry.baseUrl,
+      imageRequest: { auth: unavailableBearer },
       timeoutMs: 300_000,
       baseUrl: providerEntry.baseUrl,
       headers: {
-        authorization: "vision-front",
-        ...(override === "auth" ? {} : { "X-API-Key": "Key-vision-token" }),
+        "X-API-Key": "Key-vision-token",
+        ...(override === "provider-authorization" ? { authorization: "vision-front" } : {}),
       },
     })),
+    ...["provider", "image"].flatMap((owner) =>
+      ["legacy", "request", "auth"].map((override) => ({
+        name: `unused ${owner} bearer replaced by model ${override} Authorization`,
+        models: [
+          ...(owner === "provider"
+            ? [{ ...providerEntry, request: { auth: unavailableBearer } }]
+            : []),
+          {
+            ...modelEntry,
+            headers: override === "legacy" ? { authorization: "vision-front" } : undefined,
+            request: {
+              headers: override === "request" ? { authorization: "vision-front" } : undefined,
+              auth:
+                override === "auth"
+                  ? { mode: "header" as const, headerName: "authorization", value: "vision-front" }
+                  : namedAuth,
+            },
+          },
+        ],
+        imageUrl: owner === "image" ? providerEntry.baseUrl : undefined,
+        imageRequest: owner === "image" ? { auth: unavailableBearer } : undefined,
+        timeoutMs: 300_000,
+        baseUrl: providerEntry.baseUrl,
+        headers: {
+          authorization: "vision-front",
+          ...(override === "auth" ? {} : { "X-API-Key": "Key-vision-token" }),
+        },
+      })),
+    ),
     {
       name: "unused provider bearer without an image endpoint",
       models: [
@@ -1064,7 +1104,11 @@ describe("image tool implicit imageModel config", () => {
           agents: { defaults: { imageModel: { primary } } },
           tools: {
             media: {
-              image: { baseUrl: imageUrl, timeoutSeconds: 180 },
+              image: {
+                baseUrl: imageUrl,
+                timeoutSeconds: 180,
+                request: "imageRequest" in scenario ? scenario.imageRequest : undefined,
+              },
               models,
             },
           },

@@ -35,6 +35,7 @@ import {
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import {
   mergeProviderRequestHeaders,
+  normalizeBaseUrl,
   resolveProviderRequestConfig,
   sanitizeConfiguredProviderRequest,
 } from "../provider-request-config.js";
@@ -223,20 +224,32 @@ export async function runImagePrompt(params: {
                   }
                   let endpointEntry = transportEntry;
                   if (exact?.request?.auth?.mode === "header" && transportEntry !== exact) {
+                    const imageBaseUrl = normalizeBaseUrl(media?.image?.baseUrl);
+                    const baseUrl = normalizeBaseUrl(transportEntry?.baseUrl, imageBaseUrl);
+                    const inheritedAuth =
+                      transportEntry?.request?.auth ??
+                      (baseUrl === imageBaseUrl &&
+                      ![transportEntry?.headers, transportEntry?.request?.headers].some((headers) =>
+                        Object.keys(headers ?? {}).some(
+                          (name) => name.trim().toLowerCase() === "authorization",
+                        ),
+                      )
+                        ? media?.image?.request?.auth
+                        : undefined);
                     const preserveBearer =
-                      (transportEntry?.baseUrl?.trim() || media?.image?.baseUrl?.trim()) &&
+                      baseUrl &&
                       exact.request.auth.headerName.trim().toLowerCase() !== "authorization" &&
                       ![exact.headers, exact.request.headers].some((headers) =>
                         Object.keys(headers ?? {}).some(
                           (name) => name.trim().toLowerCase() === "authorization",
                         ),
                       ) &&
-                      transportEntry?.request?.auth?.mode === "authorization-bearer";
+                      inheritedAuth?.mode === "authorization-bearer";
                     const bearer = preserveBearer
                       ? resolveProviderRequestConfig({
                           provider,
                           request: sanitizeConfiguredProviderRequest({
-                            auth: transportEntry?.request?.auth,
+                            auth: inheritedAuth,
                           }),
                         }).headers?.Authorization
                       : undefined;
