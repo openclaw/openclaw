@@ -720,3 +720,89 @@ it.each([`${iso} (from archive)`, iso.slice(0, 10)])(
     expect(() => resolve(key)).toThrow("is ambiguous");
   },
 );
+
+it.each([-60_000, 60_000])(
+  "compares a labeled archived skip %i ms from the saved cursor",
+  (offset) => {
+    const saved = [key, iso, through + 1, original].join("\t");
+    const archived = new Date(through + offset).toISOString();
+    const notes = new Map([
+      [
+        1,
+        note(
+          1,
+          saved + "\n- " + key + " — skipped\n\nLast learned: " + archived + " (from archive)\n",
+        ),
+      ],
+    ]);
+    const checkpoint = () => conversationCheckpoints(notes, receipts)(key);
+    if (offset > 0) {
+      expect(checkpoint).toThrow(/saved checkpoint.*ambiguous/u);
+    } else {
+      expect(checkpoint().cursor).toMatchObject({ through, requestId: original });
+    }
+  },
+);
+
+it("preserves exact publication metadata beside a metadata-free decorated copy", () => {
+  const saved = [key, iso, through + 1, original, "truncated=2"].join("\t");
+  const duplicate = ["`" + key + "`", iso, "", original].join("\t");
+  const notes = new Map([[1, note(1, saved + "\n" + duplicate + "\n")]]);
+  const checkpoint = () => conversationCheckpoints(notes, receipts)(key);
+  expect(checkpoint().cursor).toEqual({
+    through,
+    requestId: original,
+    listedAt: through + 1,
+    truncatedCount: 2,
+  });
+  const result = checkpoint().write(
+    through,
+    through + 5,
+    original,
+    verified,
+    checkpoint().cursor?.truncatedCount,
+  );
+  expect(result.body).toContain("truncated=2");
+  expect(result.body).toContain(duplicate);
+  notes.set(1, note(1, result.body));
+  expect(checkpoint().cursor).toEqual({
+    through,
+    requestId: original,
+    listedAt: through + 5,
+    truncatedCount: 2,
+  });
+});
+
+it("retains published truncation when an equal-cutoff numbered note supplies only a marker", () => {
+  const saved = [key, iso, through + 1, original, "truncated=2"].join("\t");
+  const duplicate = ["`" + key + "`", iso, "", original].join("\t");
+  const markerOnly = [key, iso, through + 2].join("\t");
+  const root = note(1, saved + "\n" + duplicate + "\n");
+  const notes = new Map([
+    [1, root],
+    [2, note(2, markerOnly + "\n")],
+  ]);
+  const checkpoint = () => conversationCheckpoints(notes, receipts)(key);
+  expect(checkpoint().cursor).toEqual({
+    through,
+    requestId: original,
+    listedAt: through + 2,
+    truncatedCount: 2,
+  });
+  const result = checkpoint().write(
+    through,
+    through + 5,
+    original,
+    verified,
+    checkpoint().cursor?.truncatedCount,
+  );
+  expect(result.title).toBe(note(2, "").title);
+  expect(result.body).toContain("truncated=2");
+  notes.set(2, note(2, result.body));
+  expect(checkpoint().cursor).toEqual({
+    through,
+    requestId: original,
+    listedAt: through + 5,
+    truncatedCount: 2,
+  });
+});

@@ -237,11 +237,11 @@ function skipEvidence(lines: string[], index: number, remaining: string, explici
     }
     const reason = /^(?:[-*+] )?reason\s*[:=]/iu.test(next.trimStart());
     const progress = progressLine(next);
+    const namedProgress = explicit && namedLastProgressField.test(next.trimStart());
     const explicitContinuation =
       /^(?:[-*+] )?(?:through|cursor|timestamp|saved up to)\s*[:=]/iu.test(next) ||
-      (explicit &&
-        (namedLastProgressField.test(next) ||
-          (progress && /\p{L}/u.test(next.replace(timestamp, "")))));
+      namedProgress ||
+      (explicit && progress && /\p{L}/u.test(next.replace(timestamp, "")));
     if (
       !reason &&
       ((separated && !/^\s/u.test(next) && !explicitContinuation) ||
@@ -250,7 +250,7 @@ function skipEvidence(lines: string[], index: number, remaining: string, explici
       break;
     }
     separated = false;
-    if (progress) {
+    if (progress || namedProgress) {
       dates.push(...times(next));
     } else if (
       !reason &&
@@ -384,7 +384,23 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
   );
   const eligible = current.filter((entry) => (entry.coveredFrom ?? -Infinity) === widest);
   const ordinary = eligible.filter((entry) => !entry.refreshId);
-  const fallback = ordinary.findLast((entry) => entry.requestId) ?? ordinary[0];
+  let fallback = ordinary.findLast((entry) => entry.requestId) ?? ordinary[0];
+  // A metadata-free legacy copy is not a newer publication of the same receipt.
+  if (
+    fallback?.requestId &&
+    legacyTabs.includes(fallback) &&
+    fallback.listedAt === undefined &&
+    fallback.truncatedCount === undefined
+  ) {
+    const requestId = fallback.requestId;
+    fallback =
+      ordinary.findLast(
+        (entry) =>
+          entry.requestId === requestId &&
+          entries.includes(entry) &&
+          (entry.listedAt !== undefined || entry.truncatedCount !== undefined),
+      ) ?? fallback;
+  }
   const keepsBoundary = legacyTabs.some((entry) => entry.through === through);
   return {
     through,
@@ -414,6 +430,15 @@ function resolveCursor(
     ? receipts.windowId(key, through, coveredFrom)
     : undefined;
   const requestId = entries.find((entry) => entry.requestId === expected)?.requestId;
+  // A numbered note may supply the listing marker without repeating the publication metadata.
+  const truncatedCount =
+    fallback?.truncatedCount ??
+    (requestId
+      ? entries.find(
+          (entry) =>
+            entry.requestId === requestId && !entry.refreshId && entry.truncatedCount !== undefined,
+        )?.truncatedCount
+      : undefined);
   if (requestId) {
     const verified = entries.find(
       (entry) =>
@@ -428,7 +453,7 @@ function resolveCursor(
         ...scope,
         requestId,
         listedAt: verified.listedAt,
-        truncatedCount: verified.truncatedCount ?? fallback?.truncatedCount,
+        truncatedCount: verified.truncatedCount ?? truncatedCount,
       };
     }
   }
@@ -437,7 +462,7 @@ function resolveCursor(
     ...scope,
     requestId,
     listedAt: fallback?.listedAt,
-    truncatedCount: fallback?.truncatedCount,
+    truncatedCount,
   };
 }
 
