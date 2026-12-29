@@ -1,4 +1,5 @@
 import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
+import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { raceWithTimeout } from "@openclaw/retry";
 import type {
   WizardStartResult,
@@ -252,6 +253,14 @@ export class ModelSetupWizardRunner {
           : startMethod === "mcp.authLogin"
             ? null
             : this.options.getAgentId();
+      const startMs = resolveUiTimeoutMs(
+        "ui.model-setup.wizard-start",
+        MODEL_SETUP_AUTH_START_TIMEOUT_MS,
+      );
+      const cleanupMs = resolveUiTimeoutMs(
+        "ui.model-setup.wizard-cancel",
+        MODEL_SETUP_AUTH_START_TIMEOUT_MS,
+      );
       const request = client
         .request<WizardStartResult>(
           startMethod,
@@ -260,7 +269,12 @@ export class ModelSetupWizardRunner {
             ...params,
             ...(agentId ? { agentId } : {}),
           },
-          { timeoutMs: null, background: true },
+          {
+            timeoutMs: addTimerTimeoutGraceMs(startMs, cleanupMs),
+            signal: session.abortController.signal,
+            retainSentResultOnAbort: true,
+            background: true,
+          },
         )
         .catch((error: unknown): ModelSetupWizardResult => {
           if (!isSetupAdmissionBusyError(error)) {
@@ -272,7 +286,7 @@ export class ModelSetupWizardRunner {
             error: formatUiError(error, this.options.requestFailedMessage()),
           };
         });
-      const started = await this.awaitWizardStart(session, request);
+      const started = await this.awaitWizardStart(session, request, startMs);
       if (started.done) {
         return this.applyResult(session, started, onAdmissionRefusal);
       }
@@ -433,6 +447,7 @@ export class ModelSetupWizardRunner {
   private async awaitWizardStart(
     session: WizardSession,
     request: Promise<ModelSetupWizardResult>,
+    timeoutMs: number,
   ): Promise<ModelSetupWizardResult> {
     let timedOut = false;
     const retainedRequest = request.then(async (result) => {
@@ -445,14 +460,10 @@ export class ModelSetupWizardRunner {
       }
       return result;
     });
-    return await raceWithTimeout(
-      retainedRequest,
-      resolveUiTimeoutMs("ui.model-setup.wizard-start", MODEL_SETUP_AUTH_START_TIMEOUT_MS),
-      () => {
-        timedOut = true;
-        throw new Error(this.options.gatewayNotRespondingMessage());
-      },
-    );
+    return await raceWithTimeout(retainedRequest, timeoutMs, () => {
+      timedOut = true;
+      throw new Error(this.options.gatewayNotRespondingMessage());
+    });
   }
 
   private async requestNext(

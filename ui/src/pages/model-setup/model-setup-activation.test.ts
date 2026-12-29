@@ -47,7 +47,12 @@ async function startAndCancelSignIn(
     expect(request).toHaveBeenCalledWith(
       "openclaw.setup.auth.start",
       { sessionId: expect.any(String), agentId: "main", authChoice: "provider-login" },
-      { timeoutMs: null, background: true },
+      {
+        timeoutMs: 60_000,
+        background: true,
+        signal: expect.any(AbortSignal),
+        retainSentResultOnAbort: true,
+      },
     ),
   );
   modalButton(page, "Cancel")!.click();

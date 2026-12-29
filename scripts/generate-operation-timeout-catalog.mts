@@ -802,7 +802,7 @@ function native({ file, text: source }: Source, add: Add) {
   const line = (i: number) => text.slice(0, i).split("\n").length;
   if (file.endsWith(".swift") || file.endsWith(".rs") || file === "apps/linux/omarchy/bridge.cpp") {
     const api = file.endsWith(".swift")
-      ? /\b((?:NativeTimeouts|AppTimeouts|OpenClawNativeTimeoutDefaults|timeouts)\s*\.(?:milliseconds|seconds|rpc|overrideMilliseconds)|OpenClawChatGatewayRequest)\(\s*/gu
+      ? /\b((?:NativeTimeouts|AppTimeouts|OpenClawNativeTimeoutDefaults|timeouts)\s*\.(?:milliseconds|seconds|rpc|overrideMilliseconds)|timeouts\s*\.probeWindow|OpenClawChatGatewayRequest)\(\s*/gu
       : file.endsWith(".rs")
         ? /\b(?:openclaw_gateway_client|crate)::(operation_timeout|configured_timeout_ms|configured_timeout)\(\s*/gu
         : /\b(timeoutMs)\(\s*/gu;
@@ -822,7 +822,7 @@ function native({ file, text: source }: Source, add: Add) {
               .find((a) => a.startsWith("defaultTimeoutMs:"))
               ?.replace(/^defaultTimeoutMs:\s*/u, "")
           : args[1];
-        const valueUnit = m[1]!.endsWith(".seconds") ? "s" : "ms";
+        const valueUnit = /\.(?:seconds|probeWindow)$/u.test(m[1]!) ? "s" : "ms";
         const val =
           chat && !value
             ? atom(text.match(/defaultTimeoutMs:\s*Int\s*=\s*([\d_]+)/u)?.[1] ?? "defaultTimeoutMs")

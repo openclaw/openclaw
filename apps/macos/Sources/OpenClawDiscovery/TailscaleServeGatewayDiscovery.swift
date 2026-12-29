@@ -13,7 +13,7 @@ enum TailscaleServeGatewayDiscovery {
     private static let probeConcurrency = 6
 
     struct DiscoveryContext {
-        var tailscaleStatus: @Sendable (Date, TimeInterval) async -> String?
+        var tailscaleStatus: @Sendable (Date?, TimeInterval) async -> String?
         var probeHost: @Sendable (_ host: String, _ timeout: TimeInterval) async -> Bool
 
         static let live = DiscoveryContext(
@@ -29,14 +29,16 @@ enum TailscaleServeGatewayDiscovery {
 
     static func discover(
         timeoutSeconds: TimeInterval? = nil,
+        probeWindow: DiscoveryTimeouts.ProbeWindow? = nil,
         timeouts: DiscoveryTimeouts = .init(),
         context: DiscoveryContext = .live) async -> [TailscaleServeGatewayBeacon]
     {
-        let timeout = timeoutSeconds ?? timeouts.seconds("macos.discovery.serve", default: 3)
+        let window = probeWindow ?? timeouts.probeWindow("macos.discovery.serve", default: 3)
+        let timeout = timeoutSeconds ?? window.seconds
         guard timeout > 0 else { return [] }
-        let deadline = Date().addingTimeInterval(timeout)
+        let overallDeadline = timeoutSeconds != nil || window.includesStatus ? Date().addingTimeInterval(timeout) : nil
         guard let statusJson = await context.tailscaleStatus(
-            deadline, timeouts.seconds("macos.discovery.status", default: 1.0)),
+            overallDeadline, timeouts.seconds("macos.discovery.status", default: 1.0)),
             let status = try? JSONDecoder().decode(TailscaleStatus.self, from: Data(statusJson.utf8))
         else {
             return []
@@ -45,6 +47,7 @@ enum TailscaleServeGatewayDiscovery {
         let candidates = self.collectCandidates(status: status)
         if candidates.isEmpty { return [] }
 
+        let deadline = overallDeadline ?? Date().addingTimeInterval(timeout)
         let perProbeTimeout = timeouts.seconds(
             "macos.discovery.serveProbe", default: min(1.6, max(0.5, timeout * 0.45)))
 
@@ -61,7 +64,9 @@ enum TailscaleServeGatewayDiscovery {
                     let remaining = deadline.timeIntervalSinceNow
                     guard remaining > 0 else { return nil }
                     let timeout = min(perProbeTimeout, remaining)
-                    return await context.probeHost(candidate.host, timeout) ? candidate : nil
+                    guard await context.probeHost(candidate.host, timeout),
+                          overallDeadline.map({ Date() < $0 }) ?? true else { return nil }
+                    return candidate
                 }
             }
 
@@ -121,14 +126,14 @@ enum TailscaleServeGatewayDiscovery {
         return lower.isEmpty ? nil : lower
     }
 
-    private static func readTailscaleStatus(deadline: Date, timeout: TimeInterval) async -> String? {
+    private static func readTailscaleStatus(deadline: Date?, timeout: TimeInterval) async -> String? {
         await BoundedCommand.tailscaleStatus { candidate in
             guard let executable = self.resolveExecutablePath(candidate) else { return nil }
             return await BoundedCommand.run(
                 path: executable,
                 arguments: ["status", "--json"],
                 environment: self.commandEnvironment(),
-                timeout: min(deadline.timeIntervalSinceNow, timeout))
+                timeout: min(deadline?.timeIntervalSinceNow ?? timeout, timeout))
         }
     }
 

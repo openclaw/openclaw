@@ -226,7 +226,12 @@ it.each(["needs-sign-in", "configured"] as const)("refreshes sign-in from %s", a
   expect(request).toHaveBeenCalledWith(
     "openclaw.setup.auth.start",
     expect.objectContaining({ authChoice }),
-    { timeoutMs: null, background: true },
+    {
+      timeoutMs: 60_000,
+      background: true,
+      signal: expect.any(AbortSignal),
+      retainSentResultOnAbort: true,
+    },
   );
   text(page).toContain("Finish signing in?");
   await click(page, "Yes", () => autoCalls === 2 && setup.ready && !setup.result?.selected?.shared);

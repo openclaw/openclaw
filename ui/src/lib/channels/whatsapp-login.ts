@@ -1,3 +1,4 @@
+import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { retryAsync, sleepWithAbort } from "@openclaw/retry";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../format-error.ts";
@@ -146,7 +147,7 @@ export function createWhatsAppLogin(owner: {
             ...(state.whatsappLoginSessionKey ? { sessionKey: state.whatsappLoginSessionKey } : {}),
             ...(accountId ? { accountId } : {}),
           },
-          { signal, timeoutMs },
+          { signal, timeoutMs: addTimerTimeoutGraceMs(timeoutMs) },
         ),
       (res) => {
         state.whatsappLoginExpired = res.code === "qr-expired" || res.code === "wait-timeout";

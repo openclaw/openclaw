@@ -17,7 +17,7 @@ Values are whole milliseconds between 1 and 2,147,000,000. Invalid values use th
 | `desktop.gateway.request` | 15000 | Gateway handshake response and ordinary RPC. |
 | `desktop.gateway.write` | 15000 | Socket writes, including control frames and close. Inherits the desktop RPC budget unless set separately. |
 | `desktop.gateway.auth-ready` | 15000 | Wait for the selected connection to become ready for native control authentication. Inherits the desktop RPC budget; does not change credential validity. |
-| `desktop.gateway.command` | 35000 | Wait for a response after enqueue. The fallback adds 20000 to the larger of the operation and normal RPC budgets. |
+| `desktop.gateway.command` | 35000 | Wait after enqueue, including time in the queue. Expired requests are not sent. The fallback adds 20000 to the larger of the operation and normal RPC budgets. |
 | `desktop.gateway.start-ready` | 20 probes | Without an override, the app sleeps 750 ms between at most 20 status checks. With an override, an elapsed-time budget in milliseconds replaces the count and each status probe receives the remaining time. |
 | `desktop.gateway.activation-health` | 600000 | Health verification after runtime install or activation; an override also reaches the CLI status probe. |
 | `desktop.gateway.suspend-request` | 3000 | Each local prepare/resume attempt, including reconnect. Does not extend the OS sleep inhibitor or Gateway lease. |

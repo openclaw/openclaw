@@ -206,6 +206,10 @@ describe("operation timeout catalog", () => {
       },
       { file: "apps/linux/omarchy/bridge.cpp", text: 'timeoutMs("bridge.call", 4000)' },
       {
+        file: "apps/macos/Sources/Discovery.swift",
+        text: 'timeouts.probeWindow("macos.discovery.serve", default: 2.4)',
+      },
+      {
         file: "packages/gateway-client/src/read.ts",
         text: 'import {resolvePackageTimeoutMs} from "@openclaw/normalization-core/timeout-defaults"; resolvePackageTimeoutMs("gateway.read", 6000);',
       },
@@ -255,6 +259,7 @@ describe("operation timeout catalog", () => {
       ["flag", "probe --timeout", "ms", "operation: gateway.probe"],
       ["ios", "share.http", "s", 2.5],
       ["ios", "share.wait", "ms", "set by caller or enclosing policy"],
+      ["macos", "macos.discovery.serve", "s", 2.4],
       ["omarchy", "bridge.call", "ms", 4000],
       ["operation", "gateway.probe", "ms", 2000],
       ["operation", "gateway.read", "ms", 6000],

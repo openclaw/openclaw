@@ -64,6 +64,7 @@ export class GuestWelcome {
   private scope: string | null = null;
   private client: GatewayBrowserClient | null = null;
   private epoch = 0;
+  private request?: AbortController;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private pendingUntil: number | null = null;
   private settled = false;
@@ -114,6 +115,8 @@ export class GuestWelcome {
 
   private cancel(): void {
     this.epoch += 1;
+    this.request?.abort();
+    this.request = undefined;
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -165,19 +168,36 @@ export class GuestWelcome {
     }
     this.cancel();
     const epoch = this.epoch;
+    const deadline = this.pendingUntil;
+    const remaining = deadline === null ? undefined : deadline - Date.now();
+    if (remaining !== undefined && remaining <= 0) {
+      this.fail(null);
+      return;
+    }
+    const request = new AbortController();
+    this.request = request;
+    const expiry =
+      remaining === undefined ? undefined : setTimeout(() => request.abort(), remaining);
     let result: GuestWelcomeEnsureResult | null;
     try {
-      result = parseEnsureResult(await client.request(GUEST_WELCOME_ENSURE_METHOD, {}));
+      result = parseEnsureResult(
+        await client.request(GUEST_WELCOME_ENSURE_METHOD, {}, { signal: request.signal }),
+      );
     } catch {
       if (epoch === this.epoch && this.options.gateway.snapshot.client === client) {
         this.fail(null);
       }
       return;
+    } finally {
+      clearTimeout(expiry);
+      if (this.request === request) {
+        this.request = undefined;
+      }
     }
     if (epoch !== this.epoch) {
       return;
     }
-    if (!result) {
+    if (!result || (deadline !== null && Date.now() >= deadline)) {
       this.fail(null);
       return;
     }
@@ -189,10 +209,6 @@ export class GuestWelcome {
       case "pending": {
         const now = Date.now();
         this.pendingUntil ??= now + resolveUiTimeoutMs("ui.guest-welcome.setup", 3 * 60_000);
-        if (now >= this.pendingUntil) {
-          this.fail(null);
-          return;
-        }
         this.publish({ kind: "pending" });
         this.timer = setTimeout(
           () => {

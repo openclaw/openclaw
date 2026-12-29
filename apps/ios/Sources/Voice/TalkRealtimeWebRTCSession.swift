@@ -987,11 +987,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
                     target: target,
                     runID: runId,
                     inputRunIDs: &inputRunIDs,
-                    deadline: min(
-                        deadline,
-                        ContinuousClock.now.advanced(by: .seconds(NativeTimeouts.seconds(
-                            "ios.talk.toolHistory",
-                            default: 5)))))
+                    deadline: deadline)
                 {
                     return text
                 }
@@ -1036,7 +1032,34 @@ final class TalkRealtimeWebRTCSession: NSObject {
             timeoutMs: budget.waitMs,
             requestGraceMs: budget.graceMs)
         let response = try await gateway.request(request)
+        guard ContinuousClock.now < deadline else { return nil }
         return try JSONDecoder().decode(AgentWaitResponse.self, from: response)
+    }
+
+    struct HistoryWindow {
+        let pollUntil: ContinuousClock.Instant
+        let readUntil: ContinuousClock.Instant
+        private let hasHistoryLimit: Bool
+
+        init(consultDeadline: ContinuousClock.Instant, historyMs: Int?, now: ContinuousClock.Instant = .now) {
+            self.hasHistoryLimit = historyMs != nil
+            self.pollUntil = min(consultDeadline, now.advanced(by: .milliseconds(historyMs ?? 5000)))
+            self.readUntil = historyMs == nil ? consultDeadline : self.pollUntil
+        }
+
+        func request(
+            _ request: OpenClawChatGatewayRequest,
+            now: ContinuousClock.Instant = .now,
+            defaults: UserDefaults = .standard) -> OpenClawChatGatewayRequest?
+        {
+            guard now < self.pollUntil else { return nil }
+            let remainingMs = now.duration(to: self.readUntil) / .milliseconds(1)
+            let rpcMs = self.hasHistoryLimit
+                ? NativeTimeouts.overrideMilliseconds("chat.rpc.\(request.method)", defaults: defaults)
+                    .map(Double.init) ?? remainingMs
+                : request.timeoutMs
+            return .init(method: request.method, params: request.params, timeoutMs: min(rpcMs, remainingMs))
+        }
     }
 
     private static func waitForAssistantTextFromHistory(
@@ -1046,15 +1069,18 @@ final class TalkRealtimeWebRTCSession: NSObject {
         inputRunIDs: inout [String]?,
         deadline: ContinuousClock.Instant) async throws -> String?
     {
-        while ContinuousClock.now < deadline {
+        let window = HistoryWindow(
+            consultDeadline: deadline, historyMs: NativeTimeouts.overrideMilliseconds("ios.talk.toolHistory"))
+        while ContinuousClock.now < window.pollUntil {
             try Task.checkCancellation()
             let request = OpenClawChatGatewayRequests.history(
                 sessionKey: target.sessionKey,
                 agentID: target.agentID,
-                inputRunIDs: inputRunIDs,
-                timeoutMs: max(1, Int(ceil(ContinuousClock.now.duration(to: deadline) / .milliseconds(1)))))
+                inputRunIDs: inputRunIDs)
+            guard let bounded = window.request(request) else { return nil }
             do {
-                let response = try await gateway.request(request)
+                let response = try await gateway.request(bounded)
+                guard ContinuousClock.now < window.readUntil else { return nil }
                 let history = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: response)
                 if let text = OpenClawChatHistoryPresentation.replyText(
                     from: history.messages ?? [],
@@ -1071,7 +1097,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
                 }
                 throw error
             }
-            try await ContinuousClock().sleep(until: min(deadline, .now.advanced(by: .milliseconds(300))))
+            try await ContinuousClock().sleep(until: min(window.pollUntil, .now.advanced(by: .milliseconds(300))))
         }
         return nil
     }

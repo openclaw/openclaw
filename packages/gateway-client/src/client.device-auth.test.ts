@@ -708,6 +708,16 @@ it("reads the default RPC budget per request and preserves per-call overrides", 
   }
 });
 
+it("keeps an explicit silence limit ahead of the negotiated default floor", async () => {
+  vi.stubEnv("OPENCLAW_TIMEOUTS", '{"gateway-client.tick-watch":120000}');
+  const { socket, onClose } = connect({}, { tickWatchTimeoutMs: 10_000 });
+  socket.respond({ ...hello, policy: { tickIntervalMs: 30_000 } });
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(onClose).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(onClose).toHaveBeenCalledWith(4000, "tick timeout", expect.anything());
+});
+
 it("does not retire a healthy socket when the silence preference is shorter than a tick", async () => {
   vi.stubEnv("OPENCLAW_TIMEOUTS", '{"gateway-client.tick-watch":1000}');
   const { socket, onClose } = connect({});

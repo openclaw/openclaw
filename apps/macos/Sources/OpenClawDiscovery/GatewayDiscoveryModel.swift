@@ -9,6 +9,16 @@ struct DiscoveryTimeouts: Sendable {
     func seconds(_ key: String, default fallback: TimeInterval) -> TimeInterval {
         self.milliseconds(key).map { Double($0) / 1000 } ?? fallback
     }
+
+    struct ProbeWindow: Sendable {
+        let seconds: TimeInterval
+        let includesStatus: Bool
+    }
+
+    func probeWindow(_ key: String, default fallback: TimeInterval) -> ProbeWindow {
+        guard let ms = self.milliseconds(key) else { return ProbeWindow(seconds: fallback, includesStatus: false) }
+        return ProbeWindow(seconds: Double(ms) / 1000, includesStatus: true)
+    }
 }
 
 @MainActor
@@ -163,7 +173,8 @@ public final class GatewayDiscoveryModel {
         self.tailscaleServeFallbackTask = Task.detached(priority: .utility) { [weak self, timeouts] in
             guard !Task.isCancelled else { return }
             let beacons = await TailscaleServeGatewayDiscovery.discover(
-                timeoutSeconds: timeoutSeconds ?? timeouts.seconds("macos.discovery.refresh", default: 5),
+                timeoutSeconds: timeoutSeconds,
+                probeWindow: timeouts.probeWindow("macos.discovery.refresh", default: 5),
                 timeouts: timeouts)
             await MainActor.run { [weak self] in
                 guard let self, self.generation == generation, !Task.isCancelled else { return }
@@ -342,7 +353,7 @@ public final class GatewayDiscoveryModel {
         self.tailscaleServeFallbackTask = self.scheduleFallback(
             discover: { [timeouts] in
                 await TailscaleServeGatewayDiscovery.discover(
-                    timeoutSeconds: timeouts.seconds("macos.discovery.serve", default: 2.4),
+                    probeWindow: timeouts.probeWindow("macos.discovery.serve", default: 2.4),
                     timeouts: timeouts)
             },
             shouldContinue: {

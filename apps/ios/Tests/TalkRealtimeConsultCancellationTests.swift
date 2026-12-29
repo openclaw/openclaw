@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawChatUI
 import OpenClawKit
 @preconcurrency import WebRTC
 import XCTest
@@ -47,6 +48,25 @@ final class TalkRealtimeConsultCancellationTests: XCTestCase {
             XCTAssertEqual(finished, .completed)
             XCTAssertFalse(delegate.statuses.contains("OpenClaw unavailable"))
         }
+    }
+
+    func testHistoryPollWindowAndInFlightReadRespectDifferentDeadlines() throws {
+        let now = ContinuousClock.now
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let request = OpenClawChatGatewayRequests.history(sessionKey: "main", agentID: nil, timeoutMs: 15000)
+        func window(_ consultMs: Int, _ historyMs: Int?) -> TalkRealtimeWebRTCSession.HistoryWindow {
+            .init(consultDeadline: now.advanced(by: .milliseconds(consultMs)), historyMs: historyMs, now: now)
+        }
+        let fallback = window(45000, nil)
+        XCTAssertEqual(fallback.pollUntil, now.advanced(by: .seconds(5)))
+        XCTAssertEqual(fallback.request(request, now: now, defaults: defaults)?.timeoutMs, 15000)
+        XCTAssertNil(fallback.request(request, now: fallback.pollUntil, defaults: defaults))
+        XCTAssertEqual(window(800, nil).request(request, now: now, defaults: defaults)?.timeoutMs, 800)
+        XCTAssertEqual(window(45000, 20000).request(request, now: now, defaults: defaults)?.timeoutMs, 20000)
+        defaults.set(["chat.rpc.chat.history": 400], forKey: "timeouts")
+        XCTAssertEqual(window(45000, 20000).request(request, now: now, defaults: defaults)?.timeoutMs, 400)
     }
 
     func testHistoryFallbackWaitsForTheAcknowledgedRunInsteadOfANewerForeignReply() async throws {

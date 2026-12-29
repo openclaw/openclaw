@@ -1,5 +1,6 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { assert, afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/pending-request.ts";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventListener } from "../../api/gateway.ts";
 import type { ChannelsPairingListResult, ChannelsStatusSnapshot } from "../../api/types.ts";
@@ -331,6 +332,50 @@ describe("channels controller WhatsApp linking", () => {
       whatsappBusy: false,
     });
   });
+
+  it.each([750, 200_000])(
+    "receives the final WhatsApp wait-timeout reply after a %i ms server wait",
+    async (budget) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      onTestFinished(
+        bindUiTimeouts((key) => (key === "ui.whatsapp.login-wait" ? budget : undefined)),
+      );
+      const queue = new GatewayPendingRequests({ createRequestId: () => "wait" });
+      const send = vi.fn();
+      const channels = createStaticChannelCapability((method, params, options) =>
+        method === "web.login.wait"
+          ? queue.request({ send }, method, params, { ...options, expectFinal: true })
+          : createChannelsSnapshot("ready"),
+      );
+      const waiting = channels.waitWhatsApp("work");
+      await vi.advanceTimersByTimeAsync(0);
+      const frame = send.mock.calls[0]?.[0];
+      assert(typeof frame === "string");
+      const { id, params } = JSON.parse(frame);
+      expect(params).toMatchObject({ channel: "whatsapp", accountId: "work", timeoutMs: budget });
+      queue.handleResponse({ type: "res", id, ok: true, payload: { status: "accepted" } });
+      await vi.advanceTimersByTimeAsync(Math.max(budget, 1000) + 25);
+      queue.handleResponse({
+        type: "res",
+        id,
+        ok: true,
+        payload: {
+          connected: false,
+          code: "wait-timeout",
+          message: "Could not confirm the connection.",
+        },
+      });
+      await waiting;
+      expect(channels.state).toMatchObject({
+        whatsappLoginExpired: true,
+        whatsappLoginConnected: false,
+      });
+      expect(queue.hasPending).toBe(false);
+    },
+  );
 
   it("forgets a watched code when setup closes", async () => {
     const pending = createDeferred<LoginResult>();

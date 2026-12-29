@@ -841,25 +841,58 @@ extension TalkModeRuntime {
         generation: Int,
         route: GatewayConnection.Route) async -> String?
     {
-        let deadline = Date().addingTimeInterval(AppTimeouts.seconds("macos.talk.history", default: 12))
+        let configuredMs = AppTimeouts.overrideMilliseconds("macos.talk.history")
+        let deadline = Date().addingTimeInterval(Double(configuredMs ?? 12000) / 1000)
+        let requestDeadline = configuredMs == nil ? nil : deadline
+        let poll: @Sendable () async -> String? = {
+            await self.pollHistory(
+                sessionKey: sessionKey, runId: runId, generation: generation, route: route,
+                deadline: deadline, requestDeadline: requestDeadline)
+        }
+        guard let configuredMs else { return await poll() }
+        return try? await AsyncTimeout.withTimeoutMs(
+            timeoutMs: configuredMs, onTimeout: { CancellationError() }, operation: poll)
+    }
+
+    private func pollHistory(
+        sessionKey: String, runId: String, generation: Int, route: GatewayConnection.Route,
+        deadline: Date, requestDeadline: Date?) async -> String?
+    {
         while Date() < deadline, self.isCurrent(generation), !Task.isCancelled {
-            if let text = await latestAssistantText(sessionKey: sessionKey, runId: runId, route: route) {
+            if let text = await latestAssistantText(
+                sessionKey: sessionKey, runId: runId, route: route, deadline: requestDeadline)
+            {
+                if let requestDeadline, Date() >= requestDeadline { return nil }
                 return text
             }
+            if let requestDeadline, Date() >= requestDeadline { return nil }
             guard await self.gateway.isCurrentRoute(route) else { return nil }
-            do { try await Task.sleep(for: .milliseconds(300)) } catch { return nil }
+            let delay = requestDeadline.map { max(0, min(0.3, $0.timeIntervalSinceNow)) } ?? 0.3
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return nil }
         }
         return nil
+    }
+
+    static func historyTimeoutMs(
+        method: String, deadline: Date?, now: Date = Date(), defaults: UserDefaults = .standard) -> Int?
+    {
+        guard let deadline else { return nil }
+        let remaining = max(0, Int(ceil(deadline.timeIntervalSince(now) * 1000)))
+        let rpcMs = NativeTimeouts.overrideMilliseconds("chat.rpc.\(method)", defaults: defaults)
+        return min(remaining, rpcMs ?? remaining)
     }
 
     private func latestAssistantText(
         sessionKey: String,
         runId: String,
-        route: GatewayConnection.Route) async -> String?
+        route: GatewayConnection.Route,
+        deadline: Date?) async -> String?
     {
         do {
+            let timeoutMs = Self.historyTimeoutMs(method: "chat.history", deadline: deadline)
+            guard timeoutMs != 0 else { return nil }
             let history = try await self.gateway.chatHistory(
-                sessionKey: sessionKey, inputRunIDs: [runId], ifCurrentRoute: route)
+                sessionKey: sessionKey, timeoutMs: timeoutMs, inputRunIDs: [runId], ifCurrentRoute: route)
             guard var assistant = OpenClawChatHistoryPresentation.completedReply(
                 from: history.messages ?? [],
                 runID: runId,
@@ -868,7 +901,12 @@ extension TalkModeRuntime {
                 guard let messageID = assistant.transcriptMessageID, !messageID.isEmpty else { return nil }
                 let request = OpenClawChatGatewayRequests.fullMessage(
                     sessionKey: sessionKey, agentID: nil, messageID: messageID)
-                let data = try await self.gateway.request(request, ifCurrentRoute: route)
+                let fullTimeoutMs = Self.historyTimeoutMs(method: request.method, deadline: deadline)
+                guard fullTimeoutMs != 0 else { return nil }
+                let fullRequest = fullTimeoutMs.map {
+                    OpenClawChatGatewayRequest(method: request.method, params: request.params, timeoutMs: Double($0))
+                } ?? request
+                let data = try await self.gateway.request(fullRequest, ifCurrentRoute: route)
                 let result = try JSONDecoder().decode(ChatMessageGetResult.self, from: data)
                 guard result.ok, let encoded = result.message,
                       let full = try? GatewayPayloadDecoding.decode(encoded, as: OpenClawChatMessage.self),

@@ -1,8 +1,14 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/pending-request.ts";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError, GatewayBrowserClient } from "../../api/gateway.ts";
 import type { WizardNextResult } from "../../api/types.ts";
+import { bindUiTimeouts } from "../../lib/ui-timeouts.ts";
 import * as uuid from "../../lib/uuid.ts";
+import {
+  createTestGatewayClient,
+  type GatewayRequestHandler,
+} from "../../test-helpers/gateway-client.ts";
 import { ModelSetupWizardRunner } from "./wizard-runner.ts";
 
 type RunnerOptions = ConstructorParameters<typeof ModelSetupWizardRunner>[0];
@@ -90,7 +96,12 @@ describe("ModelSetupWizardRunner", () => {
       expect(originalRequest).toHaveBeenCalledWith(
         "openclaw.setup.runtime.start",
         { ...params, sessionId },
-        { timeoutMs: null, background: true },
+        {
+          timeoutMs: 60_000,
+          background: true,
+          signal: expect.any(AbortSignal),
+          retainSentResultOnAbort: true,
+        },
       );
       expect(getAgentId).not.toHaveBeenCalled();
       client = replacement;
@@ -141,7 +152,12 @@ describe("ModelSetupWizardRunner", () => {
       expect(originalRequest).toHaveBeenCalledWith(
         "mcp.authLogin",
         { sessionId, serverName: "docs" },
-        { timeoutMs: null, background: true },
+        {
+          timeoutMs: 60_000,
+          background: true,
+          signal: expect.any(AbortSignal),
+          retainSentResultOnAbort: true,
+        },
       );
       expect(getAgentId).not.toHaveBeenCalled();
       expect(onStart).toHaveBeenCalledWith("mcp.authLogin", undefined);
@@ -447,7 +463,12 @@ describe("ModelSetupWizardRunner", () => {
       1,
       "openclaw.setup.auth.start",
       { sessionId: expect.any(String), agentId: "research", authChoice: "openai-oauth" },
-      { timeoutMs: null, background: true },
+      {
+        timeoutMs: 60_000,
+        background: true,
+        signal: expect.any(AbortSignal),
+        retainSentResultOnAbort: true,
+      },
     );
     expect(runner.state).toMatchObject({ phase: "step" });
     const answer = runner.answer(undefined, false);
@@ -493,178 +514,137 @@ describe("ModelSetupWizardRunner", () => {
     expect(runner.state).toMatchObject({ phase: "done" });
   });
 
-  it("releases a late admission after close so setup can restart", async () => {
-    const method = "openclaw.setup.auth.start";
-    let runningSession: string | null = null;
-    let firstSessionId = "";
-    let resolveFirstStart: () => void = () => {
-      throw new Error("the first setup request did not start");
-    };
-    let startCount = 0;
-    const request = vi.fn(
-      async (
-        requestMethod: string,
-        params?: { sessionId?: string },
-        options?: { signal?: AbortSignal },
-      ) => {
-        if (requestMethod === method) {
-          const sessionId = params?.sessionId;
-          if (!sessionId) {
-            throw new Error("missing setup session");
-          }
-          if (startCount++ === 0) {
+  it.each([
+    ["close", "running"],
+    ["deadline", "running"],
+    ["deadline", "busy"],
+  ] as const)(
+    "handles a late %s start result (%s) and lets setup restart",
+    async (when, status) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const method = "openclaw.setup.auth.start";
+      const pending = new GatewayPendingRequests({ createRequestId: () => "start" });
+      const send = vi.fn();
+      let firstSessionId: string | undefined;
+      let runningSession: string | undefined;
+      const request = vi.fn<GatewayRequestHandler>((name, raw, options) => {
+        const { sessionId } = raw as { sessionId: string };
+        if (name === method) {
+          if (!firstSessionId) {
             firstSessionId = sessionId;
-            return await new Promise((resolve, reject) => {
-              options?.signal?.addEventListener(
-                "abort",
-                () => reject(new Error("Gateway retired the aborted start request")),
-                { once: true },
-              );
-              resolveFirstStart = () => {
-                runningSession = sessionId;
-                resolve({ sessionId, done: false, status: "running" });
-              };
-            });
+            return pending.request({ send }, name, raw, options);
           }
           if (runningSession) {
             throw new Error("wizard already running");
           }
           return { sessionId, done: true, status: "done" };
         }
-        if (requestMethod === "wizard.cancel") {
-          if (runningSession !== params?.sessionId) {
-            throw new Error("wizard not found");
-          }
-          runningSession = null;
-          return { status: "cancelled" };
+        if (name !== "wizard.cancel" || runningSession !== sessionId) {
+          throw new Error("wizard not found");
         }
-        throw new Error(`unexpected request ${requestMethod}`);
-      },
-    );
-    const client = { request } as unknown as GatewayBrowserClient;
-    const terminalResult = vi.fn();
-    const runner = createRunner({
-      getClient: () => client,
-      onStart: () => terminalResult,
-    });
-
-    const firstStart = runner.start("original", method);
-    runner.close();
-    resolveFirstStart();
-    await firstStart;
-
-    expect(runningSession).toBeNull();
-    expect(terminalResult).toHaveBeenCalledWith({ done: true, status: "cancelled" });
-    expect(request).toHaveBeenCalledWith(
-      "wizard.cancel",
-      { sessionId: firstSessionId },
-      { timeoutMs: 30_000, defaultTimeout: true },
-    );
-    await expect(runner.start("replacement", method)).resolves.toEqual({ startMethod: method });
-    expect(runner.state).toEqual({ phase: "done" });
-  });
-
-  it.each([
-    ["openclaw.setup.auth.start", "running"],
-    ["openclaw.setup.auth.start", "busy"],
-  ] as const)(
-    "retains late %s responses after the local deadline (status: %s)",
-    async (method, status) => {
-      const terminal = status !== "running";
-      vi.useFakeTimers();
-      try {
-        let runningSession: string | null = null;
-        let firstSessionId = "";
-        let resolveFirstStart: () => void = () => {
-          throw new Error("the first setup request did not start");
-        };
-        let startCount = 0;
-        const request = vi.fn(
-          async (
-            requestMethod: string,
-            params?: { sessionId?: string },
-            options?: { signal?: AbortSignal; timeoutMs?: number | null },
-          ) => {
-            if (requestMethod === method) {
-              const sessionId = params?.sessionId;
-              if (!sessionId) {
-                throw new Error("missing setup session");
-              }
-              if (startCount++ === 0) {
-                firstSessionId = sessionId;
-                return await new Promise((resolve, reject) => {
-                  options?.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
-                    once: true,
-                  });
-                  if (typeof options?.timeoutMs === "number") {
-                    setTimeout(
-                      () => reject(new Error("Gateway retired the timed-out request")),
-                      options.timeoutMs,
-                    );
-                  }
-                  resolveFirstStart = () => {
-                    if (status === "busy") {
-                      reject(
-                        new GatewayRequestError({
-                          code: "UNAVAILABLE",
-                          message: "Setup busy",
-                          details: { code: "SETUP_ADMISSION_BUSY" },
-                        }),
-                      );
-                      return;
-                    }
-                    if (!terminal) {
-                      runningSession = sessionId;
-                    }
-                    resolve({ sessionId, done: terminal, status });
-                  };
-                });
-              }
-              if (runningSession) {
-                throw new Error("wizard already running");
-              }
-              return { sessionId, done: true, status: "done" };
-            }
-            if (requestMethod === "wizard.cancel") {
-              if (runningSession !== params?.sessionId) {
-                throw new Error("wizard not found");
-              }
-              runningSession = null;
-              return { status: "cancelled" };
-            }
-            throw new Error(`unexpected request ${requestMethod}`);
-          },
-        );
-        const client = { request } as unknown as GatewayBrowserClient;
-        const terminalResult = vi.fn();
-        const runner = createRunner({
-          getClient: () => client,
-          onStart: () => terminalResult,
-        });
-
-        const timedOutStart = runner.start("original", method);
+        runningSession = undefined;
+        return { status: "cancelled" };
+      });
+      const client = createTestGatewayClient(request);
+      const terminalResult = vi.fn();
+      const runner = createRunner({ getClient: () => client, onStart: () => terminalResult });
+      const start = runner.start("original", method);
+      if (when === "close") {
+        runner.close();
+      } else {
         await vi.advanceTimersByTimeAsync(30_000);
-        await timedOutStart;
+        await start;
         expect(runner.state).toEqual({ phase: "error", message: "not responding" });
-
-        resolveFirstStart();
-        await vi.runAllTimersAsync();
-        expect(runningSession).toBeNull();
-        expect(terminalResult).toHaveBeenCalledOnce();
-        const cancelCalls = request.mock.calls.filter(
-          ([requestMethod]) => requestMethod === "wizard.cancel",
-        );
-        const lateCancelCalls = cancelCalls.filter(
-          ([, params]) => params?.sessionId === firstSessionId,
-        );
-        expect(lateCancelCalls).toHaveLength(terminal ? 1 : 2);
-
-        await runner.cancel();
-        await expect(runner.start("replacement", method)).resolves.toEqual({ startMethod: method });
-        expect(runner.state).toEqual({ phase: "done" });
-      } finally {
-        vi.useRealTimers();
       }
+
+      const frame = send.mock.calls[0]?.[0];
+      assert(typeof frame === "string");
+      const { id } = JSON.parse(frame);
+      if (status === "busy") {
+        pending.handleResponse({
+          type: "res",
+          id,
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: "Setup busy",
+            details: { code: "SETUP_ADMISSION_BUSY" },
+          },
+        });
+      } else {
+        runningSession = firstSessionId;
+        pending.handleResponse({
+          type: "res",
+          id,
+          ok: true,
+          payload: { sessionId: firstSessionId, done: false, status: "running" },
+        });
+      }
+      await start;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runningSession).toBeUndefined();
+      expect(terminalResult).toHaveBeenCalledOnce();
+      expect(terminalResult).toHaveBeenCalledWith(
+        expect.objectContaining({
+          done: true,
+          status: status === "busy" ? "not-admitted" : "cancelled",
+        }),
+      );
+      const cancellations = request.mock.calls.filter(([name]) => name === "wizard.cancel");
+      const cancel = [
+        "wizard.cancel",
+        { sessionId: firstSessionId },
+        { timeoutMs: 30_000, defaultTimeout: true },
+      ];
+      expect(cancellations).toEqual(
+        when === "deadline" && status === "running" ? [cancel, cancel] : [cancel],
+      );
+
+      await runner.cancel();
+      await expect(runner.start("replacement", method)).resolves.toEqual({ startMethod: method });
+      expect(runner.state).toEqual({ phase: "done" });
+    },
+  );
+
+  it.each(["queued", "sent"])(
+    "retires a %s start without replay after the dialog expires",
+    async (phase) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      onTestFinished(
+        bindUiTimeouts((key) =>
+          key === "ui.model-setup.wizard-start"
+            ? 750
+            : key === "ui.model-setup.wizard-cancel"
+              ? 450
+              : undefined,
+        ),
+      );
+      const pending = new GatewayPendingRequests({ createRequestId: () => "start" });
+      const send = vi.fn();
+      const client = createTestGatewayClient((method, params, options) =>
+        method === "wizard.cancel"
+          ? { status: "running" }
+          : pending.request({ send }, method, params, options, phase === "queued"),
+      );
+      const runner = createRunner({ getClient: () => client });
+      const start = runner.start("provider");
+      await vi.advanceTimersByTimeAsync(749);
+      expect(runner.state.phase).toBe("starting");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runner.state).toEqual({ phase: "error", message: "not responding" });
+      await start;
+      pending.releaseHeldRequests(() => true);
+      expect(send).toHaveBeenCalledTimes(phase === "queued" ? 0 : 1);
+      await vi.advanceTimersByTimeAsync(449);
+      expect(pending.hasPending).toBe(phase === "sent");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pending.hasPending).toBe(false);
     },
   );
 
