@@ -20,6 +20,7 @@ import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook
 import {
   keepsLearning,
   scheduledKnowledgeScribeBindings,
+  scheduledScribe,
 } from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
@@ -654,7 +655,10 @@ export function createCronPromptExecutor(
         return result;
       },
     };
-    const runEntry = () => runEmbeddedAgentEntry(entryParams);
+    const runEntry = () =>
+      scheduledScribe.run(job.declarationKey?.startsWith("knowledge:scribe:"), () =>
+        runEmbeddedAgentEntry(entryParams),
+      );
     const fallbackResult = await runEntry()
       .catch((error: unknown) => {
         if (

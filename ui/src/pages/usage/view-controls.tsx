@@ -15,7 +15,7 @@ import {
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { formatIsoDate } from "./helpers.ts";
+import { formatIsoDate, usageCalendarRange } from "./helpers.ts";
 import { applySuggestionToQuery, buildQuerySuggestions, removeQueryToken } from "./query.ts";
 import type { UsageProps } from "./types.ts";
 import { UsageCreatorFilter } from "./view-creators.tsx";
@@ -97,19 +97,8 @@ export function createUsageControls(
     { labelKey: "usage.presets.last90d", days: 90 },
     { labelKey: "usage.presets.last1y", days: 365 },
   ];
-  const presetRange = (days: number) => {
-    const end = new Date();
-    const start = new Date(end);
-    if (props.filters.timeZone === "utc") {
-      start.setUTCDate(start.getUTCDate() - (days - 1));
-    } else {
-      start.setDate(start.getDate() - (days - 1));
-    }
-    return {
-      startDate: formatIsoDate(start, props.filters.timeZone),
-      endDate: formatIsoDate(end, props.filters.timeZone),
-    };
-  };
+  const presetRange = (days: number) =>
+    usageCalendarRange(new Date(), days, props.filters.timeZone);
 
   const selectedPreset = createMemo(() => {
     if (props.filters.startDate === "1970-01-01") {
