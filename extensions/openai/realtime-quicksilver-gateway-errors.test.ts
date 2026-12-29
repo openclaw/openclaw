@@ -144,9 +144,10 @@ describe("OpenAI Quicksilver gateway bridge lifecycle", () => {
   );
 
   it.each([
-    ["keeps the session", "usage_check_failed", "OpenAI GPT-Live provider error"],
-    ["ends the session", "invalid_api_key", relayError.message],
-  ])("keeps the provider identifiers when an error event %s", async (_outcome, code, message) => {
+    ["keeps the session", "usage_check_failed", "usage_check_failed"],
+    ["ends the session", "invalid_api_key", "invalid_api_key"],
+    ["names a private model", OPAQUE_MODEL, "unrecognized"],
+  ])("projects the provider identifiers when an error event %s", async (_outcome, code, logged) => {
     const harness = createDirectBridge();
     await harness.bridge.connect();
 
@@ -157,8 +158,8 @@ describe("OpenAI Quicksilver gateway bridge lifecycle", () => {
 
     expect(harness.onError).toHaveBeenCalledOnce();
     expect(harness.onError.mock.calls[0]?.[0]).toMatchObject({
-      message,
-      providerFailure: { type: "service_unavailable_error", code },
+      message: code === "invalid_api_key" ? relayError.message : "OpenAI GPT-Live provider error",
+      providerFailure: { type: "service_unavailable_error", code: logged },
     });
     expect(harness.onClose).toHaveBeenCalledTimes(code === "invalid_api_key" ? 1 : 0);
     expectNoPrivateDetail(harness);

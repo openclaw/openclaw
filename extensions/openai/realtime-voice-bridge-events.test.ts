@@ -373,7 +373,7 @@ describe("OpenAI realtime voice bridge events", () => {
     });
   });
 
-  it("keeps the provider's error type and code on a reported session error", async () => {
+  it("keeps only recognized provider identifiers on a reported session error", async () => {
     const { socket, onError } = await connectBridge({ onError: vi.fn() });
 
     emitServerEvent(socket, {
@@ -385,6 +385,10 @@ describe("OpenAI realtime voice bridge events", () => {
       },
     });
     emitServerEvent(socket, { type: "error", error: { message: "no identifiers" } });
+    emitServerEvent(socket, {
+      type: "error",
+      error: { type: "private-route", code: "private-model", message: "unknown identifiers" },
+    });
 
     expect(onError.mock.calls.map(([error]) => [error.message, error.providerFailure])).toEqual([
       [
@@ -392,6 +396,7 @@ describe("OpenAI realtime voice bridge events", () => {
         { type: "service_unavailable_error", code: "usage_check_failed" },
       ],
       ["no identifiers", undefined],
+      ["unknown identifiers", { type: "unrecognized", code: "unrecognized" }],
     ]);
   });
 

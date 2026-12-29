@@ -14,6 +14,32 @@ const OPENAI_REALTIME_SSRF_POLICY = {
   hostnameAllowlist: [new URL(OPENAI_REALTIME_API_BASE_URL).hostname],
 } satisfies SsrFPolicy;
 const OPENAI_REALTIME_CLIENT_SECRET_REQUEST_TIMEOUT_MS = 30_000;
+const OPENAI_REALTIME_ERROR_IDENTIFIERS = new Set([
+  "api_key_spend_limit_exceeded",
+  "authentication_error",
+  "context_length_exceeded",
+  "conversation_already_has_active_response",
+  "credit_balance_exhausted",
+  "insufficient_quota",
+  "invalid_api_key",
+  "invalid_prompt",
+  "invalid_request_error",
+  "invalid_token",
+  "invalid_value",
+  "model_not_found",
+  "organization_spend_limit_exceeded",
+  "organization_usage_limit_exceeded",
+  "project_spend_limit_exceeded",
+  "rate_limit_error",
+  "rate_limit_exceeded",
+  "server_error",
+  "server_is_overloaded",
+  "service_unavailable_error",
+  "slow_down",
+  "token_expired",
+  "unsupported_parameter",
+  "usage_check_failed",
+]);
 
 export function readRealtimeErrorDetail(error: unknown): string {
   if (typeof error === "string" && error) {
@@ -26,13 +52,20 @@ export function readRealtimeErrorDetail(error: unknown): string {
   return "Unknown error";
 }
 
+function projectRealtimeErrorIdentifier(value: unknown): string | undefined {
+  const identifier = normalizeOptionalString(value);
+  return identifier && !OPENAI_REALTIME_ERROR_IDENTIFIERS.has(identifier)
+    ? "unrecognized"
+    : identifier;
+}
+
 export function createRealtimeProviderError(
   error: unknown,
   message = readRealtimeErrorDetail(error),
 ): Error {
   const record = asOptionalRecord(error);
-  const type = normalizeOptionalString(record?.type);
-  const code = normalizeOptionalString(record?.code);
+  const type = projectRealtimeErrorIdentifier(record?.type);
+  const code = projectRealtimeErrorIdentifier(record?.code);
   return Object.assign(
     new Error(message),
     type || code
