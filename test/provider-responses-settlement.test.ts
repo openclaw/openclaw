@@ -9478,6 +9478,30 @@ const displacedSnapshots: Array<{
     visible: "AB!",
     bound: 80,
   },
+  ...["draft footer", "footer"].flatMap((later) =>
+    [true, false].map((remove) => ({
+      name: "relocated before " + later + " remove=" + String(remove),
+      seed: "draft",
+      delta: ":internal",
+      later,
+      raw: ["draft public\n", "draft:internal!", later],
+      from: remove ? "draft:internal" : "draft public\n",
+      visible: (remove ? "draft public\n!" : "draft:internal!") + later,
+      bound: remove ? undefined : 20,
+    })),
+  ),
+  ...["assistant: ", "reply: "].flatMap((label) =>
+    [true, false].map((retain) => ({
+      name: "revised prefix " + label + "retain=" + String(retain),
+      seed: "answer",
+      delta: ".",
+      later: retain ? "" : "answer!",
+      raw: label + "answer!",
+      from: label,
+      visible: "answer!",
+      bound: retain ? 20 : undefined,
+    })),
+  ),
   {
     name: "near duplicate sibling grows",
     seed: "AB",

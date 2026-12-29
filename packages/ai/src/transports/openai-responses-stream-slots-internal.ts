@@ -283,16 +283,20 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
         return fits(at) ? at : undefined;
       }
     }
+    const left = Math.min(base, prefix);
+    const right = Math.min(raw.length - base - text.text.length, suffix);
+    const source = raw.slice(left, raw.length - right);
+    const destination = final.slice(left, final.length - right);
     const context = text.text.slice(inside);
     if (
       context.length > length &&
-      raw.indexOf(fragment) >= base &&
-      raw.lastIndexOf(fragment) + length <= base + text.text.length &&
-      uniquePosition(raw, context) === start
+      source.indexOf(fragment) >= base - left &&
+      source.lastIndexOf(fragment) + length <= base - left + text.text.length &&
+      uniquePosition(source, context) === start - left
     ) {
-      const at = uniquePosition(final, context);
-      if (at !== undefined && fits(at)) {
-        return at;
+      const at = uniquePosition(destination, context);
+      if (at !== undefined && fits(left + at)) {
+        return left + at;
       }
     }
     const aligned =
@@ -304,21 +308,24 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     if (aligned !== undefined) {
       return fits(aligned) ? aligned : undefined;
     }
-    if (start < prefix || start + length > raw.length - suffix) {
-      return undefined;
-    }
-    const available = (at: number) =>
-      at >= prefix && at + length <= final.length - suffix && fits(at);
-    if (indexed?.refusal === seed.refusal && target !== undefined && available(target)) {
+    if (
+      indexed?.refusal === seed.refusal &&
+      target !== undefined &&
+      target >= left &&
+      target + length <= final.length - right
+    ) {
       const retained = sharedPrefixLength(context, indexed.text);
-      if (retained >= length && uniquePosition(raw, context.slice(0, retained)) === start) {
+      if (
+        retained >= length &&
+        uniquePosition(source, context.slice(0, retained)) === start - left
+      ) {
         return target;
       }
     }
-    if (uniquePosition(raw, fragment) === start) {
-      const at = uniquePosition(final, fragment);
-      if (at !== undefined && available(at)) {
-        return at;
+    if (uniquePosition(source, fragment) === start - left) {
+      const at = uniquePosition(destination, fragment);
+      if (at !== undefined && fits(left + at)) {
+        return left + at;
       }
     }
     return undefined;
