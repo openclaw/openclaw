@@ -176,6 +176,48 @@ it.each([
   },
 );
 
+it.each([
+  { name: "skips a block the channel holds back", joins: false, metadata: {}, spoken: false },
+  { name: "speaks a block that joins the final", joins: true, metadata: {}, spoken: true },
+  {
+    name: "speaks a host notice beside held blocks",
+    joins: false,
+    metadata: { hostNotice: true as const },
+    spoken: true,
+  },
+])("per-block speech $name", async ({ joins, metadata, spoken }) => {
+  ttsMocks.resolveTtsConfig.mockReturnValue({ mode: "all" });
+  const delivered: Array<{ text?: string; kind: string }> = [];
+  const dispatcher = createReplyDispatcher({
+    deliver: async (payload, { kind }) => {
+      delivered.push({ text: payload.text, kind });
+    },
+  });
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+    cfg: { tts: { auto: "always" } },
+    dispatcher,
+    replyOptions: { blockRepliesJoinFinalReply: () => joins },
+    replyResolver: async (_ctx, opts) => {
+      await opts?.onBlockReply?.(setReplyPayloadMetadata({ text: heldBlockText }, metadata));
+      return { text: "The actual reply." };
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+  expect(delivered).toEqual([
+    { text: heldBlockText, kind: "block" },
+    { text: "The actual reply.", kind: "final" },
+  ]);
+  const synthesized = ttsMocks.maybeApplyTtsToPayload.mock.calls.map(([params]) => params);
+  const speech = (kind: string, text: string) =>
+    expect.objectContaining({ kind, payload: expect.objectContaining({ text }) });
+  expect(synthesized).toEqual([
+    ...(spoken ? [speech("block", heldBlockText)] : []),
+    speech("final", "The actual reply."),
+  ]);
+});
+
 it("dispatchReplyFromConfig sends the answer once when the channel held it from a media block", async () => {
   installCaptionedVoiceTestPlugin("telegram");
   ttsMocks.state.synthesizeFinalAudio = true;

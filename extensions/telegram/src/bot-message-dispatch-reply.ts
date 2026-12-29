@@ -396,15 +396,14 @@ async function deliverReplyWithNormalization(
       interactive: effectivePayload.interactive,
     }) ||
     Boolean(telegramButtons || asOptionalRecord(telegramData?.reaction)?.emoji);
-  if (
-    strippedFinalToEmpty &&
-    !hasMediaOrControls &&
-    !asOptionalRecord(telegramData?.reaction)?.emoji &&
-    effectivePayload.presentation === undefined
-  ) {
-    await flushBufferedFinalAnswer(turn);
-    turn.previewLifecycle.observeSuppression();
-    return toTelegramReplyDeliveryResult(turn, false);
+  if (strippedFinalToEmpty && !hasMediaOrControls && effectivePayload.presentation === undefined) {
+    if (!asOptionalRecord(telegramData?.reaction)?.emoji) {
+      await flushBufferedFinalAnswer(turn);
+      turn.previewLifecycle.observeSuppression();
+      return toTelegramReplyDeliveryResult(turn, false);
+    }
+    // Only the reaction is left, so a participant heading has nothing to label.
+    effectivePayload = applyTextToPayload(effectivePayload, "");
   }
   if (
     !hasMediaOrControls &&

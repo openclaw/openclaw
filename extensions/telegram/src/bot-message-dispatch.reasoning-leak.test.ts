@@ -455,6 +455,32 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
     ]);
   });
 
+  it("sends only the reaction of a participant whose flagged final is only reasoning", async () => {
+    const { cfg, context } = createParticipantTurn();
+    await produce(
+      async ({ ctx, dispatcher, replyOptions }) => {
+        const flagged = ctx.AgentId === "alice";
+        selectModel(replyOptions, flagged ? "leaky" : "well-behaved");
+        dispatcher.sendFinalReply(
+          flagged
+            ? {
+                text: "<think>private reasoning</think>",
+                channelData: { telegram: { reaction: { emoji: "👍", replyToId: "77" } } },
+              }
+            : { text: "bob reply." },
+        );
+        const counts = dispatcher.getQueuedCounts();
+        return { queuedFinal: counts.final > 0, counts };
+      },
+      { cfg, context },
+    );
+    expect(http.acceptedFor("setMessageReaction").map((call) => call.fields)).toContainEqual(
+      expect.objectContaining({ reaction: [{ type: "emoji", emoji: "👍" }] }),
+    );
+    expect(sentAnyContaining("alice")).toBe(false);
+    expect(sentAnyContaining("bob reply.")).toBe(true);
+  });
+
   it("keeps normal preview streaming for a well-behaved model", async () => {
     const streamed = "Normal streamed answer that should preview.";
     const final = "The complete normal answer.";

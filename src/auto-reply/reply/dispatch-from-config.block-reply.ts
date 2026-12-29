@@ -6,6 +6,7 @@ import type { BlockReplyContext } from "../get-reply-options.types.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  isHostNoticePayload,
   isReplyPayloadStatusNotice,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
@@ -82,6 +83,9 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
       const joinsFinalReply =
         contributesToFinalReply && params.replyOptions?.blockRepliesJoinFinalReply?.() !== false;
       const deferThisBlock = deferFinalTtsText && joinsFinalReply;
+      // The channel withholds this model text, so the speech provider must not receive it either.
+      const withheldFromSpeech =
+        contributesToFinalReply && !joinsFinalReply && !isHostNoticePayload(payload);
       if (payload.text && joinsFinalReply) {
         if (state.progressState.accumulatedBlockText.length > 0) {
           state.progressState.accumulatedBlockText += "\n";
@@ -146,7 +150,10 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
           return;
         }
         const ttsPayload =
-          terminal || payload.isReasoning === true || payload.isCommentary === true
+          terminal ||
+          withheldFromSpeech ||
+          payload.isReasoning === true ||
+          payload.isCommentary === true
             ? visiblePayload
             : await maybeApplyTtsWithFinalizationLease(visiblePayload, "block");
         const normalizedPayload = await normalizeReplyMediaPayload(ttsPayload);
