@@ -6658,6 +6658,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/NodeForegroundService.kt","kind":"ui-call","surface":"android","id":"native.android.ac6647b5e8f1f51c","source":"OpenClaw Node · Talk"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/NodeForegroundService.kt","kind":"ui-call","surface":"android","id":"native.android.c340eaec88489712","source":"OpenClaw node connection status"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/NodeForegroundService.kt","kind":"ui-call","surface":"android","id":"native.android.b218b1a0de165c99","source":"Starting…"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/NodeForegroundService.kt","kind":"ui-call","surface":"android","id":"native.android.c6b171573a7318eb","source":"Stop speaking"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/NodeForegroundService.kt","kind":"ui-call","surface":"android","id":"native.android.9264efc76ca5004a","source":"Talk mode active"},
     {"path":"apps/ios/Sources/Voice/TalkRealtimeWebRTCSession.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.38253d83f3fa7498","source":"Asking OpenClaw"},
     {"path":"apps/ios/Sources/Voice/TalkRealtimeWebRTCSession.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.05d42b052ceeeb86","source":"Confirmation needed"},

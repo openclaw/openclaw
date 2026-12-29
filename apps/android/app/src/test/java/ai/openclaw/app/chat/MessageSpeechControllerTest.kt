@@ -231,6 +231,44 @@ class MessageSpeechControllerTest {
     }
 
   @Test
+  fun losingAudioFocusStopsPlaybackAndReleasesFocus() =
+    runTest {
+      val player = FakePlayer().also { it.gate = CompletableDeferred() }
+      var loseFocus: (() -> Unit)? = null
+      var releases = 0
+      val controller =
+        controller(player = player, local = FakeLocalSpeech(), requestAudioFocus = { onLost ->
+          loseFocus = onLost
+          { releases += 1 }
+        })
+      controller.toggle(messageId = "m1", text = "Read me aloud")
+      advanceUntilIdle()
+      assertEquals(MessageSpeechPhase.Speaking, controller.state.value?.phase)
+      assertEquals(0, releases)
+
+      checkNotNull(loseFocus)()
+      advanceUntilIdle()
+
+      assertNull(controller.state.value)
+      assertEquals(1, releases)
+    }
+
+  @Test
+  fun deniedAudioFocusFailsWithoutSpeaking() =
+    runTest {
+      val player = FakePlayer()
+      val local = FakeLocalSpeech()
+      val controller = controller(player = player, local = local, requestAudioFocus = { null })
+
+      controller.toggle(messageId = "m1", text = "Read me aloud")
+      advanceUntilIdle()
+
+      assertEquals(MessageSpeechPhase.Failed, controller.state.value?.phase)
+      assertTrue(player.played.isEmpty())
+      assertTrue(local.spoken.isEmpty())
+    }
+
+  @Test
   fun blankTextStaysIdle() =
     runTest {
       val player = FakePlayer()
@@ -249,11 +287,13 @@ class MessageSpeechControllerTest {
     player: FakePlayer,
     local: FakeLocalSpeech,
     synthesizer: MessageSpeechSynthesizing = MessageSpeechSynthesizing { speechClip() },
+    requestAudioFocus: (onLost: () -> Unit) -> (() -> Unit)? = { {} },
   ): MessageSpeechController =
     MessageSpeechController(
       scope = this,
       synthesizer = synthesizer,
       player = player,
       localSpeech = local,
+      requestAudioFocus = requestAudioFocus,
     )
 }

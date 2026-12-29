@@ -24,7 +24,6 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.os.Build
@@ -3226,15 +3225,7 @@ class TalkModeManager internal constructor(
   private fun requestAudioFocusForTts(lease: PlaybackLease) {
     if (realtimeAudioInput != null) return
     val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-    val req =
-      AudioFocusRequest
-        .Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-        .setAudioAttributes(speechPlaybackAttributes())
-        .setOnAudioFocusChangeListener { change ->
-          if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-            lease.job.cancel(CancellationException("audio focus lost"))
-          }
-        }.build()
+    val req = speechAudioFocusRequest { lease.job.cancel(CancellationException("audio focus lost")) }
     // Android keys focus by listener identity. Old cleanup and callbacks must
     // retain this playback's request rather than touching its replacement.
     lease.releaseAudioFocus = { am.abandonAudioFocusRequest(req) }

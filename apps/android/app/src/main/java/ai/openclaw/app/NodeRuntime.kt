@@ -127,6 +127,7 @@ import ai.openclaw.app.voice.VoiceWakeManager
 import ai.openclaw.app.voice.VoiceWakeMatch
 import ai.openclaw.app.voice.VoiceWakePreferences
 import ai.openclaw.app.voice.VoiceWakeSuppressionReason
+import ai.openclaw.app.voice.requestSpeechAudioFocus
 import ai.openclaw.app.wear.WearProxyBridge
 import ai.openclaw.app.wear.WearProxyController
 import ai.openclaw.app.wear.WearProxyGatewayException
@@ -2104,6 +2105,7 @@ class NodeRuntime internal constructor(
         synthesizer = MessageSpeechClient(requestDetailed = operatorSession::requestDetailed, json = json),
         player = TalkAudioPlayer(appContext),
         localSpeech = SystemSpeechSpeaker(appContext),
+        requestAudioFocus = { onLost -> requestSpeechAudioFocus(appContext, onLost) },
       ).also { controller ->
         scope.launch {
           controller.state.collect { state ->
@@ -3229,7 +3231,6 @@ class NodeRuntime internal constructor(
         refreshExecApprovalsFromGateway()
       }
     } else {
-      stopMessageSpeech()
       stopActiveVoiceSession()
       publishNodePresenceAliveBeacon(NodePresenceAliveBeacon.Trigger.Background, throttleRecentSuccess = true)
     }

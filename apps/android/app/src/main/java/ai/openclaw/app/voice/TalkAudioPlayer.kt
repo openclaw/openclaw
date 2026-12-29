@@ -2,7 +2,9 @@ package ai.openclaw.app.voice
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import kotlinx.coroutines.CancellationException
@@ -21,6 +23,29 @@ internal fun speechPlaybackAttributes(): AudioAttributes =
     .setUsage(AudioAttributes.USAGE_MEDIA)
     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
     .build()
+
+/** Speech lets other audio duck, and must end when a call or another player takes over. */
+internal fun speechAudioFocusRequest(onLost: () -> Unit): AudioFocusRequest =
+  AudioFocusRequest
+    .Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+    .setAudioAttributes(speechPlaybackAttributes())
+    .setOnAudioFocusChangeListener { change ->
+      if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) onLost()
+    }.build()
+
+/** Returns the release action, or null when Android refuses focus, for example during a call. */
+internal fun requestSpeechAudioFocus(
+  context: Context,
+  onLost: () -> Unit,
+): (() -> Unit)? {
+  val audioManager = context.getSystemService(AudioManager::class.java)
+  val request = speechAudioFocusRequest(onLost)
+  val release: () -> Unit = { audioManager.abandonAudioFocusRequest(request) }
+  if (audioManager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return release
+  // Android keeps the listener registered even when it refuses the request.
+  release()
+  return null
+}
 
 internal interface TalkAudioPlaying {
   /** Plays one assistant reply, replacing any active playback. */

@@ -101,6 +101,8 @@ internal class MessageSpeechController(
   private val synthesizer: MessageSpeechSynthesizing,
   private val player: TalkAudioPlaying,
   private val localSpeech: LocalSpeechSpeaking,
+  /** Returns the release action, or null when another app holds audio exclusively. */
+  private val requestAudioFocus: (onLost: () -> Unit) -> (() -> Unit)?,
 ) {
   private val _state = MutableStateFlow<MessageSpeechState?>(null)
   val state: StateFlow<MessageSpeechState?> = _state.asStateFlow()
@@ -128,8 +130,15 @@ internal class MessageSpeechController(
           val clip = synthesizer.synthesize(spoken)
           if (generation.get() != token) return@launch
           _state.value = MessageSpeechState(messageId = messageId, phase = MessageSpeechPhase.Speaking)
-          if (!playClip(clip) && generation.get() == token) {
-            localSpeech.speak(spoken)
+          // Playback outlives the visible app, so a call or another player must be able to end it.
+          val releaseAudioFocus =
+            requestAudioFocus { if (generation.get() == token) stop() } ?: error("audio focus unavailable")
+          try {
+            if (!playClip(clip) && generation.get() == token) {
+              localSpeech.speak(spoken)
+            }
+          } finally {
+            releaseAudioFocus()
           }
         } catch (err: CancellationException) {
           throw err

@@ -155,6 +155,40 @@ class NodeForegroundServiceTest {
     }
   }
 
+  @Test
+  @Config(shadows = [ServiceRuntimePrefsShadow::class])
+  fun messageSpeechOutlivesTheVisibleAppAndStopsFromItsNotification() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    val runtime = app.ensureRuntime()
+    val controller = Robolectric.buildService(NodeForegroundService::class.java).create()
+    val service = controller.get()
+
+    fun stopSpeaking() =
+      Shadows
+        .shadowOf(service)
+        .lastForegroundNotification.actions
+        .firstOrNull { it.title == "Stop speaking" }
+    try {
+      service.onStartCommand(null, 0, 1)
+      runtime.setForeground(true)
+      runtime.toggleMessageSpeech(messageId = "m1", text = "Read me aloud")
+      runtime.setForeground(false)
+      drainWithMainLooper {
+        withTimeout(5_000) { while (stopSpeaking() == null) yield() }
+      }
+      assertEquals("m1", runtime.messageSpeechState.value?.messageId)
+
+      val intent = Shadows.shadowOf(checkNotNull(stopSpeaking()).actionIntent).savedIntent
+      service.onStartCommand(intent, 0, 2)
+      assertNull(runtime.messageSpeechState.value)
+      drainWithMainLooper {
+        withTimeout(5_000) { while (stopSpeaking() != null) yield() }
+      }
+    } finally {
+      closeNodeServiceTestFixture(controller, app)
+    }
+  }
+
   @After
   fun resetNodeServiceStartSuppression() {
     NodeForegroundService.resume(RuntimeEnvironment.getApplication(), startNow = false)

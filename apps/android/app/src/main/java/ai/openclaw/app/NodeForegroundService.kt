@@ -97,7 +97,10 @@ class NodeForegroundService : Service() {
       }
     refreshNotificationOnLocaleChanges(
       // Visibility changes retry a microphone grant that Android refused while backgrounded.
-      states = combine(notificationStates, runtime.voiceWakeEnabled, runtime.isForeground) { state, _, _ -> state },
+      states =
+        combine(notificationStates, runtime.voiceWakeEnabled, runtime.isForeground, runtime.messageSpeechState) { state, _, _, _ ->
+          state
+        },
       localeChanges = nativeLocaleChanges,
     ).collect { update ->
       ensureChannelForLocaleRevision(update.localeRevision)
@@ -145,6 +148,10 @@ class NodeForegroundService : Service() {
         notificationJob?.cancel()
         app.updateNodeServiceIntent(allowStart = false) { stopSelfResult(startId) }
         return START_NOT_STICKY
+      }
+
+      ACTION_STOP_MESSAGE_SPEECH -> {
+        app.peekRuntime()?.stopMessageSpeech()
       }
 
       ACTION_SET_VOICE_CAPTURE_MODE -> {
@@ -205,15 +212,6 @@ class NodeForegroundService : Service() {
     val launchPending = mainActivityPendingIntent(this, requestCode = 1)
     val visibleText = text + backgroundLocationNotificationSuffix(isBackgroundLocationActive())
 
-    val stopIntent = Intent(this, NodeForegroundService::class.java).setAction(ACTION_STOP)
-    val stopPending =
-      PendingIntent.getService(
-        this,
-        2,
-        stopIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-      )
-
     return NotificationCompat
       .Builder(this, CHANNEL_ID)
       .setSmallIcon(R.mipmap.ic_launcher)
@@ -223,9 +221,24 @@ class NodeForegroundService : Service() {
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-      .addAction(0, nativeString("Disconnect"), stopPending)
+      .apply {
+        if (observedRuntime?.messageSpeechState?.value?.isActive == true) {
+          addAction(0, nativeString("Stop speaking"), servicePendingIntent(ACTION_STOP_MESSAGE_SPEECH, requestCode = 3))
+        }
+      }.addAction(0, nativeString("Disconnect"), servicePendingIntent(ACTION_STOP, requestCode = 2))
       .build()
   }
+
+  private fun servicePendingIntent(
+    action: String,
+    requestCode: Int,
+  ): PendingIntent =
+    PendingIntent.getService(
+      this,
+      requestCode,
+      Intent(this, NodeForegroundService::class.java).setAction(action),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
 
   private fun startForegroundWithTypes(notification: Notification) {
     val wakeRequested =
@@ -271,6 +284,7 @@ class NodeForegroundService : Service() {
     private const val NOTIFICATION_ID = 1
 
     private const val ACTION_STOP = "ai.openclaw.app.action.STOP"
+    private const val ACTION_STOP_MESSAGE_SPEECH = "ai.openclaw.app.action.STOP_MESSAGE_SPEECH"
     private const val ACTION_RESUME = "ai.openclaw.app.action.RESUME"
     private const val ACTION_SET_VOICE_CAPTURE_MODE = "ai.openclaw.app.action.SET_VOICE_CAPTURE_MODE"
     private const val EXTRA_VOICE_CAPTURE_MODE = "ai.openclaw.app.extra.VOICE_CAPTURE_MODE"
