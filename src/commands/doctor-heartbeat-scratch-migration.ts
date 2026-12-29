@@ -24,6 +24,7 @@ import {
 import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
 import type { CronStoredJob as CronJob } from "../cron/types.js";
 import type { HealthFinding } from "../flows/health-checks.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage as errorMessage, hasErrnoCode } from "../infra/errors.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isPidAlive } from "../shared/pid-alive.js";
@@ -189,10 +190,7 @@ async function findStaleHeartbeatClaim(heartbeatPath: string): Promise<string | 
   try {
     entries = await fs.readdir(dir);
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
+    return ignoreMissingPath(error);
   }
   const claims = entries.filter((entry) => claimPattern.test(entry));
   if (claims.length > 1) {

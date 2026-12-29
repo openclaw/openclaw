@@ -16,6 +16,7 @@ import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { GatewayConnectionWork } from "../gateway/server-connection-work.js";
 import { prepareGatewayRunShutdown } from "../gateway/server-run-shutdown.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -50,6 +51,8 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
 import {
@@ -243,7 +246,7 @@ async function scenario(
 
 async function launch(
   state: OpenClawTestState,
-  notifyOnExit: boolean,
+  notifyOnExit: boolean | "report",
   signal?: AbortSignal,
   title?: string,
   command = "printf worker --credential synthetic-command-secret",
@@ -261,7 +264,7 @@ async function launch(
     scopeKey: task?.childSessionKey ?? sessionKey,
     spillOwner: { agentId: "main", sessionId },
     cwd: state.workspaceDir,
-    notifyOnExit,
+    notifyOnExit: Boolean(notifyOnExit),
     notifyOnExitEmptySuccess: true,
     preparedRunEnvironment: {
       credentialScrubEnv: {},
@@ -277,6 +280,7 @@ async function launch(
       command,
       title,
       background: true,
+      replyOnExit: notifyOnExit === "report",
       timeoutSeconds: 60,
     },
     signal,
@@ -698,10 +702,36 @@ void it("stops a service that is restored after its person was removed", async (
 void it("re-adopts persisted work with scoped list/log/poll/kill and restart admission", async () => {
   await scenario(async (state, managerFile) => {
     await initializeDurableProcesses();
-    const { id } = await launch(state, true);
+    const delivery = normalizeSessionDeliveryState({
+      context: { channel: "telegram", to: "123", accountId: "work", threadId: "42" },
+    });
+    writeSessionEntry(openOpenClawAgentDatabase({ agentId: "main", env: state.env }), sessionKey, {
+      sessionId,
+      updatedAt: Date.now(),
+      delivery,
+    });
+    const runId = "private-parent";
+    registerAgentRunContext(runId, {
+      agentId: "main",
+      sessionKey,
+      sessionEventDelivery: false,
+      privateParentCompletion: true,
+    });
+    const { id } = await withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey,
+        operationalRunInstance: createOperationalRunInstanceRef(runId),
+        receiptAuthority: () => true,
+      },
+      () => launch(state, "report"),
+    );
+    clearAgentRunContext(runId);
     const store = createDurableProcessStore();
     const [record] = await store.list();
     assert.equal(record?.id, id);
+    assert.equal(record.execDelivery?.visibility, "parent");
+    assert.match(record.execDelivery?.reportRoute ?? "", /123.*work.*42/);
     assert.equal(record?.unitName, systemdDurableSupervisor.unitName(id));
     assert.doesNotMatch(JSON.stringify(record), /synthetic-/);
     assert.equal(getActiveBackgroundExecSessionCount(), 0);
@@ -714,6 +744,7 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     resetProcessRegistryForTests();
     assert.equal(JSON.parse(await fs.readFile(managerFile, "utf8")).state, "running");
     await initializeDurableProcesses();
+    assert.deepEqual(getSession(id)?.execDelivery, record.execDelivery);
     const tool = createProcessTool({ agentId: "main", sessionKey, scopeKey: sessionKey });
     const list = await tool.execute("list", { action: "list" });
     assert.partialDeepStrictEqual(list.details, {
@@ -1110,6 +1141,9 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
           notifyOnExitEmptySuccess: true,
         });
         session.notifySessionTarget = stopped.notifySessionTarget;
+        if (id === "sandboxed-waiter") {
+          session.execDelivery = { visibility: "parent", reportRoute: "original" };
+        }
         markBackgrounded(session);
         return session;
       };
@@ -1196,6 +1230,8 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
         }
         assert.match(await savedNotices(), /MCP job .* may have finished it/);
         assert.match(await savedNotices(), /"mcpTask":true/);
+        assert.match(await savedNotices(), /"visibility":"parent"/);
+        assert.doesNotMatch(await savedNotices(), /"reportRoute"/);
         for (let i = 0; i < 1_000 && getFinishedSession(mcpJob.id); i++) {
           await delay(10);
         }

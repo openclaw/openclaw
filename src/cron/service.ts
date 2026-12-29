@@ -29,8 +29,13 @@ import {
   createCronServiceState,
   prepareCronServiceStore,
 } from "./service/state.js";
-import { captureCronServiceMutationSource, hasCurrentCronStore } from "./service/store.js";
+import {
+  captureCronServiceMutationSource,
+  hasCurrentCronStore,
+  confirmCronCreatorChannels,
+} from "./service/store.js";
 import type { CronReauthorization } from "./store/job-mutations.types.js";
+import type { CronCreatorChannelCheck } from "./tools-allow.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
 import type { DeferredHookWake } from "./wake-contract.js";
 
@@ -259,6 +264,10 @@ export class CronService implements CronServiceContract {
 
   getLoadedJobs(): readonly CronStoredJob[] | undefined {
     return this.state.store?.jobs;
+  }
+
+  async readCreatorChannels(jobId: string, check: CronCreatorChannelCheck) {
+    return (await confirmCronCreatorChannels(this.state, new Map([[jobId, check]]))).get(jobId);
   }
 
   async readJob(id: string): Promise<CronStoredJob | undefined> {

@@ -22,11 +22,10 @@ import type {
   StreamFn,
   Tool,
 } from "@openclaw/llm-core";
+import { hasRuntimeContextMarker } from "@openclaw/llm-core";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CompactionPreparation,
   CompactionResult,
@@ -55,8 +54,12 @@ import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runt
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
-import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import {
+  extractObservedOverflowInputLimit,
+  extractObservedOverflowTokenCount,
+} from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
+import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
 import {
@@ -138,6 +141,7 @@ export type CheckpointReply = Pick<
   requestKey?: string;
   usage?: UsageLike;
   historyDropped?: boolean;
+  tooLong?: "retry" | "exhausted";
 };
 export type CheckpointRequest = (
   instruction: string,
@@ -472,11 +476,58 @@ function renderCheckpointSummary(params: {
   return sections.join("\n\n");
 }
 
-const EARLIER_OMITTED = "[Earlier messages omitted.]";
+export const EARLIER_OMITTED = "[Earlier messages omitted.]";
+
+const SHORTENED_TOOL_RESULT_CHARS = 2_000;
+const SHORTENED_REPLY_CHARS = 1_200;
+const SHORTENED_USER_CHARS = [8_000, 4_000, 2_000];
+
+function shortenText(text: string, maxChars: number): string {
+  if (text.length <= maxChars * 1.2) {
+    return text;
+  }
+  const head = sliceUtf16Safe(text, 0, Math.floor(maxChars * 0.7));
+  const tail = sliceUtf16Safe(text, text.length - Math.floor(maxChars * 0.3));
+  return `${head}\n[${text.length - head.length - tail.length} characters omitted]\n${tail}`;
+}
+
+function shortenMessage(message: AgentMessage, maxChars: number): AgentMessage {
+  if (message.role !== "user" && message.role !== "assistant" && message.role !== "toolResult") {
+    return message;
+  }
+  if (typeof message.content === "string") {
+    const content = shortenText(message.content, maxChars);
+    return message.role === "user" && content !== message.content
+      ? { ...message, content }
+      : message;
+  }
+  let changed = false;
+  const shorten = <T extends { type: string }>(block: T): T => {
+    if (block.type !== "text" || !("text" in block) || typeof block.text !== "string") {
+      return block;
+    }
+    const text = shortenText(block.text, maxChars);
+    if (text === block.text) {
+      return block;
+    }
+    changed = true;
+    return { ...block, text, textSignature: undefined };
+  };
+  const shortened: AgentMessage =
+    message.role === "assistant"
+      ? { ...message, content: message.content.map(shorten) }
+      : { ...message, content: message.content.map(shorten) };
+  return changed ? shortened : message;
+}
+
+function withoutReasoning(message: AgentMessage): AgentMessage {
+  return stripThinkingBlocksFromMessage(dropOpenAIReasoning([message])[0] ?? message);
+}
 
 export function fitColdHistory(
-  history: readonly { id: string; message: AgentMessage }[],
+  history: readonly { id?: string; message: AgentMessage }[],
   maxTokens: number,
+  keepWhole: ReadonlySet<AgentMessage> = new Set(),
 ): { messages: AgentMessage[]; dropped: boolean } {
   const messages = history.map(({ message }) => message);
   const costs = messages.map((message) => estimateMessageTokenPressure(message));
@@ -489,6 +540,50 @@ export function fitColdHistory(
     messages[index] = message;
     return delta;
   };
+  const shortenRole = (role: AgentMessage["role"], maxChars: number, budget: number) => {
+    for (let index = 0; index < messages.length && tokens > budget; index += 1) {
+      const message = messages[index]!;
+      if (message.role === role && !keepWhole.has(message)) {
+        const shortened = shortenMessage(message, maxChars);
+        if (shortened !== message) {
+          tokens += replaceMessage(index, shortened);
+        }
+      }
+    }
+  };
+  if (tokens > maxTokens) {
+    // Anthropic needs the reasoning of a tool call whose results are still being answered.
+    const lastReply = messages.findLastIndex(
+      (message) =>
+        message.role !== "toolResult" &&
+        !(message.role === "user" && (message.operatorMessage || hasRuntimeContextMarker(message))),
+    );
+    const openToolCall = messages.slice(lastReply + 1).some(({ role }) => role === "toolResult")
+      ? lastReply
+      : -1;
+    for (const [index, message] of messages.entries()) {
+      if (
+        index !== openToolCall &&
+        message.role === "assistant" &&
+        Array.isArray(message.content)
+      ) {
+        const stripped = withoutReasoning(message);
+        if (stripped !== message) {
+          tokens += replaceMessage(index, stripped);
+        }
+      }
+    }
+  }
+  for (let index = 0; index < messages.length && tokens > maxTokens; index += 1) {
+    const message = messages[index]!;
+    if (!keepWhole.has(message)) {
+      const stripped = withoutImages(message, history[index]!.id);
+      if (stripped !== message) {
+        tokens += replaceMessage(index, stripped);
+      }
+    }
+  }
+  shortenRole("toolResult", SHORTENED_TOOL_RESULT_CHARS, maxTokens);
   for (let index = 0; index < history.length && tokens > maxTokens; index += 1) {
     const { id, message } = history[index]!;
     if (message.role !== "toolResult") {
@@ -497,7 +592,10 @@ export function fitColdHistory(
     const stub: AgentMessage = {
       ...message,
       content: [
-        { type: "text", text: `[tool result omitted: ${message.toolName}, message ${id}]` },
+        {
+          type: "text",
+          text: `[tool result omitted: ${message.toolName}${id ? `, message ${id}` : ""}]`,
+        },
       ],
     };
     tokens += replaceMessage(index, stub);
@@ -524,6 +622,10 @@ export function fitColdHistory(
     if (changed) {
       tokens += replaceMessage(index, { ...message, content });
     }
+  }
+  shortenRole("assistant", SHORTENED_REPLY_CHARS, historyBudget);
+  for (const maxChars of SHORTENED_USER_CHARS) {
+    shortenRole("user", maxChars, historyBudget);
   }
   const needsCut = (index: number) =>
     index < messages.length &&
@@ -570,7 +672,7 @@ export function fitColdHistory(
   return { messages: fitted, dropped };
 }
 
-function withoutImages(message: AgentMessage, id: string): AgentMessage {
+function withoutImages(message: AgentMessage, id?: string): AgentMessage {
   if (
     (message.role !== "user" && message.role !== "toolResult") ||
     typeof message.content === "string" ||
@@ -582,7 +684,7 @@ function withoutImages(message: AgentMessage, id: string): AgentMessage {
     ...message,
     content: message.content.map((block) =>
       block.type === "image"
-        ? { type: "text" as const, text: `[image omitted, message ${id}]` }
+        ? { type: "text" as const, text: `[image omitted${id ? `, message ${id}` : ""}]` }
         : block,
     ),
   };
@@ -721,44 +823,17 @@ function nativeToolNames(
     resolveFailedAssistantReplay(assistant, { pairingAware: false }) === "keep";
 }
 
-function readSentReasoning(payload: unknown): Set<unknown> {
-  const input = isRecord(payload) && Array.isArray(payload.input) ? payload.input : [];
-  return new Set(
-    input.flatMap((item: unknown) =>
-      isRecord(item) && item.type === "reasoning" && typeof item.encrypted_content === "string"
-        ? [item.encrypted_content]
-        : [],
-    ),
+const SHRINK_STEPS = [0.85, 0.7, 0.5, 0.35];
+
+const estimateHistory = (messages: readonly AgentMessage[]) =>
+  messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+
+function isRequestTooLong(message: string): boolean {
+  return (
+    !isRateLimitErrorMessage(message) &&
+    (isContextOverflowErrorFromTables(message) ||
+      matchesContextOverflowMessage(message, "request-body-too-large"))
   );
-}
-
-function sentReasoningTokens(message: AgentMessage, sent: ReadonlySet<unknown>): number {
-  return message.role === "assistant" &&
-    Array.isArray(message.content) &&
-    message.content.some(
-      (block) =>
-        block.type === "thinking" &&
-        sent.has(safeParseJsonRecord(block.thinkingSignature ?? "")?.encrypted_content),
-    )
-    ? (normalizeUsage(message.usage)?.reasoningTokens ?? 0)
-    : 0;
-}
-
-function shortenSentReasoning(
-  messages: AgentMessage[],
-  sent: ReadonlySet<unknown>,
-): AgentMessage[] {
-  const costs = messages.map((message) => sentReasoningTokens(message, sent));
-  let tokens = costs.reduce((sum, cost) => sum + cost, 0);
-  const maxTokens = tokens / SAFETY_MARGIN;
-  return messages.flatMap((message, index) => {
-    const cost = costs[index]!;
-    if (cost === 0 || tokens <= maxTokens) {
-      return [message];
-    }
-    tokens -= cost;
-    return dropOpenAIReasoning([message]);
-  });
 }
 
 export function createColdCheckpointRequest(params: {
@@ -771,6 +846,8 @@ export function createColdCheckpointRequest(params: {
   options: SimpleStreamOptions;
   getDeferredToolNames?: () => ReadonlySet<string> | undefined;
   promptTokens: number;
+  inputTokenLimit?: number;
+  fixedTokens?: number;
   largerReply?: { maxTokens: number; promptTokens: number };
   onResponse?: (response: AssistantMessage) => void;
   rejectedRequests?: ReadonlyMap<string, Error>;
@@ -785,7 +862,44 @@ export function createColdCheckpointRequest(params: {
   );
   let { largerReply } = params;
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
-  let refusedReasoning: ReadonlySet<unknown> | undefined;
+  let firstRejectedTokens = 0;
+  let lastRejection: { tokens: number; errorMessage?: string } | undefined;
+  let rejections = 0;
+  const shrinkAfterRejection = (
+    sent: readonly AgentMessage[],
+    requestTokens: number,
+    errorMessage: string | undefined,
+  ): "retry" | "exhausted" => {
+    largerReply = undefined;
+    const step = SHRINK_STEPS[rejections];
+    if (step === undefined) {
+      return "exhausted";
+    }
+    rejections += 1;
+    const sentTokens = estimateHistory(sent);
+    firstRejectedTokens ||= sentTokens;
+    lastRejection = { tokens: sentTokens, errorMessage };
+    const observed = extractObservedOverflowTokenCount(errorMessage);
+    const fixedTokens = (params.fixedTokens ?? 0) + requestTokens;
+    const inputTokenLimit = Math.min(
+      params.inputTokenLimit ?? Number.POSITIVE_INFINITY,
+      extractObservedOverflowInputLimit(errorMessage) ?? Number.POSITIVE_INFINITY,
+    );
+    const measured =
+      observed && Number.isFinite(inputTokenLimit)
+        ? Math.floor(
+            ((inputTokenLimit / observed) * (sentTokens + fixedTokens)) / SAFETY_MARGIN -
+              fixedTokens,
+          )
+        : 0;
+    retryHistoryLimit = Math.min(
+      retryHistoryLimit,
+      Math.floor(firstRejectedTokens * step),
+      Math.floor(sentTokens * SHRINK_STEPS[0]!),
+      measured > 0 ? measured : Number.POSITIVE_INFINITY,
+    );
+    return "retry";
+  };
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",
@@ -809,14 +923,19 @@ export function createColdCheckpointRequest(params: {
     const useLarger =
       larger && (larger.complete || (!original.complete && larger.messages.length > 0));
     const { messages: fitted, dropped } = useLarger ? larger : original;
-    const shortened = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
-    const messages = refusedReasoning
-      ? shortenSentReasoning(shortened, refusedReasoning)
-      : shortened;
+    const messages = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
     if (messages.length === 0 && paired.length > 0) {
       throw new Error(
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
       );
+    }
+    if (lastRejection && estimateHistory(messages) >= lastRejection.tokens) {
+      return {
+        content: [],
+        stopReason: "error",
+        errorMessage: lastRejection.errorMessage,
+        tooLong: "exhausted",
+      };
     }
     const options = {
       ...params.options,
@@ -827,11 +946,9 @@ export function createColdCheckpointRequest(params: {
     };
     let requestKey: string | undefined;
     let requestApi: string | undefined;
-    let sentReasoning: ReadonlySet<unknown> | undefined;
     const onPayload = options.onPayload;
     options.onPayload = markModelPayloadObserver((payload, target) => {
       requestApi = target.api;
-      sentReasoning = readSentReasoning(payload);
       return onPayload?.(payload, target);
     }, onPayload);
     const { rejectedRequests } = params;
@@ -864,25 +981,18 @@ export function createColdCheckpointRequest(params: {
       onProgress,
     );
     params.onResponse?.(response);
-    if (
+    const tooLong =
       response.stopReason === "error" &&
       !isProviderRefusalAssistantError(response) &&
-      !isRateLimitErrorMessage(response.errorMessage ?? "") &&
-      (isContextOverflow(response) ||
-        isContextOverflowErrorFromTables(response.errorMessage) ||
-        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large"))
-    ) {
-      largerReply = undefined;
-      if (extractObservedOverflowTokenCount(response.errorMessage) === undefined) {
-        const sentHistory = messages.reduce(
-          (sum, message) => sum + estimateMessageTokenPressure(message),
-          0,
-        );
-        retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
-        refusedReasoning = sentReasoning;
-      }
-    }
-    const reply = dropped ? { ...response, historyDropped: true } : response;
+      (isContextOverflow(response) || isRequestTooLong(response.errorMessage ?? "")) &&
+      !isRateLimitErrorMessage(response.errorMessage ?? "")
+        ? shrinkAfterRejection(messages, requestTokens, response.errorMessage)
+        : undefined;
+    const reply = {
+      ...response,
+      ...(dropped ? { historyDropped: true } : {}),
+      ...(tooLong ? { tooLong } : {}),
+    };
     return requestKey && response.stopReason === "error" && response.api === requestApi
       ? { ...reply, requestKey }
       : reply;
@@ -918,7 +1028,11 @@ export class CheckpointSummaryError extends Error {
 
 type Attempt =
   | { text: string; historyDropped: boolean }
-  | { failure: string; requestFailure?: CheckpointRequestFailure };
+  | {
+      failure: string;
+      requestFailure?: CheckpointRequestFailure;
+      tooLong?: CheckpointReply["tooLong"];
+    };
 
 async function ask(
   request: CheckpointRequest,
@@ -952,6 +1066,7 @@ async function ask(
                 : {}),
             }
           : undefined,
+      ...(reply.tooLong ? { tooLong: reply.tooLong } : {}),
     };
   }
   const text = readCheckpointReplyText(reply);
@@ -1083,28 +1198,42 @@ export async function runCheckpointCompaction(params: {
       }
       return reply;
     };
-    let attempt = await ask(request, instruction, signal);
-    if ("failure" in attempt) {
-      if (attempt.requestFailure) {
-        requestFailures.push(attempt.requestFailure);
+    let exhausted = false;
+    const askUntilFits = async (label: string, text: string) => {
+      while (true) {
+        const attempt = await ask(request, text, signal);
+        if (!("failure" in attempt)) {
+          return attempt;
+        }
+        if (attempt.requestFailure) {
+          requestFailures.push(attempt.requestFailure);
+        }
+        failures.push(`${label}: ${attempt.failure}`);
+        if (attempt.tooLong !== "retry") {
+          exhausted = attempt.tooLong === "exhausted";
+          return undefined;
+        }
       }
-      failures.push(`${variant} summary: ${attempt.failure}`);
+    };
+    let attempt = await askUntilFits(`${variant} summary`, instruction);
+    if (!attempt) {
+      if (exhausted) {
+        break;
+      }
       continue;
     }
     const first = validateCheckpoint(attempt.text, refs, budgetTokens);
     if (first.problems.length === 0) {
       return finish(attempt.text, attempt.historyDropped);
     }
-    attempt = await ask(
-      request,
+    attempt = await askUntilFits(
+      `${variant} summary retry`,
       `${instruction}\n\nYour previous reply was not accepted: ${first.problems.join("; ")}. Write the complete checkpoint again.`,
-      signal,
     );
-    if ("failure" in attempt) {
-      if (attempt.requestFailure) {
-        requestFailures.push(attempt.requestFailure);
+    if (!attempt) {
+      if (exhausted) {
+        break;
       }
-      failures.push(`${variant} summary retry: ${attempt.failure}`);
       continue;
     }
     const second = validateCheckpoint(attempt.text, refs, budgetTokens);
