@@ -460,7 +460,9 @@ final class ChatTypingFocusTests: XCTestCase {
     }
 
     func testReconnectRetiresCommandDesktopBeforePresentingNewQuestion() async throws {
-        try await self.checkCommandDesktopReplacement(reconnect: true)
+        try await withUserDefaults(["node.displayName": "Chat Reconnect Fixture"]) {
+            try await self.checkCommandDesktopReplacement(reconnect: true)
+        }
     }
 
     private static func desktopQuestion(source: String) throws -> QuestionRecord {
@@ -543,7 +545,9 @@ final class ChatTypingFocusTests: XCTestCase {
     }
 
     func testReconnectDefersConfirmedDesktopUntilChatOwnerIsCurrent() async throws {
-        try await self.checkCommandDesktopReplacement(reconnect: true, delayOwner: true)
+        try await withUserDefaults(["node.displayName": "Chat Reconnect Fixture"]) {
+            try await self.checkCommandDesktopReplacement(reconnect: true, delayOwner: true)
+        }
     }
 
     private func checkCommandDesktopReplacement(reconnect: Bool, delayOwner: Bool = false) async throws {
