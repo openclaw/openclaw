@@ -162,11 +162,12 @@ describe("original requester media handoff", () => {
   it.each([
     { name: "default-sized video", sizeMb: 6, rejected: false },
     { name: "oversized video", sizeMb: 17, rejected: true },
+    { name: "legacy queued oversized video", sizeMb: 17, rejected: true, legacy: true },
     { name: "channel limit", sizeMb: 20, rejected: false, channelMb: 24 },
     { name: "account limit", sizeMb: 20, rejected: false, channelMb: 1, accountMb: 24 },
   ])(
     "settles a Slack $name without competing retries",
-    ({ sizeMb, rejected, channelMb, accountMb }) =>
+    ({ sizeMb, rejected, channelMb, accountMb, legacy }) =>
       withMediaSession(
         async ({ state, scope, original, config, mediaPath, send, wake, pending, drain }) => {
           send.mockRestore();
@@ -192,6 +193,16 @@ describe("original requester media handoff", () => {
             },
           }));
           setSubagentAnnounceDeliveryDepsForTest({ callGateway });
+          if (legacy) {
+            const enqueue = queue.enqueueClaimedSessionDelivery;
+            vi.spyOn(queue, "enqueueClaimedSessionDelivery").mockImplementationOnce(
+              (payload, leaseMs, context) => {
+                assert(payload.kind === "agentTurn");
+                const { requesterBinding: _binding, ...stored } = payload;
+                return enqueue(stored, leaseMs, context);
+              },
+            );
+          }
           if (channelMb !== undefined) {
             setRuntimeConfigSnapshot({
               ...config,
@@ -223,6 +234,9 @@ describe("original requester media handoff", () => {
             expect(await wake(additionalAttachments)).toEqual({ status: "queued" });
             const [entry] = await pending();
             assert(entry, "Expected queued video completion");
+            if (legacy) {
+              expect(entry).not.toHaveProperty("requesterBinding");
+            }
             await drain(entry.id);
             expect(await pending()).toEqual([]);
             await drain(entry.id);
@@ -258,6 +272,8 @@ describe("original requester media handoff", () => {
               expect(visibleText).toContain("too large");
               expect(visibleText).not.toContain(mediaPath);
               expect(visibleText).not.toContain("synthetic-private-key");
+              expect(visibleText).not.toContain("I still have the original files");
+              expect(visibleText).toContain("links, which can expire");
               const uploadAttempt = attempt.mock.results[0];
               assert(uploadAttempt?.type === "return");
               const rejectedUpload = await uploadAttempt.value;

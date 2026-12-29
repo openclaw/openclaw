@@ -1,4 +1,5 @@
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import {
   durableMessageBatchMayHaveReachedRecipient,
   sendDurableMessageBatchCore,
@@ -10,6 +11,7 @@ import { resolveDeliveryQueueMediaDir } from "../config/paths.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { sessionMatchesExpectedTranscriptTurn } from "../config/sessions/session-transcript-turn-state.js";
+import { acquireTranscriptLease } from "../config/sessions/transcript-lease.js";
 import { appendAssistantMessageToSessionTranscript } from "../config/sessions/transcript.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { resolveStateDir } from "../config/state-dir.js";
@@ -462,22 +464,33 @@ export async function deliverQueuedGeneratedMediaCompletion(params: {
           )
         ) {
           const reason = formatErrorMessageWithCode(result.error);
-          const appended = await appendAssistantMessageToSessionTranscript({
-            agentId,
-            sessionKey: canonicalKey,
-            storePath: params.storePath,
-            expectedSessionId: sessionEntry?.sessionId,
-            expectedLifecycleRevision:
-              binding?.lifecycleRevision ?? sessionEntry?.lifecycleRevision ?? null,
-            assertCurrent: assertRequesterAdmissionCurrent,
-            idempotencyKey: `${entry.id}:generated-media-upload-failure`,
-            text: [
-              `A generated file is too large to send to ${route.channel === "slack" ? "Slack" : "this chat"}. Ask me to make a smaller copy or share it another way.`,
-              "I still have the original files for this request.",
-            ].join("\n\n"),
-          });
-          if (!appended.ok) {
-            throw new Error(`Could not report generated-media upload failure: ${appended.reason}`);
+          const transcript = await acquireTranscriptLease(
+            sessionGeneration,
+            binding ?? expectDefined(sessionEntry, "queued media requester"),
+            { exact: "lifecycle", env: queueContext.environment },
+          );
+          try {
+            const appended = await appendAssistantMessageToSessionTranscript({
+              ...sessionGeneration,
+              assertCurrent: () => {
+                assertRequesterAdmissionCurrent();
+                transcript.assertCurrent();
+              },
+              idempotencyKey: `${entry.id}:generated-media-upload-failure`,
+              text: [
+                `A generated file is too large to send to ${route.channel === "slack" ? "Slack" : "this chat"}. Ask me to make a smaller copy or share it another way.`,
+                mediaUrls.every((mediaUrl) => path.isAbsolute(mediaUrl))
+                  ? "I still have the original files for this request."
+                  : "Some originals may only be available through provider links, which can expire. I can try those links again or generate a new version.",
+              ].join("\n\n"),
+            });
+            if (!appended.ok) {
+              throw new Error(
+                `Could not report generated-media upload failure: ${appended.reason}`,
+              );
+            }
+          } finally {
+            transcript.release();
           }
           return await deadLetterSessionDelivery(entry, reason, queueContext);
         }
