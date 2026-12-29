@@ -17,6 +17,7 @@ import {
   MAX_AGENT_HOOK_HISTORY_MESSAGES,
   type AgentHookHistorySource,
 } from "../plugins/agent-hook-history.js";
+import { projectModelContextMessages } from "../shared/model-context-message.js";
 import { readSessionTranscriptBoundedMessageTailPageAsync } from "./session-transcript-readers.js";
 
 const AGENT_HOOK_HISTORY_PAGE_MAX_BYTES = 8 * 1024 * 1024;
@@ -85,7 +86,7 @@ function createAgentHookHistorySource(
       const end = Math.min(before ?? page.totalMessages, page.totalMessages);
       const nextBefore = end - Math.max(1, contiguous.length);
       return {
-        messages: contiguous.map(readMessage),
+        messages: projectModelContextMessages(contiguous.map(readMessage)),
         totalMessages: page.totalMessages,
         ...(contiguous.length === 0 && page.scannedMessages > 0 ? { skippedOversized: true } : {}),
         ...(nextBefore > 0 ? { nextBefore } : {}),

@@ -9,6 +9,8 @@ import type {
   PluginHookAgentHistory,
   PluginHookAgentHistoryPageOptions,
 } from "./hook-agent-context.types.js";
+import type { PluginHookRegistration } from "./hook-types.js";
+import { getPluginValueInstance } from "./plugin-instance-scope.js";
 import { warnPluginSdkDeprecation } from "./sdk-deprecation.js";
 
 export { MAX_AGENT_HOOK_HISTORY_MESSAGES };
@@ -164,7 +166,7 @@ function isHistorySource(value: unknown): value is AgentHookHistorySource {
 
 export function projectAgentHookHistoryContext<T extends PluginHookAgentContext>(
   hookName: string,
-  hook: { conversationAccessAllowed?: true },
+  hook: Pick<PluginHookRegistration, "conversationAccessAllowed" | "handler">,
   context: T,
 ): { context: T; dispose(): void } {
   const source: unknown = Reflect.get(context, historySource);
@@ -186,17 +188,19 @@ export function projectAgentHookHistoryContext<T extends PluginHookAgentContext>
   if (isIncognitoSessionKey(context.sessionKey)) {
     return unavailable("incognito");
   }
+  const lifecycleSignal = getPluginValueInstance(hook.handler)?.lifecycle.signal;
   let active = true;
+  const assertActive = () => {
+    if (!active || lifecycleSignal?.aborted) {
+      throw new Error("Hook history can be read only while its handler runs");
+    }
+  };
   const history: PluginHookAgentHistory = Object.freeze({
     available: true,
     async readPage(options: PluginHookAgentHistoryPageOptions) {
-      if (!active) {
-        throw new Error("Hook history can be read only while its handler runs");
-      }
+      assertActive();
       const page = await source.readPage(options);
-      if (!active) {
-        throw new Error("Hook history can be read only while its handler runs");
-      }
+      assertActive();
       return page;
     },
   });

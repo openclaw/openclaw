@@ -31,8 +31,10 @@ const contents = (messages: readonly unknown[]) =>
 
 it("keeps pages in order across an append and flags only the oversized message", async () => {
   const messages = Array.from({ length: 123 }, (_, index) => ({
-    role: "user",
+    role: index === 1 ? "toolResult" : "user",
     content: index === 7 ? "x".repeat(4096) : `m${index}`,
+    ...(index === 0 ? { __openclaw: { upstreamUserText: "storage only", retained: true } } : {}),
+    ...(index === 1 ? { details: { private: "storage only" } } : {}),
   }));
   const events = messages.map((message, i) =>
     messageEvent(`m${i}`, message, i ? `m${i - 1}` : null),
@@ -52,7 +54,7 @@ it("keeps pages in order across an append and flags only the oversized message",
     });
     const { history } = projectAgentHookHistoryContext(
       "agent_end",
-      { conversationAccessAllowed: true },
+      { conversationAccessAllowed: true, handler: () => undefined },
       context,
     ).context;
     if (!history?.available) {
@@ -84,6 +86,10 @@ it("keeps pages in order across an append and flags only the oversized message",
       messages.filter((_, index) => index !== 7).map((message) => message.content),
     );
     expect(skipped).toEqual([8]);
+    expect(read.slice(0, 2)).toEqual([
+      { role: "user", content: "m0", __openclaw: { retained: true } },
+      { role: "toolResult", content: "m1" },
+    ]);
     const stopped = new Error("Run stopped");
     run.abort(stopped);
     await expect(history.readPage({ maxMessages: 1, maxBytes: 1024 })).rejects.toBe(stopped);

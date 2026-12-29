@@ -1,8 +1,14 @@
 import { expect, it, vi } from "vitest";
-import { agentHookHistorySourceField, boundAgentHookHistoryEvent } from "./agent-hook-history.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import {
+  agentHookHistorySourceField,
+  boundAgentHookHistoryEvent,
+  type AgentHookHistorySource,
+} from "./agent-hook-history.js";
 import type { PluginHookAgentContext } from "./hook-agent-context.types.js";
 import { createHookRunner } from "./hooks.js";
 import { createMockPluginRegistry } from "./hooks.test-helpers.js";
+import { PluginInstance } from "./plugin-instance.js";
 
 const messages = [
   { role: "compactionSummary", summary: "earlier", timestamp: 1 },
@@ -103,6 +109,55 @@ it("scopes the reader and warns only array consumers", async ({ onTestFinished }
   await expect(
     kept?.available ? kept.readPage({ maxMessages: 1, maxBytes: 4096 }) : Promise.resolve(),
   ).rejects.toThrow("only while its handler runs");
+});
+
+it("allows draining reads but withholds pages at forced retirement", async ({ onTestFinished }) => {
+  vi.useFakeTimers();
+  const instance = new PluginInstance("reader");
+  const entered = createDeferredCore<AgentHookHistorySource>();
+  const finish = createDeferredCore();
+  const runner = createHookRunner(
+    createMockPluginRegistry([
+      {
+        hookName: "before_prompt_build",
+        pluginId: "reader",
+        conversationAccessAllowed: true,
+        handler: instance.wrap(async (_event: unknown, ctx: unknown) => {
+          const history: unknown = Reflect.get(Object(ctx), "history");
+          if (isHistory(history) && history.available) {
+            entered.resolve(history);
+          } else {
+            entered.reject(new Error("Missing active history reader"));
+          }
+          await finish.promise;
+        }),
+      },
+    ]),
+  );
+  const page = { messages: ["visible"], totalMessages: 1 };
+  const pending = createDeferredCore<typeof page>();
+  const readPage = vi.fn(() => pending.promise).mockResolvedValueOnce(page);
+  const running = runner.runBeforePromptBuild(
+    { prompt: "next", messages: [] },
+    { sessionId: "chat", ...agentHookHistorySourceField({ available: true, readPage }) },
+  );
+  onTestFinished(async () => {
+    pending.resolve(page);
+    finish.resolve();
+    vi.useRealTimers();
+    await Promise.allSettled([running, instance.dispose()]);
+  });
+  const history = await entered.promise;
+  const options = { maxMessages: 1, maxBytes: 1024 };
+  const disposing = instance.dispose();
+  await expect(history.readPage(options)).resolves.toEqual(page);
+  const inFlight = history.readPage(options);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await disposing;
+  pending.resolve(page);
+  const results = await Promise.allSettled([inFlight, history.readPage(options)]);
+  expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+  expect(readPage).toHaveBeenCalledTimes(2);
 });
 
 it("keeps an early opt-out and the growing agent_end cursor past 100 messages", () => {
