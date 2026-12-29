@@ -1,10 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveRuntimeServiceBuildProvenance } from "../version.js";
 import { PROMPT_BUDGET_BYTES, SYSTEM_PROMPT_SECTIONS } from "./system-prompt-manifest.js";
 import {
   buildAgentSystemPrompt,
   measureAgentSystemPromptSections,
   type AgentSystemPromptParams,
 } from "./system-prompt.js";
+
+vi.mock("../version.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../version.js")>()),
+  resolveRuntimeServiceBuildProvenance: vi.fn(),
+}));
+
+beforeEach(() => {
+  vi.mocked(resolveRuntimeServiceBuildProvenance).mockReturnValue(null);
+});
 
 const SNAPSHOT_DIR = "../../test/fixtures/agents/prompt-snapshots/system-prompt";
 
@@ -170,11 +180,22 @@ describe("system prompt inventory snapshots", () => {
     expect(bytes.get("interaction_style")).toBe(4_096);
   });
 
-  it("keeps the fresh-install prompt and every section within budget", () => {
-    expect(Buffer.byteLength(buildAgentSystemPrompt(freshParams), "utf8")).toBeLessThanOrEqual(
-      PROMPT_BUDGET_BYTES.freshInstallSystemPrompt,
-    );
-    for (const params of [freshParams, configuredParams]) {
+  it.each([
+    { mode: "unrecorded", provenance: null },
+    { mode: "recorded", provenance: { buildId: "test", commit: "1".repeat(40) } },
+  ])("keeps the $mode build prompt and every section within budget", ({ provenance }) => {
+    vi.mocked(resolveRuntimeServiceBuildProvenance).mockReturnValue(provenance);
+    const packagedParams = {
+      ...freshParams,
+      docsPath: "/Users/example/.nvm/versions/node/v24.12.0/lib/node_modules/openclaw/docs",
+      sourcePath: undefined,
+    };
+    for (const params of [freshParams, packagedParams]) {
+      expect(Buffer.byteLength(buildAgentSystemPrompt(params), "utf8")).toBeLessThanOrEqual(
+        PROMPT_BUDGET_BYTES.freshInstallSystemPrompt,
+      );
+    }
+    for (const params of [freshParams, packagedParams, configuredParams]) {
       const bytes = measureAgentSystemPromptSections(params);
       const over = SYSTEM_PROMPT_SECTIONS.filter(
         (section) => (bytes.get(section.id) ?? 0) > section.budgetBytes,

@@ -14,7 +14,11 @@ const RELEASE_DOCS = `https://github.com/openclaw/openclaw/tree/${RELEASE_COMMIT
 
 describe("buildDocumentationSection", () => {
   it.each([
-    ["with installed docs", { docsPath: "/opt/openclaw/docs" }, `(online: ${RELEASE_DOCS} (`],
+    [
+      "with installed docs",
+      { docsPath: "/opt/openclaw/docs", sourcePath: "  " },
+      "Docs: /opt/openclaw/docs; Source/docs/ or https://docs.openclaw.ai",
+    ],
     ["without installed docs", {}, `Docs: ${RELEASE_DOCS} (`],
   ])("points a release build at its own docs %s", (_name, paths, docsLine) => {
     const section = buildDocumentationSection({
@@ -25,9 +29,15 @@ describe("buildDocumentationSection", () => {
     }).join("\n");
 
     expect(section).toContain(docsLine);
-    expect(section).toContain(
-      "check `session_status` with `capabilities=true`, then this build's online docs above.",
-    );
+    if ("sourcePath" in paths) {
+      expect(section).toContain(
+        `Source: https://github.com/openclaw/openclaw/tree/${RELEASE_COMMIT} (else main)`,
+      );
+    } else {
+      expect(section).toContain(
+        "check `session_status` with `capabilities=true`, then this build's online docs above.",
+      );
+    }
     expect(section).not.toContain("mirror: https://docs.openclaw.ai");
     expect(section).not.toContain("llms.txt");
   });
