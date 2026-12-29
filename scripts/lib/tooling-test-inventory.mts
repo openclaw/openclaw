@@ -114,6 +114,7 @@ export const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
   ["scripts/container-registry-readback.mjs", ["container-registry-readback"]],
   ["scripts/lib/bundled-plugin-build-entries.mjs", ["bundled-plugin-build-entries", releaseCheck]],
   ["scripts/lib/docker-e2e-package.sh", [dockerBuild]],
+  ["scripts/docker/install-sh-smoke/archive-reader.go", ["install-smoke-candidate-payload"]],
   ["scripts/relay-build-limit-warnings.mts", [dockerBuild]],
   [
     "scripts/lib/release-version.mjs",

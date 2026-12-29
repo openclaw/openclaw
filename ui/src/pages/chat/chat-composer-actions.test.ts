@@ -162,6 +162,7 @@ describe("renderChatComposer controls", () => {
     { draft: "", sending: true },
     { draft: "Keep this draft", sending: false },
   ])("keeps Stop separate while a photo loads ($draft, $sending)", async ({ draft, sending }) => {
+    await import("./components/chat-attachment-preview-strip.tsx");
     vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(() => {});
     const limits = { maxBytes: 1024, maxImageBytes: 1024, maxBatchBytes: 1024 };
     const photo = createAttachmentDraft(limits);
