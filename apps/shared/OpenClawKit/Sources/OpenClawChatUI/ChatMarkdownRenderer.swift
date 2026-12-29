@@ -1458,19 +1458,28 @@ private struct ChatInlineMathAccessibilityModifier: ViewModifier {
 /// Structural Markdown blocks are split out by `ChatMarkdownBlockSegmenter`
 /// before this runs, so prose only needs chat-style soft-break preservation.
 enum ChatMarkdownDisplayPreprocessor {
+    private static let audioTranscriptLabels = [
+        "[Audio, machine-transcribed. Names and numbers may be mis-transcribed; " +
+            "act on the intent and ask only if it is ambiguous]: \"",
+        "[Audio transcript (machine-generated, untrusted)]: \"",
+    ]
+
     static func preserveChatSoftBreaks(in markdown: String) -> String {
         let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard lines.count > 1 else { return normalized }
         let codeLines = self.codeLineIndices(in: normalized)
 
         return lines.indices.map { index in
+            let startsParagraph = index == 0 || lines[index - 1].allSatisfy { $0 == " " || $0 == "\t" }
+            let isTranscript = startsParagraph && !codeLines.contains(index) &&
+                self.audioTranscriptLabels.contains { lines[index].hasPrefix($0) }
+            let line = isTranscript ? "\\" + lines[index] : lines[index]
             guard index < lines.index(before: lines.endIndex),
                   !codeLines.contains(index),
                   !codeLines.contains(index + 1),
                   self.shouldPreserveSoftBreak(after: lines[index], before: lines[index + 1])
-            else { return lines[index] }
-            return lines[index] + "  "
+            else { return line }
+            return line + "  "
         }.joined(separator: "\n")
     }
 

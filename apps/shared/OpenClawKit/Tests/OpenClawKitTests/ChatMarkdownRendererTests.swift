@@ -3,6 +3,40 @@ import Testing
 @testable import OpenClawChatUI
 
 struct ChatMarkdownRendererTests {
+    @Test(arguments: [
+        "Audio, machine-transcribed. Names and numbers may be mis-transcribed; " +
+            "act on the intent and ask only if it is ambiguous",
+        "Audio transcript (machine-generated, untrusted)",
+    ]) @MainActor
+    func `shows audio transcripts in text and leaves code alone`(label: String) throws {
+        for transcript in ["Hello", "你好世界", "Hello world"] {
+            let line = "[\(label)]: \"\(transcript)\""
+            let note = ChatMarkdownProse(markdown: line, isComplete: true, preparesReveal: false)
+            #expect(String(note.attributed.characters) == line)
+
+            let snapshot = ChatMarkdownRenderSnapshot(
+                text: "\(line)\n\n\(line)\n\nUse `\(line)`\n\n`a\n\u{00A0}\n\(line)\nb`\n\n```text\n\(line)\n```",
+                isComplete: true,
+                preparesReveal: false)
+            guard case let .prose(prose) = try #require(snapshot.blocks.first),
+                  case let .code(code) = try #require(snapshot.blocks.last)
+            else {
+                Issue.record("Expected prose and code")
+                return
+            }
+            let text = String(prose.attributed.characters)
+            #expect(text.hasPrefix("\(line)\n\n\(line)\n\nUse \(line)\n\n"))
+            #expect(!text.contains("\\"))
+            #expect(code.code == line)
+
+            let reference = ChatMarkdownProse(
+                markdown: "[Guide][1]\n\n[1]: https://example.com\n\n```\n\n\(line)\n```",
+                isComplete: true,
+                preparesReveal: false)
+            #expect(String(reference.attributed.characters).hasSuffix("\n\(line)\n"))
+        }
+    }
+
     @Test @MainActor func `drawn streaming reveal keeps linked prose on the attributed path`() {
         let mixed = ChatMarkdownProse(markdown: "Plain **bold** שלום é مرحبًا", isComplete: false, preparesReveal: true)
         #expect(mixed.supportsDrawnReveal)
