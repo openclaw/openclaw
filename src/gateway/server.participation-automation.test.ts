@@ -156,7 +156,7 @@ it.each(["isolated", "current"] as const)(
   120_000,
 );
 
-it("runs a guest's script within the invitation and switches it off when that ends", async () => {
+it("runs a guest's condition within the invitation and refuses a script of their own", async () => {
   const signal = AbortSignal.timeout(110_000);
   const invitedScopes = [
     "operator.sessions.read" as const,
@@ -177,23 +177,20 @@ it("runs a guest's script within the invitation and switches it off when that en
       await fs.writeFile(path.join(state.workspaceDir, "garden.txt"), "TWO_ROSES");
       const refused = createDeferred<string>();
       const saved = createDeferred<string>();
-      const add = (response: ServerResponse, toolsAllow: string[]) =>
+      const turns: string[] = [];
+      const script = `
+const seen = JSON.stringify(await read({ path: "garden.txt" }));
+return { fire: seen.includes("TWO_ROSES"), message: "SAW " + seen };
+`;
+      const add = (response: ServerResponse, job: object) =>
         writeToolCall(response, "automations", {
           action: "add",
           job: {
             name: "Garden script",
             schedule: { kind: "every", everyMs: 3_600_000 },
             sessionTarget: "isolated",
-            payload: {
-              kind: "script",
-              script: `
-const seen = JSON.stringify(await read({ path: "garden.txt" }));
-if (!seen.includes("TWO_ROSES")) throw new Error("could not read: " + seen);
-return {};
-`,
-              toolsAllow,
-            },
             delivery: { mode: "none" },
+            ...job,
           },
         });
       let step = 0;
@@ -205,12 +202,15 @@ return {};
         const last = input.at(-1);
         const answered = last?.type === "function_call_output";
         if (answered && ++step === 1) {
-          add(response, ["read", "write"]);
+          add(response, { payload: { kind: "script", script, toolsAllow: ["read"] } });
           return;
         }
         if (answered && step === 2) {
           refused.resolve(JSON.stringify(last.output));
-          add(response, ["read"]);
+          add(response, {
+            trigger: { script },
+            payload: { kind: "agentTurn", message: "WATER_IT", toolsAllow: ["read"] },
+          });
           return;
         }
         if (answered) {
@@ -218,6 +218,9 @@ return {};
         } else if (body.includes("SCHEDULE_THE_SCRIPT")) {
           writeToolCall(response, "automations", { action: "plan", names: ["Garden script"] });
           return;
+        }
+        if (body.includes("WATER_IT") && !body.includes("SCHEDULE_THE_SCRIPT")) {
+          turns.push(body);
         }
         const messageId = `guest-script-${++sequence}`;
         writeOpenAiResponsesText(response, {
@@ -231,14 +234,14 @@ return {};
         { ...target, message: "SCHEDULE_THE_SCRIPT", idempotencyKey: "schedule-script" },
         { signal },
       );
-      expect(await withinTest(refused.promise, signal)).toMatch(/write.*cannot be carried/u);
+      expect(await withinTest(refused.promise, signal)).toMatch(/Guests can schedule a message/u);
       const receipt = await withinTest(saved.promise, signal);
       const id = /[0-9a-f]{8}-[0-9a-f-]{27}/u.exec(receipt)?.[0];
       expect(id, receipt).toBeDefined();
       const stored = (await loadCronJobsStore()).jobs.find((job) => job.id === id);
       expect(stored).toMatchObject({
         ownerProfileId: carol.id,
-        payload: { kind: "script" },
+        payload: { kind: "agentTurn" },
         guestLimit: { profileId: carol.id, sessionKey: parent.key },
       });
       expect(stored?.scopeLimit?.toSorted()).toEqual(invitedScopes.toSorted());
@@ -254,6 +257,7 @@ return {};
           { timeout: 60_000 },
         )
         .toEqual({ lastRunStatus: "ok", lastError: undefined });
+      expect(turns.join("\n")).toContain("TWO_ROSES");
 
       await sender.request("session.members.remove", member, { signal });
       await sender.request("cron.run", { id, mode: "force" }, { signal });

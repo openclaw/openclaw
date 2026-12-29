@@ -1328,7 +1328,7 @@ it.each(["personal", "Shared"] as const)(
         };
         expectDenied(
           await call(client, "cron.update", { id, expectedConfigRevision, patch }),
-          "Reauthorize",
+          "Turn all back on",
         );
       }
       const compact = await call(sender, "cron.list", { includeDisabled: true, compact: true });
@@ -1722,7 +1722,7 @@ it("checks the owner and host approval on each reset review item", async () => {
       expect((await call(writer, "cron.listSuspended", {}))[1]).toMatchObject({
         jobs: [{ id: old.id }, { id: active.id }],
       });
-      expectDenied(await call(admin, "cron.update", edit), "Reauthorize");
+      expectDenied(await call(admin, "cron.update", edit), "Turn all back on");
       const blocked = await expectSharedOfferAccess(context, admin, ordinary.id, false);
       expect((await call(admin, "cron.get", { id: ordinary.id }))[1]).toHaveProperty(
         "transferBlockedBySuspension",
@@ -1731,7 +1731,7 @@ it("checks the owner and host approval on each reset review item", async () => {
       expect((await call(admin, "cron.get", { id: old.id }))[1]).not.toHaveProperty(
         "transferBlockedBySuspension",
       );
-      await expect(rpc(admin, blocked)).rejects.toThrow("Reauthorize");
+      await expect(rpc(admin, blocked)).rejects.toThrow("Turn all back on");
       expect(await readJobs()).toEqual(before);
       const { client } = await recoveryFixture(stateDir, profileId, {
         context,

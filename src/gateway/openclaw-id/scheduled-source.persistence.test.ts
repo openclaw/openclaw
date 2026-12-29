@@ -476,7 +476,7 @@ it("suspends only OpenClaw ID people's jobs, revokes grants and requires fresh a
         ran: false,
         reason: "disabled",
       });
-      await expect(cron.update(job.id, { enabled: true })).rejects.toThrow(/reauthorize/i);
+      await expect(cron.update(job.id, { enabled: true })).rejects.toThrow(/Turn all back on/);
       await expect(cron.add({ ...timer, declarationKey: "reset-test" })).rejects.toThrow(
         "paused because the OpenClaw ID was reset",
       );
@@ -488,7 +488,7 @@ it("suspends only OpenClaw ID people's jobs, revokes grants and requires fresh a
           { client, context, hasCurrentClientAuthority: () => true },
         );
       await expect(enable(original.client, job.id, expectedConfigRevision)).rejects.toThrow(
-        /reauthorize/i,
+        /Turn all back on/,
       );
       live = { ...owner, authority: { ...lineage, generation: "replacement", grantId: "fresh" } };
       const replacement = await recoveryFixture(stateDir, profile.id, {
@@ -496,9 +496,9 @@ it("suspends only OpenClaw ID people's jobs, revokes grants and requires fresh a
         context,
         openclawIdPrincipal: live,
       });
-      await expect(enable(replacement.client, job.id)).rejects.toThrow(/reauthorize/i);
+      await expect(enable(replacement.client, job.id)).rejects.toThrow(/Turn all back on/);
       await expect(enable(replacement.client, job.id, expectedConfigRevision)).rejects.toThrow(
-        /reauthorize/i,
+        /Turn all back on/,
       );
       const invoke = <T>(method: string, params: unknown) =>
         dispatchGatewayRequestInProcess<T>(method, params, {
@@ -603,7 +603,7 @@ it("suspends only OpenClaw ID people's jobs, revokes grants and requires fresh a
       const suspendedStream = expectDefined(await cron.readJob(sandbox.id), "sandbox stream");
       await expect(
         enable(replacement.client, sandbox.id, resolveCronJobConfigRevision(suspendedStream)),
-      ).rejects.toThrow(/reauthorize/i);
+      ).rejects.toThrow(/Turn all back on/);
       expect(await cron.readJob(sandbox.id)).toMatchObject({
         enabled: false,
         openClawIdSuspension: { wasEnabled: true },
