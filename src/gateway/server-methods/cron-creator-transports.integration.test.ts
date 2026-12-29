@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import {
   createAdmittedRunOperatorAuthority,
@@ -8,6 +9,7 @@ import {
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
 import {
   bindCronRequesterGrant,
+  createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
@@ -1408,6 +1410,76 @@ it.each([
   );
   expect((await saved()).payload).toMatchObject({ message: "Edited from the queue" });
   await expectAccess();
+});
+
+it("saves and edits a linked chat owner's automations as that person", async () => {
+  const profileId = ensureProfileForEmail("linked-chat-owner@example.test").id;
+  linkUserChannelIdentity(profileId, {
+    channelId: "telegram",
+    accountId: "default",
+    senderId: "123",
+  });
+  const signedIn = expectDefined(
+    await prepareGatewayOperatorRunAuthority({
+      client: createOperatorClient({
+        profileId: GATEWAY_OWNER_PROFILE_ID,
+        scopes: ["operator.admin"],
+      }),
+      context: fixture.context,
+      sourceAuthority: null,
+    }),
+    "chat owner access",
+  );
+  onTestFinished(signedIn.release);
+  const turn = (runId: string, work: (tools: CreatorTransportTools) => Promise<unknown>) =>
+    inRun(
+      runId,
+      undefined,
+      boundTo(fixture, async (_identity, admitted) => {
+        const creator = expectDefined(
+          createCronCreatorAuthorityCapability(
+            runId,
+            { kind: "external", channel: "telegram" },
+            { source: "channel-owner" },
+            undefined,
+            { version: 1, channel: "telegram", accountId: "default", senderId: "123" },
+          ),
+          "chat owner's automation access",
+        );
+        await runWithCronCreatorAuthorityCapability(creator, async () => {
+          await work(
+            await createCreatorTransportTools({
+              transport: "embedded",
+              config,
+              admitted,
+              creator,
+              senderIsOwner: true,
+              turnSourceChannel: "telegram",
+            }),
+          );
+        });
+      }),
+      signedIn.authority,
+    );
+  await turn("linked-owner-create", (tools) =>
+    addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" }),
+  );
+  const created = expectDefined((await fixture.read())[0], "saved automation");
+  expect(created.ownerProfileId).toBe(profileId);
+  expect(created.scopeLimit).toBeUndefined();
+  await turn("linked-owner-edit", (tools) =>
+    tools.invoke(AUTOMATIONS_TOOL_NAME, {
+      action: "update",
+      jobId: created.id,
+      job: { payload: { kind: "agentTurn", message: "Edited from Telegram" } },
+    }),
+  );
+  const edited = expectDefined((await fixture.read())[0], "edited automation");
+  expect(edited).toMatchObject({
+    ownerProfileId: profileId,
+    payload: { message: "Edited from Telegram" },
+  });
+  expect(edited.scopeLimit).toBeUndefined();
 });
 
 it.each(["no person", "another person"])(
