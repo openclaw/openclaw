@@ -16,9 +16,13 @@ type ConversationWindow = {
   nextOffset?: number;
   complete?: boolean;
   exhausted?: boolean;
+  exhaustedOffset?: number;
+  truncatedCount?: number;
   released?: boolean;
   hasMessages?: boolean;
 };
+
+type TruncatedPublication = { listedAt?: number; truncatedCount: number };
 
 function validActivity(updatedAt: number | undefined): updatedAt is number {
   return updatedAt !== undefined && Number.isSafeInteger(updatedAt) && updatedAt >= 0;
@@ -35,6 +39,7 @@ export class ConversationScribeWork {
   private published = 0;
   private learned = 0;
   private refreshed = 0;
+  private truncated = 0;
   private planned = false;
   private remaining?: number;
   private snapshot?: {
@@ -283,11 +288,15 @@ export class ConversationScribeWork {
       if (!outstanding(window) || (!reset && error)) {
         return;
       }
+      const exhaustedAtOffset =
+        !reset && typeof data.offset === "number" && data.offset === window.exhaustedOffset;
+      window.exhaustedOffset = undefined;
       if (reset || data.offset === 0) {
         window.complete = false;
         window.through = undefined;
         window.nextOffset = undefined;
         window.hasMessages = false;
+        window.truncatedCount = undefined;
       }
       if (reset || !Array.isArray(data.messages)) {
         return;
@@ -295,12 +304,16 @@ export class ConversationScribeWork {
       if (data.offset !== (window.nextOffset ?? 0)) {
         return;
       }
+      let truncated = false;
       if (
         data.contentTruncated === true ||
         (data.truncated === true && data.contentTruncated !== false)
       ) {
-        window.state = "incomplete";
-        return;
+        if (!exhaustedAtOffset) {
+          window.state = "incomplete";
+          return;
+        }
+        truncated = true;
       }
       const read = conversationReadActivity.get(data);
       const activity = read?.activity;
@@ -336,6 +349,9 @@ export class ConversationScribeWork {
       } else {
         return;
       }
+      if (truncated) {
+        window.truncatedCount = (window.truncatedCount ?? 0) + 1;
+      }
       window.hasMessages ||= data.messages.length > 0;
       if (window.complete && !window.hasMessages) {
         window.state = "empty";
@@ -365,6 +381,9 @@ export class ConversationScribeWork {
         this.published++;
         if (!data.alreadyPublished) {
           this.learned++;
+          if (window.truncatedCount) {
+            this.truncated += window.truncatedCount;
+          }
         } else if (asOptionalRecord(data.checkpointReceipt)?.state === "published") {
           this.refreshed++;
         }
@@ -393,9 +412,8 @@ export class ConversationScribeWork {
 
   recoveryExhausted(key: string, offset: number) {
     const window = this.windows.get(key);
-    if (this.batch && window && outstanding(window) && offset === (window.nextOffset ?? 0)) {
-      window.exhausted = true;
-      window.state = "incomplete";
+    if (window && outstanding(window) && offset === (window.nextOffset ?? 0)) {
+      window.exhaustedOffset = offset;
     }
   }
 
@@ -507,7 +525,10 @@ export class ConversationScribeWork {
     );
   }
 
-  publicationWindow(key: string, through: number): number | "covered" | undefined {
+  publicationWindow(
+    key: string,
+    through: number,
+  ): number | "covered" | TruncatedPublication | undefined {
     const window = this.windows.get(key);
     if (
       (window?.state === "covered" || window?.state === "published") &&
@@ -527,7 +548,12 @@ export class ConversationScribeWork {
         "No complete read of this planned source matches the proposed checkpoint. Nothing was published.",
       );
     }
-    return window.updatedAt;
+    return window.truncatedCount
+      ? {
+          ...(window.updatedAt !== undefined ? { listedAt: window.updatedAt } : {}),
+          truncatedCount: window.truncatedCount,
+        }
+      : window.updatedAt;
   }
 
   get trackingBatch() {
@@ -580,7 +606,8 @@ export class ConversationScribeWork {
         : `, ${remaining} remaining`;
     const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
     const refresh = this.refreshed ? `, ${this.refreshed} refreshed` : "";
-    const report = `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${scope}`;
+    const truncated = this.truncated ? `, ${this.truncated} truncated` : "";
+    const report = `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${truncated}${scope}`;
     const progress = learningProgress.getStore();
     if (progress) {
       Object.assign(progress, {
@@ -658,9 +685,10 @@ export class ConversationScribeWork {
     if (!hint && inventory?.unavailable && !allowIncomplete) {
       hint = `Count ${inventory.unavailable} listed chats with missing or invalid metadata as incomplete. Keep their checkpoints unchanged and end with Scribe status: needs attention.`;
     }
-    const retry = this.batch && incomplete.find(([, window]) => !window.exhausted);
+    const retry =
+      (this.batch || !allowIncomplete) && incomplete.find(([, window]) => !window.exhausted);
     if (!hint && retry) {
-      hint = `Retry ${JSON.stringify(retry[0])} at offset ${retry[1].nextOffset ?? 0} with conversationOnly: true, limit: 1, maxChars: 64000 before reporting incomplete.`;
+      hint = `Some planned histories are incomplete. Retry ${JSON.stringify(retry[0])} at offset ${retry[1].nextOffset ?? 0} with conversationOnly: true, limit: 1, maxChars: 64000 before reporting incomplete.`;
     }
     if (!hint && incomplete.length && !allowIncomplete) {
       hint =

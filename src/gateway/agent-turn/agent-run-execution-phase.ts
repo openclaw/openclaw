@@ -255,7 +255,8 @@ async function executeAgentRun(
                 () => {
                   dispatched = true;
                   const owner = params.client?.internal?.agentRunTracking;
-                  const run = () => dispatchAgentRunWithMedia({ ...dispatch, turnSignal }, params);
+                  dispatch.turnSignal = turnSignal;
+                  const run = () => dispatchAgentRunWithMedia(dispatch, params);
                   return owner === "native_subagent" || owner === "plugin_subagent"
                     ? runWithSubagentDiagnostics(
                         (runId) =>
