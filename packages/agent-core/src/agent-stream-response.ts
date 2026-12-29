@@ -621,13 +621,17 @@ export async function streamAgentResponse(
                     (canRecoverToolCalls && isUnphasedText(message.content[event.contentIndex])));
                 if (holdForToolSettlement) {
                   lastHeldIndex = Math.max(lastHeldIndex, event.contentIndex);
-                } else if (canRecoverToolCalls && event.type === "text_end") {
+                } else if (
+                  canRecoverToolCalls &&
+                  (event.type === "text_delta" || event.type === "text_end")
+                ) {
                   const block = message.content[event.contentIndex];
                   if (block?.type === "text") {
-                    (releasedText ??= new Map()).set(event.contentIndex, {
-                      ...block,
-                      text: event.content,
-                    });
+                    const text =
+                      event.type === "text_end"
+                        ? event.content
+                        : (releasedText?.get(event.contentIndex)?.text ?? "") + event.delta;
+                    (releasedText ??= new Map()).set(event.contentIndex, { ...block, text });
                   }
                 }
                 await emit({

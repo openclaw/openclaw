@@ -138,9 +138,8 @@ export function handleMessageEnd(
   ctx.state.assistantTurnCount += 1;
   const assistantMessage = msg;
   const assistantPhase = resolveAssistantMessagePhase(assistantMessage);
-  const suppressVisibleAssistantOutput =
-    assistantPhase === "commentary" ||
-    (evt.type === "message_end" && evt.holdForToolSettlement === true);
+  const holdForToolSettlement = evt.type === "message_end" && evt.holdForToolSettlement === true;
+  const suppressVisibleAssistantOutput = assistantPhase === "commentary" || holdForToolSettlement;
   const suppressDeterministicApprovalOutput = shouldSuppressDeterministicApprovalOutput(ctx.state);
   const suppressSourceReplyOutput = shouldSuppressSourceReplyOutput(ctx, assistantMessage);
   const canEmitReply = () =>
@@ -166,6 +165,9 @@ export function handleMessageEnd(
   ctx.noteLastAssistant(assistantMessage);
   ctx.state.keptAnswer = undefined;
   if (suppressVisibleAssistantOutput) {
+    if (holdForToolSettlement) {
+      ctx.blockChunker.reset();
+    }
     appendRawMessage(() => extractEmbeddedAssistantText(assistantMessage));
     emitAssistantCommentaryStreamData(ctx, assistantMessage, true);
     const suppressedTrimmedReasoning = ctx.state.includeReasoning

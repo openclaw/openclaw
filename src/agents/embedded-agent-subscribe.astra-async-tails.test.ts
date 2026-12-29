@@ -727,6 +727,46 @@ it.each([
   },
 );
 
+it("keeps a signed chunk released before Stop interrupts text_delta", async () => {
+  const sent: string[] = [];
+  const { emit, subscription } = createSubscribedSessionHarness({
+    runId: "stop-chunk",
+    blockReplyBreak: "text_end",
+    blockReplyChunking: { minChars: 8, maxChars: 32, breakPreference: "paragraph" },
+    onBlockReply: async ({ text }) => {
+      if (text) {
+        sent.push(text);
+      }
+    },
+  });
+  onTestFinished(() => subscription.unsubscribe());
+  const text = [
+    answer,
+    "Take the first door on the right.",
+    "Ask for the blue form at the desk.",
+  ].join("\n\n");
+  const { agent } = captureAgent([makeTool("read")], {
+    initialState: { model },
+    streamFn: () => responsesStream("resp_long", text),
+  });
+  setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+  let atStop: string[] = [];
+  agent.subscribe(async (event) => {
+    emit(event);
+    await subscription.waitForPendingEvents();
+    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+      atStop = [...sent];
+      agent.abort();
+    }
+  });
+  await agent.prompt("Where is the counter?");
+  expect(atStop[0]).toBe(answer);
+  expect(sent).toEqual(atStop);
+  const last = agent.state.messages.findLast((m) => m.role === "assistant");
+  expect(last).toMatchObject({ stopReason: "aborted", usage: { totalTokens: 12 } });
+  expect(last?.content[0]).toMatchObject({ type: "text", text: expect.stringContaining(answer) });
+});
+
 it.each(["error", "aborted"] as const)(
   "keeps held text after an unfinished async call out of a provider $0 reply",
   async (stopReason) => {
