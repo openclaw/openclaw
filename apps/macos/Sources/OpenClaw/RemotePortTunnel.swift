@@ -93,10 +93,12 @@ final class RemotePortTunnel: @unchecked Sendable {
             self.resolveRemotePortOverride(defaultRemotePort: legacyPort, for: sshHost, root: root) ?? legacyPort)
     }
 
-    static func port(preferred: Int, avoiding reserved: Set<Int>) -> Int {
+    static func port(preferred: Int, avoiding reserved: Set<Int>, remotePort: Int? = nil) -> Int {
+        var excluded = reserved
+        if let remotePort, remotePort < 65535 { excluded.insert(remotePort + 1) }
         var candidate = preferred
-        let step = preferred <= 65535 - reserved.count ? 1 : -1
-        while reserved.contains(candidate) {
+        let step = preferred <= 65535 - excluded.count ? 1 : -1
+        while excluded.contains(candidate) {
             candidate += step
         }
         return candidate
@@ -119,21 +121,31 @@ final class RemotePortTunnel: @unchecked Sendable {
             root: root,
             hostsLocalGateway: AppDefaults.standard.bool(forKey: hostsLocalGatewayWithRemotePrimaryKey),
             localGatewayPort: GatewayEnvironment.gatewayPort(root: root))
+        let gateway = root["gateway"] as? [String: Any]
+        let preferred = ConnectionModeResolver.fileMode(gateway) == "local" && reserved.contains(ports.local)
+            ? Self.port(preferred: ports.local, avoiding: reserved, remotePort: ports.remote)
+            : ports.local
         return Configuration(
             target: target,
             identity: settings.identity.trimmingCharacters(in: .whitespacesAndNewlines),
             remotePort: ports.remote,
             hostKeyPolicy: settings.sshHostKeyPolicy,
-            preferredLocalPort: UInt16(Self.port(preferred: ports.local, avoiding: reserved)),
+            preferredLocalPort: UInt16(preferred),
             reservedLocalPorts: reserved)
     }
 
     static func reservedLocalPorts(root: [String: Any], hostsLocalGateway: Bool, localGatewayPort: Int) -> Set<Int> {
         let gateway = root["gateway"] as? [String: Any]
-        guard hostsLocalGateway || ConnectionModeResolver.fileMode(gateway) == "local" else { return [] }
+        let local = ConnectionModeResolver.fileMode(gateway) == "local"
+        guard hostsLocalGateway || local else { return [] }
         let apps = (root["mcp"] as? [String: Any])?["apps"] as? [String: Any]
-        let sandboxPort = (apps?["sandboxPort"] as? NSNumber)?.intValue ?? localGatewayPort + 1
-        return [localGatewayPort, sandboxPort]
+        let sandboxPort = (apps?["sandboxPort"] as? NSNumber)?.intValue
+        var reserved: Set<Int> = [localGatewayPort, sandboxPort ?? localGatewayPort + 1]
+        if local, let installed = GatewayLaunchAgentManager.installedGatewayPort() {
+            reserved.insert(installed)
+            reserved.insert(sandboxPort ?? installed + 1)
+        }
+        return reserved
     }
 
     static func create(configuration: Configuration) async throws -> RemotePortTunnel {

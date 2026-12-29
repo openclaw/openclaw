@@ -55,7 +55,7 @@ enum PrimaryGatewayControlConfiguration: Sendable {
         _ current: [String: Any],
         effectiveLocalPort: Int,
         preservingReferences: Set<GatewayEndpointStore.Credential> = [],
-        reservedLocalPorts: Set<Int> = []) throws -> Replacement
+        hostsLocalGateway: Bool = false) throws -> Replacement
     {
         var root = current
         var gateway = root["gateway"] as? [String: Any] ?? [:]
@@ -103,18 +103,23 @@ enum PrimaryGatewayControlConfiguration: Sendable {
             clearsTargetDefaults = GatewayRemoteConfig.resolveTransport(root: current) != .ssh ||
                 (previousRemote["sshTarget"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) != target
             var remote = Self.replacingRemoteRoute(previousRemote)
+            let previousRemotePort = clearsTargetDefaults ? nil : RemotePortTunnel.ports(
+                root: current, sshHost: parsedTarget.host).remote
+            let resolvedRemotePort = remotePort ?? previousRemotePort ?? 18789
             let hadSSHTunnel = ConnectionModeResolver.resolve(root: current).mode == .remote &&
                 GatewayRemoteConfig.resolveTransport(root: current) == .ssh
             let tunnelPort: Int = if localPort == nil, !hadSSHTunnel {
-                // A new tunnel must not displace this Mac's running Gateway.
-                RemotePortTunnel.port(preferred: effectiveLocalPort, avoiding: reservedLocalPorts)
+                RemotePortTunnel.port(
+                    preferred: effectiveLocalPort,
+                    avoiding: RemotePortTunnel.reservedLocalPorts(
+                        root: current,
+                        hostsLocalGateway: hostsLocalGateway,
+                        localGatewayPort: GatewayEnvironment.gatewayPort(root: current)),
+                    remotePort: resolvedRemotePort)
             } else {
                 localPort ?? effectiveLocalPort
             }
             guard (1...65535).contains(tunnelPort) else { throw PrimaryGatewayControlError.invalidPort }
-            let previousRemotePort = clearsTargetDefaults ? nil : RemotePortTunnel.ports(
-                root: current, sshHost: parsedTarget.host).remote
-            let resolvedRemotePort = remotePort ?? previousRemotePort ?? 18789
             let previousPolicy = (previousRemote["sshHostKeyPolicy"] as? String)
                 .flatMap(CommandResolver.SSHHostKeyPolicy.init(rawValue:))
             remote["transport"] = "ssh"

@@ -1345,10 +1345,7 @@ extension AppState {
             currentRoot,
             effectiveLocalPort: RemotePortTunnel.localPort(root: currentRoot),
             preservingReferences: preservingReferences,
-            reservedLocalPorts: RemotePortTunnel.reservedLocalPorts(
-                root: currentRoot,
-                hostsLocalGateway: self.hostsLocalGatewayWithRemotePrimary,
-                localGatewayPort: GatewayEnvironment.gatewayPort(root: currentRoot)))
+            hostsLocalGateway: self.hostsLocalGatewayWithRemotePrimary)
         try self.persistGatewayReplacement(replacement, currentRoot: currentRoot, previousSyncState: previousSyncState)
     }
 
