@@ -299,9 +299,12 @@ export class TerminalConnection {
       : loadTerminalRestart(sessionId, scope);
   }
 
-  canRetryAttach(sessionId: string, sessions: TerminalSessionInfo[]): boolean {
+  canRetryAttach(sessionId: string, sessions: TerminalSessionInfo[], error: unknown): boolean {
     const replacement = this.replacements.get(sessionId);
     if (!replacement) {
+      if (this.restartFor(sessionId)) {
+        return !(error instanceof Error && "retryable" in error && error.retryable === false);
+      }
       return sessions.some((session) => session.sessionId === sessionId);
     }
     if (!sessions.some((session) => session.sessionId === replacement)) {
@@ -451,7 +454,7 @@ export class TerminalConnection {
         stream.recovering = false;
         this.flushPending(result.sessionId, stream, offset);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (signal.aborted) {
           return;
         }
@@ -472,6 +475,9 @@ export class TerminalConnection {
         }
         stream.recovering = false;
         this.pending.delete(sessionId);
+        if (stream.restart && error instanceof Error) {
+          throw error;
+        }
         throw new Error("terminal replay failed");
       });
   }

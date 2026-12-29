@@ -136,6 +136,9 @@ export class TerminalSessionManager {
       ) {
         return { ok: false, code: "closed", message: "terminal session is no longer available" };
       }
+      if (request.viewerConnId && session.unadoptedViewerConnId !== request.viewerConnId) {
+        delete session.unadoptedViewerConnId;
+      }
       return { ...result, reused: true };
     }
     if (this.sessions.has(previous) || this.closedRestarts.get(previous)) {

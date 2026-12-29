@@ -302,6 +302,10 @@ describe("terminal gateway policy", () => {
     expect(spawn).toHaveBeenCalledOnce();
     const replacement = expectDefined(restarted.listAgent(agentOwner)[0], "replacement terminal");
     expect(replacement.sessionId).not.toBe(session.sessionId);
+    restarted.handleDisconnect("conn-1");
+    expect(restarted.attach("conn-2", replacement.sessionId)?.sessionId).toBe(
+      replacement.sessionId,
+    );
     expect(restarted.snapshotAgent(agentOwner, replacement.sessionId)).toContain("new shell");
     restarted.closeAgent(agentOwner, replacement.sessionId);
     await reopen("conn-2");

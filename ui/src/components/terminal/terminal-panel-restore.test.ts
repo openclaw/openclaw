@@ -747,6 +747,49 @@ describe("exit", () => {
 });
 
 describe("same-client resume", () => {
+  it("saves a recovered tab while another waits for a free shell slot", async () => {
+    let opens = 0;
+    const gateway = eventGateway((method, params) => {
+      if (method === "terminal.open") {
+        opens += 1;
+        if (opens === 4) {
+          throw Object.assign(new Error("No free slot"), { retryable: true });
+        }
+        return terminalOpenResult(`shell-${opens}`);
+      }
+      if (method === "terminal.attach" && isRecord(params)) {
+        return attachResult(String(params.sessionId));
+      }
+      return method === "terminal.list"
+        ? { sessions: [terminalOpenResult("shell-3")] }
+        : { ok: true };
+    });
+    const panel = mountPanel({
+      ...gateway.client,
+      gatewayUrl: "wss://example.com",
+      recoveryScope: "account",
+    });
+    await waitForFast(() => expect(savedIds()).toEqual(["shell-1"]));
+    panelButton(panel)!.click();
+    await waitForFast(() => expect(savedIds()).toEqual(["shell-1", "shell-2"]));
+    for (const sessionId of savedIds()) {
+      gateway.emit("terminal.exit", {
+        sessionId,
+        reason: "disconnected",
+        restart: { agentId: "ops", cwd: "/work" },
+      });
+    }
+    await updatePanel(panel, { gatewayConnected: false });
+    await updatePanel(panel, { gatewayConnected: true });
+    await waitForFast(() =>
+      expect(panel.querySelector(".tp-error")?.textContent).toContain("No free slot"),
+    );
+    expect(savedIds()).toEqual(["shell-3", "shell-2"]);
+    panelButton(panel, ".tp-error button")!.click();
+    await waitForFast(() => expect(savedIds()).toEqual(["shell-3", "shell-5"]));
+    expect(panel.hostedTabs).toHaveLength(2);
+  });
+
   it("settles availability changes while offline without repeatedly suspending the terminal", async () => {
     const terminal = createTerminalController();
     createTerminal.mockResolvedValue(terminal);

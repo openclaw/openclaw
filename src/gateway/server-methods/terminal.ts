@@ -460,7 +460,9 @@ async function openTerminalSessionWithSource(
         ])
       : buildTerminalEnv(process.env);
   const closeOpenedSession = (sessionId: string) =>
-    agentOwner ? manager.closeAgent(agentOwner, sessionId) : manager.close(connId, sessionId);
+    agentOwner && !request.restart
+      ? manager.closeAgent(agentOwner, sessionId)
+      : manager.close(connId, sessionId);
   let openingTerminal: ReturnType<typeof manager.open> | undefined;
   let outcome: Awaited<ReturnType<typeof manager.open>>;
   try {
@@ -497,7 +499,15 @@ async function openTerminalSessionWithSource(
           () => undefined,
         );
       }
-      unavailable("terminal open timed out");
+      if (request.restart) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, "terminal open timed out", { retryable: true }),
+        );
+      } else {
+        unavailable("terminal open timed out");
+      }
       return;
     }
     throw error;
@@ -507,7 +517,13 @@ async function openTerminalSessionWithSource(
     respond(
       false,
       undefined,
-      errorShape(code, terminalFailureMessage(outcome.message, request.failureHint)),
+      errorShape(
+        code,
+        terminalFailureMessage(outcome.message, request.failureHint),
+        request.restart && (outcome.code === "limit" || outcome.code === "spawn_failed")
+          ? { retryable: true }
+          : undefined,
+      ),
     );
     return;
   }

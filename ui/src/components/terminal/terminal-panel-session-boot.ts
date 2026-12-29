@@ -409,12 +409,18 @@ export function createTerminalSessionBootOperations(context: TerminalSessionBoot
         if (
           sessions &&
           createdConnection &&
-          !createdConnection.canRetryAttach(sessionId, sessions)
+          !createdConnection.canRetryAttach(sessionId, sessions, error)
         ) {
+          if (createdConnection.restartFor(sessionId)) {
+            setError(formatUiError(error));
+          }
           createdConnection.release(sessionId);
           markExited(createdTab, sessionId);
         } else {
           removeTab(createdTab);
+          if (restore && createdConnection?.restartFor(sessionId)) {
+            throw error;
+          }
         }
       }
       if (!restore) {
