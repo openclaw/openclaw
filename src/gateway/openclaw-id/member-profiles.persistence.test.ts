@@ -1004,6 +1004,7 @@ it.for(recoveredRoles)("settles recovered membership as %s", async ([role, stop]
     expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe(role);
     expect(stopped).toEqual([profile.id]);
   } finally {
+    clearCronJobActive("automation");
     releaseInvalidations?.();
     setRuntimeConfigSnapshot(previous ?? {});
   }

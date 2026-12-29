@@ -325,15 +325,21 @@ describe("scheduled owner authority", () => {
   });
 
   it.each([
-    [false, ["computer", "nodes", "portal", "screen", "terminal"]],
-    [true, ["computer", "gateway", "nodes", "plugins", "portal", "screen", "terminal"]],
-  ])(
-    "keeps the owner's extra tools from sub-agents of a scheduled run (web content read=%s)",
-    async (readWebContent, names) => {
+    ["embedded", false, ["computer", "nodes", "portal", "screen", "terminal"]],
+    [
+      "embedded",
+      true,
+      ["computer", "gateway", "nodes", "plugins", "portal", "screen", "terminal"],
+    ],
+    ["CLI", false, ["computer", "nodes", "portal", "screen", "terminal"]],
+  ] as const)(
+    "keeps the owner's extra tools from sub-agents of a scheduled %s run (web content read=%s)",
+    async (runtime, readWebContent, names) => {
       seedScheduledSessions();
       await setCanonicalUserProfileRole(memberProfileId, "admin");
       const run = await admitRun(job({ ownerProfileId: memberProfileId }));
-      const tools = await embeddedTools(run, readWebContent);
+      const tools =
+        runtime === "CLI" ? await cliTools(run) : await embeddedTools(run, readWebContent);
       expect(await callableOwnerOnly(tools)).toEqual(expect.arrayContaining(["nodes", "portal"]));
       spawnSubagentDirect.mockReset();
       spawnSubagentDirect.mockResolvedValue({ status: "forbidden", error: "stopped by the test" });
@@ -342,7 +348,9 @@ describe("scheduled owner authority", () => {
       expect(spawnSubagentDirect).toHaveBeenCalledOnce();
       const child = spawnSubagentDirect.mock.calls[0]?.[1];
       expect(child.inheritedToolDenylist).toEqual(expect.arrayContaining(names));
-      expect(child.requesterToolDenylist).toEqual(expect.arrayContaining(names));
+      if (runtime === "embedded") {
+        expect(child.requesterToolDenylist).toEqual(expect.arrayContaining(names));
+      }
       run.settle();
     },
   );

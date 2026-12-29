@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
+import { isConversationToolAllowed } from "../agents/conversation-tool-policy-pipeline.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
@@ -30,7 +32,9 @@ vi.mock("../config/sessions/session-delivery-generation.js", async (importOrigin
   prepareLeaseFacts: (input: unknown) => prepareSessionGenerationFacts(input),
 }));
 
-const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
+const { admitScheduledOccurrence, resolveCronJobToolPolicyContext } =
+  await import("./execution-context-admission.js");
+const { resolveCronOwnerSender } = await import("./scheduled-owner-sender.js");
 const { markCronJobActive, resetCronActiveJobs } = await import("./active-jobs.js");
 const { prepareCronRunAdmission } = await import("./run-admission.js");
 const { readScheduledMemoryParent, readScheduledToolTargets, resolveScheduledRunMemoryReceipt } =
@@ -288,6 +292,146 @@ describe("admitScheduledOccurrence", () => {
         }
       }
     }));
+
+  it("limits a run to the tools of the owner it is admitted as", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      readSessionEntryInWorker.mockResolvedValue({
+        sessionId: "parent-session",
+        lifecycleRevision: "rev-1",
+      });
+      const [alice, bob] = ["alice", "bob"].map(
+        (name) => ensureProfileForEmail(`${name}@example.test`).id,
+      ) as [string, string];
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const role = (scopes: GatewayOperatorRoleDefinition["scopes"]) => ({
+        scopes,
+        agents: "*" as const,
+        sessions: { others: "none" as const },
+      });
+      const limits = {
+        tools: {
+          toolsBySender: { [`id:${bob}`]: { deny: ["exec"] }, "*": { deny: ["exec"] } },
+        },
+      } satisfies OpenClawConfig;
+      const withRoles = {
+        ...limits,
+        gateway: {
+          roles: {
+            default: "member",
+            definitions: {
+              admin: role(["operator.admin"]),
+              member: role(["operator.read", "operator.write"]),
+            },
+          },
+        },
+      } satisfies OpenClawConfig;
+      const madeBy = (id: string) => ({
+        ownerProfileId: id,
+        createdActor: { type: "human", source: "profile", id } as const,
+      });
+      const cases: [
+        string,
+        OpenClawConfig,
+        "admin" | "member",
+        Partial<CronStoredJob>,
+        boolean,
+      ][] = [
+        ["named member", withRoles, "member", madeBy(bob), false],
+        ["member under the wildcard", withRoles, "member", madeBy(alice), false],
+        ["administrator", withRoles, "admin", madeBy(alice), true],
+        [
+          "administrator's limited job",
+          withRoles,
+          "admin",
+          { ...madeBy(alice), scopeLimit: ["operator.write"] },
+          false,
+        ],
+        ["Gateway without roles", limits, "member", madeBy(bob), true],
+        [
+          "limited job on a Gateway without roles",
+          limits,
+          "member",
+          { ...madeBy(bob), scopeLimit: ["operator.write"] },
+          false,
+        ],
+        ["no limits", {}, "member", madeBy(bob), true],
+      ];
+      for (const [name, cfg, assigned, recorded, allowed] of cases) {
+        setUserProfileRole(alice, assigned);
+        setRuntimeConfigSnapshot(cfg);
+        const stored = job({
+          scheduledToolPolicy: { version: 1, mode: "trusted" },
+          ...recorded,
+          payload: { kind: "agentTurn", message: "work", toolsAllow: ["exec", "read"] },
+        });
+        const occurrence = await admitScheduledOccurrence({
+          cfg,
+          job: stored,
+          agentId: "main",
+          trigger: "cron",
+        });
+        try {
+          const minted = await occurrence.mint({
+            ...RUN,
+            cfg,
+            toolsAllow: ["exec", "read"],
+          });
+          expect(minted.result.status, name).toBe("ready");
+          const profile = resolveConversationCapabilityProfile({
+            config: cfg,
+            agentId: "main",
+            sessionKey: RUN.runSessionKey,
+            scheduledToolPolicy: resolveCronJobToolPolicyContext(
+              stored,
+              ["exec", "read"],
+              occurrence.ownerSender?.(),
+            ),
+          });
+          const permitted = ["exec", "read"].filter((tool) =>
+            isConversationToolAllowed(profile, tool),
+          );
+          expect(permitted, name).toEqual(allowed ? ["exec", "read"] : ["read"]);
+        } finally {
+          occurrence.release();
+        }
+      }
+    }));
+
+  it.each(["id:profile-bob", "channel:telegram:4242"])(
+    "limits a job made in a linked chat by the owner's entry %s",
+    (entry) => {
+      const cfg: OpenClawConfig = {
+        tools: { toolsBySender: { [entry]: { deny: ["exec"] }, "*": {} } },
+      };
+      const stored = job({
+        ownerProfileId: "profile-bob",
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        toolsAllowProvenance: {
+          version: 1,
+          source: "authenticated-requester",
+          channelRequester: {
+            version: 1,
+            channel: "telegram",
+            accountId: "default",
+            senderId: "4242",
+          },
+        },
+      });
+      const profile = resolveConversationCapabilityProfile({
+        config: cfg,
+        agentId: "main",
+        sessionKey: RUN.runSessionKey,
+        scheduledToolPolicy: resolveCronJobToolPolicyContext(
+          stored,
+          ["exec", "read"],
+          resolveCronOwnerSender(cfg, stored),
+        ),
+      });
+      expect(["exec", "read"].filter((tool) => isConversationToolAllowed(profile, tool))).toEqual([
+        "read",
+      ]);
+    },
+  );
 
   it("applies linked channel restrictions and preserves configured owners", () =>
     withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {

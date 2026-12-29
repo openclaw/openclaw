@@ -32,7 +32,8 @@ function planInstalledSearch(
   if (!status || known.length !== statuses.length) {
     return {
       slot: "search",
-      guidance: "Web search status is unavailable. Do not claim its provider changed.",
+      guidance:
+        "Web search status is unavailable. Tell the user to check the provider in Settings → Search.",
       notice:
         "Web search was not changed because its current setup could not be read. To use this plugin for search, choose it in Settings → Search.",
     };
@@ -58,7 +59,7 @@ function planInstalledSearch(
     return {
       slot: "search",
       guidance:
-        "This plugin's web search is not ready for every agent, so the shared provider is unchanged. Do not claim it changed.",
+        "Explain that the shared provider is unchanged because this plugin's web search is not ready for every agent.",
       notice:
         "Web search was not changed because this plugin's search is not ready for every agent. To use it, choose it in Settings → Search.",
     };

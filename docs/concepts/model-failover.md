@@ -42,9 +42,9 @@ Some failures skip steps:
 
 Fallback lasts one turn, except after a rate limit or safety refusal ([session stickiness](#session-fallback-stickiness)).
 
-After tools finish, if a usage limit blocks the next step before any output and a fallback model remains, OpenClaw can try one more eligible account on the same model first.
+After tools finish, if a usage limit blocks the next step before any output and a fallback remains, OpenClaw can try one more eligible account on the same model first.
 
-OpenClaw stops if an action that is unsafe to repeat may have started. It skips CLI backends and native runtimes that cannot continue from finished tool calls.
+Fallbacks reuse finished tool results without repeating actions. OpenClaw stops if an unsafe action may still be running.
 
 ## Automatic cyber-policy escalation
 
@@ -306,7 +306,7 @@ When another model takes over a conversation, OpenClaw sends a shortened view of
 
 - The view starts with the current request, the latest compaction summary, the first and latest user messages, the latest reply, and the latest tool call.
 - Up to a quarter holds your other messages. A compaction summary is extra, except in ACP agents or when you set a limit.
-- After a fallback, it includes the tool calls already made for the request, so the new model does not repeat them.
+- After fallback, it includes finished tool calls. CLI, Codex and ACP fallbacks cannot continue them: OpenClaw skips these, or fails without another.
 - Tool results over 4,000 characters are cut to a short note. The model can read the rest with `sessions_history` or `sessions_search`.
 
 The Control UI shows a **Context handoff** divider and, when known, both prompt sizes (for example `182.4k → 24.1k tokens`).

@@ -11,7 +11,9 @@ import type { SandboxContext } from "../agents/sandbox/types.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import { projectEffectiveExecPolicy } from "../agents/session-permission-exec-mode.js";
 import type { SessionSharingEntry } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
+import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveCronOwnerSender } from "../cron/scheduled-owner-sender.js";
 import { resolveCronScheduledToolPolicy } from "../cron/scheduled-tool-policy.js";
 import { parseCronStreamSandboxTarget } from "../cron/stream-sandbox-target.js";
 import type { CronStoredJob } from "../cron/types.js";
@@ -97,6 +99,7 @@ export async function prepareCronStreamSandboxAuthority(params: {
       disposeSandbox?.();
     }
   };
+  let ownerHasFullAccess = false;
   const assertExecutionPolicy = (
     currentConfig: OpenClawConfig,
     entry: SessionSharingEntry,
@@ -144,6 +147,9 @@ export async function prepareCronStreamSandboxAuthority(params: {
       source: { entry, readSourceEntry: readEntry },
       manifestPlugins: metadata ?? [],
     });
+    const ownerSender = ownerHasFullAccess
+      ? undefined
+      : resolveCronOwnerSender(currentConfig, params.job);
     const scheduledToolPolicy = resolveScheduledToolPolicyContext({
       toolsAllow: params.job.payload.toolsAllow,
       scheduledToolPolicy: resolveCronScheduledToolPolicy({
@@ -153,25 +159,32 @@ export async function prepareCronStreamSandboxAuthority(params: {
       }),
       callerOrigin: params.job.toolsAllowProvenance?.callerOrigin,
     });
-    const capability = resolveConversationCapabilityProfile({
-      config: currentConfig,
-      agentId: target.agentId,
-      sessionKey: target.sessionKey,
-      sessionId: entry.sessionId,
-      spawnedBy: entry.spawnedBy,
-      preparedSessionEntry: { sessionKey: target.sessionKey, entry },
-      preparedSessionCapabilityStore: {
-        authoritative: true,
-        get: readEntry,
-        getById: () => undefined,
-      },
-      modelProvider: model?.provider,
-      modelId: model?.model,
-      pluginMetadataSnapshot: metadata,
-      sandboxToolPolicy: currentRuntime.toolPolicy,
-      scheduledToolPolicy,
-    });
-    if (!isConversationToolAllowed(capability, "exec")) {
+    const resolveCapability = (owner: typeof ownerSender) =>
+      resolveConversationCapabilityProfile({
+        config: currentConfig,
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
+        sessionId: entry.sessionId,
+        spawnedBy: resolveSessionLimitSource(entry).sessionKey,
+        preparedSessionEntry: { sessionKey: target.sessionKey, entry },
+        preparedSessionCapabilityStore: {
+          authoritative: true,
+          get: readEntry,
+          getById: () => undefined,
+        },
+        modelProvider: model?.provider,
+        modelId: model?.model,
+        pluginMetadataSnapshot: metadata,
+        sandboxToolPolicy: currentRuntime.toolPolicy,
+        scheduledToolPolicy,
+        scheduledOwnerSender: owner,
+      });
+    if (!isConversationToolAllowed(resolveCapability(ownerSender), "exec")) {
+      if (ownerSender && isConversationToolAllowed(resolveCapability(undefined), "exec")) {
+        throw new Error(
+          "This automation's owner isn't allowed to run commands, so its sandbox watcher can't start. Ask an administrator to change the owner's tool limits.",
+        );
+      }
       throw unavailable();
     }
   };
@@ -276,6 +289,7 @@ export async function prepareCronStreamSandboxAuthority(params: {
       throw new Error("This sandbox stream has no owner. Assign it to a person first.");
     }
     config = operator.config;
+    ownerHasFullAccess = operator.grant.owner;
     const profileId = operator.profileId ?? GATEWAY_OWNER_PROFILE_ID;
     const client = createSyntheticPluginRuntimeClient({
       operatorRoleActor: { kind: "operator", profileId },

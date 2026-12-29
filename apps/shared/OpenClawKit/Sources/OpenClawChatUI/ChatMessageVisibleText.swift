@@ -104,6 +104,9 @@ public enum ChatMessageVisibleText {
         // Shared content stays unchanged for mobile and channel clients.
         if let summary = message.desktopFailureSummary { return summary }
         #endif
+        if message.isOversizedPlaceholder {
+            return String(localized: "This message is too large to display here.")
+        }
         let isAssistant = message.role.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased() == "assistant"
         let parts = message.content.compactMap { content -> String? in

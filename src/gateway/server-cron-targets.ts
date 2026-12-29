@@ -607,7 +607,7 @@ export function createGatewayCronTargetResolver(
           const paced = job.pacing ? incoming?.runNoticeIds : undefined;
           const belongsToRun = paced && (id === incoming?.id || paced.has(id));
           const assertNoticeCurrent = () => assertSessionEventTargetCurrent(target);
-          if (notice.custody?.kind === "scheduled" && notice.custody.pendingHandoff) {
+          if (notice.custody?.kind === "scheduled") {
             scheduledNoticeStores.set(assertNoticeCurrent, {
               prepare: (keys, assertCurrent, transportAtMs) =>
                 transportAtMs === undefined

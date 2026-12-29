@@ -227,6 +227,11 @@ export function createCronPromptExecutor(
       executionSessionDelivery: deliveryContextFromSession(params.cronSession.sessionEntry),
       toolsAllow: params.agentPayload?.toolsAllow,
     });
+    const ownerSender = params.occurrence.ownerSender?.();
+    const runToolPolicy =
+      scheduledToolPolicy && ownerSender
+        ? { ...scheduledToolPolicy, ownerSender }
+        : scheduledToolPolicy;
     const cronAdmission = prepareCronRunAdmission({
       storeAdmission: params.preRunSessionPersisted ? params.cronSession : undefined,
       scheduledExecution,
@@ -433,7 +438,7 @@ export function createCronPromptExecutor(
             sourceReplyDeliveryMode: sourceDelivery.sourceReplyDeliveryMode,
             requireExplicitMessageTarget: sourceDelivery.messageTool.requireExplicitTarget,
             messageToolFinalByDefault: sourceDelivery.messageTool.finalByDefault,
-            scheduledToolPolicy,
+            scheduledToolPolicy: runToolPolicy,
             onExecutionStarted: (info?: { lifecycleGeneration?: string }) => {
               userTurn.canReadmitRuntime = false;
               return params.onExecutionStarted?.({

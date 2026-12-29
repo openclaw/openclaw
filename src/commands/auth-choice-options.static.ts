@@ -12,6 +12,7 @@ export type AuthChoiceOption = {
   assistantVisibility?: "visible" | "manual-only" | "detected-only";
   modelTarget?: "utility";
   onboardingFeatured?: boolean;
+  onboardingFree?: boolean;
 };
 
 export type AuthChoiceGroup = {
