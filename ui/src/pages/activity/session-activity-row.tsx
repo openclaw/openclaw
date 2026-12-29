@@ -218,7 +218,8 @@ export function SessionLinkView(props: {
         "activity-feed__session-row",
         {
           "activity-feed__session-row--link": Boolean(target()),
-          "activity-feed__session-row--running": isSessionWorking(props.row),
+          "activity-feed__session-row--running":
+            props.row.status !== "queued" && isSessionWorking(props.row),
           "session-row--unread": unread(),
         },
       ]}
