@@ -175,6 +175,36 @@ suite.define(() => {
     );
   });
 
+  it.each([960, 991])(
+    "collapses the sidebar while a panel narrows the chat at %i px",
+    async (width) => {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport: { width, height: 878 } },
+        async ({ page }) => {
+          await installMockGateway(page, {
+            sessionKey: SESSION_KEY,
+            sessions: [
+              { key: SESSION_KEY, label: "Release notes", kind: "direct", updatedAt: Date.now() },
+            ],
+            featureMethods: ["chat.metadata", "chat.startup", "chat.history", "chat.send"],
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, SESSION_KEY));
+          await page.locator(".agent-chat__composer-shell").first().waitFor();
+          await openSidebarFromRail(page);
+          const closedWidth = await composerWidth(page);
+
+          await page.locator(".chat-pane__panels-toggle").first().click();
+          await page.locator(".sidebar-region--side-visible").waitFor();
+          await expectSidebar(page, "collapsed");
+
+          await page.locator(".chat-pane__panels-toggle").first().click();
+          await expectSidebar(page, "open");
+          await expect.poll(() => composerWidth(page)).toBe(closedWidth);
+        },
+      );
+    },
+  );
+
   it("keeps a sidebar the user collapsed closed when the window widens", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1600, height: HEIGHT } },

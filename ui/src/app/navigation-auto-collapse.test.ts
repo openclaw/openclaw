@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  CHAT_BESIDE_PANEL_MIN_WIDTH,
   NAVIGATION_AUTO_COLLAPSE_IDLE,
   NAVIGATION_OPENED_BY_USER,
   nextNavigationAutoCollapse,
@@ -51,6 +52,21 @@ describe("nextNavigationAutoCollapse", () => {
       false,
       true,
     ]);
+  });
+
+  it("lets a chat beside a panel keep its sidebar until the narrower limit", () => {
+    const beside = CHAT_BESIDE_PANEL_MIN_WIDTH;
+    expect(
+      nextNavigationAutoCollapse(NAVIGATION_AUTO_COLLAPSE_IDLE, beside, false, beside),
+    ).toEqual(NAVIGATION_AUTO_COLLAPSE_IDLE);
+    expect(
+      nextNavigationAutoCollapse(NAVIGATION_AUTO_COLLAPSE_IDLE, beside - 1, false, beside)
+        .collapsed,
+    ).toBe(true);
+    expect(nextNavigationAutoCollapse(collapsed, beside + 31, false, beside).collapsed).toBe(true);
+    expect(nextNavigationAutoCollapse(collapsed, beside + 32, false, beside)).toEqual(
+      NAVIGATION_AUTO_COLLAPSE_IDLE,
+    );
   });
 
   it("leaves a saved collapse and unmeasured layouts to their own owners", () => {
