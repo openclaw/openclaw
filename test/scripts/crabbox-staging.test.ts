@@ -332,14 +332,20 @@ ${body}`,
     );
   const prepare = async (
     after = "",
-    options: { paths?: string[]; before?: string; prelude?: string; localGitSeed?: boolean } = {},
+    options: {
+      paths?: string[];
+      before?: string;
+      prelude?: string;
+      localGitSeed?: boolean;
+      reuseMirror?: boolean;
+    } = {},
   ) => {
     const names = options.paths ?? ["source.txt"];
     const selection = `const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(nodePolicy)},JSON.stringify({entry:'source-selection',nodeArgs:process.execArgv.filter(flag=>${JSON.stringify(nodeArgs)}.includes(flag))})+'\\n');const paths=${JSON.stringify(names)}.filter(path=>fs.lstatSync(path,{throwIfNoEntry:false}));process.stdout.write(JSON.stringify({candidate:{files:paths.length},topFiles:paths.map(path=>({path})),localGitSeed:${options.localGitSeed ? "{source:'local'}" : "undefined"}}));`;
     const result = await program(
       `
 ${options.before ?? ""}
-const cap = prepareCrabboxSourceCapsule({repoRoot:ctx.repository,syncRoot:ctx.staging,base:'HEAD',syncPlan:{command:process.execPath,args:${JSON.stringify([...nodeArgs, "-e", selection])}}});
+const cap = prepareCrabboxSourceCapsule({repoRoot:ctx.repository,syncRoot:ctx.staging,base:'HEAD',reuseMirror:${Boolean(options.reuseMirror)},syncPlan:{command:process.execPath,args:${JSON.stringify([...nodeArgs, "-e", selection])}}});
 let artifacts;
 ${after}
 const receipt = JSON.parse(fs.readFileSync(join(cap.staging.root,'staging.json'),'utf8'));
@@ -1549,6 +1555,24 @@ describe.skipIf(process.platform === "win32")(
           expect(existsSync(stage.root)).toBe(false);
         }),
     );
+
+    it("recovers a copy that gave up its slot while a new copy holds that slot", async () =>
+      withFixture("committed", async (f) => {
+        const stopped = await f.prepare("", { reuseMirror: true });
+        const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
+        const trimmed = await f.program(
+          `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`,
+        );
+        expect(trimmed.status, trimmed.stderr).toBe(0);
+        expect(existsSync(slot)).toBe(false);
+        const current = await f.prepare("", { reuseMirror: true });
+        expect(current.root).not.toBe(stopped.root);
+        const { report } = await f.recover(stopped);
+        expect(report.recovered, report.reason).toBe(true);
+        expect(existsSync(stopped.root)).toBe(false);
+        expect(existsSync(current.source)).toBe(true);
+        expect(readFileSync(join(slot, "stage"), "utf8").trim()).toBe(current.receipt.id);
+      }));
 
     it(
       "recovers unchanged staging during shared Git writes in a large store and preserves changed staging",
