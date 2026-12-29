@@ -785,7 +785,6 @@ const commandOptions = new Map([
     "wget",
     /^(?:-[aeioOtxTUBP]|--(?:header|post-data|post-file|body-data|body-file|user-agent|output-document|output-file|execute|config|(?:read-|dns-|connect-)?timeout))$/u,
   ],
-  ["openclaw", /^(?:--[^=]+|-\w)$/u],
 ]);
 
 type ShellWord = {
@@ -849,6 +848,7 @@ function envCommand(words: ShellWord[], from: number): number {
     if (!flag) {
       break;
     }
+    const flagIndex = index;
     const attached = flag.length < value.length || flag.endsWith("=");
     const arg = attached
       ? { value: value.slice(flag.length), start: start + flag.length }
@@ -872,7 +872,12 @@ function envCommand(words: ShellWord[], from: number): number {
       value: word[0],
       start: arg.start + Number(quoted) + word.index,
     }));
-    words.splice(index + 1, 0, ...expanded);
+    const prefix = flag.startsWith("--") ? "" : flag.slice(0, -1);
+    if (prefix.length > 1) {
+      expanded.unshift({ value: prefix, start });
+    }
+    words.splice(flagIndex, index - flagIndex + 1, ...expanded);
+    index = flagIndex - 1;
   }
   return words.length;
 }
@@ -1053,12 +1058,12 @@ async function shellScanner(resources: DisposableStack) {
   ): ShellArguments {
     const argumentsAt: ShellArguments = new Map();
     for (const words of argv ? [[...argv]] : commandsIn(text)) {
-      const deadlines: {
-        at: number;
-        owner: ShellWord;
-        command: ShellWord[] | { from: number; to: number };
-        hits: ShellFinding[];
-      }[] = [];
+      const originalLength = words.length;
+      const deadlines = new Map<
+        number,
+        { owner: ShellWord; command: { from: number; to?: number }; hits: ShellFinding[] }
+      >();
+      const curlOptions = new Map<string, number>();
       const timeoutOperands = new Map<ShellWord, ShellWord[]>();
       const operationWords = (command: ShellWord[]) =>
         command.flatMap((word) => timeoutOperands.get(word) ?? [word]);
@@ -1112,8 +1117,7 @@ async function shellScanner(resources: DisposableStack) {
                 }
               }
               if ((duration ? duration.amount !== "0" : configured) && (duration || killAfter)) {
-                deadlines.push({
-                  at: owner.start + owner.value.lastIndexOf("/") + 1,
+                deadlines.set(owner.start + owner.value.lastIndexOf("/") + 1, {
                   hits: (
                     [
                       ["timeout", "shell.timeout", duration],
@@ -1125,7 +1129,7 @@ async function shellScanner(resources: DisposableStack) {
                       : [],
                   ),
                   owner,
-                  command: words.slice(index + 1),
+                  command: { from: index + 1 },
                 });
               }
             }
@@ -1188,21 +1192,29 @@ async function shellScanner(resources: DisposableStack) {
           request = { from: index + 1, to: words.length };
           takesValue = commandOptions.get(executable);
           wrapper = false;
-        } else if (operand) {
-          operand = false;
-        } else if (value === "--") {
-          break;
         } else {
           const word = words[index]!;
           const identity = shellWordIdentity(word);
           const option = typeof identity === "string" ? identity : value;
+          if (option === "--") {
+            break;
+          }
           if (executable === "curl" && (option === "--next" || option === "-:")) {
             request.to = index;
             request = { from: index + 1, to: words.length };
+            curlOptions.clear();
             continue;
           }
           const binding = shellDeadlineOption(executable, option);
           if (binding) {
+            if (executable === "curl") {
+              const previous = curlOptions.get(binding.option);
+              if (previous !== undefined) {
+                deadlines.delete(previous);
+                argumentsAt.set(previous, []);
+              }
+              curlOptions.set(binding.option, start);
+            }
             const next = binding.attached === undefined ? words[index + 1] : undefined;
             const argument = next
               ? next.node?.type === "number"
@@ -1223,8 +1235,7 @@ async function shellScanner(resources: DisposableStack) {
               }
               if (duration && duration.amount !== "0") {
                 const label = next ? value + " " + duration.literal : value;
-                deadlines.push({
-                  at: start,
+                deadlines.set(start, {
                   owner: words[commandAt]!,
                   command: request,
                   hits: [{ label, api: "shell.option." + binding.option, amount: duration.amount }],
@@ -1233,7 +1244,16 @@ async function shellScanner(resources: DisposableStack) {
               continue;
             }
           }
-          operand = takesValue?.test(value) ?? /^--[^=]+$/u.test(value);
+          const next = words[index + 1];
+          if (
+            next &&
+            (takesValue?.test(option) ??
+              (shellWordIdentity(next) !== "--" &&
+                (/^--[^=]+$/u.test(option) ||
+                  (executable === "openclaw" && /^-\w$/u.test(option)))))
+          ) {
+            index++;
+          }
         }
       }
       const statement = script && words[0]?.node?.parent;
@@ -1241,15 +1261,15 @@ async function shellScanner(resources: DisposableStack) {
         script &&
         statement?.type === "command" &&
         statement.text === text &&
-        statement.namedChildCount === words.length
+        statement.namedChildCount === originalLength
       ) {
         const [owner, ...command] = operationWords(words);
         if (owner) {
           script.script = shellOperation(owner, command);
         }
       }
-      for (const { at, hits, owner, command } of deadlines) {
-        const inputs = Array.isArray(command) ? command : words.slice(command.from, command.to);
+      for (const [at, { hits, owner, command }] of deadlines) {
+        const inputs = words.slice(command.from, command.to);
         const operation = shellOperation(owner, operationWords(inputs));
         for (const hit of hits) {
           hit.consumers = [{ api: operation, advisory: false }];
