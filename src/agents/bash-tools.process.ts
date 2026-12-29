@@ -14,7 +14,7 @@ import type { ManagedRunStdin } from "../process/supervisor/types.js";
 import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { cancelBackgroundExecSession, isConfirmedRequestedStop } from "./bash-process-control.js";
-import { missingProcessMessage } from "./bash-process-id.js";
+import { isCurrentBootProcessId, missingProcessMessage } from "./bash-process-id.js";
 import {
   acknowledgeNotifyOnExitFrom,
   type ProcessSession,
@@ -472,6 +472,25 @@ export function createProcessTool(
       const sessionId = params.sessionId;
       let session = getSession(sessionId);
       let finished = getFinishedSession(sessionId);
+      if (!session && !finished && !sessionId.includes(":") && isProcessObservationAction(args)) {
+        await scope.resolveAncestorScopes();
+        const matches = [...listRunningSessions(), ...listFinishedSessions()].filter(
+          (record) => record.id.startsWith(`${sessionId}:`) && isInScope(record),
+        );
+        const [match] = matches;
+        if (match && matches.length === 1 && isCurrentBootProcessId(match.id)) {
+          const result = await tool.execute(
+            toolCallId,
+            { ...(args as Static<typeof processSchema>), sessionId: match.id },
+            signal,
+          );
+          result.content.push({
+            type: "text",
+            text: `Session ID ${sessionId} matched ${match.id} (${deriveSessionName(match.command) ?? "unnamed command"}). Use the full ID next time.`,
+          });
+          return result;
+        }
+      }
       const assertSelectedCurrent = (record: ProcessSession) => {
         if (
           (getSession(record.id) ?? getFinishedSession(record.id)) !== record ||
