@@ -29,6 +29,7 @@ actor GatewayConnection: Observable {
         #endif
         return GatewayConnection(
             endpointProvider: GatewayConnection.defaultEndpointProvider,
+            admittedEndpointProvider: GatewayConnection.defaultAdmittedEndpointProvider,
             currentEndpointRevision: { GatewayEndpointStore.shared.routeRevision })
     }()
 
@@ -123,6 +124,8 @@ actor GatewayConnection: Observable {
     }
 
     typealias EndpointProvider = @Sendable () async throws -> EndpointSnapshot
+    typealias AdmittedEndpointProvider = @Sendable (GatewayEndpointStore.SourceSnapshot) async throws
+        -> EndpointSnapshot
     typealias SessionProvider = @Sendable (GatewayTLSRoute?) -> WebSocketSessionBox?
 
     struct Route: Equatable, Sendable {
@@ -288,6 +291,7 @@ actor GatewayConnection: Observable {
     }
 
     private let endpointProvider: EndpointProvider
+    private let admittedEndpointProvider: AdmittedEndpointProvider?
     private nonisolated let currentEndpointRevision: (@Sendable () -> UInt64)?
     private nonisolated let endpointObservation = ObservationRegistrar()
     struct SharedEndpointRecovery: Sendable {
@@ -417,7 +421,8 @@ actor GatewayConnection: Observable {
     var canvasPluginSurfaceRefresh: CanvasPluginSurfaceRefresh?
 
     init(
-        endpointProvider: @escaping EndpointProvider = GatewayConnection.defaultEndpointProvider,
+        endpointProvider: EndpointProvider? = nil,
+        admittedEndpointProvider: AdmittedEndpointProvider? = nil,
         currentEndpointRevision: (@Sendable () -> UInt64)? = nil,
         supportsSharedEndpointRecovery: Bool = true,
         sharedEndpointRecovery: SharedEndpointRecovery = .live,
@@ -429,7 +434,14 @@ actor GatewayConnection: Observable {
             await client.shutdown()
         })
     {
-        self.endpointProvider = endpointProvider
+        if let endpointProvider {
+            self.endpointProvider = endpointProvider
+            self.admittedEndpointProvider = admittedEndpointProvider
+        } else {
+            self.endpointProvider = GatewayConnection.defaultEndpointProvider
+            self.admittedEndpointProvider = admittedEndpointProvider ?? GatewayConnection
+                .defaultAdmittedEndpointProvider
+        }
         self.currentEndpointRevision = currentEndpointRevision
         self.supportsSharedEndpointRecovery = supportsSharedEndpointRecovery
         self.sharedEndpointRecovery = sharedEndpointRecovery
@@ -458,6 +470,7 @@ actor GatewayConnection: Observable {
         self.endpointProvider = {
             try await EndpointSnapshot(config: configProvider(), routeAuthority: nil)
         }
+        self.admittedEndpointProvider = nil
         self.currentEndpointRevision = nil
         self.supportsSharedEndpointRecovery = false
         self.sharedEndpointRecovery = .live
@@ -473,10 +486,12 @@ actor GatewayConnection: Observable {
 
     init(
         testEndpointProvider: @escaping EndpointProvider,
+        admittedEndpointProvider: AdmittedEndpointProvider? = nil,
         currentEndpointRevision: (@Sendable () -> UInt64)? = nil,
         sessionBox: WebSocketSessionBox? = nil)
     {
         self.endpointProvider = testEndpointProvider
+        self.admittedEndpointProvider = admittedEndpointProvider
         self.currentEndpointRevision = currentEndpointRevision
         self.supportsSharedEndpointRecovery = false
         self.sharedEndpointRecovery = .live
@@ -544,17 +559,19 @@ actor GatewayConnection: Observable {
         _ data: Data,
         client: GatewayChannelActor,
         shutdownGeneration: UInt64,
-        recoveredRoute: ((Route) -> Void)?) -> Data
+        recoveredRoute: ((ReadOnlyPreflight) -> Void)?) -> Data
     {
         if let recoveredRoute,
            self.shutdownGeneration == shutdownGeneration,
            let connection = self.configuredConnection,
            connection.client === client
         {
-            recoveredRoute(Route(
-                endpoint: connection.endpoint,
-                generation: self.routeGeneration,
-                activationBindingKey: connection.activationBindingKey))
+            recoveredRoute(ReadOnlyPreflight(
+                route: Route(
+                    endpoint: connection.endpoint,
+                    generation: self.routeGeneration,
+                    activationBindingKey: connection.activationBindingKey),
+                source: connection.endpoint.sourceSelection))
         }
         return data
     }
@@ -566,10 +583,10 @@ actor GatewayConnection: Observable {
         retryTransportFailures: Bool,
         retryRejectedConnection: Bool,
         preflight: ReadOnlyPreflight?,
-        recoveredRoute: ((Route) -> Void)?) async throws -> Data
+        recoveredRoute: ((ReadOnlyPreflight) -> Void)?) async throws -> Data
     {
         let shutdownGeneration = shutdownGeneration
-        let endpoint = try await currentEndpoint()
+        let endpoint = try await currentEndpoint(ifSameSourceAs: preflight?.source)
         if let preflight {
             try self.requireCurrentPreflightRoute(
                 preflight.route,
@@ -695,7 +712,7 @@ actor GatewayConnection: Observable {
                     after: lastError,
                     shutdownGeneration: shutdownGeneration)
                 {
-                    let replacementEndpoint = try await self.currentEndpoint()
+                    let replacementEndpoint = try await self.currentEndpoint(ifSameSourceAs: endpoint.sourceSelection)
                     if capturesLease { try Self.requireRecoverySelection(replacementEndpoint, matching: endpoint) }
                     let client = try await self.configure(
                         endpoint: replacementEndpoint,
@@ -722,7 +739,7 @@ actor GatewayConnection: Observable {
         shutdownGeneration: UInt64,
         admittedSource: GatewayEndpointStore.SourceSnapshot?) async throws -> GatewayChannelActor?
     {
-        let current = try await self.currentEndpoint()
+        let current = try await self.currentEndpoint(ifSameSourceAs: admittedSource)
         try self.requireCurrentPreflightRoute(
             route,
             endpoint: current,
@@ -730,7 +747,7 @@ actor GatewayConnection: Observable {
             admittedSource: admittedSource)
         guard GatewayTLSRepairCoordinator.repairOnCurrentExecutor(route: route.tls, url: route.url, failure: failure)
         else { return nil }
-        let refreshed = try await self.currentEndpoint()
+        let refreshed = try await self.currentEndpoint(ifSameSourceAs: admittedSource)
         try self.requireCurrentPreflightRoute(
             route,
             endpoint: refreshed,
@@ -828,7 +845,15 @@ actor GatewayConnection: Observable {
         ifCurrentRoute route: Route,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> Data
     {
-        let endpoint = try await currentEndpoint()
+        let endpoint: EndpointSnapshot
+        do {
+            endpoint = try await currentEndpoint(ifCurrentRoute: route)
+        } catch is CancellationError {
+            if distinguishPreDispatchRouteChange, !Task.isCancelled {
+                throw OpenClawChatTransportSendError.notDispatched
+            }
+            throw CancellationError()
+        }
         guard self.routeMatchesCurrentState(route, endpoint: endpoint),
               let client = self.configuredConnection?.client
         else {
@@ -1052,7 +1077,7 @@ extension GatewayConnection {
         guard !Task.isCancelled,
               self.routeGeneration == routeGeneration,
               self.shutdownGeneration == shutdownGeneration,
-              let current = try? await self.currentEndpoint(),
+              let current = try? await self.currentEndpoint(ifSameSourceAs: endpoint.sourceSelection),
               self.routeGeneration == routeGeneration,
               self.shutdownGeneration == shutdownGeneration,
               self.configuredClient(endpoint: current, shutdownGeneration: shutdownGeneration) === client,
@@ -1073,7 +1098,7 @@ extension GatewayConnection {
         } else {
             try await self.captureReadOnlyPreflight()
         }
-        var expectedRoute = admitted.route
+        var expected = admitted
         _ = try await self.request(
             method: Method.health.rawValue,
             params: nil,
@@ -1081,16 +1106,16 @@ extension GatewayConnection {
             retryTransportFailures: retryTransportFailures,
             retryRejectedConnection: retryRejectedConnection,
             preflight: admitted,
-            recoveredRoute: { route in
-                guard route.token == expectedRoute.token,
-                      route.password == expectedRoute.password,
-                      route.deviceAuthGatewayID == expectedRoute.deviceAuthGatewayID,
-                      route.browserSession == expectedRoute.browserSession else { return }
-                expectedRoute = route
+            recoveredRoute: { recovered in
+                guard recovered.route.token == expected.route.token,
+                      recovered.route.password == expected.route.password,
+                      recovered.route.deviceAuthGatewayID == expected.route.deviceAuthGatewayID,
+                      recovered.route.browserSession == expected.route.browserSession else { return }
+                expected = recovered
             })
         try self.requireCurrentShutdownGeneration(shutdownGeneration)
-        let endpoint = try await currentEndpoint()
-        guard self.routeMatchesCurrentState(expectedRoute, endpoint: endpoint),
+        let endpoint = try await currentEndpoint(ifSameSourceAs: expected.source)
+        guard self.routeMatchesCurrentState(expected.route, endpoint: endpoint),
               let client = configuredClient(
                   endpoint: endpoint,
                   shutdownGeneration: shutdownGeneration)
@@ -1161,7 +1186,7 @@ extension GatewayConnection {
     }
 
     func isCurrentRoute(_ route: Route) async -> Bool {
-        guard let endpoint = try? await currentEndpoint() else { return false }
+        guard let endpoint = try? await currentEndpoint(ifCurrentRoute: route) else { return false }
         return self.routeMatchesCurrentState(route, endpoint: endpoint)
     }
 
@@ -1169,7 +1194,7 @@ extension GatewayConnection {
         _ capability: GatewayServerCapability,
         ifCurrentRoute route: Route) async -> Bool?
     {
-        guard let endpoint = try? await currentEndpoint() else { return nil }
+        guard let endpoint = try? await currentEndpoint(ifCurrentRoute: route) else { return nil }
         guard self.routeMatchesCurrentState(route, endpoint: endpoint),
               let snapshot = lastSnapshot
         else { return nil }
@@ -1199,7 +1224,9 @@ extension GatewayConnection {
     }
 
     func isCurrentServerLease(_ lease: ServerLease) async -> Bool {
-        guard let endpoint = try? await currentEndpoint(),
+        guard self.serverLeaseMatchesCurrentState(lease),
+              let source = self.configuredConnection?.endpoint,
+              let endpoint = try? await currentEndpoint(ifSameSourceAs: source.sourceSelection),
               serverLeaseMatchesCurrentState(lease),
               lease.route.matches(endpoint),
               await lease.client.currentConnectionGeneration() == lease.socketGeneration,
@@ -1545,11 +1572,30 @@ extension GatewayConnection {
         }
     }
 
-    private func currentEndpoint() async throws -> EndpointSnapshot {
+    private static func defaultAdmittedEndpointProvider(
+        _ source: GatewayEndpointStore.SourceSnapshot) async throws -> EndpointSnapshot
+    {
+        try await GatewayEndpointStore.shared.requireEndpoint(ifSameSourceAs: source)
+    }
+
+    private func currentEndpoint(ifCurrentRoute route: Route) async throws -> EndpointSnapshot {
+        guard let original = self.configuredConnection?.endpoint,
+              self.routeMatchesCurrentState(route, endpoint: original) else { throw CancellationError() }
+        return try await self.currentEndpoint(ifSameSourceAs: original.sourceSelection)
+    }
+
+    private func currentEndpoint(
+        ifSameSourceAs source: GatewayEndpointStore.SourceSnapshot? = nil) async throws -> EndpointSnapshot
+    {
         try await self.adoptSelectedEndpoint()
         let endpoint: EndpointSnapshot
         do {
-            endpoint = try await self.endpointProvider()
+            if let source {
+                guard let admittedEndpointProvider = self.admittedEndpointProvider else { throw CancellationError() }
+                endpoint = try await admittedEndpointProvider(source)
+            } else {
+                endpoint = try await self.endpointProvider()
+            }
         } catch {
             try await self.adoptSelectedEndpoint()
             throw error
@@ -1594,7 +1640,12 @@ extension GatewayConnection {
     }
 
     func controlUiAutoAuthToken(config: Config) async -> String? {
-        guard let endpoint = try? await currentEndpoint(),
+        guard self.hasConnectedServer,
+              let original = self.configuredConnection?.endpoint,
+              original.config.url == config.url,
+              original.config.token == config.token,
+              original.config.password == config.password,
+              let endpoint = try? await currentEndpoint(ifSameSourceAs: original.sourceSelection),
               endpoint.browserSession == nil,
               endpoint.config.url == config.url,
               endpoint.config.token == config.token,

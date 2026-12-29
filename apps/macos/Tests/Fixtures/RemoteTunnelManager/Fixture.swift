@@ -26,6 +26,27 @@ nonisolated(unsafe) var controlTunnels: [RemotePortTunnel] = []
 nonisolated(unsafe) var sandboxForwards: [RemotePortTunnel] = []
 nonisolated(unsafe) var sandboxForwardAttempts = 0
 nonisolated(unsafe) var nextPID: pid_t = 100
+nonisolated(unsafe) var creationEntered: AsyncStream<Void>.Continuation?
+nonisolated(unsafe) var creationRelease: AsyncStream<Void>?
+
+actor SourceAdmission {
+    var current = true
+    var refusalRelease: AsyncStream<Void>?
+    func revoke(refusalRelease: AsyncStream<Void>? = nil) {
+        self.current = false
+        self.refusalRelease = refusalRelease
+    }
+
+    func permits() async -> Bool {
+        let admitted = self.current
+        if !admitted, let refusalRelease = self.refusalRelease {
+            for await _ in refusalRelease {
+                break
+            }
+        }
+        return admitted
+    }
+}
 
 /// Stands in for the SSH process. Gateway tunnels and sandbox forwards are separate processes;
 /// `sandboxForwardPort`/`canAddSandboxForward` keep the fixture compiling against the earlier
@@ -54,6 +75,12 @@ final class RemotePortTunnel: @unchecked Sendable {
     static func create(configuration _: Configuration) async throws -> RemotePortTunnel {
         let tunnel = RemotePortTunnel(localPort: 18789)
         controlTunnels.append(tunnel)
+        creationEntered?.yield(())
+        if let creationRelease {
+            for await _ in creationRelease {
+                break
+            }
+        }
         return tunnel
     }
 
@@ -101,6 +128,8 @@ enum RemoteTunnelManagerFixture {
         await self.sandboxForwardRunsBesideTheGatewayTunnel()
         await self.quitDuringSandboxStartupEndsBothTunnelsPromptly()
         await self.sourceAdmissionCannotStopASuccessor()
+        await self.refusedCompletedCreationSettlesItsProcess()
+        await self.refusedCompletionPreservesAnAdmittedJoiner()
         if self.failures > 0 { exit(1) }
         print("PASS: RemoteTunnelManager headless reuse regressions")
     }
@@ -126,6 +155,67 @@ enum RemoteTunnelManagerFixture {
         controlTunnels = []
         sandboxForwards = []
         sandboxForwardAttempts = 0
+        creationEntered = nil
+        creationRelease = nil
+    }
+
+    private static func refusedCompletionPreservesAnAdmittedJoiner() async {
+        self.reset()
+        let manager = RemoteTunnelManager()
+        let admission = SourceAdmission()
+        let entered = AsyncStream<Void>.makeStream()
+        let released = AsyncStream<Void>.makeStream()
+        let refusal = AsyncStream<Void>.makeStream()
+        creationEntered = entered.continuation
+        creationRelease = released.stream
+        let retired = Task {
+            try await manager.ensureControlTunnelRoute(ifCurrent: { await admission.permits() })
+        }
+        for await _ in entered.stream {
+            break
+        }
+        await admission.revoke(refusalRelease: refusal.stream)
+        let joined = Task { try await manager.ensureControlTunnelRoute() }
+        released.continuation.yield(())
+        released.continuation.finish()
+        let successor = try? await joined.value
+        refusal.continuation.yield(())
+        refusal.continuation.finish()
+        if case .success = await retired.result { self.expect(false, "retired creator received a route") }
+        self.expect(successor != nil && controlTunnels.count == 1, "admitted joiner failed to publish the creation")
+        self.expect(controlTunnels.first?.isRunning == true, "refused creator terminated an admitted joiner's process")
+        let current = await manager.controlTunnelRouteIfRunning()
+        self.expect(current == successor, "refused creator retired the successor route")
+        creationEntered = nil
+        creationRelease = nil
+        await manager.shutdown()
+    }
+
+    private static func refusedCompletedCreationSettlesItsProcess() async {
+        self.reset()
+        let manager = RemoteTunnelManager()
+        let admission = SourceAdmission()
+        let entered = AsyncStream<Void>.makeStream()
+        let released = AsyncStream<Void>.makeStream()
+        creationEntered = entered.continuation
+        creationRelease = released.stream
+        let request = Task {
+            try await manager.ensureControlTunnelRoute(ifCurrent: { await admission.permits() })
+        }
+        for await _ in entered.stream {
+            break
+        }
+        await admission.revoke()
+        released.continuation.yield(())
+        released.continuation.finish()
+        if case .success = await request.result { self.expect(false, "retired source accepted its creation") }
+        self.expect(controlTunnels.count == 1, "creation fixture did not start exactly one process")
+        self.expect(controlTunnels.first?.isRunning == false, "refused completed creation left its process running")
+        creationEntered = nil
+        creationRelease = nil
+        let fresh = try? await manager.ensureControlTunnelRoute()
+        self.expect(fresh != nil && controlTunnels.count == 2, "fresh request reused a refused creation slot")
+        await manager.shutdown()
     }
 
     private static func sourceAdmissionCannotStopASuccessor() async {

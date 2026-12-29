@@ -486,8 +486,11 @@ actor GatewayEndpointStore {
         self.remoteCredentials = nil
     }
 
-    private func refreshIfCurrent() async -> (source: SourceSnapshot, generation: UInt64)? {
+    private func refreshIfCurrent(
+        expectedSource: SourceSnapshot? = nil) async -> (source: SourceSnapshot, generation: UInt64)?
+    {
         guard let source = try? await currentSourceSnapshot() else { return nil }
+        if let expectedSource, !expectedSource.hasSameConnectionIdentity(as: source) { return nil }
         let generation = self.adoptSource(source)
         if let inputs = source.remoteSecretInputs, self.remoteCredentials == nil {
             let task = self.remoteCredentialTask ?? Task { try? await BundledRuntime.remoteCredentials(for: inputs) }
@@ -660,10 +663,13 @@ actor GatewayEndpointStore {
 
     /// Returns endpoint credentials and tunnel authority from the same actor
     /// snapshot. Callers must never stitch these values together across awaits.
-    func requireEndpoint(for role: ClientRole = .operator) async throws -> GatewayConnection.EndpointSnapshot {
+    func requireEndpoint(
+        for role: ClientRole = .operator,
+        ifSameSourceAs expectedSource: SourceSnapshot? = nil) async throws -> GatewayConnection.EndpointSnapshot
+    {
         // A newer resolution owns the endpoint after it increments the generation.
         // Never let this request fall through to the previously-ready route.
-        guard let context = await refreshIfCurrent(),
+        guard let context = await refreshIfCurrent(expectedSource: expectedSource),
               self.sourceMatchesCurrentState(context.source, generation: context.generation)
         else {
             throw CancellationError()

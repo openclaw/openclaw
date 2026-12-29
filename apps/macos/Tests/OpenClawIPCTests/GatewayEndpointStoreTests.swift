@@ -1198,6 +1198,37 @@ extension GatewayEndpointStoreTests {
         }
     }
 
+    @Test func `captured source lookup refuses before resolving a successor tunnel`() async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let originalSource = self.source(mode: .remote, token: "same-token", transport: .ssh)
+            let sourceGate = GatewayEndpointSourceGate(originalSource)
+            let running = LockIsolated<RemoteTunnelManager.Route?>(.init(localPort: 49218, generation: 7))
+            let ensures = LockIsolated(0)
+            let store = self.makeStore(
+                sourceSnapshot: { await sourceGate.snapshot() },
+                remoteRouteIfRunning: { running.value },
+                ensureRemoteTunnel: {
+                    ensures.withValue { $0 += 1 }
+                    let route = RemoteTunnelManager.Route(localPort: 49219, generation: 8)
+                    running.setValue(route)
+                    return route
+                })
+            let original = try await store.requireEndpoint()
+            let captured = try #require(original.sourceSelection)
+            running.setValue(nil)
+            await sourceGate.update(self.source(
+                mode: .remote, token: "same-token", transport: .ssh, sshHostKeyPolicy: "openssh"))
+            await #expect(throws: CancellationError.self) {
+                try await store.requireEndpoint(ifSameSourceAs: captured)
+            }
+            #expect(ensures.value == 0)
+            #expect(store.routeRevision == original.revision)
+            let fresh = try await store.requireEndpoint()
+            #expect(ensures.value == 1)
+            #expect(fresh.routeAuthority == 8)
+        }
+    }
+
     @Test(arguments: ["current", "tls", "ssh", "queued-ssh"])
     func `remote recovery admits source before any tunnel effect`(selection: String) async throws {
         try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {

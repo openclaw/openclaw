@@ -151,6 +151,10 @@ private final class RenewalConnectionFixture: @unchecked Sendable {
                 await beforeEndpoint()
                 return try await endpointStore.requireEndpoint()
             },
+            admittedEndpointProvider: { source in
+                await beforeEndpoint()
+                return try await endpointStore.requireEndpoint(ifSameSourceAs: source)
+            },
             currentEndpointRevision: { endpointStore.routeRevision },
             supportsSharedEndpointRecovery: false,
             activationBindingKeyProvider: { nil },
@@ -226,7 +230,7 @@ struct GatewayCertificateRenewalTests {
         ("tailnet", "current"), ("tailnet", "credentials"), ("tailnet", "endpoint"),
         ("tailnet", "retired-credentials"), ("ssh", "current"), ("ssh", "credentials"),
         ("ssh", "endpoint"), ("ssh", "retired-credentials"),
-        ("ssh", "retired-tls-policy"), ("ssh", "retired-ssh-policy"),
+        ("ssh", "retired-tls-policy"), ("ssh", "retired-ssh-policy"), ("ssh", "lookup-retirement"),
     ])
     func `lease captures only the selected authorized replacement transport`(
         recovery: String, selection: String) async throws
@@ -299,8 +303,31 @@ struct GatewayCertificateRenewalTests {
                         id: socket.snapshotConnectRequestID() ?? "connect"))
                 })
             })
+            let unsafeResolutions = LockIsolated(0)
+            let retireBeforeLookup: @Sendable () -> Void = {
+                if selection == "lookup-retirement", recovered.value {
+                    endpoint.setValue(.init(
+                        config: (recoveredURL, "synthetic-token", nil),
+                        routeAuthority: 3,
+                        revision: 3,
+                        sourceSelection: source("retired-ssh-policy")))
+                }
+            }
             let connection = GatewayConnection(
-                endpointProvider: { endpoint.value },
+                endpointProvider: {
+                    retireBeforeLookup()
+                    if selection == "lookup-retirement", recovered.value {
+                        unsafeResolutions.withValue { $0 += 1 }
+                    }
+                    return endpoint.value
+                },
+                admittedEndpointProvider: { captured in
+                    retireBeforeLookup()
+                    let current = endpoint.value
+                    guard let candidate = current.sourceSelection,
+                          captured.hasSameConnectionIdentity(as: candidate) else { throw CancellationError() }
+                    return current
+                },
                 sharedEndpointRecovery: .init(
                     mode: { recovery == "tailnet" ? .local : .remote },
                     activateLocal: { actions.withValue { $0.append("activate-local") } },
@@ -331,9 +358,11 @@ struct GatewayCertificateRenewalTests {
                     #expect(await connection.isCurrentServerLease(lease))
                 } else {
                     await #expect(throws: (any Error).self) { try await connection.acquireServerLease() }
+                    #expect(unsafeResolutions.value == 0)
                     #expect(await connection.captureServerLease() == nil)
                 }
-                #expect(methods.value == (selection.hasPrefix("retired-") ? [] : ["health"]))
+                #expect(methods
+                    .value == (selection.hasPrefix("retired-") || selection == "lookup-retirement" ? [] : ["health"]))
                 #expect(actions.value == (recovery == "tailnet"
                         ? ["activate-local", "tailnet"]
                         : (selection.hasPrefix("retired-")

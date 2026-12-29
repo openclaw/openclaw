@@ -71,6 +71,11 @@ struct GatewayLocalMutationRoutingTests {
                     currentURL.withValue { $0 = url }
                     return snapshot
                 },
+                admittedEndpointProvider: { source in
+                    let snapshot = try await endpoint.requireEndpoint(ifSameSourceAs: source)
+                    currentURL.withValue { $0 = snapshot.config.url }
+                    return snapshot
+                },
                 currentEndpointRevision: { endpoint.routeRevision },
                 sessionBox: WebSocketSessionBox(session: session))
             do {

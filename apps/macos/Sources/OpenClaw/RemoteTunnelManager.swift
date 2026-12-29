@@ -376,6 +376,11 @@ actor RemoteTunnelManager {
             throw error
         }
         guard await ifCurrent(), self.lifecycleGeneration == create.lifecycleGeneration else {
+            if self.lifecycleGeneration == create.lifecycleGeneration,
+               self.createInFlight?.token == create.token
+            {
+                self.beginRetirement()
+            }
             await self.waitForRetirement()
             throw CancellationError()
         }
