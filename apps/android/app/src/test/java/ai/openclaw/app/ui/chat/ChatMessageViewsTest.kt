@@ -63,6 +63,9 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.withKeyDown
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
@@ -541,6 +544,47 @@ class ChatMessageViewsTest {
     repeatCurrentAction("Close")
     composeRule.onNodeWithText("Close").assertDoesNotExist()
     composeRule.onNodeWithText("View all").assertExists()
+  }
+
+  @Test
+  @Config(sdk = [36], qualifiers = "en-rUS-w360dp-h800dp-420dpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun chatParagraphsFollowTheirTextInAnEnglishInterface() {
+    val question = "זוהי הודעת בדיקה בעברית עם המילים Android וגם WEB."
+    val preview = "תצוגה מקדימה של הודעה ארוכה"
+    composeRule.setContent {
+      ClawDesignTheme {
+        Column {
+          GeometryTranscriptBubble("question", "user", question)
+          GeometryTranscriptBubble("reply", "assistant", "הבדיקה עם **Android** הצליחה.\n\nEnglish reply.\n\n```\nקוד\n```")
+          GeometryTranscriptBubble("long", "user", preview + "\n".repeat(12) + "Hidden text")
+        }
+      }
+    }
+
+    fun layout(text: String): TextLayoutResult {
+      val layouts = mutableListOf<TextLayoutResult>()
+      composeRule
+        .onNodeWithText(text, useUnmergedTree = true)
+        .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+      return layouts.single()
+    }
+
+    val wrapped = layout(question)
+    assertTrue(wrapped.lineCount > 1)
+    assertEquals(ResolvedTextDirection.Rtl, wrapped.getParagraphDirection(0))
+    assertEquals(ResolvedTextDirection.Ltr, wrapped.getBidiRunDirection(question.indexOf("Android")))
+    assertEquals(ResolvedTextDirection.Rtl, wrapped.getBidiRunDirection(question.lastIndex))
+    for (line in 1 until wrapped.lineCount) {
+      assertTrue(question[wrapped.getLineStart(line) - 1].isWhitespace())
+    }
+    val reply = layout("הבדיקה עם Android הצליחה.")
+    assertEquals(ResolvedTextDirection.Rtl, reply.getParagraphDirection(0))
+    val spans = reply.layoutInput.text.spanStyles
+    assertTrue(spans.any { it.item.fontWeight == FontWeight.SemiBold })
+    assertEquals(ResolvedTextDirection.Rtl, layout("$preview…").getParagraphDirection(0))
+    assertEquals(ResolvedTextDirection.Ltr, layout("English reply.").getParagraphDirection(0))
+    assertEquals(ResolvedTextDirection.Ltr, layout("קוד").getParagraphDirection(0))
   }
 
   @Test
