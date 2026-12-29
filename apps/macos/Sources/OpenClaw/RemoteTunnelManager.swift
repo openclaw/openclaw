@@ -104,9 +104,13 @@ actor RemoteTunnelManager {
 
     /// Retire a tunnel opened or opening for an older configuration and wait for its SSH process
     /// to exit, without opening a replacement.
-    func retireStaleControlTunnel() async {
+    func retireStaleControlTunnel(ifCurrent: @Sendable () async -> Bool = { true }) async {
         await self.waitForRetirement()
-        guard !self.isShutDown else { return }
+        let admittedLifecycle = self.lifecycleGeneration
+        guard await ifCurrent(), !self.isShutDown, self.lifecycleGeneration == admittedLifecycle else {
+            await self.waitForRetirement()
+            return
+        }
         let current = try? RemotePortTunnel.configuration()
         let stale = [self.controlTunnel?.configuration, self.createInFlight?.configuration]
             .contains { $0 != nil && $0 != current }

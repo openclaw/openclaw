@@ -183,6 +183,8 @@ enum RemoteTunnelManagerFixture {
         await self.quitDuringSandboxStartupEndsBothTunnelsPromptly()
         await self.sourceAdmissionCannotStopASuccessor()
         await self.stopAndShutdownDrainOverlappingRetirement()
+        await self.invalidSelectionCanDrainBothForwardOwners()
+        await self.staleRetirementPreservesRestoredSelection()
         await self.staleRouteCheckLeavesSuccessorUntouched()
         await self.refusalIsNotAnAdmittedMissingTunnel()
         await self.physicalVerificationHasNoProcessEffects()
@@ -636,6 +638,78 @@ enum RemoteTunnelManagerFixture {
         await self.expect(shutdownDone.returned, "shutdown cleanup completion was not delivered")
         terminationEntered = nil
         terminationRelease = nil
+    }
+
+    private static func invalidSelectionCanDrainBothForwardOwners() async {
+        self.reset()
+        sandboxPortAvailable = true
+        sandboxForwardSucceeds = true
+        let manager = RemoteTunnelManager()
+        guard await (try? manager.ensureControlTunnelRoute()) != nil else {
+            self.expect(false, "invalid-selection cleanup fixture failed to establish its route")
+            await manager.shutdown()
+            return
+        }
+        await self.settle()
+        self.expect(controlTunnels.first?.isRunning == true, "control listener was not established")
+        self.expect(sandboxForwards.first?.isRunning == true, "widget listener was not established")
+        configurationFailure = true
+        await manager.retireStaleControlTunnel(ifCurrent: { false })
+        self.expect(controlTunnels.first?.isRunning == true, "refused invalid cleanup retired the control owner")
+        self.expect(sandboxForwards.first?.isRunning == true, "refused invalid cleanup retired the widget owner")
+        await manager.retireStaleControlTunnel(ifCurrent: { true })
+        self.expect(
+            controlTunnels.allSatisfy { !$0.isRunning },
+            "invalid selection left the old control listener alive")
+        self.expect(
+            sandboxForwards.allSatisfy { !$0.isRunning },
+            "invalid selection left the old widget listener alive")
+        configurationFailure = false
+        let corrected = try? await manager.ensureControlTunnelRoute()
+        self.expect(
+            corrected != nil && controlTunnels.count == 2,
+            "corrected selection reused the retired control owner")
+        await manager.shutdown()
+    }
+
+    private static func staleRetirementPreservesRestoredSelection() async {
+        self.reset()
+        sandboxPortAvailable = true
+        sandboxForwardSucceeds = true
+        let manager = RemoteTunnelManager()
+        guard let route = try? await manager.ensureControlTunnelRoute() else {
+            self.expect(false, "restored-selection fixture failed to establish its route")
+            await manager.shutdown()
+            return
+        }
+        await self.settle()
+        configurationFailure = true
+        let entered = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let pending = Task {
+            await manager.retireStaleControlTunnel(ifCurrent: {
+                entered.continuation.yield(())
+                for await _ in release.stream {
+                    break
+                }
+                return true
+            })
+        }
+        for await _ in entered.stream {
+            break
+        }
+        configurationFailure = false
+        release.continuation.yield(())
+        release.continuation.finish()
+        await pending.value
+        self.expect(
+            controlTunnels.first?.isRunning == true,
+            "stale invalid selection retired the restored control owner")
+        self.expect(
+            sandboxForwards.first?.isRunning == true,
+            "stale invalid selection retired the restored widget owner")
+        await self.expect(manager.isCurrentRoute(route), "restored selection lost its existing physical route")
+        await manager.shutdown()
     }
 
     private static func sourceAdmissionCannotStopASuccessor() async {

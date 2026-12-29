@@ -337,6 +337,9 @@ struct GatewayEndpointStoreTests {
         stopRemoteTunnel: @escaping @Sendable (@escaping @Sendable () async -> Bool) async -> Void = { _ in
             Issue.record("Unexpected tunnel stop")
         },
+        retireStaleRemoteTunnel: @escaping @Sendable (@escaping @Sendable () async -> Bool) async -> Void = { _ in
+            Issue.record("Unexpected stale tunnel retirement")
+        },
         preparePrimaryGateway: @escaping @MainActor @Sendable (GatewayEndpointStore.SourceSnapshot) async
             -> Bool = { _ in
                 true
@@ -363,6 +366,7 @@ struct GatewayEndpointStoreTests {
                 return try await ensureRemoteTunnel()
             },
             stopRemoteTunnel: stopRemoteTunnel,
+            retireStaleRemoteTunnel: retireStaleRemoteTunnel,
             preparePrimaryGateway: preparePrimaryGateway,
             liveSourceIsCurrent: liveSourceIsCurrent,
             sourceSnapshot: sourceSnapshot))
@@ -1402,20 +1406,40 @@ extension GatewayEndpointStoreTests {
             "OPENCLAW_CONFIG_PATH": configURL.path, "OPENCLAW_GATEWAY_PORT": nil,
             "OPENCLAW_GATEWAY_TOKEN": nil, "OPENCLAW_GATEWAY_PASSWORD": nil,
             "OPENCLAW_GATEWAY_TLS": nil, "OPENCLAW_GATEWAY_BIND": nil,
-        ], defaults: [connectionModeKey: "unconfigured"]) {
+        ], defaults: [connectionModeKey: "unconfigured", hostsLocalGatewayWithRemotePrimaryKey: false]) {
             let state = AppState(preview: true)
             let observations = LockIsolated(0)
             let starts = LockIsolated(0)
+            let stops = LockIsolated(0)
+            let retirements = LockIsolated(0)
+            let originalRoute = RemoteTunnelManager.Route(localPort: 49218, generation: 7)
+            let replacementRoute = RemoteTunnelManager.Route(localPort: 49219, generation: 8)
+            let running = LockIsolated<RemoteTunnelManager.Route?>(initiallyReady ? originalRoute : nil)
             let store = self.makeStore(
                 sourceSnapshot: {
                     try await GatewayEndpointStore._testLiveSourceSnapshot(state: state, beforeConfigRead: {})
                 },
                 remoteRouteIfRunning: {
                     observations.withValue { $0 += 1 }
-                    return .init(localPort: 49218, generation: 7)
+                    return running.value
                 },
+                remoteRouteIsCurrent: { running.value == $0 },
                 canStartRemoteTunnel: { starts.withValue { $0 += 1 }
-                    return false
+                    return true
+                },
+                ensureRemoteTunnel: {
+                    running.setValue(replacementRoute)
+                    return replacementRoute
+                },
+                retireStaleRemoteTunnel: { admitted in
+                    guard await admitted() else { return }
+                    stops.withValue { $0 += 1 }
+                    if running.withValue({ let owned = $0 != nil
+                        $0 = nil
+                        return owned })
+                    {
+                        retirements.withValue { $0 += 1 }
+                    }
                 },
                 liveSourceIsCurrent: { source in
                     await MainActor.run { state.gatewayRoutingGeneration == source.routingGeneration }
@@ -1431,13 +1455,17 @@ extension GatewayEndpointStoreTests {
                 }
                 #expect(await store.currentState() == before)
                 #expect(store.routeRevision == ready.revision)
-                #expect(observations.value == 0 && starts.value == 0)
+                #expect(observations.value == 0 && starts.value == 0 && stops.value == 0)
+                #expect(running.value == originalRoute)
             }
             await store.refresh()
             guard case let .unavailable(.remote, reason, _) = await store.currentState() else {
                 Issue.record("Current invalid SSH selection must replace stale readiness with unavailable")
                 return
             }
+            #expect(running.value == nil)
+            #expect(stops.value > 0)
+            #expect(retirements.value == (initiallyReady ? 1 : 0))
             #expect(reason.contains("Remote mode is not configured"))
             #expect(reason.contains("Check the SSH target in Connection settings."))
             let revision = store.routeRevision
@@ -1461,9 +1489,14 @@ extension GatewayEndpointStoreTests {
             }
             #expect(store.routeRevision == revision)
             #expect(observations.value == 0 && starts.value == 0)
+            #expect(running.value == nil)
+            #expect(retirements.value == (initiallyReady ? 1 : 0))
             try valid.write(to: configURL)
             let corrected = try await store.requireEndpoint()
-            #expect(corrected.config.url.port == 49218)
+            #expect(corrected.config.url.port == 49219)
+            #expect(corrected.routeAuthority == 8)
+            #expect(running.value == replacementRoute)
+            #expect(starts.value == 1)
             #expect(corrected.sourceSelection?.sshConfiguration?.target.host == "gateway.example.test")
         }
     }

@@ -128,6 +128,10 @@ actor GatewayEndpointStore {
             await RemoteTunnelManager.shared.stopAll(ifCurrent: $0)
         }
 
+        var retireStaleRemoteTunnel: @Sendable (@escaping @Sendable () async -> Bool) async -> Void = {
+            await RemoteTunnelManager.shared.retireStaleControlTunnel(ifCurrent: $0)
+        }
+
         var preparePrimaryGateway: @MainActor @Sendable (SourceSnapshot) async -> Bool = { _ in true }
         let liveSourceIsCurrent: @Sendable (SourceSnapshot) async -> Bool
         let sourceSnapshot: @Sendable () async throws -> SourceSnapshot
@@ -606,6 +610,15 @@ actor GatewayEndpointStore {
         let message = "Remote control tunnel failed (\(failure.underlyingError.localizedDescription)). " +
             "Check the SSH target in Connection settings."
         self.setState(.unavailable(mode: .remote, reason: message))
+        let failureRevision = self.routeRevision
+        await self.deps.retireStaleRemoteTunnel {
+            await self.sourceAdmitsTunnel(source, generation: generation) && self.routeRevision == failureRevision
+        }
+        guard await self.sourceAdmitsTunnel(source, generation: generation),
+              self.routeRevision == failureRevision
+        else {
+            throw CancellationError()
+        }
         return Self.endpointError(message)
     }
 
