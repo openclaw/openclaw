@@ -1798,8 +1798,8 @@ export async function takeCompactionSummary(params: {
   if (held) {
     return held;
   }
-  const running = state.summaries.get(key);
-  const early = running?.early && running;
+  const summary = state.summaries.get(key);
+  const early = summary?.early && summary;
   if (early && !sameRoute(early.route, route)) {
     early.cancel();
     return undefined;
