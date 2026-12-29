@@ -41,6 +41,9 @@ export function withToolPreviewInterest<T>(enabled: boolean, run: () => T): T {
 export function observeStreamToolPreviews(stream: object) {
   observedToolStreams.add(stream);
 }
+export function hasStreamTimingInterest(stream: object): boolean {
+  return observedToolStreams.has(stream) || toolInterest?.getStore() === true;
+}
 
 function captureToolPreview(
   event: AssistantMessageEvent,
@@ -72,18 +75,21 @@ function captureToolPreview(
   }
 }
 type TextProjection = { text: string; end: number };
-type LiveAppend = {
+type TextArrival = {
   first: number;
   order: number;
-  end: number;
-  releaseEnd?: number;
-  project?: () => TextProjection;
   unverifiedText?: true;
   buffered?: boolean;
-  possibleEnd?: number;
   snapshotAt?: number;
   provisional?: true;
   snapshotsSeen?: number;
+};
+type TextRelease = { held: number; length: number; deliveryOnly?: boolean };
+type LiveAppend = TextArrival & {
+  end: number;
+  releaseEnd?: number;
+  project?: () => TextProjection;
+  possibleEnd?: number;
   previous?: LiveAppend;
 };
 
@@ -94,52 +100,39 @@ type ToolArrival = {
   timing: AssistantEventTiming;
   buffered: boolean;
 };
-type AssistantEventTiming = {
+type AssistantEventTiming = TextArrival & {
   toolArrivals?: ToolArrival[];
-  first: number;
   last: number;
   toolPreview?: ToolCall | null;
-  order: number;
   lastOrder?: number;
   firstTextLength?: number;
-  unverifiedText?: true;
-  unverifiedTail?: true;
-  bufferedTail?: boolean;
+  tail?: TextArrival;
   trackTextAppends?: boolean;
   liveAppend?: LiveAppend;
-  snapshotAt?: number;
-  snapshotsSeen?: number;
-  trailingSnapshotAt?: number;
-  provisional?: true;
   pendingOutput?: "text" | "tool" | { confirmed?: boolean };
 };
 const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
 let arrivalOrder = 0;
 
-function textArrivals(times: AssistantEventTiming, length: number, buffered?: boolean): LiveAppend {
-  const end = times.firstTextLength ?? length;
-  const first = {
-    first: times.first,
-    order: times.order,
+function textArrival(times: TextArrival, buffered = times.buffered): TextArrival {
+  const { first, order, unverifiedText, snapshotAt, provisional, snapshotsSeen } = times;
+  return { first, order, buffered, unverifiedText, snapshotAt, provisional, snapshotsSeen };
+}
+
+function unverifiedArrival(times: AssistantEventTiming, buffered?: boolean): TextArrival {
+  return {
+    first: times.last,
+    order: times.lastOrder ?? times.order,
+    unverifiedText: true,
     buffered,
-    end,
-    unverifiedText: times.unverifiedText,
-    snapshotAt: times.snapshotAt,
-    provisional: times.provisional,
     snapshotsSeen: times.snapshotsSeen,
   };
-  return end < length
-    ? {
-        first: times.last,
-        order: times.lastOrder ?? times.order,
-        end: length,
-        buffered: times.bufferedTail,
-        unverifiedText: times.unverifiedTail,
-        snapshotAt: times.unverifiedTail ? undefined : times.trailingSnapshotAt,
-        provisional: times.provisional,
-        previous: first,
-      }
-    : first;
+}
+
+function textArrivals(times: AssistantEventTiming, length: number, buffered?: boolean): LiveAppend {
+  const end = times.firstTextLength ?? length;
+  const first = { ...textArrival(times, buffered), end };
+  return end < length && times.tail ? { ...times.tail, end: length, previous: first } : first;
 }
 
 function markBuffered(event: object): void {
@@ -160,9 +153,9 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
     first: times.last,
     last: times.last,
     order: times.lastOrder ?? times.order,
-    snapshotAt: times.snapshotAt ?? times.trailingSnapshotAt,
+    snapshotAt: times.snapshotAt ?? times.tail?.snapshotAt,
     snapshotsSeen: times.snapshotsSeen,
-    provisional: times.provisional,
+    provisional: times.snapshotAt !== undefined ? times.provisional : times.tail?.provisional,
     pendingOutput: times.pendingOutput,
   };
 }
@@ -188,13 +181,7 @@ export function prepareAssistantTextProjection(
     return observeTiming ? times : undefined;
   }
   if (!observeTiming) {
-    assistantEventTimes.set(event, {
-      first: times.last,
-      last: times.last,
-      order: times.lastOrder ?? times.order,
-      snapshotsSeen: times.snapshotsSeen,
-      unverifiedText: true,
-    });
+    assistantEventTimes.set(event, { ...unverifiedArrival(times), last: times.last });
     return undefined;
   }
   const tracked = {
@@ -212,33 +199,32 @@ export function recordAssistantEventSnapshot(
   provisional = false,
   pendingOutput?: AssistantEventTiming["pendingOutput"],
   snapshotsSeen?: number,
-  trackTextAppends: boolean | { held: number; length: number } = false,
+  trackTextAppends: boolean | TextRelease = false,
 ): void {
   const now = Date.now();
   const order = ++arrivalOrder;
-  assistantEventTimes.set(event, {
+  const arrival: TextArrival = {
     order,
     first: now,
-    last: now,
     snapshotAt,
     snapshotsSeen,
     provisional: provisional || undefined,
+  };
+  const release = typeof trackTextAppends === "object" ? trackTextAppends : undefined;
+  assistantEventTimes.set(event, {
+    ...arrival,
+    last: now,
     pendingOutput,
-    trackTextAppends: Boolean(trackTextAppends),
-    ...(typeof trackTextAppends === "object"
+    trackTextAppends: release ? !release.deliveryOnly : trackTextAppends === true,
+    ...(release
       ? {
           firstTextLength: 0,
           liveAppend: {
             order,
             first: now,
-            end: trackTextAppends.length,
-            previous: {
-              order,
-              first: now,
-              end: trackTextAppends.held,
-              buffered: true,
-              releaseEnd: trackTextAppends.length,
-            },
+            snapshotsSeen,
+            end: release.length,
+            previous: { ...arrival, end: release.held, buffered: true, releaseEnd: release.length },
           },
         }
       : {}),
@@ -257,7 +243,14 @@ export function updateAssistantTextPrefix(
   ) => TextProjection,
 ) {
   const times = assistantEventTimes.get(event);
-  if (times?.firstTextLength === undefined) {
+  if (!times) {
+    return;
+  }
+  if (event.delta === "") {
+    assistantEventTimes.set(event, { ...unverifiedArrival(times), last: times.last });
+    return;
+  }
+  if (times.firstTextLength === undefined) {
     return;
   }
   if (times.liveAppend && liveRange) {
@@ -302,13 +295,7 @@ export function updateAssistantTextPrefix(
         proof = { text: event.delta, end: event.delta.length };
       }
       live = {
-        first: unproven ? times.last : part.first,
-        order: unproven ? (times.lastOrder ?? times.order) : part.order,
-        buffered: part.buffered,
-        unverifiedText: unproven ? true : part.unverifiedText,
-        snapshotAt: unproven ? undefined : part.snapshotAt,
-        provisional: part.provisional,
-        snapshotsSeen: part.snapshotsSeen,
+        ...(unproven ? unverifiedArrival(times, part.buffered) : textArrival(part)),
         end,
         possibleEnd: latestEnd,
         project: proof ? () => proof : project,
@@ -317,8 +304,7 @@ export function updateAssistantTextPrefix(
       first ??= live;
     }
     if (length === 0 && !live) {
-      markBuffered(event);
-      assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
+      assistantEventTimes.set(event, { ...unverifiedArrival(times), last: times.last });
     } else {
       if (length === 0 && first) {
         if (first.buffered) {
@@ -329,14 +315,10 @@ export function updateAssistantTextPrefix(
       }
       assistantEventTimes.set(event, {
         ...times,
-        first: length === 0 && first ? first.first : times.first,
-        order: length === 0 && first ? first.order : times.order,
+        ...textArrival(length === 0 && first ? first : times),
         pendingOutput: length ? times.pendingOutput : undefined,
-        snapshotAt: length ? times.snapshotAt : first?.snapshotAt,
-        provisional: length ? times.provisional : first?.provisional,
-        trailingSnapshotAt: undefined,
+        tail: undefined,
         firstTextLength: length,
-        unverifiedText: length === 0 ? first?.unverifiedText : times.unverifiedText,
         liveAppend: live,
       });
     }
@@ -345,8 +327,7 @@ export function updateAssistantTextPrefix(
   const verified =
     length && projectPrefix ? projectPrefix(times.firstTextLength, 0, 0).end : length;
   if (verified === 0) {
-    markBuffered(event);
-    assistantEventTimes.set(event, replayTiming(times));
+    assistantEventTimes.set(event, { ...unverifiedArrival(times), last: times.last });
   } else if (times.firstTextLength !== verified) {
     assistantEventTimes.set(event, { ...times, firstTextLength: verified });
   }
@@ -577,7 +558,7 @@ export class AssistantMessageEventStream
       | number
       | { snapshotAt: number; provisional?: true }
       | {
-          trackTextAppends: true | { held: number; length: number };
+          trackTextAppends: true | TextRelease;
           snapshotAt?: number;
           provisional?: true;
         }
@@ -597,7 +578,7 @@ export class AssistantMessageEventStream
       (event.type === "toolcall_start" ||
         event.type === "toolcall_delta" ||
         event.type === "toolcall_end");
-    const interested = toolEvent && (observedToolStreams.has(this) || toolInterest?.getStore());
+    const interested = toolEvent && hasStreamTimingInterest(this);
     if (!this.done && !assistantEventTimes.has(event)) {
       if (typeof timing === "object" && "trackTextAppends" in timing) {
         recordAssistantEventSnapshot(
@@ -674,14 +655,8 @@ export class AssistantMessageEventStream
               }
               if (end.liveAppend && end.firstTextLength) {
                 additions.push({
-                  first: end.first,
-                  order: end.order,
+                  ...textArrival(end, event.buffered),
                   end: end.firstTextLength,
-                  unverifiedText: end.unverifiedText,
-                  snapshotAt: end.snapshotAt,
-                  provisional: end.provisional,
-                  buffered: event.buffered,
-                  snapshotsSeen: end.snapshotsSeen,
                 });
               }
               const prefix = previous.delta;
@@ -708,32 +683,22 @@ export class AssistantMessageEventStream
               }
             } else {
               liveAppend = {
-                first: end.first,
-                order: end.order,
-                buffered: event.buffered,
-                unverifiedText: end.unverifiedText,
-                snapshotAt: end.snapshotAt,
-                provisional: end.provisional,
+                ...textArrival(end, event.buffered),
                 end: combined.delta.length,
-                snapshotsSeen: end.snapshotsSeen,
                 previous: liveAppend,
               };
             }
           }
           assistantEventTimes.set(combined, {
-            first: start.first,
-            order: start.order,
+            ...textArrival(start, first.buffered),
             lastOrder: end.lastOrder ?? end.order,
             last: end.last,
-            bufferedTail: event.buffered,
-            unverifiedTail:
-              !liveAppend &&
-              (end.unverifiedText ||
-                start.firstTextLength !== undefined ||
-                end.firstTextLength !== undefined)
-                ? true
-                : undefined,
-            unverifiedText: start.unverifiedText,
+            trackTextAppends: start.trackTextAppends || end.trackTextAppends,
+            tail: liveAppend
+              ? undefined
+              : start.firstTextLength !== undefined || end.firstTextLength !== undefined
+                ? unverifiedArrival(end, event.buffered)
+                : textArrival(end, event.buffered),
             firstTextLength:
               liveAppend && !start.liveAppend
                 ? firstTracked
@@ -742,14 +707,6 @@ export class AssistantMessageEventStream
                 : (start.firstTextLength ?? first.delta.length),
             liveAppend,
             pendingOutput: start.pendingOutput,
-            snapshotsSeen: start.snapshotsSeen,
-            snapshotAt: start.snapshotAt,
-            trailingSnapshotAt:
-              start.trailingSnapshotAt ?? end.snapshotAt ?? end.trailingSnapshotAt,
-            provisional:
-              start.snapshotAt !== undefined || start.trailingSnapshotAt !== undefined
-                ? start.provisional
-                : end.provisional,
           });
         }
         this.queue[this.queue.length - 1] = combined;

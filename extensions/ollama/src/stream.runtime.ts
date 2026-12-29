@@ -761,7 +761,14 @@ function createRawOllamaStreamFn(
                   : {}),
               },
               !buffered && held > 0
-                ? { ...toolTiming, trackTextAppends: { held, length: delta.length } }
+                ? {
+                    ...toolTiming,
+                    trackTextAppends: {
+                      held,
+                      length: delta.length,
+                      deliveryOnly: !trackTextAppends,
+                    },
+                  }
                 : trackTextAppends
                   ? { ...toolTiming, trackTextAppends: true }
                   : toolTiming,

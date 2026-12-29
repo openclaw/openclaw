@@ -402,12 +402,14 @@ function transformAssistantEventText(
     const prefix = length !== undefined ? { length, liveRange } : undefined;
     const source = next.delta;
     const initial =
-      length !== undefined && length < source.length
+      (observeTiming || timing?.trackTextAppends) && length !== undefined && length < source.length
         ? copyReplacementState(replacements)
         : undefined;
     const rewritten = applyPluginTextReplacements(source, replacements, undefined, prefix);
     next.delta = rewritten;
-    if (prefix) {
+    if (rewritten === "") {
+      updateAssistantTextPrefix(next, 0);
+    } else if (prefix) {
       updateAssistantTextPrefix(
         next,
         prefix.length,
@@ -490,9 +492,6 @@ function wrapStreamTextTransforms(
 ): MutableAssistantMessageEventStream {
   if (!replacements || replacements.length === 0) {
     return stream;
-  }
-  if (observeTiming) {
-    providerSnapshotText.observeStream(stream);
   }
   const originalResult = stream.result.bind(stream);
   stream.result = async () =>

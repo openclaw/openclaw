@@ -3963,8 +3963,20 @@ it.each(
 );
 
 it.each(
-  ["direct", "omitted", "disabled", "endpoint", "traced"].flatMap((mode) =>
-    [false, true].map((stacked) => ({ mode, stacked })),
+  [
+    "direct",
+    "omitted",
+    "disabled",
+    "endpoint",
+    "traced",
+    "traced omitted",
+    "traced stable omitted",
+    "delivery only",
+  ].flatMap((mode) =>
+    (mode === "traced stable omitted" ? [true] : [false, true]).map((stacked) => ({
+      mode,
+      stacked,
+    })),
   ),
 )("queued Completions transformation work: $mode / stacked=$stacked", async ({ mode, stacked }) => {
   const start = 1_800_000_000_000;
@@ -3980,6 +3992,10 @@ it.each(
     yield makeCompletionsChunk({ content: "queued-prefix:" });
     clock.mockReturnValue(start + 70);
     yield makeCompletionsChunk({ content: "answer" });
+    if (mode.startsWith("traced ")) {
+      clock.mockReturnValue(start + 90);
+      yield makeCompletionsChunk({ content: "!" });
+    }
     clock.mockReturnValue(start + 100);
     yield makeCompletionsChunk({}, "stop");
   }
@@ -3989,7 +4005,8 @@ it.each(
     }
     const terminalAt = await processCompletionsStream(wire(), output, model, source, {
       mode: "managed",
-      ...(mode === "omitted"
+      bufferedChunkCount: mode === "delivery only" ? 1 : 0,
+      ...(mode.endsWith("omitted")
         ? {}
         : { trackTextAppends: providerRequestObservation.tracksTextAppends(options) }),
     });
@@ -4001,11 +4018,13 @@ it.each(
   const wrapped = stacked
     ? wrapStreamFnTextTransforms({
         streamFn: transform,
-        output: [{ from: /^answer$/u, to: "ready" }],
+        output: [
+          { from: mode === "traced stable omitted" ? /^answer/u : /^answer$/u, to: "ready" },
+        ],
       })
     : transform;
   const invoke =
-    mode === "direct" || mode === "omitted"
+    mode === "direct" || mode === "omitted" || mode === "delivery only"
       ? wrapped
       : wrapStreamFnWithDiagnosticModelCallEvents(wrapped, {
           runId: "rewrite",
@@ -4040,15 +4059,26 @@ it.each(
   } finally {
     scans.mockRestore();
   }
-  const expected = stacked ? "ready" : "answer";
+  const expected =
+    mode === "traced stable omitted"
+      ? "ready!"
+      : mode === "traced omitted"
+        ? "answer!"
+        : stacked
+          ? "ready"
+          : "answer";
   expect(received).toEqual([expected]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-  if (mode === "traced") {
-    expect(await exportedTiming()).toEqual({ first: 70, bound: undefined, generation: 30 });
+  if (mode.startsWith("traced")) {
+    expect(await exportedTiming()).toEqual(
+      mode === "traced omitted" && stacked
+        ? { first: undefined, bound: 90, generation: undefined }
+        : { first: 70, bound: undefined, generation: 30 },
+    );
     expect(count).toBeGreaterThan(0);
   } else {
     await exportedTiming(true);
-    expect(count).toBe(0);
+    expect(count).toBe(mode === "delivery only" ? 1 : 0);
   }
 });
 
@@ -4283,6 +4313,116 @@ it.each(
       : { first: 40, bound: undefined, generation: 60 },
   );
 });
+
+it.each(
+  ["live", "buffered", "live then buffered", "buffered then live", "one release"].flatMap(
+    (delivery) =>
+      (delivery === "one release" ? [true] : [false, true]).flatMap((tracked) =>
+        [false, true].flatMap((provisional) =>
+          ["keep", "remove header", "erase", "erase then live"].map((rewrite) => ({
+            delivery,
+            tracked,
+            provisional,
+            rewrite,
+          })),
+        ),
+      ),
+  ),
+)(
+  "queued origin selection: $delivery / tracked=$tracked / provisional=$provisional / $rewrite",
+  async ({ delivery, tracked, provisional, rewrite }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const model = makeCompletionsModel();
+    const remove = rewrite === "remove header";
+    const erased = rewrite.startsWith("erase");
+    const later = rewrite === "erase then live";
+    const single = delivery === "one release";
+    const headHeld = single || delivery.startsWith("buffered");
+    const tailHeld = delivery.endsWith("buffered");
+    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({
+        streamFn: () => source,
+        output: [{ from: erased ? "headeranswer" : remove ? "header" : "unused", to: "" }],
+      }),
+      {
+        runId: "origin",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "origin",
+      },
+    );
+    const stream = await invoke(model, { messages: [] });
+    if (single) {
+      clock.mockReturnValue(start + 60);
+      source.push(
+        { type: "text_delta", contentIndex: 0, delta: "headeranswer", buffered: true },
+        {
+          trackTextAppends: { held: 6, length: 12 },
+          snapshotAt: start + 10,
+          ...(provisional ? { provisional: true as const } : {}),
+        },
+      );
+    } else {
+      for (const [ms, delta, held, pending] of [
+        [20, "header", headHeld, provisional],
+        [60, "answer", tailHeld, !provisional],
+      ] as const) {
+        clock.mockReturnValue(start + ms);
+        source.push(
+          { type: "text_delta", contentIndex: 0, delta, ...(held ? { buffered: true } : {}) },
+          {
+            snapshotAt: start + ms - 10,
+            ...(pending ? { provisional: true as const } : {}),
+            ...(tracked ? { trackTextAppends: true as const } : {}),
+          },
+        );
+      }
+    }
+    const iterator = stream[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    if (first.done || first.value.type !== "text_delta") {
+      throw new Error("missing queued event");
+    }
+    const expected = erased ? "" : remove ? "answer" : "headeranswer";
+    expect(first.value.delta).toBe(expected);
+    if (!erased) {
+      expect(Boolean(first.value.buffered)).toBe(remove ? tailHeld : headHeld);
+    }
+    if (later) {
+      clock.mockReturnValue(start + 80);
+      source.push({ type: "text_delta", contentIndex: 0, delta: "later" });
+      expect((await iterator.next()).value).toMatchObject({ delta: "later" });
+    }
+    clock.mockReturnValue(start + 100);
+    const message = createAssistantOutput(model);
+    message.content = [{ type: "text", text: "headeranswer" + (later ? "later" : "") }];
+    finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
+    while (!(await iterator.next()).done) {}
+    expect((await stream.result()).content).toMatchObject([
+      { type: "text", text: expected + (later ? "later" : "") },
+    ]);
+    const snapshot = remove
+      ? !single && provisional
+        ? 50
+        : undefined
+      : !provisional
+        ? 10
+        : undefined;
+    const held = remove ? tailHeld : headHeld;
+    const at = remove || single ? 60 : 20;
+    const bound = erased ? undefined : (snapshot ?? (held ? at : undefined));
+    const live = later ? 80 : !erased && bound === undefined ? at : undefined;
+    expect(await exportedTiming()).toEqual({
+      first: live,
+      bound,
+      generation: live === undefined ? undefined : 100 - live,
+    });
+  },
+);
 
 it.each(["first snapshot", "tail snapshot", "live tail", "buffered tail"] as const)(
   "queued transform preserves only surviving evidence: %s",

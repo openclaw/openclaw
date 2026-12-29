@@ -8,6 +8,7 @@ import type {
 } from "@openclaw/llm-core";
 import {
   appendAssistantThinking,
+  hasStreamTimingInterest,
   recordAssistantEventSnapshot,
 } from "@openclaw/llm-core/event-stream";
 import {
@@ -19,7 +20,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonEmptyStringPreservingWhitespace } from "@openclaw/normalization-core/string-coerce";
 import type { ChatCompletion, ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { getAiTransportHost } from "../host.js";
-import { providerSnapshotText, type OpenAICompletionsOptions } from "../provider-options.js";
+import type { OpenAICompletionsOptions } from "../provider-options.js";
 import {
   createOpenAICompletionsToolCallDeltaNormalizer,
   createOpenAIEncryptedToolCallReasoningTracker,
@@ -257,18 +258,15 @@ export async function processCompletionsStream(
       recordAssistantEventSnapshot(outgoing, recoveredAt);
     } else if (outgoing.type === "text_delta") {
       const mixed = !bufferedOutput && held > 0 && held < outgoing.delta.length;
-      if (
-        mixed ||
-        ((!directMode || held > 0) &&
-          (options?.trackTextAppends ?? providerSnapshotText.observesStream(stream)))
-      ) {
+      const trackTiming = options?.trackTextAppends ?? hasStreamTimingInterest(stream);
+      if (mixed || ((!directMode || held > 0) && trackTiming)) {
         recordAssistantEventSnapshot(
           outgoing,
           undefined,
           false,
           undefined,
           undefined,
-          mixed ? { held, length: outgoing.delta.length } : true,
+          mixed ? { held, length: outgoing.delta.length, deliveryOnly: !trackTiming } : true,
         );
       }
     }
