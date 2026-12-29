@@ -150,7 +150,7 @@ fn saved_registration(
         .into_iter()
         .filter(|id| !id.is_empty() && *id != generated && Some(*id) != bare)
         .collect();
-    let mut preferred = false;
+    let mut selected = false;
     let assign = others.is_empty() && gio != generated && (!installed || gio.is_empty());
     let user_default = glib::user_config_dir().join("mimeapps.list");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
@@ -175,7 +175,7 @@ fn saved_registration(
             let Some((first, rest)) = ids.split_first() else {
                 return Ok(Registration::Keep);
             };
-            if preferred {
+            if selected {
                 // One resolver can honor a different, lower-priority file.
                 // Protect that explicit choice, unlike an implicit fallback
                 // found just by scanning installed desktop entries.
@@ -184,12 +184,10 @@ fn saved_registration(
                 }
                 continue;
             }
-            if first.as_str() != generated {
-                // If the preferred app is offline, repair an explicit
-                // fallback without promoting it to the default.
-                if gio != first.as_str() && rest.iter().any(|id| id.as_str() == generated) {
-                    return Ok(Registration::Repair);
-                }
+            // A selected fallback needs the same cross-file check as a
+            // first choice. Repair neither over a working explicit default.
+            let fallback = gio != first.as_str() && rest.iter().any(|id| id.as_str() == generated);
+            if first.as_str() != generated && !fallback {
                 // The old package launcher drops URLs. Repair a lone generic
                 // user selection only, never a list or a desktop-specific ID.
                 let single_bare = rest.is_empty() && Some(first.as_str()) == bare;
@@ -198,14 +196,14 @@ fn saved_registration(
                 }
                 return Ok(Registration::Keep);
             }
-            preferred = true;
-            others.retain(|id| !rest.iter().any(|fallback| fallback.as_str() == *id));
+            selected = true;
+            others.retain(|id| !ids.iter().any(|fallback| fallback.as_str() == *id));
             if others.is_empty() {
                 return Ok(Registration::Repair);
             }
         }
     }
-    Ok(if !preferred && !others.is_empty() {
+    Ok(if !selected && !others.is_empty() {
         Registration::Keep
     } else if assign && installed {
         Registration::IfUnindexed

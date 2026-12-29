@@ -609,17 +609,29 @@ class GatewaySwitchFixture(GatewayFixture):
         click("Select Unavailable Gateway")
         wait("Could not load this Gateway. Check its address and connection, then try again.")
         self.capture("failed-direct-selection")
+
+        # Even as an explicit fallback, repairing OpenClaw could displace
+        # a working handler selected by another preference file.
+        saved_defaults = preferences.read_bytes()
+        other_order = f"[Default Applications]\n{mime}=offline.desktop;{generated.name};\n".encode()
+        desktop.write_bytes(other_order)
+        generated.write_text(old_entry)
+        os.environ["XDG_CURRENT_DESKTOP"] = "XFCE"
+        expect_handler(handler.name)
         app = restart()
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")
         main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "main after refused selection")
         expect_handler(handler.name)
+        if preferences.read_bytes() != saved_defaults or desktop.read_bytes() != other_order:
+            raise RuntimeError("Fallback repair changed a working selection")
+        desktop.unlink()
+        del os.environ["XDG_CURRENT_DESKTOP"]
         record("restart preserves the user's openclaw:// handler")
         record("failed direct selection does not replace the remembered Studio Gateway")
         self.capture("after-refused-selection-restart")
 
         # Neither resolver can see the user's chosen app while it is offline.
-        saved_defaults = preferences.read_bytes()
         router.unlink()
         (launcher.parent / "mimeapps.list").unlink()
         stale_registration()
