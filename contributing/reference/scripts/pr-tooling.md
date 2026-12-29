@@ -989,6 +989,11 @@ opt-in. This command does not fall back to an older wrapper. Matching linked cod
 still passes independent Git verification before ledger access, without packages
 or a PR workflow binding.
 
+Retirement accepts the exact base v3 ledger with its four-column hold key, or
+that schema with the complete additive lifetime tables. Partial, unknown and
+obsolete schemas refuse without adding tables. Existing holds always block
+retirement. A journal or unfinished database operation also requires reconciliation.
+
 The dry run seals the physical cache, ledger, exact installation and last-use
 sequence without changing ledger rows or installation files. Compute SHA-256
 over the exact reviewed JSON bytes. Only confirm after checking that no detached
@@ -1034,9 +1039,15 @@ through `/proc/<pid>/task/<tid>`. Process and thread birth identities, real and
 effective UIDs, and complete task membership must match before and after the
 observation. Root-owned procfs entries do not hide nondumpable same-user processes.
 Missing, denied, malformed or changed observations refuse with a fixed phase and
-category. One census shares a 45-second deadline, 16 MiB read budget, 32,768-task
-limit and 131,072 metadata-operation limit. Only a single-thread zombie group is
-considered exited. Ordinary collection retains its existing census behavior.
+category. Device and inode identities from cwd, descriptors and mappings are also
+checked against the selected installation and its non-followed descendants.
+This catches references through bind mounts or hardlink names, including other
+mount namespaces. The existing installation walk does not follow symlink targets.
+Procfs observation shares a 45-second deadline, 16 MiB read budget, 32,768-task
+limit and 131,072 metadata-operation limit. The installation walk retains the
+outer worker's 60-second bound and does not consume the procfs operation limit.
+Only a single-thread zombie group is considered exited. Ordinary collection
+retains its existing census behavior.
 
 This is a bounded private-user snapshot, not a host-wide or atomic process fence.
 It does not establish the absence of references held by other UIDs or privileged

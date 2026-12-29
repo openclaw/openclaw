@@ -575,13 +575,16 @@ function recoverySnapshot(db) {
   };
 }
 
-function assertRecoverySchema(db) {
+function assertRecoverySchema(db, operation = "recovery") {
   const schema = (database) =>
     database.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY name").all();
   const expected = new DatabaseSync(":memory:");
   try {
     expected.exec(ledgerSchema);
-    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'operation_lifetimes'").get()) {
+    const additional = Boolean(
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'operation_lifetimes'").get(),
+    );
+    if (additional) {
       expected.exec(lifetimeSchema);
     }
     const integrity = db.prepare("PRAGMA quick_check").all();
@@ -593,8 +596,9 @@ function assertRecoverySchema(db) {
       integrity[0].quick_check !== "ok" ||
       db.prepare("PRAGMA foreign_key_check").all().length !== 0
     ) {
-      throw new Error("PR dependency recovery ledger schema or integrity differs");
+      throw new Error(`PR dependency ${operation} ledger schema or integrity differs`);
     }
+    return additional;
   } finally {
     expected.close();
   }
@@ -1914,7 +1918,7 @@ function restoreDependencyRetirement(context, row) {
   return true;
 }
 
-function dependencyRetirement(lock, key, staged, reviewed) {
+function dependencyRetirement(lock, key, staged, reviewed, additional) {
   const context = ledger(lock);
   if (typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) {
     throw new Error("Expected one exact PR dependency installation key");
@@ -1927,14 +1931,11 @@ function dependencyRetirement(lock, key, staged, reviewed) {
       "PR dependency retirement preimage changed; retain paths and plan for reconciliation",
     );
   }
-  if (
-    (row && row.settled !== 1) ||
-    context.db
-      .prepare(
-        "SELECT 1 FROM holds WHERE entry_key = ? UNION ALL SELECT 1 FROM dependency_transitions WHERE entry_key = ?",
-      )
-      .get(key, key)
-  ) {
+  const held = context.db.prepare("SELECT 1 FROM holds WHERE entry_key = ?").get(key);
+  const transitioning =
+    additional &&
+    context.db.prepare("SELECT 1 FROM dependency_transitions WHERE entry_key = ?").get(key);
+  if ((row && row.settled !== 1) || held || transitioning) {
     throw new Error(
       "PR dependency installation is held, unsettled or in transition; retain paths and plan for reconciliation",
     );
@@ -1948,11 +1949,21 @@ function dependencyRetirement(lock, key, staged, reviewed) {
 
 function withRetirementOwner(operation, readOnly) {
   // Keep normal owner admission while requiring a current journal-free ledger.
-  return withCacheOwner(dependencyCacheRoot(), operation, false, readOnly, false, true);
+  return withCacheOwner(
+    dependencyCacheRoot(),
+    (lock) => operation(lock, assertRecoverySchema(ledger(lock).db, "retirement")),
+    false,
+    readOnly,
+    false,
+    true,
+  );
 }
 
 export function planDependencyCacheRetirement(key) {
-  return withRetirementOwner((lock) => dependencyRetirement(lock, key).plan, true);
+  return withRetirementOwner(
+    (lock, additional) => dependencyRetirement(lock, key, undefined, undefined, additional).plan,
+    true,
+  );
 }
 
 export function retireDependencyCache(planPath, planSha256) {
@@ -1964,7 +1975,7 @@ export function retireDependencyCache(planPath, planSha256) {
     throw new Error("PR dependency retirement plan seal differs");
   }
   const reviewed = JSON.parse(bytes);
-  return withRetirementOwner((lock) => {
+  return withRetirementOwner((lock, additional) => {
     const context = ledger(lock);
     const detached = retirementStage(context, reviewed);
     const resumed = lstatSync(detached, { throwIfNoEntry: false }) !== undefined;
@@ -1973,6 +1984,7 @@ export function retireDependencyCache(planPath, planSha256) {
       reviewed?.key,
       resumed ? detached : undefined,
       reviewed,
+      additional,
     );
     if (
       !isDeepStrictEqual(plan, reviewed) ||

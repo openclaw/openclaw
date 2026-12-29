@@ -146,6 +146,17 @@ class DarwinCensusTests(unittest.TestCase):
             if write_fd is not None:
                 os.close(write_fd)
 
+    def test_ordinary_timeout_does_not_drain_pipes_again_after_kill(self):
+        child = mock.MagicMock()
+        child.__enter__.return_value = child
+        child.communicate.side_effect = subprocess.TimeoutExpired("fixture", 15)
+        with mock.patch.object(OWNER.subprocess, "Popen", return_value=child), \
+                self.assertRaises(subprocess.TimeoutExpired):
+            OWNER.darwin_scan(set())
+        child.communicate.assert_called_once_with(None, timeout=15)
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with()
+
     @unittest.skipUnless(sys.platform == "darwin", "Darwin native file census")
     def test_native_cwd_descriptor_and_closed_descriptor_mapping(self):
         with tempfile.TemporaryDirectory(prefix="pr-retirement-holder-") as root:
@@ -235,6 +246,11 @@ class LinuxTaskCensusTests(unittest.TestCase):
         (self.proc / "stat").write_text("btime 1000\n")
         self.target = self.root / "target"
         self.target.mkdir(mode=0o700)
+        (self.target / "held").write_bytes(b"fixture")
+        self.elsewhere = self.root / "elsewhere"
+        self.elsewhere.mkdir()
+        self.pipe = self.root / "pipe"
+        os.mkfifo(self.pipe, 0o600)
         self.pid = os.getpid()
         self.tid = self.pid + 1
         self.process = self.proc / str(self.pid)
@@ -245,7 +261,7 @@ class LinuxTaskCensusTests(unittest.TestCase):
                           (self.tasks / str(self.tid), self.tid)):
             path.mkdir(exist_ok=True)
             self.write_identity(path, tid)
-            (path / "cwd").symlink_to("/elsewhere")
+            (path / "cwd").symlink_to(self.elsewhere)
             (path / "fd").mkdir()
             (path / "fd/0").symlink_to("pipe:[42]")
             (path / "maps").write_text("1000-2000 r--p 00000000 00:01 1 /elsewhere/file\n")
@@ -257,7 +273,7 @@ class LinuxTaskCensusTests(unittest.TestCase):
         uid = os.getuid() if uid is None else uid
         (path / "status").write_text(f"Pid:\t{tid}\nTgid:\t{self.pid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
 
-    def scan(self, strict=True, hook=None, directory_uid=None, descriptor_guard=False):
+    def scan(self, strict=True, hook=None, directory_uid=None, descriptor_guard=False, objects=None):
         native = {name: getattr(os, name) for name in ("stat", "scandir", "listdir", "readlink")}
         actual_open = open
         active_descriptors = set()
@@ -269,7 +285,12 @@ class LinuxTaskCensusTests(unittest.TestCase):
                 hook(name, path)
             if descriptor_guard and name == "readlink" and "/fd/" in str(path) and str(Path(path).parent) not in active_descriptors:
                 raise FileNotFoundError(errno.ENOENT, "closed census descriptor")
-            value = native[name](mapped(path), *args, **kwargs)
+            if name == "stat" and objects is not None and str(path) in objects:
+                value = objects[str(path)]
+            elif name == "stat" and str(path).endswith("/fd/0"):
+                value = native["stat"](self.pipe)
+            else:
+                value = native[name](mapped(path), *args, **kwargs)
             if descriptor_guard and name == "scandir" and str(path).endswith("/fd"):
                 @contextmanager
                 def opened():
@@ -327,6 +348,68 @@ class LinuxTaskCensusTests(unittest.TestCase):
 
     def test_descriptor_iterator_remains_open_until_its_own_reference_is_observed(self):
         self.assertEqual(self.scan(descriptor_guard=True)[1], set())
+
+    def test_alias_object_identities_find_root_and_descendants_without_path_matches(self):
+        nested = self.target / "nested"
+        nested.mkdir()
+        file = nested / "mapped"
+        file.write_bytes(b"fixture")
+        thread = self.tasks / str(self.tid)
+        for kind, target in (("cwd", self.target), ("cwd", nested), ("fd", file), ("maps", file)):
+            with self.subTest(kind=kind, target=target.name):
+                value = target.stat()
+                if kind == "maps":
+                    (thread / "maps").write_text(
+                        f"1000-2000 r--p 00000000 {os.major(value.st_dev):x}:{os.minor(value.st_dev):x} {value.st_ino} /alias/mapped\n")
+                    objects = None
+                else:
+                    leaf = "cwd" if kind == "cwd" else "fd/0"
+                    objects = {f"/proc/{self.pid}/task/{self.tid}/{leaf}": value}
+                    if kind == "fd":
+                        (thread / leaf).unlink()
+                        (thread / leaf).symlink_to("/alias/held")
+                scan = self.scan(objects=objects)
+                self.assertNotIn(str(self.target), scan[1])
+                self.assertIn(OWNER.object_identity(value), scan[1].objects)
+                candidate = {"id": "fixture", "path": str(self.target), "identity": identity(self.target),
+                             "targets": [str(self.target)], "settledInstallation": True, "checkOnly": True}
+                self.assertEqual(OWNER.retire(candidate, scan, time.time())["reason"], "process-references")
+                (thread / "maps").write_text("1000-2000 r--p 00000000 00:01 1 /elsewhere/file\n")
+                if kind == "fd":
+                    (thread / "fd/0").unlink()
+                    (thread / "fd/0").symlink_to("pipe:[42]")
+
+    def test_object_checks_keep_device_inode_bounds_and_do_not_follow_installation_links(self):
+        outside = self.elsewhere / "file"
+        outside.write_bytes(b"fixture")
+        (self.target / "alias").symlink_to(self.elsewhere)
+        references = OWNER.LinuxReferences()
+        major, minor, inode = OWNER.object_identity(self.target.stat())
+        references.objects.update({(major + 1, minor, inode), (major, minor + 1, inode),
+                                   (major, minor, inode + (1 << 48)), OWNER.object_identity(outside.stat())})
+        with mock.patch.object(OWNER, "CENSUS_ENTRY_LIMIT", 1):
+            OWNER.verify_installation_volume(str(self.target), self.target.stat().st_dev, references)
+        (self.tasks / str(self.tid) / "maps").write_text(
+            "1000-2000 r--p 00000000 abc:def01 4294967297 /alias/large-device\n")
+        self.assertIn((0xABC, 0xDEF01, 4294967297), self.scan()[1].objects)
+
+    def test_magic_link_identity_denial_and_drift_refuse_without_resolving_target_names(self):
+        needle = f"/task/{self.tid}/cwd"
+        def denied(operation, path):
+            if operation == "stat" and str(path).endswith(needle):
+                raise PermissionError(errno.EACCES, "private")
+        with self.assertRaisesRegex(OWNER.CensusFailure, "files/denied"):
+            self.scan(hook=denied)
+        changed = False
+        def drift(operation, path):
+            nonlocal changed
+            if operation == "readlink" and str(path).endswith(needle) and not changed:
+                changed = True
+                link = self.tasks / str(self.tid) / "cwd"
+                link.unlink()
+                link.symlink_to(self.target)
+        with self.assertRaisesRegex(OWNER.CensusFailure, "files/object-changed"):
+            self.scan(hook=drift)
 
     def test_missing_denied_and_malformed_thread_observations_refuse(self):
         needle = f"/task/{self.tid}/cwd"
@@ -399,6 +482,65 @@ class LinuxTaskCensusTests(unittest.TestCase):
                     self.assertRaisesRegex(OWNER.CensusFailure, "before/budget"):
                 self.scan()
 
+    def native_scan(self, pid):
+        native_scandir = os.scandir
+        @contextmanager
+        def scoped(path):
+            with native_scandir(path) as stream:
+                yield (entry for entry in stream if path != "/proc" or entry.name == str(pid))
+        with mock.patch.object(OWNER.os, "scandir", side_effect=scoped), \
+                mock.patch.object(OWNER.os, "getpid", return_value=pid):
+            return OWNER.linux_scan({str(self.target)}, strict=True)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux aliased descriptor and mapping fixture")
+    def test_native_hardlink_descriptor_and_closed_fd_mapping_have_no_target_path(self):
+        held = self.target / "held"
+        held.write_bytes(b"x" * 4096)
+        alias = self.elsewhere / "aliased"
+        os.link(held, alias)
+        code = """import ctypes, os, sys
+fd = os.open(sys.argv[1], os.O_RDONLY)
+if sys.argv[2] == 'maps':
+    lib = ctypes.CDLL(None, use_errno=True)
+    lib.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int64]
+    lib.mmap.restype = ctypes.c_void_p
+    lib.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    region = lib.mmap(None, 4096, 1, 2, fd, 0)
+    assert region != ctypes.c_void_p(-1).value
+    os.close(fd)
+print('ready', flush=True)
+sys.stdin.buffer.read(1)
+if sys.argv[2] == 'maps': assert lib.munmap(region, 4096) == 0
+else: os.close(fd)
+"""
+        for kind in ("fd", "maps"):
+            with self.subTest(kind=kind):
+                child = subprocess.Popen([sys.executable, "-IB", "-c", code, str(alias), kind],
+                                         cwd=self.elsewhere, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, text=True)
+                try:
+                    self.assertTrue(select.select([child.stdout], [], [], 6)[0])
+                    self.assertEqual(child.stdout.readline().strip(), "ready")
+                    scan = self.native_scan(child.pid)
+                    self.assertNotIn(str(self.target), scan[1])
+                    self.assertIn(OWNER.object_identity(held.stat()), scan[1].objects)
+                    if kind == "maps":
+                        with os.scandir(f"/proc/{child.pid}/fd") as stream:
+                            self.assertFalse(any(os.stat(entry.path).st_ino == held.stat().st_ino for entry in stream))
+                    candidate = {"id": "fixture", "path": str(self.target), "identity": identity(self.target),
+                                 "targets": [str(self.target)], "settledInstallation": True, "checkOnly": True}
+                    self.assertEqual(OWNER.retire(candidate, scan, time.time())["reason"], "process-references")
+                    self.assertTrue(held.exists())
+                finally:
+                    child.stdin.close()
+                    try:
+                        child.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait(timeout=5)
+                    child.stdout.close()
+                    child.stderr.close()
+
 
     @unittest.skipUnless(sys.platform == "linux", "Linux unshared thread fixture")
     def test_native_private_thread_cwd_and_fd_are_selected_references(self):
@@ -449,13 +591,7 @@ assert not thread.is_alive()
                     self.assertFalse(OWNER.reference(os.readlink(process + "/cwd"), str(self.target)))
                     with native_scandir(process + "/fd") as stream:
                         self.assertFalse(any(OWNER.reference(os.readlink(entry.path), str(self.target)) for entry in stream))
-                    @contextmanager
-                    def scoped(path):
-                        with native_scandir(path) as stream:
-                            yield (entry for entry in stream if path != "/proc" or entry.name == str(child.pid))
-                    with mock.patch.object(OWNER.os, "scandir", side_effect=scoped), \
-                            mock.patch.object(OWNER.os, "getpid", return_value=child.pid):
-                        scan = OWNER.linux_scan({str(self.target)}, strict=True)
+                    scan = self.native_scan(child.pid)
                     self.assertIn(str(self.target), scan[1])
                     candidate = {"id": "fixture", "path": str(self.target), "identity": identity(self.target),
                                  "targets": [str(self.target)], "settledInstallation": True, "checkOnly": True}
@@ -536,10 +672,10 @@ class RetirementTests(unittest.TestCase):
         outside.mkdir()
         (outside / "keep").write_text("untouched")
         (self.anchor / "alias").symlink_to(outside, target_is_directory=True)
-        self.assertEqual(self.retire(({}, set()))["state"], "verified")
+        self.assertEqual(self.retire(({}, OWNER.LinuxReferences()))["state"], "verified")
         self.assertTrue(self.anchor.exists())
         self.candidate["checkOnly"] = False
-        self.assertEqual(self.retire(({}, set()))["state"], "retired")
+        self.assertEqual(self.retire(({}, OWNER.LinuxReferences()))["state"], "retired")
         self.assertFalse(self.anchor.exists())
         self.assertEqual((outside / "keep").read_text(), "untouched")
 
@@ -559,7 +695,7 @@ class RetirementTests(unittest.TestCase):
             return real_volume(fd)
 
         with mock.patch.object(OWNER, "descriptor_volume", side_effect=volume):
-            result = self.retire(({}, set()))
+            result = self.retire(({}, OWNER.LinuxReferences()))
         self.assertEqual(result["reason"], "installation-contains-mount")
         self.assertEqual(protected.read_text(), "untouched")
 

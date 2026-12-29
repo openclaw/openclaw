@@ -6,6 +6,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -63,6 +64,142 @@ function operatorRetirement(f: ReturnType<typeof fixture>, ...args: string[]) {
 }
 
 describePosix("explicit dependency cache retirement", () => {
+  it("plans and applies a base-only v3 ledger without adding lifetime tables", () => {
+    const f = fixture();
+    const entry = createSettledPrCacheEntry(f.cache, "a".repeat(64));
+    const database = join(f.cache, "lifetime.sqlite");
+    const db = new DatabaseSync(database);
+    db.exec(
+      "DROP TABLE pending_lifetimes; DROP TABLE operation_lifetimes; DROP TABLE dependency_transitions",
+    );
+    db.close();
+    const before = readFileSync(database);
+    const sealed = sealedRetirement(f);
+    expect(readFileSync(database)).toEqual(before);
+    const result = child(
+      f,
+      `
+const cp = await import("node:child_process");
+const original = cp.default.spawnSync;
+let inspections = 0;
+cp.default.spawnSync = (command, args, options) => {
+  const input = options?.input ? JSON.parse(options.input) : null;
+  const candidate = input?.candidates?.[0];
+  if (!candidate?.settledInstallation) return original(command, args, options);
+  inspections++;
+  if (!candidate.checkOnly) fs.rmSync(candidate.path, { recursive: true });
+  return { status: 0, stdout: JSON.stringify({ results: [{ id: candidate.id, state: candidate.checkOnly ? "verified" : "retired" }] }), stderr: "" };
+};
+syncBuiltinESMExports();
+const { retireDependencyCache } = await import(${JSON.stringify(source)});
+retireDependencyCache(${JSON.stringify(sealed.path)}, ${JSON.stringify(sealed.sha)});
+if (inspections !== 2) throw new Error("missing selected inspection");
+`,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(entry)).toBe(false);
+    const after = new DatabaseSync(database, { readOnly: true });
+    try {
+      expect(
+        after
+          .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+          .all()
+          .map(({ name }) => name),
+      ).toEqual(["holds", "installations", "owner"]);
+      expect(after.prepare("SELECT * FROM installations").all()).toEqual([]);
+    } finally {
+      after.close();
+    }
+  });
+
+  it.each(["held-base", "pending", "operation", "transitions", "unknown", "obsolete", "journal"])(
+    "refuses selected retirement for a %s ledger without changing it",
+    (kind) => {
+      const f = fixture();
+      const key = "a".repeat(64);
+      const entry = createSettledPrCacheEntry(f.cache, key);
+      const sealed = sealedRetirement(f);
+      const database = join(f.cache, "lifetime.sqlite");
+      const db = new DatabaseSync(database);
+      try {
+        if (kind !== "journal") {
+          const tables = db
+            .prepare(
+              "SELECT name, sql FROM sqlite_schema WHERE name IN ('pending_lifetimes', 'operation_lifetimes', 'dependency_transitions')",
+            )
+            .all();
+          db.exec(
+            "DROP TABLE pending_lifetimes; DROP TABLE operation_lifetimes; DROP TABLE dependency_transitions",
+          );
+          const partial = tables.find(
+            ({ name }) =>
+              name === (kind === "transitions" ? "dependency_transitions" : `${kind}_lifetimes`),
+          );
+          if (partial) {
+            db.exec(String(partial.sql));
+          }
+          if (kind === "unknown") {
+            db.exec("CREATE TABLE unknown (value TEXT) STRICT");
+          }
+          if (kind === "obsolete") {
+            db.exec(
+              "DROP TABLE holds; CREATE TABLE holds (entry_key TEXT NOT NULL REFERENCES installations(key), anchor_path TEXT NOT NULL, anchor_dev TEXT NOT NULL, anchor_ino TEXT NOT NULL, anchor_uid TEXT NOT NULL, anchor_mode TEXT NOT NULL, PRIMARY KEY (entry_key, anchor_path, anchor_ino)) STRICT",
+            );
+          }
+          if (kind === "held-base") {
+            const value = lstatSync(f.anchor, { bigint: true });
+            db.prepare("INSERT INTO holds VALUES (?, ?, ?, ?, ?, ?)").run(
+              key,
+              f.anchor,
+              ...[value.dev, value.ino, value.uid, value.mode].map(String),
+            );
+          }
+        }
+      } finally {
+        db.close();
+      }
+      const journal = join(f.cache, "lifetime.sqlite-journal");
+      if (kind === "journal") {
+        writeFileSync(journal, "unfinished fixture", { mode: 0o600 });
+      }
+      const before = readFileSync(database);
+      const reason =
+        kind === "journal"
+          ? "requires a journal-free ledger"
+          : kind === "held-base"
+            ? "held, unsettled or in transition"
+            : kind === "obsolete"
+              ? "hold ledger layout differs"
+              : "retirement ledger schema or integrity differs";
+      const result = child(
+        f,
+        `
+const cp = await import("node:child_process");
+const original = cp.default.spawnSync;
+cp.default.spawnSync = (command, args, options) => {
+  const input = options?.input ? JSON.parse(options.input) : null;
+  if (input?.candidates?.[0]?.settledInstallation) throw new Error("unexpected census");
+  return original(command, args, options);
+};
+syncBuiltinESMExports();
+const { planDependencyCacheRetirement, retireDependencyCache } = await import(${JSON.stringify(source)});
+for (const operation of [() => planDependencyCacheRetirement(${JSON.stringify(key)}), () => retireDependencyCache(${JSON.stringify(sealed.path)}, ${JSON.stringify(sealed.sha)})]) {
+  let refused = false;
+  try { operation(); } catch (error) { if (!error.message.includes(${JSON.stringify(reason)})) throw error; refused = true; }
+  if (!refused) throw new Error("unexpected retirement admission");
+}
+`,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(database)).toEqual(before);
+      expect(existsSync(entry)).toBe(true);
+      expect(existsSync(sealed.path)).toBe(true);
+      if (kind === "journal") {
+        expect(readFileSync(journal, "utf8")).toBe("unfinished fixture");
+      }
+    },
+  );
+
   it("retires exactly one settled spare and refuses to replay its plan", () => {
     const f = fixture();
     const selected = "a".repeat(64);

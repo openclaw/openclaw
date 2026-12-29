@@ -108,6 +108,16 @@ class CensusFailure(ValueError):
         super().__init__(f"{phase}/{category}")
 
 
+def object_identity(value):
+    return (os.major(value.st_dev), os.minor(value.st_dev), value.st_ino)
+
+
+class LinuxReferences(set):
+    def __init__(self):
+        super().__init__()
+        self.objects = set()
+
+
 def linux_task_scan(targets):
     deadline = time.monotonic() + CENSUS_SCAN_SECONDS
     phase = "before"
@@ -206,10 +216,16 @@ def linux_task_scan(targets):
 
     def link(path, cwd=False):
         budget()
+        before = os.stat(path)
         name = os.readlink(path)
         budget(len(os.fsencode(name)))
         if not name.startswith("/") and (cwd or not re.fullmatch(r"(?:socket|pipe):\[[0-9]+\]|anon_inode:(?:\[[^]\n]+\]|[a-zA-Z0-9_-]+)", name)):
             raise CensusFailure(phase, "unresolved")
+        after = os.stat(path)
+        budget()
+        if object_identity(before) != object_identity(after) or before.st_mode != after.st_mode:
+            raise CensusFailure(phase, "object-changed")
+        references.objects.add(object_identity(before))
         return name
 
     try:
@@ -221,7 +237,7 @@ def linux_task_scan(targets):
             raise CensusFailure(phase, "identity-invalid-birth")
         before = snapshot()
         phase = "files"
-        references = set()
+        references = LinuxReferences()
         for pid, (leader, tasks) in before.items():
             if leader[5]:
                 continue
@@ -242,11 +258,16 @@ def linux_task_scan(targets):
                     raise CensusFailure(phase, "incomplete")
                 for line in maps.splitlines():
                     budget()
-                    row = re.fullmatch(r"[0-9a-f]+-[0-9a-f]+ [r-][w-][x-][ps] [0-9a-f]+ [0-9a-f]+:[0-9a-f]+ [0-9]+(?: +([^\n]*))?", line)
+                    row = re.fullmatch(r"[0-9a-f]+-[0-9a-f]+ [r-][w-][x-][ps] [0-9a-f]+ ([0-9a-f]+):([0-9a-f]+) ([0-9]+)(?: +([^\n]*))?", line)
                     if not row:
                         raise CensusFailure(phase, "malformed")
-                    name = row[1] or ""
+                    inode = int(row[3])
+                    if inode:
+                        references.objects.add((int(row[1], 16), int(row[2], 16), inode))
+                    name = row[4] or ""
                     if name.startswith("/"):
+                        if not inode:
+                            raise CensusFailure(phase, "incomplete")
                         if re.search(r"\\[0-7]{3}", name):
                             raise CensusFailure(phase, "unresolved")
                         paths.append(name)
@@ -368,17 +389,9 @@ def darwin_scan(targets, strict=False):
     def run(args, phase):
         if strict:
             return capture_census(args, env, lifetime_fds, phase)
-        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=env, pass_fds=lifetime_fds) as child:
-            try:
-                stdout, stderr = child.communicate(timeout=15)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.communicate()
-                raise
-            if child.returncode != 0:
-                raise ValueError("incomplete-process-census")
-            return stdout.decode("utf8"), child.pid
+        result = subprocess.run(args, capture_output=True, text=True, check=True, timeout=15,
+                                pass_fds=lifetime_fds, **({"env": env} if phase == "before" else {}))
+        return result.stdout, None
 
     def processes(phase):
         output, census_pid = run(["ps", "-axo", "pid=,uid=,lstart="], phase)
@@ -521,7 +534,7 @@ def newest_mtime(path, initial):
     return newest
 
 
-def verify_installation_volume(path, device):
+def verify_installation_volume(path, device, references=None):
     if os.scandir not in os.supports_fd or os.rmdir not in os.supports_dir_fd:
         raise ValueError("descriptor-relative-removal-unavailable")
     if sys.platform == "linux":
@@ -531,6 +544,8 @@ def verify_installation_volume(path, device):
                 mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4])
                 if reference(mount, path):
                     raise ValueError("installation-contains-mount")
+    if references is not None and object_identity(os.lstat(path)) in references.objects:
+        raise ValueError("process-references")
     pending = [path]
     while pending:
         with os.scandir(pending.pop()) as entries:
@@ -538,6 +553,8 @@ def verify_installation_volume(path, device):
                 value = entry.stat(follow_symlinks=False)
                 if value.st_dev != device:
                     raise ValueError("installation-crosses-volume")
+                if references is not None and object_identity(value) in references.objects:
+                    raise ValueError("process-references")
                 if stat.S_ISDIR(value.st_mode):
                     if os.path.ismount(entry.path):
                         raise ValueError("installation-contains-mount")
@@ -637,7 +654,12 @@ def retire(candidate, scan, now):
                 # installation. This mode never admits an unregistered orphan.
                 if value is None:
                     raise ValueError("missing-settled-installation")
-                verify_installation_volume(path, value.st_dev)
+                if sys.platform == "linux" and not isinstance(references, LinuxReferences):
+                    raise ValueError("process-census-unavailable")
+                verify_installation_volume(path, value.st_dev,
+                                           references if isinstance(references, LinuxReferences) else None)
+                if not matches(physical(path), candidate["identity"]):
+                    raise ValueError("changed-directory")
                 if candidate.get("checkOnly"):
                     return {"id": candidate["id"], "state": "verified"}
                 modified = None
