@@ -128,38 +128,51 @@ it("keeps the waiting reply alive through a silent preflight flush past the abor
   }
 });
 
-it("refreshes the parent wait when flush output rearms the silence timer", () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(0);
-  const parent = createSessionControllerWatchdog({
-    startedAtMs: 0,
-    isCurrent: () => true,
-    readPhase: () => "active",
-    requestStop: () => "blocked",
-    expireCleanup: () => "blocked",
-  });
-  const cfg = { agents: { defaults: { compaction: { timeoutSeconds: 600 } } } };
-  const guard = startMemoryFlushStallGuard(
-    { cfg, replyOperation: { watchdog: parent } as unknown as ReplyOperation },
-    { provider: "llama-cpp", model: "qwen-local" },
-    undefined,
-  )!;
-  try {
-    const flushSignal = new AbortController().signal;
-    vi.advanceTimersByTime(100_000);
-    guard.runObservers(flushSignal).onMemoryFlushModelProgress();
-    expect(parent.snapshot().waits).toEqual([
-      expect.objectContaining({ kind: "deferred_maintenance", deadlineAtMs: 730_000 }),
-    ]);
-    vi.advanceTimersByTime(530_000);
-    expect(parent.decide().action).not.toBe("stop");
-    vi.advanceTimersByTime(70_000);
-    expect(guard.signal.aborted).toBe(true);
-    guard.stop();
-  } finally {
-    parent.close();
-  }
-});
+it.each([
+  { mode: "preflight", backgroundMaintenance: undefined, deadline: 730_000 },
+  { mode: "background", backgroundMaintenance: true, deadline: 630_000 },
+] as const)(
+  "bounds the parent wait for a $mode flush with output",
+  ({ backgroundMaintenance, deadline }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const parent = createSessionControllerWatchdog({
+      startedAtMs: 0,
+      isCurrent: () => true,
+      readPhase: () => "active",
+      requestStop: () => "blocked",
+      expireCleanup: () => "blocked",
+    });
+    const cfg = { agents: { defaults: { compaction: { timeoutSeconds: 600 } } } };
+    const guard = startMemoryFlushStallGuard(
+      {
+        cfg,
+        backgroundMaintenance,
+        replyOperation: { watchdog: parent } as unknown as ReplyOperation,
+      },
+      { provider: "llama-cpp", model: "qwen-local" },
+      undefined,
+    )!;
+    try {
+      const flushSignal = new AbortController().signal;
+      vi.advanceTimersByTime(100_000);
+      guard.runObservers(flushSignal).onMemoryFlushModelProgress();
+      expect(parent.snapshot().waits).toEqual([
+        expect.objectContaining({ kind: "deferred_maintenance", deadlineAtMs: deadline }),
+      ]);
+      const abortAt = deadline - SESSION_WATCHDOG_MAINTENANCE_GRACE_MS;
+      vi.advanceTimersByTime(abortAt - Date.now() - 1);
+      expect(guard.signal.aborted).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(guard.signal.aborted).toBe(true);
+      vi.advanceTimersByTime(SESSION_WATCHDOG_MAINTENANCE_GRACE_MS - 1);
+      expect(parent.decide().action).not.toBe("stop");
+      guard.stop();
+    } finally {
+      parent.close();
+    }
+  },
+);
 
 it("preserves a fresh semantic horizon when a silent flush exits early", () => {
   vi.useFakeTimers();

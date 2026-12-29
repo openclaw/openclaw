@@ -1,11 +1,14 @@
 import { resolveCompactionTimeoutMs } from "../../agents/embedded-agent-runner/compaction-safety-timeout.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
+import type { MemoryFlushRunParams } from "./agent-runner-memory.types.js";
 import { formatCompactionModelRef } from "./compaction-notice.js";
 
 export function startMemoryFlushStallGuard(
-  { cfg, replyOperation }: { cfg: OpenClawConfig; replyOperation?: ReplyOperation },
+  {
+    cfg,
+    replyOperation,
+    backgroundMaintenance,
+  }: Pick<MemoryFlushRunParams, "cfg" | "replyOperation" | "backgroundMaintenance">,
   model: { provider?: string; model?: string },
   abortSignal: AbortSignal | undefined,
 ) {
@@ -21,7 +24,7 @@ export function startMemoryFlushStallGuard(
   let stall: Error | undefined;
   const timer = setTimeout(() => {
     stall = new Error(
-      `memory flush timed out on ${modelRef} after ${Math.round(windowMs / 1000)}s without output`,
+      `memory flush timed out on ${modelRef} after ${Math.round(windowMs / 1000)}s${backgroundMaintenance ? "" : " without output"}`,
     );
     controller.abort(stall);
   }, windowMs);
@@ -39,8 +42,10 @@ export function startMemoryFlushStallGuard(
         onMemoryFlushModelProgress() {
           if (!flushSignal.aborted && !stall) {
             replyOperation?.watchdog.progress("semantic", "memory_flush:model_output");
-            timer.refresh();
-            parentWait?.updateDeadline(parentWaitDeadline());
+            if (!backgroundMaintenance) {
+              timer.refresh();
+              parentWait?.updateDeadline(parentWaitDeadline());
+            }
           }
         },
       };

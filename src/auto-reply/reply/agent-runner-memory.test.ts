@@ -40,6 +40,7 @@ import {
 } from "../../plugins/memory-state.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { runMemoryFlushIfNeeded as runMemoryFlushIfNeededRaw } from "./agent-runner-memory.js";
@@ -520,6 +521,49 @@ describe("runMemoryFlushIfNeeded", () => {
       );
     },
   );
+
+  it("counts a busy background flush timeout and admits the next turn", async () => {
+    const scope = sessionScope();
+    const entry = createFlushSessionEntry();
+    await writeTestSessionStore(scope.storePath, scope.sessionKey, entry);
+    const events: string[] = [];
+    let flushSignal: AbortSignal | undefined;
+    runEmbeddedAgentMock.mockImplementationOnce(
+      async (run: { abortSignal: AbortSignal; onMemoryFlushModelProgress: () => void }) => {
+        flushSignal = run.abortSignal;
+        for (let elapsed = 1; elapsed < 5; elapsed++) {
+          vi.advanceTimersByTime(1_000);
+          run.onMemoryFlushModelProgress();
+        }
+        vi.advanceTimersByTime(1_000);
+        return { payloads: [], meta: {} };
+      },
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const maintenance = withSessionTurn(scope, async (replyOperation) => {
+        const result = await runDefaultMemoryFlush(entry, {
+          cfg: compactionConfig({ timeoutSeconds: 5, memoryFlush: {} }),
+          backgroundMaintenance: true,
+          replyOperation,
+        });
+        expect(replyOperation?.abortSignal.aborted).toBe(false);
+        events.push(result.outcome);
+      });
+      const nextTurn = withSessionTurn(scope, async () => {
+        events.push("next");
+      });
+      await Promise.all([maintenance, nextTurn]);
+      expect(flushSignal?.aborted).toBe(true);
+      expect(events).toEqual(["failed", "next"]);
+      expect(loadMainSessionEntry(scope.storePath).memoryFlush).toEqual({
+        kind: "failed",
+        failureCount: 1,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("cancels without counting a failure when the owning attempt times out mid-flush", async () => {
     const storePath = path.join(rootDir, "sessions.json");
