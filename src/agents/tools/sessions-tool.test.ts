@@ -388,10 +388,14 @@ describe("sessions tool", () => {
     });
     const tool = mainTool({ agentSessionId: "session-main" });
 
+    const { signal } = new AbortController();
     const { work } = await captureSessionDecisionWork(() =>
-      tool.execute("committed-restore", { action: "patch", archived: false }),
+      tool.execute("committed-restore", { action: "patch", archived: false }, signal),
     );
 
+    expect(gatewayMocks.callGateway).toHaveBeenCalledWith(
+      expect.objectContaining({ method: "sessions.patch", timeoutMs: null, signal }),
+    );
     expect(work).toHaveLength(1);
     expectReceipt(work, "restore", "session_restore_committed");
   });
