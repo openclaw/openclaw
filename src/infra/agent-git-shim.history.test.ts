@@ -815,19 +815,19 @@ it.skipIf(process.platform === "win32")(
         });
         expect(result.code, result.stderr).toBe(0);
         expect(result.stdout).toBe(git(cwd, args));
-        const commands = (await fs.readFile(trace, "utf8"))
+        const direct = (await fs.readFile(trace, "utf8"))
           .trim()
           .split("\n")
-          .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
-          .filter(({ event }) => event === "start")
+          .map((line) => JSON.parse(line) as { event: string; sid: string; argv?: string[] })
+          // The fixture clears inherited Trace2 IDs. A lazy fetch can re-enter the shim
+          // and probe config again. Git gives those descendants a slash in their ID.
+          .filter(({ event, sid }) => event === "start" && !sid.includes("/"))
           .map(({ argv }) => argv ?? []);
-        const show = commands.find((argv) => argv.includes("show"));
+        const show = direct.find((argv) => argv.includes("show"));
         expect(show).toBeDefined();
         return {
           settings: show?.filter((arg) => arg.startsWith("core.packedGit")),
-          // Fetch helpers can also read config. Count the shim's partial-clone
-          // lookup without charging unrelated queries to the show command.
-          probes: commands.filter((argv) =>
+          probes: direct.filter((argv) =>
             argv.some(
               (arg, index) =>
                 arg === "--get-regexp" && argv[index + 1]?.includes("partialclonefilter"),
