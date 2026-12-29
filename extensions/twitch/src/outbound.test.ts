@@ -50,7 +50,22 @@ describe("outbound", () => {
   );
   it.each([
     ["text", { ...params, text: "Hello Twitch!" }, "Hello Twitch!"],
+    [
+      "media",
+      { ...params, text: "", mediaUrl: "https:/example.org/bird" },
+      "https:/example.org/bird",
+    ],
     ["media", { ...params, text: "image", mediaUrl: image }, `image ${image}`],
+    [
+      "media",
+      { ...params, text: "Bird", mediaUrl: "/work/bird.png" },
+      "Bird (file not sent because this chat only supports links)",
+    ],
+    [
+      "media",
+      { ...params, text: "", mediaUrl: "https://" },
+      "(file not sent because this chat only supports links)",
+    ],
     ["media", { ...params, text: "", mediaUrl: image }, image],
   ] as const)("preserves %s receipts and payloads", async (kind, input, text) => {
     vi.spyOn(Date, "now").mockReturnValue(1700000000123);
