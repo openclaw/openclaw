@@ -4170,9 +4170,8 @@ class WearChatEventFlowTest {
       flow.observeMainActivity(WearLaunchTarget.Chat)
       flow.scrollAppTo(3)
       flow.clickAppAction("Type")
-      flow.changeReachablePhone(null)
+      flow.transportRefusal = CommonStatusCodes.INTERNAL_ERROR
       flow.completeInput(dictate = false, text = "Original")
-      flow.changeReachablePhone("phone-a")
       val original = checkNotNull((flow.state.draftNotice as WearDraftNotice.Unconfirmed).attempt)
       flow.clickAppAction("Edit as a new message", inDialog = true)
       val field = checkNotNull(flow.editableDraft(inDialog = true))
