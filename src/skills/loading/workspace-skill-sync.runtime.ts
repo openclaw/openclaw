@@ -708,7 +708,9 @@ export async function syncWorkspaceSkills(params: {
       const stat = await fsp
         .lstat(path.join(targetSkillsDir, name), { bigint: true })
         .catch((error: unknown) => {
-          if (!hasErrnoCode(error, "ENOENT")) {
+          // A collision suffix can exceed the filesystem name limit. No entry
+          // can exist there; leave its refusal to the per-skill copy owner.
+          if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENAMETOOLONG")) {
             throw error;
           }
           return undefined;
@@ -747,10 +749,10 @@ export async function syncWorkspaceSkills(params: {
         const previous = manifest?.destinations[plan.identity];
         if (
           typeof previous === "string" &&
-          !(await destinationUsed(previous)) &&
           (previous === base ||
             (previous.startsWith(`${base}-`) &&
-              /^(?:[2-9]|[1-9]\d+)$/u.test(previous.slice(base.length + 1))))
+              /^(?:[2-9]|[1-9]\d+)$/u.test(previous.slice(base.length + 1)))) &&
+          !(await destinationUsed(previous))
         ) {
           plan.destinationPath = path.join(targetSkillsDir, previous);
           usedDirNames.add(destinationKey(previous));

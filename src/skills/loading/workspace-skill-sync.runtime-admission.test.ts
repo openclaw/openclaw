@@ -1619,3 +1619,57 @@ it.each([
     }
   },
 );
+
+it.each([254, 255])(
+  "keeps an overlong ordinary collision local to its copy: %s bytes",
+  async (length) => {
+    const f = await createFixture();
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    for (const [directory, name] of [
+      [path.join(f.workspace, "skills"), "archive-a"],
+      [path.join(f.workspace, ".managed"), "archive-b"],
+    ]) {
+      const source = path.join(directory!, "x".repeat(length));
+      await fs.mkdir(source, { recursive: true });
+      await fs.writeFile(
+        path.join(source, "SKILL.md"),
+        `---\nname: ${name}\ndescription: Ordinary collision helper.\n---\n${name}\n`,
+      );
+    }
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    const selected = await f.sync(["demo", "archive-a", "archive-b"]);
+    expect(selected).toHaveLength(2);
+    expect(selected.some((row) => row.skillName === "demo")).toBe(true);
+    const ordinary = selected.find((row) => row.skillName !== "demo")!;
+    expect(await fs.readFile(ordinary.readPath, "utf8")).toContain(ordinary.skillName);
+    expect(path.basename(path.dirname(ordinary.readPath))).toBe("x".repeat(length));
+  },
+);
+
+it("ignores a saved ordinary destination outside its existing basename contract", async () => {
+  const f = await createFixture();
+  const directory = path.join(f.workspace, "skills", "ordinary");
+  await fs.mkdir(directory, { recursive: true });
+  await fs.writeFile(
+    path.join(directory, "SKILL.md"),
+    "---\nname: archive-tools\ndescription: Ordinary helper.\n---\nRead the archive.\n",
+  );
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  const original = await f.sync(["archive-tools"]);
+  expect(original).toHaveLength(1);
+  const manifestPath = path.join(f.target, "skills", ".openclaw-sync.json");
+  const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+  const identity = Object.keys(manifest.destinations).find(
+    (key) => manifest.destinations[key] === "ordinary",
+  );
+  expect(identity).toBeDefined();
+  manifest.destinations[identity!] = ".gitignore/old";
+  await fs.writeFile(manifestPath, JSON.stringify(manifest));
+  expect(await f.sync(["archive-tools"])).toEqual(original);
+});
