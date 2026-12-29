@@ -672,7 +672,7 @@ export function readScenarioToolCompletion(
   const toolJson = parseToolOutputJson(scenarioToolOutput);
   const writeState =
     completedToolName === "write"
-      ? readToolOutputState(findCurrentToolOutput(input), rawToolOutput)
+      ? readToolOutputState(findCurrentToolOutput(input), rawToolOutput, completedToolName)
       : undefined;
   const hasCompletedStructuredWrite =
     writeState === "completed" &&

@@ -1446,6 +1446,12 @@ describe("qa mock openai server", () => {
       const resumedContext = options("delayed-checkpoint");
       expectNoTool(await respondOpenAi(server, [exec, pending], resumedContext));
       const recovered = findToolCall(await respondOpenAi(server, durable, resumedContext), "wait");
+      expectNoTool(
+        await respondOpenAi(server, [pending], {
+          ...resumedContext,
+          tools: resumedContext.tools.filter((tool) => tool.name !== "wait"),
+        }),
+      );
       expect(findToolCall(await respondOpenAi(server, [pending], resumedContext), "wait")).toEqual(
         recovered,
       );
@@ -1989,46 +1995,41 @@ describe("qa mock openai server", () => {
     }
   });
 
-  it.each(["exec", "wait", "nested wait"])(
-    "keeps a failed compaction %s closed after redelivery",
-    async (stage) => {
-      const server = await startMockServer();
-      const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "closed-write" } };
-      const start = async () =>
-        findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec");
-      const exec = await start();
-      const id = callIdOf(exec, "exec");
-      const pending = toolResult(id, JSON.stringify({ status: "waiting", runId: "run" }));
-      const failedId =
-        stage === "exec"
-          ? id
-          : callIdOf(findToolCall(await respondOpenAi(server, [pending], options), "wait"), "wait");
-      const failure = toolResult(
-        failedId,
-        stage === "exec"
-          ? "exec failed (internal_error, guest phase, tools may have run): boom"
-          : stage === "wait"
-            ? JSON.stringify({ status: "failed", error: "boom" })
-            : JSON.stringify({ status: "completed", value: { status: "failed" } }),
-      );
-      const success = JSON.stringify(compactionWriteResult.value);
-      for (const receipt of [
-        failure,
-        pending,
-        { ...pending, call_id: failedId },
-        toolResult(failedId, success),
-      ]) {
-        const response = await respondOpenAi(server, [receipt], options);
-        expectNoTool(response);
-        expect(outputText(response)).toBe("");
-      }
-      const fresh = callIdOf(await start(), "exec");
-      expect(fresh).not.toBe(id);
-      expect(await openAiReply(server, [toolResult(fresh, success)], options)).toBe(
-        "Protocol note: replay unsafe after write.",
-      );
-    },
-  );
+  it.each([
+    ["exec", "exec failed (internal_error, guest phase, tools may have run): boom"],
+    ["wait", JSON.stringify({ status: "failed", error: "boom" })],
+    ["nested wait", JSON.stringify({ status: "completed", value: { status: "failed" } })],
+    ["wait on restart", "The run was aborted."],
+  ])("keeps a failed compaction %s closed after redelivery", async (stage, output) => {
+    const server = await startMockServer();
+    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "closed-write" } };
+    const start = async () =>
+      findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec");
+    const exec = await start();
+    const id = callIdOf(exec, "exec");
+    const pending = toolResult(id, JSON.stringify({ status: "waiting", runId: "run" }));
+    const failedId =
+      stage === "exec"
+        ? id
+        : callIdOf(findToolCall(await respondOpenAi(server, [pending], options), "wait"), "wait");
+    const failure = toolResult(failedId, output);
+    const success = JSON.stringify(compactionWriteResult.value);
+    for (const receipt of [
+      failure,
+      pending,
+      { ...pending, call_id: failedId },
+      toolResult(failedId, success),
+    ]) {
+      const response = await respondOpenAi(server, [receipt], options);
+      expectNoTool(response);
+      expect(outputText(response)).toBe("");
+    }
+    const fresh = callIdOf(await start(), "exec");
+    expect(fresh).not.toBe(id);
+    expect(await openAiReply(server, [toolResult(fresh, success)], options)).toBe(
+      "Protocol note: replay unsafe after write.",
+    );
+  });
 
   it("checks both rendered and wrapped write results from a linked guest exec", async () => {
     const server = await startMockServer();

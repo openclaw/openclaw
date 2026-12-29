@@ -572,7 +572,11 @@ export function extractLatestToolOutput(input: ResponsesInputItem[]) {
   return stringifyFunctionCallOutput(input.findLast(isResponsesToolCallOutput)?.output);
 }
 
-export function readToolOutputState(item: ResponsesInputItem | undefined, text: string) {
+export function readToolOutputState(
+  item: ResponsesInputItem | undefined,
+  text: string,
+  toolName: string | undefined,
+) {
   const output = parseCodeModeOutput(text);
   if (
     hasReceiptError(item) ||
@@ -580,6 +584,7 @@ export function readToolOutputState(item: ResponsesInputItem | undefined, text: 
     hasReceiptError(output) ||
     (output.status === "completed" && hasReceiptError(output.value)) ||
     text === "aborted" ||
+    (toolName === "write" && text === "The run was aborted.") ||
     /^Script (?:failed|terminated)(?:\r?\n|$)/u.test(text)
   ) {
     return "failed";
@@ -598,7 +603,7 @@ export function extractAllToolOutputText(input: ResponsesInputItem[], findPlan?:
         return "";
       }
       const text = stringifyFunctionCallOutput(item.output);
-      return readToolOutputState(item, text) === "completed" ? text : "";
+      return readToolOutputState(item, text, plan?.plannedToolName) === "completed" ? text : "";
     })
     .filter(Boolean)
     .join("\n");
