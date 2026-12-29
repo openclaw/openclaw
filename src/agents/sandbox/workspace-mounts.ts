@@ -134,14 +134,12 @@ export async function ensureReadOnlyWorkspaceSkillMountSources(
         assertCurrent?.();
       },
     });
-    await directory.mkdir(path.relative(ancestor, canonicalSource));
+    const relativeSource = path.relative(ancestor, canonicalSource);
+    await directory.mkdir(relativeSource);
     assertCurrent?.();
-    for (
-      let createdDirectory = canonicalSource;
-      createdDirectory !== ancestor;
-      createdDirectory = path.dirname(createdDirectory)
-    ) {
-      created.push(createdDirectory);
+    // The canonical source and native ancestor can use different separators on Windows.
+    for (let dir = relativeSource; dir && dir !== "."; dir = path.dirname(dir)) {
+      created.push(path.join(ancestor, dir));
     }
   }
   return created;
