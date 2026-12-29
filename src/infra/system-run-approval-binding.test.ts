@@ -1177,16 +1177,21 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
-    "rechecks literal dollar scripts during approval",
+    "rechecks literal scripts during approval with and without redirects",
     async () => {
       await withTempDir("exec-literal-script-", async (root) => {
         const cwd = fs.realpathSync(root);
-        const script = path.join(cwd, "$");
-        for (const text of [
-          "sh $ -c true",
-          "bash -lc 'sh $ -c true'",
-          "bash -lc 'sh \"$\" -c true'",
-        ]) {
+        for (const [text, file] of [
+          ["sh $ -c true", "$"],
+          ["bash -lc 'sh $ -c true'", "$"],
+          ["bash -lc 'sh \"$\" -c true'", "$"],
+          ["bash -lc 'sh report.sh > report.log'", "report.sh"],
+          ['bash -lc \'sh >"report log" "job>name.sh" 2>&1\'', "job>name.sh"],
+          ["bash -lc '<input sh $ >>report.log'", "$"],
+          ["bash -lc 'sh \"2\">report.log'", "2"],
+          ["bash -lc 'sh 2>&1>report.log report.sh; # daily'", "report.sh"],
+        ] as const) {
+          const script = path.join(cwd, file);
           fs.writeFileSync(script, "true");
           const binding = await bind({ kind: "shell", text }, cwd);
           expect(scriptPaths(binding), text).toEqual([script]);

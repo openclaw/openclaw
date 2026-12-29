@@ -367,6 +367,12 @@ async function resolveCompoundLoginPayload(
   env?: NodeJS.ProcessEnv,
 ): Promise<string[] | null> {
   const expanded = hasUnquotedShellExpansionSource(command, zsh);
+  if (!expanded && /[<>]/u.test(command)) {
+    const argv = splitShellArgs(command, { rejectShellSyntax: true, omitFileRedirects: true });
+    if (argv) {
+      return argv;
+    }
+  }
   if (!expanded && !command.includes("=")) {
     return [];
   }

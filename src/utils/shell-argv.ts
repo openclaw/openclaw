@@ -51,6 +51,7 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
+  omitFileRedirects?: boolean;
   allowLiteralTilde?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
   onUnquotedTilde?: (argvIndex: number) => void;
@@ -84,6 +85,11 @@ function splitQuotedArgs(
   options?: ShellSyntaxOptions,
 ): string[] | null {
   const rejectShellSyntax = options?.rejectShellSyntax;
+  const redirect =
+    rejectShellSyntax && options?.omitFileRedirects
+      ? /&>>?|\d*(?:>[>&|]?|<(?!<)[>&]?)/uy
+      : undefined;
+  let redirectTarget = false;
   const backslashEscapes = syntax !== "command";
   const tokens: string[] = [];
   let buf = "";
@@ -93,7 +99,10 @@ function splitQuotedArgs(
 
   const pushToken = () => {
     if (buf.length > 0 || ((rejectShellSyntax || syntax === "prompt") && wordStarted)) {
-      tokens.push(buf);
+      if (!redirectTarget) {
+        tokens.push(buf);
+      }
+      redirectTarget = false;
       buf = "";
     }
     wordStarted = false;
@@ -139,6 +148,25 @@ function splitQuotedArgs(
       quote = ch;
       wordStarted = true;
       continue;
+    }
+    if (redirect && ((!wordStarted && !redirectTarget) || /[<>&]/u.test(ch))) {
+      redirect.lastIndex = i;
+      if (redirect.test(raw)) {
+        pushToken();
+        if (redirectTarget) {
+          return null;
+        }
+        redirectTarget = true;
+        i = redirect.lastIndex - 1;
+        continue;
+      }
+    }
+    if (
+      redirect &&
+      (ch === ";" || ch === "\n" || (ch === "#" && !wordStarted)) &&
+      /^[;\n]?[ \t]*(?:#[^\n]*)?(?:\n[ \t\n]*)?$/u.test(raw.slice(i))
+    ) {
+      break;
     }
     if (syntax === "shell" && ch === "#" && (rejectShellSyntax ? !wordStarted : buf.length === 0)) {
       if (rejectShellSyntax) {
@@ -192,5 +220,5 @@ function splitQuotedArgs(
     return null;
   }
   pushToken();
-  return tokens;
+  return redirectTarget ? null : tokens;
 }
