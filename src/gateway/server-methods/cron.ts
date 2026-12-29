@@ -516,7 +516,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       if (
         !sharedOffer &&
         !keepExecution &&
-        (creatorScope || takingOwnership || !currentJob.sourceConversation) &&
+        (creatorScope || takingOwnership || (taskChanged && !currentJob.sourceConversation)) &&
         creatorCapture.sourceConversation
       ) {
         sourceConversation = creatorCapture.sourceConversation;

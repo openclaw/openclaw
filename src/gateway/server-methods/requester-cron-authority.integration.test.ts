@@ -34,10 +34,10 @@ import {
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
 import { revokeMcpLoopbackClientGrant } from "../mcp-grant-store.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "../mcp-http.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { recoveryFixture } from "../operator-run-recovery.test-support.js";

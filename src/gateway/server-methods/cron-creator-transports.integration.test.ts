@@ -27,8 +27,8 @@ import {
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
 import { linkUserChannelIdentity } from "../../state/user-channel-identities.js";
-import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
