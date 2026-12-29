@@ -232,7 +232,15 @@ export class ConversationScribeWork {
     if (!data) {
       return;
     }
-    if (name === "knowledge_status" && !error && typeof data.writesEnabled === "boolean") {
+    if (
+      !error &&
+      ((name === "knowledge_status" && typeof data.writesEnabled === "boolean") ||
+        (name === "knowledge_verify" &&
+          typeof data.checked === "number" &&
+          data.checked > 0 &&
+          data.passed === data.checked &&
+          data.failed === 0))
+    ) {
       const progress = learningProgress.getStore();
       if (progress) {
         progress.verifiedResult = data;

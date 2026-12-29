@@ -761,6 +761,12 @@ describe("handleToolExecutionEnd cron mutation tracking", () => {
           items: [{ key: "checkpoint" }],
         }),
       });
+      await executeTool(ctx, {
+        toolName: "knowledge_verify",
+        toolCallId: "verify",
+        args: { records: [{ id: "synthetic-lesson" }] },
+        result: resultWithDetails({ checked: 1, passed: 1, failed: 0 }),
+      });
       expect(learningProgress.getStore()).toEqual({ checkedEffect: true });
       await executeTool(ctx, {
         toolName: "knowledge_save_page",
