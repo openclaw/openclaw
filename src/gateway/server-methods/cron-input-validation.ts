@@ -306,17 +306,17 @@ function resolveCronSaver(
     admitted?.profileId ??
     callerScope?.creatorProfileId ??
     client?.authenticatedUserProfile?.profileId;
-  if (!profileId) {
-    return undefined;
-  }
   const scopes =
     callerScope?.personalScopes ??
     admitted?.scopes ??
     (callerScope ? undefined : client?.connect?.scopes);
-  if (callerScope && !scopes) {
+  if (callerScope && !callerScope.manageAll && !scopes) {
     throw new TypeError(
       "OpenClaw could not confirm your access for this automation. Send a new message and try again, or use the Automations page.",
     );
+  }
+  if (!profileId) {
+    return undefined;
   }
   return {
     profileId,
