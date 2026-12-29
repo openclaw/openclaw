@@ -790,6 +790,49 @@ private func liveOutboxMessage(id: String) -> OpenClawChatMessage {
         transcriptMessageID: id)
 }
 
+private actor CountingTranscriptCache: OpenClawChatTranscriptCache {
+    private nonisolated let base: OpenClawChatSQLiteTranscriptCache
+    private(set) var transcriptLoads = 0
+
+    init(base: OpenClawChatSQLiteTranscriptCache) {
+        self.base = base
+    }
+
+    func loadSessions() async -> [OpenClawChatSessionEntry] {
+        await self.base.loadSessions()
+    }
+
+    func loadTranscript(sessionKey: String) async -> [OpenClawChatMessage] {
+        await self.loadTranscript(sessionKey: sessionKey, agentID: nil)
+    }
+
+    func loadTranscript(sessionKey: String, agentID: String?) async -> [OpenClawChatMessage] {
+        self.transcriptLoads += 1
+        return await self.base.loadTranscript(sessionKey: sessionKey, agentID: agentID)
+    }
+
+    func storeSessions(_ sessions: [OpenClawChatSessionEntry]) async {
+        await self.base.storeSessions(sessions)
+    }
+
+    func storeCanonicalTranscript(
+        sessionKey: String,
+        agentID: String?,
+        messages: [OpenClawChatMessage],
+        canonicalMessageIdempotencyKeys: Set<String>) async
+    {
+        await self.base.storeCanonicalTranscript(
+            sessionKey: sessionKey,
+            agentID: agentID,
+            messages: messages,
+            canonicalMessageIdempotencyKeys: canonicalMessageIdempotencyKeys)
+    }
+
+    nonisolated func observeCanonicalMessageIdempotencyKeys(_ keys: Set<String>) {
+        self.base.observeCanonicalMessageIdempotencyKeys(keys)
+    }
+}
+
 enum UnknownBranchRow: String, CaseIterable {
     case queued, queuedUnconfirmedRetry, failedUnconfirmed, failedOther, steer
 
@@ -2175,6 +2218,33 @@ struct ChatViewModelOutboxTests {
         await model.pendingCacheWriteTask?.value
         #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "new-tip")
         #expect(await store.loadCommands().map(\.status) == [.failed])
+    }
+
+    @Test @MainActor func `live messages read the cached chat once while a failed message waits`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let scope = OpenClawChatOutboxScope(sessionKey: "main", agentID: "main")
+        await store.storeCanonicalTranscript(
+            sessionKey: "main",
+            agentID: "main",
+            messages: OpenClawChatViewModel.decodeMessages(outboxHistoryRows(["saved"])),
+            canonicalMessageIdempotencyKeys: [])
+        try #require(await store.updateLastActiveLeafEntryID("saved", expectedEpoch: 0, for: scope))
+        try #require(await store.enqueueCommand(UnknownBranchRow.failedOther.command))
+        let cache = CountingTranscriptCache(base: store)
+        let model = await makeOutboxViewModel(
+            transport: OutboxTestTransport(healthy: true), outbox: store, transcriptCache: cache)
+        defer { model.detachTransport() }
+        for index in 1...5 {
+            model.observeOutboxTranscriptTip(
+                liveOutboxMessage(id: "live-\(index)"), session: model.currentSessionSnapshot())
+            await model.pendingCacheWriteTask?.value
+            #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "live-\(index)")
+        }
+        #expect(await cache.transcriptLoads == 1)
     }
 
     @Test @MainActor func `live history before recovery keeps a CLI-only leaf on the cached branch`() async throws {

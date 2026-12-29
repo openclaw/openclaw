@@ -472,6 +472,9 @@ public final class OpenClawChatViewModel {
     var wakeActiveOutboxFlush: (() -> Void)?
     @ObservationIgnored
     var reconciledOutboxBranchScopes: Set<OpenClawChatOutboxScope> = []
+    /// Stored leaves known to be transcript entries, so live messages skip the cached transcript read.
+    @ObservationIgnored
+    var verifiedOutboxLeaves: [OpenClawChatOutboxScope: String] = [:]
     @ObservationIgnored
     var outboxReconciliationTask: Task<Void, Never>?
     @ObservationIgnored

@@ -253,6 +253,7 @@ extension OpenClawChatViewModel {
         guard let state = await outbox.branchState(for: scope) else { return nil }
         guard state.hadPendingCommands, let transcriptCache else { return state }
         let stored = state.lastActiveLeafEntryID
+        if let stored, self.verifiedOutboxLeaves[scope] == stored { return state }
         let saved = await transcriptCache.loadTranscript(
             sessionKey: scope.sessionKey,
             agentID: Self.transcriptCacheAgentID(sessionKey: scope.sessionKey, agentID: scope.agentID))
@@ -260,7 +261,10 @@ extension OpenClawChatViewModel {
             saved.first { ChatPayloadDecoding.trimmedNonEmptyString($0.transcriptMessageID) == id }
         }
         let storedIsImport = storedRow.map(Self.isDisplayOnlyImportedRow) ?? false
-        guard stored == nil || storedIsImport else { return state }
+        guard stored == nil || storedIsImport else {
+            if storedRow != nil { self.verifiedOutboxLeaves[scope] = stored }
+            return state
+        }
         if let tip = Self.transcriptLeafEntryID(in: saved) {
             let replaced = if let stored, storedIsImport {
                 await outbox.replaceDisplayOnlyLeafEntryID(
@@ -269,6 +273,7 @@ extension OpenClawChatViewModel {
                 await outbox.updateLastActiveLeafEntryID(tip, expectedEpoch: state.epoch, for: scope)
             }
             guard replaced else { return state }
+            self.verifiedOutboxLeaves[scope] = tip
             return await outbox.branchState(for: scope)
         }
         if saved.contains(where: Self.isDisplayOnlyImportedRow) {
@@ -294,8 +299,13 @@ extension OpenClawChatViewModel {
         self.pendingCacheWriteTask = Task.detached { [weak self] in
             await previous?.value
             guard let epoch = await self?.outboxBranchState(for: scope, in: outbox)?.epoch else { return }
-            _ = await outbox.updateLastActiveLeafEntryID(tip, expectedEpoch: epoch, for: scope)
+            guard await outbox.updateLastActiveLeafEntryID(tip, expectedEpoch: epoch, for: scope) else { return }
+            await self?.recordVerifiedOutboxLeaf(tip, for: scope)
         }
+    }
+
+    func recordVerifiedOutboxLeaf(_ leaf: String, for scope: OpenClawChatOutboxScope) {
+        self.verifiedOutboxLeaves[scope] = leaf
     }
 
     private var isTranscriptCurrent: Bool {
@@ -445,6 +455,7 @@ extension OpenClawChatViewModel {
     func invalidateOutboxBranchReconciliation() {
         self.outboxBranchConnectionGeneration &+= 1
         self.reconciledOutboxBranchScopes.removeAll()
+        self.verifiedOutboxLeaves.removeAll()
         self.cancelOutboxReconciliation()
     }
 

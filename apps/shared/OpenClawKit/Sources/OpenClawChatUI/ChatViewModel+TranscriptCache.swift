@@ -245,10 +245,12 @@ extension OpenClawChatViewModel {
                let tip,
                let expectedEpoch = recovered?.epoch
             {
-                _ = await outbox.updateLastActiveLeafEntryID(
+                guard await outbox.updateLastActiveLeafEntryID(
                     tip,
                     expectedEpoch: expectedEpoch,
                     for: scope)
+                else { return }
+                await self?.recordVerifiedOutboxLeaf(tip, for: scope)
             }
         }
     }
