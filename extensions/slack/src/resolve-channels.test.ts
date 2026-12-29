@@ -25,6 +25,22 @@ function lookup(entries: string[], channels: ReturnType<typeof channel>[] = []) 
   });
 }
 
+async function configureChannels(cfg: OpenClawConfig, entries: string[], accountId = "default") {
+  const access = slackSetupWizard.groupAccess!;
+  const resolved = await access.resolveAllowlist!({
+    cfg,
+    accountId,
+    credentialValues: {},
+    entries,
+    prompter: { note: async () => {} },
+  });
+  return access.applyAllowlist!({
+    cfg: access.setPolicy({ cfg, accountId, policy: "allowlist" }),
+    accountId,
+    resolved,
+  });
+}
+
 beforeEach(() => {
   list.mockReset();
   createClient.mockReset().mockReturnValue({ conversations: { list } });
@@ -78,27 +94,26 @@ it.each([
               ],
       });
     }
-    const access = slackSetupWizard.groupAccess!;
-    const resolved = await access.resolveAllowlist!({
-      cfg,
-      accountId: "default",
-      credentialValues: {},
-      entries:
-        outcome === "resolved"
-          ? ["#general", "quiet", "#new", "*"]
-          : ["C01234567", "CQUIET001", "CNEW00001", "*"],
-      prompter: { note: async () => {} },
-    });
     const save = () =>
-      access.applyAllowlist!({
-        cfg: access.setPolicy({ cfg, accountId: "default", policy: "allowlist" }),
-        accountId: "default",
-        resolved,
+      configureChannels(
+        cfg,
+        outcome === "resolved"
+          ? ["#general", "C01234567", "quiet", "#new", "*"]
+          : outcome === "missing"
+            ? ["C01234567", "*"]
+            : ["C01234567", "CQUIET001", "CNEW00001", "*"],
+      );
+    if (outcome === "failed") {
+      await expect(save()).rejects.toThrow("Channel access changes were not saved");
+    } else if (outcome === "missing") {
+      expect((await save()).channels?.slack?.channels).toEqual({
+        C01234567: authored.C01234567,
+        "#quiet": authored["#quiet"],
+        "*": authored["*"],
       });
-    if (outcome !== "resolved") {
-      expect(save).toThrow("Channel access changes were not saved");
+      expect(list).not.toHaveBeenCalled();
     } else {
-      const next = save();
+      const next = await save();
       const slack = next.channels?.slack;
       expect(explicitDefault ? slack?.accounts?.default?.channels : slack?.channels).toEqual({
         ...authored,
@@ -118,6 +133,160 @@ it.each([
   },
 );
 
+it.each(["Default", "Work"])("keeps access edits under the stored %s account key", async (key) => {
+  const accountId = key.toLowerCase();
+  const rule = { users: ["U12345678"], tools: { deny: ["exec"] } };
+  const account = {
+    botToken: "xoxb-account",
+    appToken: "xapp-account",
+    channels: { C01234567: rule },
+  };
+  const cfg: OpenClawConfig = {
+    channels: {
+      slack: {
+        defaultAccount: accountId,
+        groupPolicy: "open",
+        botToken: "xoxb-root",
+        appToken: "xapp-root",
+        accounts: { [key]: account, sibling: {} },
+      },
+    },
+  };
+  const next = await configureChannels(cfg, ["C01234567", "CNEW00001"], accountId);
+  expect(next.channels?.slack?.accounts?.[key]).toMatchObject({
+    ...account,
+    groupPolicy: "allowlist",
+    channels: { C01234567: rule, CNEW00001: { enabled: true } },
+  });
+  expect(next.channels?.slack?.accounts?.[accountId]).toBeUndefined();
+  expect(next.channels?.slack?.accounts?.sibling).toEqual({});
+  expect(next.channels?.slack?.channels).toBeUndefined();
+  expect(next.channels?.slack?.groupPolicy).toBe("open");
+  expect(
+    resolveSlackGroupToolPolicy({
+      cfg: next,
+      accountId,
+      groupId: "C01234567",
+      senderId: "U12345678",
+    }),
+  ).toEqual({ deny: ["exec"] });
+});
+
+it("refuses an unresolved name replacing a restricted channel ID", async () => {
+  const cfg: OpenClawConfig = {
+    channels: {
+      slack: {
+        botToken: "xoxb-test",
+        dangerouslyAllowNameMatching: true,
+        channels: { C01234567: { users: ["U12345678"], requireMention: false } },
+      },
+    },
+  };
+  const before = structuredClone(cfg);
+  list.mockResolvedValue({ channels: [] });
+  await expect(configureChannels(cfg, ["#general"])).rejects.toThrow("#general");
+  expect(cfg).toEqual(before);
+});
+
+it.each([
+  ["C01234567", "team:T11111111:channel:C01234567"],
+  ["team:T11111111:channel:C01234567", "C01234567"],
+])("carries the saved rule when changing scope from %s to %s", async (existing, selected) => {
+  const rule = {
+    users: ["U12345678"],
+    systemPrompt: "Keep these instructions.",
+    tools: { deny: ["exec"] },
+  };
+  const cfg: OpenClawConfig = { channels: { slack: { channels: { [existing]: rule } } } };
+  const channels = (await configureChannels(cfg, [selected])).channels?.slack?.channels;
+  expect(channels).toEqual({ [selected]: rule });
+  expect(
+    resolveSlackChannelConfig({
+      teamId: "T22222222",
+      channelId: "C01234567",
+      allowUnscoped: true,
+      channels,
+    })?.allowed,
+  ).toBe(selected === "C01234567");
+});
+
+it.each([true, false])(
+  "refuses a workspace change with overlapping rules (alias enabled=%s)",
+  async (enabled) => {
+    const cfg: OpenClawConfig = {
+      channels: {
+        slack: {
+          channels: {
+            C01234567: { enabled: true, tools: { deny: ["exec"] } },
+            "channel:C01234567": {
+              enabled,
+              toolsBySender: { "id:U12345678": { allow: ["exec"] } },
+            },
+          },
+        },
+      },
+    };
+    const before = structuredClone(cfg);
+    await expect(configureChannels(cfg, ["team:T11111111:channel:C01234567"])).rejects.toThrow(
+      "Several saved rules",
+    );
+    expect(cfg).toEqual(before);
+  },
+);
+
+it("refuses a new alias that would discard an overlapping workspace rule", async () => {
+  const cfg: OpenClawConfig = {
+    channels: {
+      slack: {
+        botToken: "xoxb-test",
+        channels: {
+          C01234567: {},
+          "team:T11111111:channel:C01234567": {
+            users: ["U12345678"],
+            tools: { deny: ["exec"] },
+          },
+        },
+      },
+    },
+  };
+  const before = structuredClone(cfg);
+  list.mockResolvedValue({ channels: [channel("C01234567", "general")] });
+  await expect(configureChannels(cfg, ["#general"])).rejects.toThrow("Several saved rules");
+  expect(cfg).toEqual(before);
+});
+
+it.each([[], ["CNEW00001"], ["general", "CNEW00001"]].map((extra) => ({ extra })))(
+  "honors an exact alias removal with additions $extra",
+  async ({ extra }) => {
+    const rule = { users: ["U12345678"] };
+    const cfg: OpenClawConfig = {
+      channels: {
+        slack: {
+          botToken: "xoxb-test",
+          channels: {
+            C01234567: { users: ["U87654321"] },
+            "#general": rule,
+          },
+        },
+      },
+    };
+    const before = structuredClone(cfg);
+    list.mockResolvedValue({
+      channels: [channel("C01234567", "general"), channel("CNEW00001", "new")],
+    });
+    const result = configureChannels(cfg, ["#general", ...extra]);
+    if (extra.includes("general")) {
+      await expect(result).rejects.toThrow("Several saved rules");
+    } else {
+      expect((await result).channels?.slack?.channels).toEqual({
+        "#general": rule,
+        ...(extra.length ? { CNEW00001: { enabled: true } } : {}),
+      });
+    }
+    expect(cfg).toEqual(before);
+  },
+);
+
 it.each<[string, string, boolean]>([
   ["C01234567", "team:T11111111:channel:C01234567", false],
   ["team:T11111111:channel:C01234567", "C01234567", false],
@@ -125,15 +294,7 @@ it.each<[string, string, boolean]>([
 ])("keeps saved scope %s when selecting %s", async (existing, selected, addsScope) => {
   const rule = { enabled: false, users: ["U12345678"] };
   const cfg: OpenClawConfig = { channels: { slack: { channels: { [existing]: rule } } } };
-  const access = slackSetupWizard.groupAccess!;
-  const resolved = await access.resolveAllowlist!({
-    cfg,
-    accountId: "default",
-    credentialValues: {},
-    entries: [selected, "CNEW00001"],
-    prompter: { note: async () => {} },
-  });
-  const channels = access.applyAllowlist!({ cfg, accountId: "default", resolved }).channels?.slack
+  const channels = (await configureChannels(cfg, [selected, "CNEW00001"])).channels?.slack
     ?.channels;
   expect(channels).toEqual({
     [existing]: rule,

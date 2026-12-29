@@ -1,10 +1,9 @@
 import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
+import { normalizeAccountId, resolveAccountKey } from "openclaw/plugin-sdk/account-resolution";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveAccountEntry } from "openclaw/plugin-sdk/routing";
-import { patchScopedAccountConfig } from "openclaw/plugin-sdk/setup";
+import { patchTopLevelChannelConfigSection } from "openclaw/plugin-sdk/setup";
 import {
   createSetupTranslator,
-  DEFAULT_ACCOUNT_ID,
   parseMentionOrPrefixedId,
   patchChannelConfigForAccount,
 } from "openclaw/plugin-sdk/setup-runtime";
@@ -152,19 +151,29 @@ export function patchSlackSetupAccount(
   accountId: string,
   patch: Record<string, unknown>,
 ): OpenClawConfig {
-  if (
-    accountId === DEFAULT_ACCOUNT_ID &&
-    resolveAccountEntry(cfg.channels?.slack?.accounts, accountId)
-  ) {
-    return patchScopedAccountConfig({
+  const normalizedAccountId = normalizeAccountId(accountId);
+  const accounts = cfg.channels?.slack?.accounts;
+  const accountKey = resolveAccountKey(accounts, normalizedAccountId);
+  const account = accountKey === undefined ? undefined : accounts?.[accountKey];
+  if (accountKey !== undefined && account) {
+    return patchTopLevelChannelConfigSection({
       cfg,
-      channelKey: SLACK_CHANNEL,
-      accountId,
-      scopeDefaultToAccounts: true,
-      patch,
+      channel: SLACK_CHANNEL,
+      patch: {
+        enabled: true,
+        accounts: {
+          ...accounts,
+          [accountKey]: { ...account, enabled: account.enabled ?? true, ...patch },
+        },
+      },
     });
   }
-  return patchChannelConfigForAccount({ cfg, channel: SLACK_CHANNEL, accountId, patch });
+  return patchChannelConfigForAccount({
+    cfg,
+    channel: SLACK_CHANNEL,
+    accountId: normalizedAccountId,
+    patch,
+  });
 }
 
 export function setSlackChannelAllowlist(
@@ -173,7 +182,19 @@ export function setSlackChannelAllowlist(
   channelKeys: string[],
   resolved: SlackChannelResolution[],
 ): OpenClawConfig {
-  const previous = mergeSlackAccountConfig(cfg, accountId).channels ?? {};
+  const previous = mergeSlackAccountConfig(cfg, normalizeAccountId(accountId)).channels ?? {};
+  const previousEntries = Object.entries(previous);
+  const previousKeys = previousEntries.map(([key]) => key);
+  const additions = channelKeys.filter((key) => !Object.hasOwn(previous, key));
+  if (additions.length === 0) {
+    return patchSlackSetupAccount(cfg, accountId, {
+      channels: Object.fromEntries(
+        previousEntries.filter(
+          ([key, entry]) => entry.enabled === false || channelKeys.includes(key),
+        ),
+      ),
+    });
+  }
   const targets = new Map<string, SlackTarget>();
   for (const entry of resolved) {
     if (entry.resolved && entry.id) {
@@ -183,12 +204,21 @@ export function setSlackChannelAllowlist(
       }
     }
   }
-  const previousKeys = Object.keys(previous);
-  if (previousKeys.some((key) => key !== "*" && !targets.has(key))) {
+  const unresolved = previousKeys.length
+    ? [...new Set([...previousKeys, ...channelKeys])].filter(
+        (key) => key !== "*" && !targets.has(key),
+      )
+    : [];
+  if (unresolved.length > 0) {
     throw new Error(
-      `Could not identify every saved Slack channel. Channel access changes were not saved. Check the channel names and Slack access, then try again. ${formatDocsLink("/channels/slack/access-control", "Learn more")}`,
+      `Could not identify these Slack channels: ${unresolved.join(", ")}. Channel access changes were not saved. Check the channel names and Slack access, then try again. ${formatDocsLink("/channels/slack/access-control", "Learn more")}`,
     );
   }
+  const sameTarget = (left: string, right: string) => {
+    const a = targets.get(left);
+    const b = targets.get(right);
+    return Boolean(a && b && a.normalized.toLowerCase() === b.normalized.toLowerCase());
+  };
   const overlaps = (left: string, right: string) => {
     const a = targets.get(left);
     const b = targets.get(right);
@@ -199,17 +229,37 @@ export function setSlackChannelAllowlist(
       (!a.teamId || !b.teamId || a.teamId.toLowerCase() === b.teamId.toLowerCase()),
     );
   };
+  const exactSelections = channelKeys.filter((key) => Object.hasOwn(previous, key));
+  const removedAliases = new Set(
+    previousEntries
+      .filter(
+        ([key, entry]) =>
+          entry.enabled !== false &&
+          !channelKeys.includes(key) &&
+          exactSelections.some((selected) => sameTarget(selected, key)),
+      )
+      .map(([key]) => key),
+  );
   const channels = new Map(
-    Object.entries(previous).filter(
+    previousEntries.filter(
       ([key, entry]) =>
         entry.enabled === false ||
-        channelKeys.some((input) => input === key || overlaps(input, key)),
+        channelKeys.includes(key) ||
+        (!removedAliases.has(key) && additions.some((input) => sameTarget(input, key))),
     ),
   );
-  for (const input of channelKeys) {
-    if (!previousKeys.some((key) => input === key || overlaps(input, key))) {
-      channels.set(targets.get(input)?.raw ?? input, { enabled: true });
+  for (const input of additions) {
+    const overlapping = previousEntries.filter(([key]) => overlaps(input, key));
+    const same = overlapping.some(([key]) => sameTarget(input, key));
+    if (overlapping.length > 1 && (!same || overlapping.some(([key]) => !channels.has(key)))) {
+      throw new Error(
+        `Several saved rules apply to ${input}. Channel access changes were not saved. Edit the channel settings directly instead of combining the rules. ${formatDocsLink("/channels/slack/access-control", "Learn more")}`,
+      );
     }
+    if (same || overlapping.some(([, entry]) => entry.enabled === false)) {
+      continue;
+    }
+    channels.set(targets.get(input)?.raw ?? input, overlapping[0]?.[1] ?? { enabled: true });
   }
   return patchSlackSetupAccount(cfg, accountId, { channels: Object.fromEntries(channels) });
 }

@@ -87,10 +87,14 @@ async function resolveSlackGroupAllowlist(params: {
     cfg: params.cfg,
     accountId: params.accountId,
   });
+  const previousKeys = Object.keys(accountWithTokens.config.channels ?? {});
+  if (params.entries.every((entry) => previousKeys.includes(entry))) {
+    return { entries: params.entries, resolved };
+  }
   const auth = resolveSlackSetupAuth(accountWithTokens, params.credentialValues) || "";
-  const entries = [
-    ...new Set([...Object.keys(accountWithTokens.config.channels ?? {}), ...params.entries]),
-  ].filter((entry) => entry !== "*");
+  const entries = [...new Set([...previousKeys, ...params.entries])].filter(
+    (entry) => entry !== "*",
+  );
   if (entries.length > 0) {
     try {
       resolved = await resolveSlackChannelAllowlist({
@@ -102,18 +106,23 @@ async function resolveSlackGroupAllowlist(params: {
         .filter((entry) => entry.resolved && entry.id)
         .map((entry) => entry.id as string);
       const unresolved = selected.filter((entry) => !entry.resolved).map((entry) => entry.input);
-      await noteChannelLookupSummary({
-        prompter: params.prompter,
-        label: t("wizard.slack.channelsLabel"),
-        resolvedSections: [{ title: t("wizard.channels.resolvedTitle"), values: resolvedKeys }],
-        unresolved,
-      });
+      if (previousKeys.length === 0 || resolved.every((entry) => entry.resolved)) {
+        await noteChannelLookupSummary({
+          prompter: params.prompter,
+          label: t("wizard.slack.channelsLabel"),
+          resolvedSections: [{ title: t("wizard.channels.resolvedTitle"), values: resolvedKeys }],
+          unresolved,
+        });
+      }
     } catch (error) {
-      await noteChannelLookupFailure({
-        prompter: params.prompter,
-        label: t("wizard.slack.channelsLabel"),
-        error,
-      });
+      resolved = await resolveSlackChannelAllowlist({ token: "", entries });
+      if (previousKeys.length === 0) {
+        await noteChannelLookupFailure({
+          prompter: params.prompter,
+          label: t("wizard.slack.channelsLabel"),
+          error,
+        });
+      }
     }
   }
   return { entries: params.entries, resolved };

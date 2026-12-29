@@ -151,7 +151,8 @@ briefly reconnect Slack; the Gateway keeps running.
     Resolved names bind to channel IDs, so a renamed channel does not inherit another channel's entry. When an ID entry and a name entry resolve to the same channel, the ID entry's fields win. The same rules cover per-channel tool settings and `message` tool channel actions.
 
     Editing the channel allowlist in `openclaw configure` keeps the saved rules for retained channels. Explicitly disabled entries are also kept, even if they are not shown in the list. To re-enable a disabled channel, change its `enabled` setting rather than adding it to the list again.
-    If setup cannot identify a saved channel, it leaves channel access unchanged. Check the channel name and Slack access before trying again.
+    Edits that only keep or remove existing entries do not need a channel lookup. For new names, IDs or workspace scopes, setup must identify the existing and selected channels before saving. If it cannot, it names the unresolved channels and leaves access unchanged.
+    Changing one channel rule to a workspace-qualified ID keeps its settings. If several saved rules overlap a name or workspace change, edit the channel settings directly rather than combining them in setup.
 
     When invited into an allowed channel, OpenClaw posts one short introduction. Set `channels.slack.joinIntro: false`, or `channels.slack.accounts.<accountId>.joinIntro` per account, to disable it.
 
