@@ -94,6 +94,11 @@ func checkFormat(h *tar.Header) error {
 	// records but doesn't apply inherited names or sizes to subsequent files.
 	// charset describes file contents. hdrcharset can affect name decoding.
 	if h.Typeflag == tar.TypeXGlobalHeader {
+		// Go can return a global header after failing to interpret its records.
+		// A successfully decoded record set is non-nil, even when empty.
+		if h.PAXRecords == nil {
+			return errors.New("could not decode global PAX records")
+		}
 		for key := range h.PAXRecords {
 			switch key {
 			case "charset", "comment", "uid", "gid", "uname", "gname", "mtime", "atime", "ctime":

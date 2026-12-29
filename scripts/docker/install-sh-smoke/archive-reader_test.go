@@ -77,6 +77,15 @@ func TestFinalMemberBlock(t *testing.T) {
 	}
 }
 
+func TestGlobalPAXDecodeState(t *testing.T) {
+	for _, records := range []map[string]string{nil, {}, {"comment": "revision"}} {
+		err := checkFormat(&tar.Header{Typeflag: tar.TypeXGlobalHeader, PAXRecords: records})
+		if (err != nil) != (records == nil) {
+			t.Errorf("records %#v: %v", records, err)
+		}
+	}
+}
+
 func TestFinalExtensionNeedsMember(t *testing.T) {
 	long := strings.Repeat("n", 120)
 	for _, tc := range []struct {
