@@ -76,6 +76,8 @@ import {
   retireSessionMcpRuntimeForSessionKey,
 } from "./agent-bundle-mcp-tools.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import { buildMcpDiagnosticPromptFragments } from "./embedded-agent-runner/run/mcp-diagnostic-prompt.js";
+import { projectRuntimeContextFragments } from "./internal-runtime-context.js";
 import { scheduledScribe } from "./knowledge-scribe-scope.js";
 import { getMcpAppModelContext, updateMcpAppModelContext } from "./mcp-app-model-context.js";
 import * as mcpCatalogListing from "./mcp-catalog-listing.js";
@@ -962,19 +964,28 @@ describe("session MCP runtime", () => {
       expect(catalog.tools).toEqual([]);
       const diagnostic = expectDefined(catalog.diagnostics?.[0], "missing launcher diagnostic");
       expect(diagnostic.serverName).toBe("missingbinary");
-      expect(diagnostic.message).toContain(command);
-      expect(diagnostic.message).toContain("retry after");
-      expect(diagnostic.promptMessage).toContain(command);
-      expect(diagnostic.promptMessage).toContain("PATH");
-      expect(diagnostic.promptMessage).not.toContain("private-argument");
-      expect(diagnostic.promptMessage).not.toContain(workspaceDir);
       const attempts = connect.mock.calls.length;
       expect(attempts).toBeGreaterThan(0);
       const next = createConfiguredRuntime("backed-off", servers, { workspaceDir });
-      expect((await next.getCatalog()).diagnostics?.[0]).toMatchObject({
-        promptMessage: diagnostic.promptMessage,
-        message: expect.stringContaining(command),
-      });
+      const cooldown = expectDefined((await next.getCatalog()).diagnostics?.[0], "cooldown");
+      for (const failure of [diagnostic, cooldown]) {
+        const deadline = expectDefined(failure.message.match(/retry after \S+Z/)?.[0], "retry");
+        expect(failure.message).toContain(command);
+        expect(failure.promptMessage).toContain(command);
+        expect(failure.promptMessage).toContain("PATH");
+        expect(failure.promptMessage).not.toContain("private-argument");
+        expect(failure.promptMessage).not.toContain(workspaceDir);
+        for (const serverName of [failure.serverName, "<".repeat(100)]) {
+          const fragments = buildMcpDiagnosticPromptFragments([{ ...failure, serverName }]);
+          const notice = projectRuntimeContextFragments(fragments);
+          expect(notice).toContain(deadline);
+          expect(notice).toContain("reload MCP");
+          expect(notice).toContain(command);
+          expect(notice).not.toContain("private-argument");
+          expect(notice).not.toContain(workspaceDir);
+          expect(notice.length).toBeLessThanOrEqual(2_000);
+        }
+      }
       expect(connect).toHaveBeenCalledTimes(attempts);
     } finally {
       connect.mockRestore();

@@ -24,6 +24,7 @@ type StartupState = {
   retryAfterMs: number;
   message: string;
   promptMessage?: string;
+  launchHint?: string;
   pending?: Promise<void>;
   authorization?: AuthorizationObservation & { error: Error };
 };
@@ -95,7 +96,11 @@ export class McpStartupBackoffError extends Error {
     );
     this.retryAfterMs = retryAfterMs;
     this.authorizationRequired = state.authorization !== undefined;
-    this.promptMessage = state.promptMessage;
+    this.promptMessage =
+      state.promptMessage ??
+      (state.launchHint
+        ? `You can retry after ${retryHint} or reload MCP after repairs. ${state.launchHint}`
+        : undefined);
   }
 }
 
@@ -229,14 +234,14 @@ async function connectWithMcpStartupBackoff(
     }
     state.delayMs = Math.min(state.delayMs * 2, 600_000);
     state.retryAfterMs = monotonicDeadlineAfter(state.delayMs);
-    const hint = launchHint?.(error);
+    state.launchHint = launchHint?.(error);
     const message = redactMcpDiagnosticError(error);
-    state.message = hint ? `${message}. ${hint}` : message;
+    state.message = state.launchHint ? `${message}. ${state.launchHint}` : message;
     const oauthError = collectErrorGraphCandidates(error, readErrorCauses).find(
       (candidate) => candidate instanceof McpOAuthDiagnosticError,
     );
     state.promptMessage =
-      oauthError instanceof McpOAuthDiagnosticError ? oauthError.promptMessage : hint;
+      oauthError instanceof McpOAuthDiagnosticError ? oauthError.promptMessage : undefined;
     const reportFailure =
       !state.authorization ||
       !startups.has(authorizationKey) ||
