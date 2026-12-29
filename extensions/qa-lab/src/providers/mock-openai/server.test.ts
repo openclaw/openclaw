@@ -2244,6 +2244,8 @@ describe("qa mock openai server", () => {
       findToolCall(await respondOpenAi(server, [pending], options), "wait");
 
       const input = userInputs(
+        "Read QA_MODEL_SWITCH.md first.",
+        toolResult("primary", "Read code: cccccccc-1111"),
         "Tool continuity check: reread QA_MODEL_SWITCH.md and include the previous read code.",
         makeToolOutput("Read code: aaaaaaaa-2222\nQA mission: read source and docs."),
       );
@@ -2255,6 +2257,7 @@ describe("qa mock openai server", () => {
         input.push(pending);
       }
       const answer = await openAiReply(server, input, options);
+      expect(answer).toContain("cccccccc-1111");
       expect(answer).toContain("aaaaaaaa-2222");
       expect(answer).not.toContain("bbbbbbbb-3333");
       expectNoTool(await respondOpenAi(server, [pending], options));
@@ -3937,17 +3940,22 @@ describe("qa mock openai server", () => {
       findToolCall(await respond(server, prompt, yieldOptions), "sessions_yield");
     const previous = await kickoff();
     const current = await kickoff();
-    const staleWaits = [];
+    const ordinary = [];
     for (const [name, instruction] of ordinaryWaitPrompts) {
-      const opts = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "rotated-" + name } };
-      const root = findToolCall(await respondOpenAi(server, instruction, opts), "exec");
-      const history = userInputs(instruction, root, {
-        ...pending,
-        call_id: callIdOf(root, "exec"),
-      });
-      findToolCall(await respondOpenAi(server, history, opts), "wait");
-      expect(await openAiReply(server, ferryPrompt, opts)).toBe("FERRY-OK");
-      staleWaits.push({ history, opts });
+      for (const retired of [true, false]) {
+        const opts = {
+          tools: CODE_MODE_TOOLS,
+          client_metadata: { session_id: `rotated-${name}-${retired}` },
+        };
+        const root = findToolCall(await respondOpenAi(server, instruction, opts), "exec");
+        const receipt = { ...pending, call_id: callIdOf(root, "exec") };
+        const history = userInputs(instruction, root, receipt);
+        if (retired) {
+          findToolCall(await respondOpenAi(server, history, opts), "wait");
+          expect(await openAiReply(server, ferryPrompt, opts)).toBe("FERRY-OK");
+        }
+        ordinary.push({ instruction, history, receipt, opts, retired });
+      }
     }
     const issued = await cursor();
     for (let start = issued; start < limit; start += 32) {
@@ -4011,11 +4019,20 @@ describe("qa mock openai server", () => {
     findToolCall(await respond(server, stale, yieldOptions), "sessions_yield");
     expectNoTool(await respond(server, userInputs(prompt, done(current)), yieldOptions));
 
-    // Drop all the ordinary roots, so a retired plan can't hide a replay bug.
     for (let i = (await cursor()) - limit; i < issued; i++) {
       await send(limit + i);
     }
-    for (const { history, opts } of staleWaits) {
+    for (const { instruction, history, receipt, opts, retired } of ordinary) {
+      if (!retired) {
+        const first = findToolCall(await respondOpenAi(server, history, opts), "wait");
+        const poll = { ...receipt, call_id: callIdOf(first, "wait") };
+        const wrong = { ...poll, output: JSON.stringify({ status: "waiting", runId: "other" }) };
+        expectNoTool(await respondOpenAi(server, [wrong], opts));
+        findToolCall(await respondOpenAi(server, [poll], opts), "wait");
+        const next = findToolCall(await respondOpenAi(server, instruction, opts), "exec");
+        expect(callIdOf(next, "exec")).not.toBe(receipt.call_id);
+        expectNoTool(await respondOpenAi(server, [poll], opts));
+      }
       expectNoTool(await respondOpenAi(server, history, opts));
     }
     const resumed = toolResult(callIdOf(wait, "wait"), receipt);

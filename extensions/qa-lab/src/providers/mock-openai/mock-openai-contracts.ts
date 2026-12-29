@@ -413,6 +413,7 @@ export type MockScenarioState = {
     issued: WeakSet<MockToolPlan>;
     compactionRetryActive: boolean;
     write?: MockToolPlan;
+    exec?: MockToolPlan;
     yields: MockToolPlan[];
     waits: (MockToolPlan & { root: MockToolPlan })[];
   };

@@ -230,16 +230,15 @@ export function selectReplacementTaskInput(
   user: ResponsesInputItem,
   findPlan: FindMockToolPlan,
 ) {
-  // A late poll can follow the new prompt's read result. Keep unpaired
-  // results after that prompt without importing a previous call or its reply.
-  const results = input.slice(input.lastIndexOf(user) + 1).filter((item) => {
+  const start = input.lastIndexOf(user);
+  const results = input.slice(start + 1).filter((item) => {
     if (!isResponsesToolCallOutput(item)) {
       return false;
     }
     const id = readToolOutputCallId(item);
     return !findPlan(baseCallId(id)) && !findToolCallByCallId(input, id);
   });
-  return [user, ...results];
+  return { priorInput: input.slice(0, start), input: [user, ...results] };
 }
 
 function findGeneratedCodeModeWaitTarget(
@@ -447,7 +446,11 @@ function conflictsWithToolPlan(
         !isDeepStrictEqual(readWaitArguments(call), expected.plannedToolArgs)
       );
     }
-    if (expected.plannedToolName !== "write" && expected.plannedToolName !== "sessions_yield") {
+    if (
+      expected.plannedWireToolName !== "exec" &&
+      expected.plannedToolName !== "write" &&
+      expected.plannedToolName !== "sessions_yield"
+    ) {
       return false;
     }
     const target = readScenarioCompletedTool(call);
@@ -462,11 +465,7 @@ function conflictsWithToolPlan(
       call.name === "exec" &&
       (!target.args ||
         readGeneratedCodeModeExecSource(call)?.trim() !==
-          buildCodeModeExecSource(
-            expected.plannedToolName,
-            target.args,
-            call.type === "custom_tool_call",
-          ))
+          buildCodeModeExecSource(target.name, target.args, call.type === "custom_tool_call"))
     ) {
       return true;
     }
@@ -633,8 +632,6 @@ export function readScenarioToolCompletion(
     isCallInCurrentToolTurn(input, rootCall) &&
     (!waitTarget || isCallInCurrentToolTurn(input, completedToolCall));
   const wait = readWaitState(codeModeControlJson);
-  // Cold ordinary polls need the same ordering checks as writes and yields.
-  // Only writes and yields outlive the request log.
   const echoedPlan: MockToolPlan | undefined =
     currentCall &&
     rootCallId &&

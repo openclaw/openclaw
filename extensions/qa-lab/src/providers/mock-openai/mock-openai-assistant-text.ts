@@ -152,7 +152,11 @@ export function buildImageGenerationCompletionReply(input: ResponsesInputItem[])
     : `${QA_IMAGE_GENERATION_SUCCESS}\nMEDIA:${completedImageMediaPath}`;
 }
 
-export function buildAssistantText(input: ResponsesInputItem[], body: Record<string, unknown>) {
+export function buildAssistantText(
+  input: ResponsesInputItem[],
+  body: Record<string, unknown>,
+  priorInput?: ResponsesInputItem[],
+) {
   const prompt = extractLastUserText(input);
   const imageCompletionReply = buildImageGenerationCompletionReply(input);
   if (imageCompletionReply) {
@@ -286,7 +290,10 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
     (/tool continuity check/i.test(prompt) || prompt.includes("QA_MODEL_SWITCH.md"))
   ) {
     const code = /Read code: ([a-f0-9-]+)/u.exec(toolOutput)?.[1];
-    const previousCode = [...allInputText.matchAll(/Read code: ([a-f0-9-]+)/gu)].findLast(
+    const history = priorInput?.length
+      ? extractAllRequestTexts([...priorInput, ...input], body)
+      : allInputText;
+    const previousCode = [...history.matchAll(/Read code: ([a-f0-9-]+)/gu)].findLast(
       (match) => match[1] !== code,
     )?.[1];
     const handoff = /tool continuity check/i.test(prompt)

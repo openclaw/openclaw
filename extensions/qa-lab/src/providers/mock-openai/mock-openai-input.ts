@@ -54,8 +54,6 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
   const originIndex = origin ? input.lastIndexOf(origin) : -1;
   const unanchored = origin !== undefined && isResponsesToolCallOutput(origin);
   const originCallId = baseCallId(readToolOutputCallId(origin));
-  // When the call was compacted away, another receipt on either side of
-  // a resume can separate an older prompt from the current task.
   const lastOtherReceipt = unanchored
     ? input.findLastIndex(
         (item, i) =>
@@ -71,8 +69,6 @@ export function* scenarioHistory(input: ResponsesInputItem[], boundary?: Scenari
       const canStart = index === lastUser || boundary?.canLinkAcrossResume === true;
       yield {
         role: "user",
-        // A fresh prompt can supersede any receipt. Behind a later resume,
-        // an old call and its matching result may both belong to another task.
         currentUser: originIndex === -1 ? index === lastUser : index > originIndex && canStart,
         beforeUnanchoredReceipt:
           unanchored &&

@@ -375,6 +375,7 @@ async function buildResponsesPayload(
     requestKind: MockOpenAiRequestKind;
     compactionSummaryFaultMode: MockCompactionSummaryFaultMode;
     completion: ReturnType<typeof readScenarioToolCompletion>;
+    priorInput?: ResponsesInputItem[];
     completedCompactionWrite: boolean;
     hasCompletedYield: boolean;
     allowCodeModeWait: boolean;
@@ -399,6 +400,8 @@ async function buildResponsesPayload(
   } = options.completion;
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
+  const assistantReply = () =>
+    buildAssistantEvents(buildAssistantText(input, body, options.priorInput));
   if (options.requestKind === "compaction-summary") {
     return buildCompactionSummaryEvents(allInputText, options.compactionSummaryFaultMode);
   }
@@ -940,7 +943,7 @@ async function buildResponsesPayload(
     return buildAssistantEvents("");
   }
   if (/remember this fact/i.test(prompt)) {
-    return buildAssistantEvents(buildAssistantText(input, body));
+    return assistantReply();
   }
   if (sideEffectKind) {
     if (isSettledToolContinuation) {
@@ -1655,7 +1658,7 @@ async function buildResponsesPayload(
   }
   const forkTask = extractMockSubagentContext(input);
   if (forkTask && /^Report the visible code from the requester transcript\./i.test(forkTask.task)) {
-    return buildAssistantEvents(buildAssistantText(input, body));
+    return assistantReply();
   }
   const forkCompletion = readForkedContextCompletion(input);
   if (
@@ -1695,7 +1698,7 @@ async function buildResponsesPayload(
         message: "Waiting for the forked child to recover the visible code.",
       });
     }
-    return buildAssistantEvents(buildAssistantText(input, body));
+    return assistantReply();
   }
   if (/tool continuity check/i.test(prompt) && !hasCompletedToolOutput) {
     return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(prompt) });
@@ -1800,7 +1803,7 @@ async function buildResponsesPayload(
   if (QA_NATIVE_STOP_DELAY_PROMPT_RE.test(prompt)) {
     await sleep(QA_NATIVE_STOP_DELAY_MS);
   }
-  return buildAssistantEvents(buildAssistantText(input, body));
+  return assistantReply();
 }
 
 export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions) {
@@ -1940,7 +1943,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       requestKind === "compaction-summary"
         ? undefined
         : buildFailedReadScenarioEvents(
-            replacement ?? input,
+            replacement?.input ?? input,
             taskPrompt,
             toolDeclarationBody,
             activeTask.projectedReadError,
@@ -1980,7 +1983,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       completion.completedToolName === "sessions_yield" && completedToolCallId !== undefined
         ? task.yields.findLast((plan) => plan.plannedToolCallId === completedToolCallId)
         : undefined;
-    const root = currentYield ?? (currentCompactionWrite ? task.write : undefined);
+    const currentExec =
+      task.exec?.plannedToolCallId === completedToolCallId ? task.exec : undefined;
+    const root = currentYield ?? (currentCompactionWrite ? task.write : currentExec);
     if (recovering && root) {
       task.started = true;
       task.promptDigest = promptDigest;
@@ -2047,8 +2052,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     let events: StreamEvent[];
     let injectedFailure: QaMockProviderDispatchResult["failure"];
     try {
-      // Both failed reads and ordinary tool turns can start polls. A cold
-      // replay can supply the call, but once a task starts we need its plan.
       const unownedWait =
         codeModeControlJson?.status === "waiting" &&
         task.started &&
@@ -2086,18 +2089,20 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       } else if (uxStream) {
         events = uxStream.events;
       } else {
-        // The request log keeps the wire input, including the late poll.
-        const responseBody = replacement ? { ...toolDeclarationBody, input: replacement } : body;
+        const responseBody = replacement
+          ? { ...toolDeclarationBody, input: replacement.input }
+          : body;
         events = await buildResponsesPayload(responseBody, scenarioState, {
+          priorInput: replacement?.priorInput,
           requestsImage: activeTask.requestsImage,
           subagentTurn,
           waitForTerminalRequesterSettled: terminalRequesterSettleGate.waitUntilSettled,
           requestKind: replacement
-            ? classifyMockOpenAiRequest(replacement, responseBody)
+            ? classifyMockOpenAiRequest(replacement.input, responseBody)
             : requestKind,
           compactionSummaryFaultMode,
           completion: replacement
-            ? readScenarioToolCompletion(toolDeclarationBody, replacement, taskPrompt)
+            ? readScenarioToolCompletion(toolDeclarationBody, replacement.input, taskPrompt)
             : completion,
           completedCompactionWrite: currentCompactionWrite && canonicalWrite,
           hasCompletedYield: Boolean(currentYield),
@@ -2169,7 +2174,6 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       ...(toolOutputStructuredError ? { toolOutputStructuredError } : {}),
     });
     if (recorded.outcome === "success") {
-      // Weak membership lets bounded request-log eviction release ordinary calls.
       if (plan.plannedToolCallId) {
         task.issued.add(recorded);
       }
@@ -2182,6 +2186,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         task.yields.push(plan);
       } else if (plan.plannedToolName === "write" && task.compactionRetryActive) {
         task.write = plan;
+      } else if (plan.plannedWireToolName === "exec") {
+        task.exec = plan;
       } else if (plan.plannedToolName === "wait" && root) {
         if (task.waits.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
           task.waits.shift();
