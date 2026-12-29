@@ -38,10 +38,18 @@ fn generated_target<'a>(
 }
 
 #[cfg(target_os = "linux")]
-fn saved_defaults_allow(
+enum Registration {
+    Keep,
+    RefreshCommand,
+    SetDefault,
+}
+
+#[cfg(target_os = "linux")]
+fn saved_registration(
     mime: &str,
+    generated: &str,
     owns: impl Fn(&str) -> bool,
-) -> Result<bool, Box<dyn std::error::Error>> {
+) -> Result<Registration, Box<dyn std::error::Error>> {
     // Both resolvers skip unavailable executables. The XDG writer can still
     // replace that saved choice, including a user's ordered fallback list.
     const DEFAULTS: &str = "Default Applications";
@@ -55,7 +63,7 @@ fn saved_defaults_allow(
     let configs = std::iter::once(glib::user_config_dir()).chain(glib::system_config_dirs());
     let data = std::iter::once(glib::user_data_dir()).chain(glib::system_data_dirs());
     for dir in configs.chain(data.map(|dir| dir.join("applications"))) {
-        let mut selected = false;
+        let mut selected = None;
         for name in &names {
             let file = dir.join(name);
             if !file.try_exists()? {
@@ -65,19 +73,26 @@ fn saved_defaults_allow(
             entry.load_from_file(&file, KeyFileFlags::NONE)?;
             if entry.has_group(DEFAULTS) && entry.has_key(DEFAULTS, mime)? {
                 let ids = entry.string_list(DEFAULTS, mime)?;
-                if ids.len() != 1 || !owns(ids[0].as_str()) {
-                    return Ok(false);
+                if ids.is_empty() || !ids.iter().all(|id| owns(id.as_str())) {
+                    return Ok(Registration::Keep);
                 }
-                selected = true;
+                if ids.len() > 1 {
+                    if ids[0].as_str() != generated {
+                        return Ok(Registration::Keep);
+                    }
+                    selected = Some(Registration::RefreshCommand);
+                } else {
+                    selected.get_or_insert(Registration::SetDefault);
+                }
             }
         }
         // Check the generic file in this directory too: xdg-mime writes
         // there even when a desktop-specific association takes precedence.
-        if selected {
-            break;
+        if let Some(action) = selected {
+            return Ok(action);
         }
     }
-    Ok(true)
+    Ok(Registration::SetDefault)
 }
 
 #[cfg(target_os = "linux")]
@@ -138,10 +153,19 @@ pub(crate) fn register_linux(
     // Inspect the entry Tauri would rewrite even if GIO skipped it because
     // its executable is missing. A temporarily unavailable wrapper is still
     // a user choice, including when both lookups fall back to no handler.
+    let action = saved_registration(&mime, &generated, |id| {
+        id == generated || (id == launcher && has_bare_launcher())
+    })?;
+    if matches!(action, Registration::Keep) {
+        return Ok(());
+    }
     let file = app.path().data_dir()?.join("applications").join(&generated);
     if file.try_exists()? {
         let entry = KeyFile::new();
-        entry.load_from_file(&file, KeyFileFlags::NONE)?;
+        entry.load_from_file(
+            &file,
+            KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS,
+        )?;
         let command = entry.value("Desktop Entry", "Exec")?;
         let appimage = app.env().appimage;
         let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
@@ -151,15 +175,32 @@ pub(crate) fn register_linux(
         {
             return Ok(());
         }
-    } else if active {
-        // A system entry with the same ID is outside the plugin's ownership.
-        return Ok(());
+        if matches!(action, Registration::RefreshCommand) {
+            // Tauri always calls xdg-mime default, which collapses the list.
+            // Only the executable moved. The MIME cache indexes the same ID.
+            let Some(path) = target.to_str() else {
+                return Ok(());
+            };
+            if path.contains(['"', '\\', '$', '`', '%', '\n', '\r']) {
+                return Ok(());
+            }
+            entry.set_string("Desktop Entry", "Exec", &format!("\"{path}\" %u"));
+            entry.save_to_file(&file)?;
+            return Ok(());
+        }
+    } else {
+        if active || matches!(action, Registration::RefreshCommand) {
+            return Ok(());
+        }
+        // A user entry would shadow a system router with the same ID even
+        // if GIO currently skips it because its executable is unavailable.
+        for dir in glib::system_data_dirs() {
+            if dir.join("applications").join(&generated).try_exists()? {
+                return Ok(());
+            }
+        }
     }
-    if saved_defaults_allow(&mime, |id| {
-        id == generated || (id == launcher && has_bare_launcher())
-    })? {
-        app.deep_link().register(scheme)?;
-    }
+    app.deep_link().register(scheme)?;
     Ok(())
 }
 

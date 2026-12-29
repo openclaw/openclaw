@@ -336,13 +336,20 @@ class GatewaySwitchFixture(GatewayFixture):
                 raise RuntimeError("The desktop cache did not retain the old AppImage handler")
             expect_handler(launcher.name)
 
+        preferences = Path(os.environ["XDG_CONFIG_HOME"]) / "mimeapps.list"
+        single_default = preferences.read_bytes()
+        ordered = f"[Default Applications]\n{mime}={generated.name};{launcher.name};\n".encode()
+        preferences.write_bytes(ordered)
         stale_registration()
         before_restart = set(self.reports)
         app = restart("openclaw://dashboard")
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")
         expect_current_handler()
-        record("restart repairs a moved link handler alongside the packaged launcher")
+        if preferences.read_bytes() != ordered:
+            raise RuntimeError("Repair discarded the user's fallback order")
+        preferences.write_bytes(single_default)
+        record("restart repairs a moved link handler without discarding the fallback launcher")
         main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "restored main window")
         self.capture("after-restart")
         record("first-launch dashboard deep link restores saved selection from system credential vault")
@@ -481,7 +488,6 @@ class GatewaySwitchFixture(GatewayFixture):
         self.capture("after-refused-selection-restart")
 
         # Neither resolver can see the user's chosen app while it is offline.
-        preferences = Path(os.environ["XDG_CONFIG_HOME"]) / "mimeapps.list"
         saved_defaults = preferences.read_bytes()
         router.unlink()
         previous.unlink()
@@ -496,6 +502,24 @@ class GatewaySwitchFixture(GatewayFixture):
         router.symlink_to("/usr/bin/true")
         expect_handler(handler.name)
         record("restart preserves the selected handler while its executable is offline")
+
+        # A system-wide router can also use the same ID as Tauri's user
+        # entry. Creating that entry would shadow the router on its return.
+        generated.unlink()
+        handler.rename(launcher.with_name(generated.name))
+        preferences.write_bytes(single_default)
+        expect_handler(generated.name)
+        router.unlink()
+        expect_handler(launcher.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "main after router outage")
+        if generated.exists() or preferences.read_bytes() != single_default:
+            raise RuntimeError("Restart shadowed the system's link handler")
+        router.symlink_to("/usr/bin/true")
+        expect_handler(generated.name)
+        record("restart leaves the system handler visible when its executable returns")
 
         self.open_native_menu(app, "Manage Gateways…")
         wait("Manage Gateways", "heading")
