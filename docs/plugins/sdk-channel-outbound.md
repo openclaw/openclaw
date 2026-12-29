@@ -52,36 +52,38 @@ To run `before_channel_ingress` policies, await `prepareChannelIngressEvent(raw,
 
 ### Delivery lifecycle
 
-`deliver` receives `abortSignal` and these callbacks. Returning without a handoff marks a no-dispatch event adopted. `admission` is always `exclusive`.
+`deliver` receives `abortSignal` and callbacks with `exclusive` admission. Returning without a handoff acknowledges a no-dispatch event.
 
-| Callback            | Use                                                                                                                                                                                                     |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `onAdopted`         | The turn took ownership of the event.                                                                                                                                                                   |
-| `onDeferred`        | The claim stays held. Shutdown or abort leaves unadopted work retryable.                                                                                                                                |
-| `onFailed`          | Delivery error.                                                                                                                                                                                         |
-| `onCancelled`       | Explicit cancellation before adoption that must not consume a retry.                                                                                                                                    |
-| `onAbandoned`       | A non-adopted turn that should consume a retry attempt.                                                                                                                                                 |
-| `onDropped(reason)` | The queue was full and the event was dropped: no failure notice, no replay. Forward and await it. If your wrapper cleans up in `onAbandoned`, do the same in `onDropped` without calling `onAbandoned`. |
+Use `bindIngressLifecycleToReplyOptions(lifecycle)` from `openclaw/plugin-sdk/channel-outbound`. In custom wrappers, forward `abortSignal`, the optional `assertDispatchable` guard, and the adoption context unchanged (`onAdopted: (context) => source.onAdopted(context)`).
 
-Use optional `drain.onDeadLetter(claim, { reason, message }, signal)` for a failure reply or reaction. It runs only after the claim's failure write commits. Notices are best effort with a 15-second timeout. Check the signal and current transport access immediately before sending; a durable receipt alone does not authorize a reply.
+Before dispatch, core checks the guard and awaits `onAdopted({ beforeDispatch: true })`. Shutdown during retry backoff before the first commit returns the event to pending without charging an attempt. Reserve `onAdopted()` without arguments for consumed input. Discarding the context prevents that replay.
+
+| Callback            | Use                                                                                                              |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `onDeferred`        | Hold the claim. Shutdown or abort leaves unadopted work retryable.                                               |
+| `onFailed`          | Report delivery failure.                                                                                         |
+| `onCancelled`       | Cancel before adoption without a retry charge.                                                                   |
+| `onAbandoned`       | Charge a retry, except after shutdown or dispatch refusal.                                                       |
+| `onDropped(reason)` | Queue full. Forward and await it. Repeat abandonment cleanup without calling `onAbandoned`. No notice or replay. |
+
+Optional `drain.onDeadLetter(claim, { reason, message }, signal)` runs after the failure write commits. Best-effort notices time out after 15 seconds. Check the signal and transport access immediately before sending. Receipts alone never authorize delivery.
 
 ### One turn, several durable claims
 
-When one turn answers several inbound events, every claim must reach a terminal disposition. `fanInChannelIngressLifecycles(lifecycles)` from `openclaw/plugin-sdk/channel-ingress-runtime` returns one `ChannelIngressLifecycle` that fans each callback out, plus `settle`, `abandon`, and `cancel`.
+For one shared reply, pass lifecycles in claim order to `fanInChannelIngressLifecycles(lifecycles)` from `openclaw/plugin-sdk/channel-ingress-runtime`. It returns `lifecycle`, `settle`, `abandon`, and `cancel`. It skips `undefined` inputs. Empty batches have `lifecycle: undefined`.
 
-- Pass lifecycles in claim order. `undefined` entries are skipped, and an empty input yields `lifecycle: undefined`.
-- Adoption runs in order. If one claim's adoption is rejected, it and every later claim fail, and earlier claims stay adopted.
-- Do not use it when the channel answers each event on its own.
+- One claim keeps its signal. Batches follow claim signals through deferral and `onAdoptionFinalizing()`. They detach when adoption starts, before the first callback, or at terminal settlement. Existing aborts persist.
+- The first claim inherits the context. Later claims receive `{ priorClaimAdopted: true }`, including nested batches. Rejection fails that claim and its successors. Earlier claims stay adopted.
 
 ### Start slots and deferral
 
-`drain.startLimit` bounds concurrent delivery starts. With the default `deferredLaneOccupancy: "hold"`, a deferred delivery keeps its slot and its lane. With `"release"`, up to `startLimit` deferred deliveries give both back.
+`drain.startLimit` limits concurrent starts. Deferred deliveries keep their slots and lanes by default (`deferredLaneOccupancy: "hold"`). With `"release"`, up to `startLimit` deferred deliveries return both.
 
-`drain.prioritizePending(record)` moves pending events ahead without interrupting active ones.
+`drain.prioritizePending(record)` promotes pending events without interrupting active ones.
 
 ### Deferred claim heartbeats
 
-When you wrap the ingress lifecycle or map it to `turnAdoptionLifecycle`, forward both `onDeferredHeartbeat` and `deferredHeartbeatIntervalMs`, or use `bindIngressLifecycleToReplyOptions(...)`. Otherwise a deferred event can time out. Do not run your own timers that keep abandoned work alive.
+When mapping to `turnAdoptionLifecycle`, forward `onDeferredHeartbeat` and `deferredHeartbeatIntervalMs` together to prevent timeouts. Never keep abandoned work alive with custom timers.
 
 ## Adapter
 
