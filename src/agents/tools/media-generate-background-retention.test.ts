@@ -17,6 +17,7 @@ import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js
 import * as sessionDelivery from "../../infra/session-delivery-queue-storage.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { isSilentAssistantTranscriptMessage } from "../../shared/chat-message-content.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import {
   type OpenClawTestState,
@@ -236,7 +237,16 @@ it.each([
       const messages = events.filter((event) => isRecord(event) && event.type === "message");
       expect(messages).toHaveLength(1);
       expect(JSON.stringify(messages)).toContain(mediaPath);
-      expect(JSON.stringify(messages)).toContain("delivery");
+      expect(messages[0]).toMatchObject({
+        message: {
+          content: [
+            {
+              type: "text",
+              text: expect.stringContaining("The saved media is retained here."),
+            },
+          ],
+        },
+      });
     } else {
       expect(events).toEqual([]);
       if (requesterState === "replaced") {
@@ -310,6 +320,9 @@ it.each([
         filesSent || retentionRefused
           ? []
           : [expect.objectContaining({ openclawDelivery: { mediaUrls: [mediaPath] } })],
+      );
+      expect(messages.filter((message) => !isSilentAssistantTranscriptMessage(message))).toEqual(
+        [],
       );
     });
   },

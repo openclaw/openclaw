@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { retryAsync } from "@openclaw/retry";
+import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -139,6 +140,7 @@ export async function retainBlockedMediaCompletion(params: {
   terminalResult: RequiredCompletionTerminalResult | undefined;
   attachments?: AgentGeneratedAttachment[];
   mediaUrls?: string[];
+  silent?: boolean;
 }): Promise<void> {
   const handle = params.handle;
   const target = handle?.requesterTranscript;
@@ -164,7 +166,11 @@ export async function retainBlockedMediaCompletion(params: {
     expectedLifecycleRevision: target.lifecycleRevision,
     idempotencyKey: `media-completion-retained:${handle.runId}`,
     assertCurrent,
-    text: "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.",
+    ...(params.silent
+      ? { content: [{ type: "text" as const, text: SILENT_REPLY_TOKEN }] }
+      : {
+          text: "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.",
+        }),
     mediaUrls: Array.from(
       new Set([
         ...(params.mediaUrls ?? []),
@@ -624,6 +630,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
             terminalResult: { terminalOutcome: "blocked" },
             attachments,
             mediaUrls,
+            silent: true,
           }).catch(() => {
             log.warn("Generated media could not be retained after the upload-failure reply", {
               taskId: handle.taskId,
