@@ -1984,7 +1984,7 @@ class ChatController internal constructor(
     isCurrentSessionAction(snapshot) &&
       isCurrentComposerOwner(owner) &&
       catalogRevision == currentGatewayCatalogRevision() &&
-      _messages.value.any(message::matchesFullRead)
+      withStreamingNotes(_messages.value, emptyList()).any(message::matchesFullRead)
 
   /** The admitted read owns its outcome; nothing is published through a retained UI callback. */
   internal inner class FullMessageRead internal constructor(
@@ -2021,7 +2021,7 @@ class ChatController internal constructor(
                 enqueue()
               }
             }
-          parseFullMessage(response, message.entryId)
+          parseFullMessage(response, message)
         }.getOrDefault(ChatFullMessageState.Failed)
       publishGatewayState(capturedLease, { caller.isActive && isCurrentFullMessage(snapshot, owner, catalogRevision, message) }) {
         result.value = next
@@ -2031,7 +2031,7 @@ class ChatController internal constructor(
 
   private fun parseFullMessage(
     payload: String,
-    entryId: String?,
+    preview: ChatMessage,
   ): ChatFullMessageState {
     val root =
       runCatching { json.parseToJsonElement(payload).asObjectOrNull() }.getOrNull()
@@ -2050,7 +2050,7 @@ class ChatController internal constructor(
     if (root["ok"] != JsonPrimitive(true) ||
       obj == null ||
       obj["role"].asJsonStringOrNull() != "assistant" ||
-      obj["__openclaw"].asObjectOrNull()?.get("id").asJsonStringOrNull() != entryId
+      obj["__openclaw"].asObjectOrNull()?.get("id").asJsonStringOrNull() != preview.entryId
     ) {
       return ChatFullMessageState.Failed
     }
@@ -2061,7 +2061,7 @@ class ChatController internal constructor(
     if (parsed.content.none { it.type == "text" && !it.text.isNullOrBlank() }) {
       return ChatFullMessageState.Failed
     }
-    return ChatFullMessageState.Loaded(parsed.content)
+    return ChatFullMessageState.Loaded(parsed.content.afterNarration(preview.narrationPrefix) ?: parsed.content)
   }
 
   private fun isCurrentBranchSwitch(
@@ -3404,7 +3404,12 @@ class ChatController internal constructor(
     if (refreshingRepliesState.value.isNotEmpty()) {
       val owner = currentChatComposerRoutingOwner()
       refreshingRepliesState.update { replies ->
-        replies.filterNot { reply -> reply.run.owner == owner && reply.notes.isNotEmpty() && reply.notes.all { note -> saved.any { it.id == note.message.id } } }
+        replies.filterNot { reply ->
+          reply.run.owner == owner && reply.notes.isNotEmpty() &&
+            reply.notes.all { note ->
+              saved.any { row -> row.id == note.message.id || row.narrationPrefix.any { it.id == note.message.id } }
+            }
+        }
       }
     }
     return messages
@@ -10289,6 +10294,7 @@ private fun adoptCanonicalChatMessage(
   return incoming.copy(
     id = previous.id,
     narrationAfterId = previous.narrationAfterId,
+    narrationPrefix = previous.narrationPrefix.takeIf { it.isNotEmpty() && incoming.isFinalFor(it.first().runId) && incoming.content.afterNarration(it) != null }.orEmpty(),
     content = if (retainPrivate) previous.content else preserveOptimisticAudioDuration(previous, incoming),
     privateCommandRedactedContent = if (retainPrivate) incoming.content else incoming.privateCommandRedactedContent,
   )
@@ -10319,6 +10325,55 @@ private fun preserveOptimisticAudioDuration(
   }
 }
 
+private fun ChatMessage.isFinalFor(run: String?): Boolean {
+  if (run == null || role != "assistant" || phase == "commentary" || isSyntheticDisplay || isError || privateCommandRedactedContent != null) return false
+  if (runId != null && runId != run) return false
+  return idempotencyKey == "cli-assistant:$run" || (idempotencyKey == null && runId == run && content.none { it.toolActivity != null })
+}
+
+private fun List<ChatMessageContent>.afterNarration(prefix: List<ChatMessage>): List<ChatMessageContent>? {
+  if (prefix.isEmpty()) return this
+  val tail = toMutableList()
+  for (note in prefix) {
+    val index = tail.indexOfFirst { it.type == "text" && it.toolActivity == null && !it.text.isNullOrBlank() }
+    if (index < 0) return null
+    val block = tail[index]
+    val text = checkNotNull(block.text).trimStart()
+    val part = note.content.single().text ?: return null
+    if (!text.startsWith(part) || text.getOrNull(part.length)?.isWhitespace() == false) return null
+    val rest = text.drop(part.length).trimStart()
+    if (rest.isEmpty()) tail.removeAt(index) else tail[index] = block.copy(text = rest)
+  }
+  return tail
+}
+
+private fun MutableList<ChatMessage>.settleFinalNarration(
+  pending: MutableList<ChatController.StreamingNote>,
+  display: Boolean,
+) {
+  for (index in indices.reversed()) {
+    val row = this[index]
+    if (row.role != "assistant" || row.narrationAfterId != null || (pending.isEmpty() && row.narrationPrefix.isEmpty())) continue
+    val prefix =
+      row.narrationPrefix.ifEmpty {
+        pending.filter { row.isFinalFor(it.message.runId) }.map { it.message.copy(narrationAfterId = it.afterId) }
+      }
+    if (prefix.isEmpty()) continue
+    val tail = row.content.afterNarration(prefix) ?: continue
+    pending.removeAll { note -> prefix.any { it.id == note.message.id } }
+    if (!display) {
+      this[index] = row.copy(narrationPrefix = prefix)
+    } else if (tail.isEmpty()) {
+      val last = prefix.last()
+      this[index] = row.copy(id = last.id, content = last.content, narrationAfterId = last.narrationAfterId)
+      addAll(index, prefix.dropLast(1))
+    } else {
+      this[index] = row.copy(content = tail, runId = row.runId ?: prefix.last().runId)
+      addAll(index, prefix)
+    }
+  }
+}
+
 internal fun visibleNarration(
   stream: ChatController.StreamingAssistant?,
   refreshing: List<ChatController.ReplyRefresh>,
@@ -10330,7 +10385,7 @@ internal fun withStreamingNotes(
   notes: List<ChatController.StreamingNote>,
   includePending: Boolean = true,
 ): List<ChatMessage> {
-  if (notes.isEmpty() && messages.none { it.narrationAfterId != null }) return messages
+  if (notes.isEmpty() && messages.none { it.narrationAfterId != null || it.narrationPrefix.isNotEmpty() }) return messages
   val ordered = notes.distinctBy { it.message.id }.sortedBy { it.order }
   val pending = ordered.toMutableList()
   val result = messages.toMutableList()
@@ -10381,6 +10436,7 @@ internal fun withStreamingNotes(
       result[index] = messages[index].copy(id = match.message.id, narrationAfterId = match.afterId)
     }
   }
+  result.settleFinalNarration(pending, includePending)
   if (!includePending) return result
   val previous = mutableMapOf<String?, String>()
   for ((afterId, note) in pending) {

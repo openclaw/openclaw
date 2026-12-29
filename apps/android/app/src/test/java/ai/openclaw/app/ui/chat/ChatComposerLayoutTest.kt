@@ -1040,6 +1040,9 @@ class ChatComposerLayoutTest {
   fun toolStartKeepsThePausedPassageWhileReconnecting() = checkFinishedReply(afterTool = ToolRecovery.Reconnect)
 
   @Test
+  fun toolStartKeepsThePausedPassageWhenTheFinalAnswerIncludesIt() = checkFinishedReply(afterTool = ToolRecovery.Combined)
+
+  @Test
   fun savedPreviewKeepsYourPlaceWhenAnotherParagraphStartsWithTheSameLetter() = checkFinishedReply(truncated = true)
 
   @Test
@@ -1080,7 +1083,7 @@ class ChatComposerLayoutTest {
 
   private enum class LocalSend { Acknowledge, FinishOther, StreamBeforeFinish, StreamAfterFinish, JumpBeforeFinish, JumpAfterFinish, NoFinish }
 
-  private enum class ToolRecovery { Gap, Reconnect, SessionEnd }
+  private enum class ToolRecovery { Gap, Reconnect, SessionEnd, Combined }
 
   private fun checkFinishedReply(
     afterTool: ToolRecovery? = null,
@@ -1133,6 +1136,7 @@ class ChatComposerLayoutTest {
       put("runId", JsonPrimitive(id))
       put("timestamp", JsonPrimitive(if (id == run) 1_783_555_320_000L else 1_783_555_321_000L))
       put("content", JsonPrimitive(text))
+      if (afterTool == ToolRecovery.Combined) put("idempotencyKey", JsonPrimitive("cli-assistant:$id"))
       if (id == run && truncated) {
         putJsonObject("__openclaw") {
           put("id", JsonPrimitive("saved-reply"))
@@ -1150,7 +1154,7 @@ class ChatComposerLayoutTest {
           val messages =
             buildJsonArray {
               history.getValue("messages").jsonArray.forEach { add(it) }
-              add(message(run, if (afterTool != null) reply else preview))
+              add(message(run, if (afterTool != null && afterTool != ToolRecovery.Combined) reply else preview))
               if (newerReply.isNotEmpty()) add(message("later-run", newerReply.joinToString("\n\n")))
             }
           JsonObject(history - "inFlightRun" + ("messages" to messages))
@@ -1231,6 +1235,10 @@ class ChatComposerLayoutTest {
           composeRule.runOnIdle {
             finished.set(true)
             when (afterTool) {
+              ToolRecovery.Combined -> {
+                controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, 3, assistantText = answer))
+              }
+
               ToolRecovery.Gap -> {
                 controller.handleGatewayEvent("seqGap", null)
               }
@@ -1258,8 +1266,19 @@ class ChatComposerLayoutTest {
             checkNotePosition()
           }
           releaseHistory.complete(Unit)
-          composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatMessages.value.any { it.id == note.id } } }
+          composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.runOnIdle {
+              model.chatMessages.value.any {
+                if (afterTool == ToolRecovery.Combined) it.idempotencyKey == "cli-assistant:$run" else it.id == note.id
+              }
+            }
+          }
           checkNotePosition()
+          if (afterTool == ToolRecovery.Combined) {
+            assertTrue(controller.refreshingReplies.value.isEmpty())
+            readerHeaderControl("Jump to latest").performClick()
+            composeRule.onNodeWithText("The final paragraph.", useUnmergedTree = true).assertIsDisplayed()
+          }
           return@withReaderHistory
         }
         if (otherRun != null) {

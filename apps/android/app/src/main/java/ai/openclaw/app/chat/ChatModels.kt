@@ -69,6 +69,7 @@ data class ChatMessage(
   @kotlinx.serialization.Transient val activity: List<ChatAgentActivity>? = null,
   @kotlinx.serialization.Transient val displayPosition: ChatHistoryPosition? = null,
   @kotlinx.serialization.Transient val narrationAfterId: String? = null,
+  @kotlinx.serialization.Transient val narrationPrefix: List<ChatMessage> = emptyList(),
   /** Canonical content for cache writes and connection retirement. */
   @kotlinx.serialization.Transient val privateCommandRedactedContent: List<ChatMessageContent>? = null,
 ) {

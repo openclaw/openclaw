@@ -2032,7 +2032,7 @@ private fun ChatMessageList(
     transcript = {
       CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
         ChatMessageDisclosure(
-          messages = messages,
+          messages = transcript,
           owner = fullMessageOwner,
           selectionGeneration = selectionGeneration,
           catalogRevision = gatewayCatalogRevision,
