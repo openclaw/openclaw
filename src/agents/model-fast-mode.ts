@@ -37,6 +37,7 @@ export function createModelSpeedPolicyResolver(params: {
   metadataSnapshot: PluginMetadataSnapshot;
   pluginRegistry?: PluginRegistry;
   isCurrent?: () => boolean;
+  ownerIsCurrent?: () => boolean;
 }) {
   const policies = withPluginCache(
     getPluginMetadataSnapshotCache(params.metadataSnapshot),
@@ -89,7 +90,10 @@ export function createModelSpeedPolicyResolver(params: {
     }
     const answer = { pluginId, resolve, context, support: resolve(context) };
     answers.set(key, answer);
-    recordServedFastModeSupport(pluginId, key, answer);
+    recordServedFastModeSupport(pluginId, key, {
+      ...answer,
+      ownerIsCurrent: params.ownerIsCurrent ?? catalog.isCurrent,
+    });
     return answer;
   };
   const prepare = (

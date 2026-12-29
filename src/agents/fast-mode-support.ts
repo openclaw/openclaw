@@ -12,9 +12,11 @@ export type FastModeQuestion = {
   support: boolean | undefined;
 };
 
+type ServedFastModeQuestion = FastModeQuestion & { ownerIsCurrent: () => boolean };
+
 export type ServedFastModeSupport = {
   pluginId: string;
-  questions: Map<string, FastModeQuestion>;
+  questions: Map<string, ServedFastModeQuestion>;
 };
 
 const catalogs = new Set<WeakRef<FastModeCatalog>>();
@@ -38,11 +40,20 @@ export function trackServedFastModeSupport(pluginId: string) {
 export function recordServedFastModeSupport(
   pluginId: string,
   key: string,
-  question: FastModeQuestion,
+  question: ServedFastModeQuestion,
 ): void {
   for (const served of servedByServices) {
     if (served.pluginId === pluginId) {
-      served.questions.set(key, { ...question });
+      releaseRetiredQuestions(served);
+      served.questions.set(key, question);
+    }
+  }
+}
+
+function releaseRetiredQuestions({ questions }: ServedFastModeSupport): void {
+  for (const [key, question] of questions) {
+    if (!question.ownerIsCurrent()) {
+      questions.delete(key);
     }
   }
 }
@@ -61,18 +72,16 @@ export function refreshFastModeQuestions(questions: Iterable<FastModeQuestion>):
   return changed;
 }
 
-export function publishChangedFastModeSupport({
-  pluginId,
-  questions,
-}: ServedFastModeSupport): void {
-  let changed = refreshFastModeQuestions(questions.values());
+export function publishChangedFastModeSupport(served: ServedFastModeSupport): void {
+  releaseRetiredQuestions(served);
+  let changed = refreshFastModeQuestions(served.questions.values());
   for (const tracked of catalogs) {
     const catalog = tracked.deref();
     if (!catalog?.isCurrent()) {
       catalogs.delete(tracked);
       continue;
     }
-    changed = catalog.refresh(pluginId) || changed;
+    changed = catalog.refresh(served.pluginId) || changed;
   }
   if (changed) {
     notifyPreparedModelRuntimePublication({

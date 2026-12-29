@@ -305,6 +305,7 @@ describe("startPluginServices", () => {
     ]);
     registry.providers.push({ pluginId: "plugin:test", source: "test", provider });
     const handle = await start(registry);
+    let ownerIsCurrent = true;
     const serve = () =>
       recordServedFastModeSupport("plugin:test", "question", {
         resolve: provider.resolveFastModeSupport,
@@ -314,6 +315,7 @@ describe("startPluginServices", () => {
           requestCapabilities: { endpointClass: "default", allowsAnthropicServiceTier: false },
         },
         support,
+        ownerIsCurrent: () => ownerIsCurrent,
       });
     await runJob();
     expect(published).not.toHaveBeenCalled();
@@ -339,6 +341,11 @@ describe("startPluginServices", () => {
     expect(published).not.toHaveBeenCalled();
     await runJob(() => {
       support = false;
+    });
+    expect(published).toHaveBeenCalledOnce();
+    ownerIsCurrent = false;
+    await runJob(() => {
+      support = true;
     });
     expect(published).toHaveBeenCalledOnce();
     await handle.stop();
