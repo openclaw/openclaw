@@ -19,7 +19,7 @@ function runDownload(overrides: Record<string, string>) {
     throw new Error("Docker signing-key download missing");
   }
   const command = [
-    'curl() { echo "$@"; }',
+    'curl() { printf "%s\\n" "$@"; }',
     recipe.replaceAll(/\\\n/gu, "").replace(/&&\s*$/u, ""),
   ].join("\n");
   return spawnSync("/bin/sh", ["-c", command], {
@@ -28,12 +28,11 @@ function runDownload(overrides: Record<string, string>) {
   });
 }
 
-it.each([
-  [connect, ""],
-  [connect, "2147001"],
-  [download, "0"],
-  [download, "1.5"],
-])("names invalid %s=%s and its supported range before curl", (name, value) => {
+it.each(
+  [connect, download].flatMap((name) =>
+    ["", "0", "1.5", "2147001", "99999999999999999999"].map((value) => ({ name, value })),
+  ),
+)("names invalid $name=$value and its supported range before curl", ({ name, value }) => {
   const result = runDownload({ [name]: value });
   expect(result.status).toBe(1);
   expect(result.stdout).toBe("");
@@ -41,13 +40,22 @@ it.each([
   expect(result.stderr).toContain("1 to 2147000");
 });
 
-it("passes both default and overridden timeouts to a single signing-key download", () => {
-  for (const [overrides, expected] of [
-    [{}, "--connect-timeout 10 --max-time 120"],
-    [{ [connect]: "1", [download]: "2147000" }, "--connect-timeout 1 --max-time 2147000"],
-  ] as const) {
-    const result = runDownload(overrides);
-    expect(result.status).toBe(0);
-    expect(result.stdout.trim().split("\n")).toEqual([expect.stringContaining(expected)]);
-  }
+it.each([
+  [{}, "10", "120"],
+  [{ [connect]: "1", [download]: "2147000" }, "1", "2147000"],
+  [{ [connect]: "2147000", [download]: "1" }, "2147000", "1"],
+] as const)("passes %j to a single signing-key download", (overrides, connectSec, downloadSec) => {
+  const result = runDownload(overrides);
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(result.stdout.trim().split("\n")).toEqual([
+    "-fsSL",
+    "--connect-timeout",
+    connectSec,
+    "--max-time",
+    downloadSec,
+    "https://download.docker.com/linux/debian/gpg",
+    "-o",
+    "/tmp/docker.gpg.asc",
+  ]);
 });

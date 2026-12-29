@@ -15,11 +15,13 @@ import {
   runUpdateStep,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
-import { formatSystemServiceAccountRefusal } from "../cli/update-cli/update-command-admit-service-account.js";
+import {
+  findSystemServicePackageUnit,
+  formatSystemServiceAccountRefusal,
+} from "../cli/update-cli/update-command-admit-service-account.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isBunRuntime, isNodeRuntime } from "../daemon/runtime-binary.js";
 import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
-import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
 import { gatewayServiceCommandMatchesRoot } from "../daemon/service-layout.js";
 import { execSystemctl } from "../daemon/systemd-exec.js";
 import {
@@ -29,6 +31,7 @@ import {
 } from "../daemon/systemd-service-account-command.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
+import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
 import { isSupportedBunVersion } from "../infra/runtime-guard.js";
 import { resolveEffectiveUpdateChannel } from "../infra/update-channels.js";
@@ -45,107 +48,95 @@ import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { prepareTimeoutMs, requireTimeLeft } from "./prepare-timeout.js";
 import { resolveTarget } from "./target.js";
 
-type StartupProbe = { deadline: number; timeoutMs: number; signal: AbortSignal };
-
-async function answersStarted(host: string, port: number, probe: StartupProbe): Promise<boolean> {
-  for (const request of [httpRequest, httpsRequest]) {
-    const leftMs = probe.deadline - Date.now();
-    if (leftMs <= 0 || probe.signal.aborted) {
-      return false;
-    }
-    const started = await new Promise<boolean | undefined>((resolve) => {
-      const req = request(
-        {
-          host,
-          port,
-          path: "/startupz",
-          agent: false,
-          rejectUnauthorized: false,
-          timeout: Math.min(probe.timeoutMs, leftMs),
-          signal: probe.signal,
-        },
-        (res) =>
-          void text(res)
-            .then((body) => res.statusCode === 200 && JSON.parse(body).status === "started")
-            .then(resolve, () => resolve(false)),
-      );
-      req.on("timeout", () => req.destroy());
-      req.on("error", () => resolve(undefined));
-      req.end();
-    });
-    if (started !== undefined) {
-      return started;
-    }
-  }
-  return false;
-}
-
-async function findStartedGatewayPort(
-  mainPid: string,
-  probe: StartupProbe,
-): Promise<number | undefined> {
-  const readProc = (file: string) => fs.readFile(file, "utf8").catch(() => "");
-  const listening = new Map<string, { host: string; port: number }>();
-  for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
-    const rows = await readProc(table);
-    for (const row of rows.split("\n").slice(1)) {
-      const fields = row.trim().split(/\s+/u);
-      const [address = "", port = ""] = (fields[1] ?? "").split(":");
-      const inode = fields[9];
-      if (fields[3] !== "0A" || !inode) {
-        continue;
-      }
-      const bytes = Buffer.from(address, "hex");
-      for (let word = 0; word < bytes.length; word += 4) {
-        bytes.subarray(word, word + 4).reverse();
-      }
-      const host = bytes.every((byte) => byte === 0)
-        ? bytes.length === 4
-          ? "127.0.0.1"
-          : "::1"
-        : bytes.length === 4
-          ? bytes.join(".")
-          : bytes.toString("hex").match(/.{4}/gu)!.join(":");
-      listening.set(inode, { host, port: Number.parseInt(port, 16) });
-    }
-  }
-  const children = await readProc(`/proc/${mainPid}/task/${mainPid}/children`);
-  for (const pid of [mainPid, ...children.split(/\s+/u).filter(Boolean)]) {
-    for (const fd of await fs.readdir(`/proc/${pid}/fd`).catch(() => [])) {
-      if (Date.now() >= probe.deadline) {
-        return undefined;
-      }
-      const link = await fs.readlink(`/proc/${pid}/fd/${fd}`).catch(() => "");
-      const socket = listening.get(/^socket:\[(\d+)\]$/u.exec(link)?.[1] ?? "");
-      if (socket && (await answersStarted(socket.host, socket.port, probe))) {
-        return socket.port;
-      }
-    }
-  }
-  return undefined;
-}
-
-async function restartUntilStarted(
-  unitName: string,
-  budgetMs: number,
-): Promise<{ port: number } | { failure: string }> {
+async function restartUntilStarted(unitName: string, budgetMs: number) {
   const startupMs = Math.max(0, Math.min(budgetMs, TRIAL_BUDGET_MS));
   const deadline = Date.now() + startupMs;
   const expired = `${unitName} did not start a Gateway within ${Math.ceil(startupMs / 60_000)} minutes.`;
-  const probe = {
-    deadline,
-    timeoutMs: resolveTimeoutMs("update.cli-system-service", 2_000),
-    signal: AbortSignal.timeout(startupMs),
-  };
+  const timeLeft = () => deadline - Date.now();
+  const timeoutMs = resolveTimeoutMs("update.cli-system-service", 2_000);
+  const signal = AbortSignal.timeout(startupMs);
+  const requestOptions = {
+    path: "/startupz",
+    agent: false,
+    rejectUnauthorized: false,
+    signal,
+  } as const;
+
+  async function answersStarted(host: string, port: number) {
+    for (const request of [httpRequest, httpsRequest]) {
+      const leftMs = timeLeft();
+      if (leftMs <= 0 || signal.aborted) {
+        return false;
+      }
+      const started = await new Promise<boolean | undefined>((resolve) => {
+        const req = request(
+          { ...requestOptions, host, port, timeout: Math.min(timeoutMs, leftMs) },
+          (res) =>
+            void text(res)
+              .then((body) => res.statusCode === 200 && JSON.parse(body).status === "started")
+              .then(resolve, () => resolve(false)),
+        );
+        req.on("timeout", () => req.destroy());
+        req.on("error", () => resolve(undefined));
+        req.end();
+      });
+      if (started !== undefined) {
+        return started;
+      }
+    }
+    return false;
+  }
+
+  async function findStartedGatewayPort(mainPid: string) {
+    const readProc = (file: string) => fs.readFile(file, "utf8").catch(() => "");
+    const listening = new Map<string, { host: string; port: number }>();
+    for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+      const rows = await readProc(table);
+      for (const row of rows.split("\n").slice(1)) {
+        const fields = row.trim().split(/\s+/u);
+        const [address = "", port = ""] = (fields[1] ?? "").split(":");
+        const inode = fields[9];
+        if (fields[3] !== "0A" || !inode) {
+          continue;
+        }
+        const bytes = Buffer.from(address, "hex");
+        for (let word = 0; word < bytes.length; word += 4) {
+          bytes.subarray(word, word + 4).reverse();
+        }
+        const host = bytes.every((byte) => byte === 0)
+          ? bytes.length === 4
+            ? "127.0.0.1"
+            : "::1"
+          : bytes.length === 4
+            ? bytes.join(".")
+            : bytes.toString("hex").match(/.{4}/gu)!.join(":");
+        listening.set(inode, { host, port: Number.parseInt(port, 16) });
+      }
+    }
+    const children = await readProc(`/proc/${mainPid}/task/${mainPid}/children`);
+    for (const pid of [mainPid, ...children.split(/\s+/u).filter(Boolean)]) {
+      for (const fd of await fs.readdir(`/proc/${pid}/fd`).catch(() => [])) {
+        if (timeLeft() <= 0) {
+          return undefined;
+        }
+        const link = await fs.readlink(`/proc/${pid}/fd/${fd}`).catch(() => "");
+        const socket = listening.get(/^socket:\[(\d+)\]$/u.exec(link)?.[1] ?? "");
+        if (socket && (await answersStarted(socket.host, socket.port))) {
+          return socket.port;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  const failed = (stderr: string) => ({ code: 1, stdout: "", stderr });
   const systemctl = async (args: string[]) => {
-    const leftMs = deadline - Date.now();
+    const leftMs = timeLeft();
     return leftMs <= 0
-      ? { code: 1, stdout: "", stderr: expired }
-      : execSystemctl(["--system", ...args], process.env, leftMs).catch((error: unknown) => ({
-          code: 1,
-          stdout: "",
-          stderr: formatErrorMessage(error),
-        }));
+      ? failed(expired)
+      : execSystemctl(["--system", ...args], process.env, leftMs).catch((error: unknown) =>
+          failed(formatErrorMessage(error)),
+        );
   };
   const restarted = await systemctl(["restart", unitName]);
   if (restarted.code !== 0) {
@@ -153,13 +144,10 @@ async function restartUntilStarted(
       failure: restarted.stderr.trim() || restarted.stdout.trim() || "systemctl restart failed",
     };
   }
-  const show = async () =>
-    parseKeyValueOutput(
-      (await systemctl(["show", unitName, "--property=ActiveState,MainPID,NRestarts"])).stdout,
-      "=",
-    );
+  const showArgs = ["show", unitName, "--property=ActiveState,MainPID,NRestarts"];
+  const show = async () => parseKeyValueOutput((await systemctl(showArgs)).stdout, "=");
   const started = await show();
-  while (Date.now() < deadline) {
+  while (timeLeft() > 0) {
     const unit = await show();
     if (
       unit.activestate !== "active" ||
@@ -168,8 +156,8 @@ async function restartUntilStarted(
     ) {
       return { failure: `${unitName} stopped during startup (${unit.activestate ?? "unknown"}).` };
     }
-    const port = await findStartedGatewayPort(unit.mainpid ?? "", probe);
-    const leftMs = deadline - Date.now();
+    const port = await findStartedGatewayPort(unit.mainpid ?? "");
+    const leftMs = timeLeft();
     if (leftMs <= 0) {
       break;
     }
@@ -195,11 +183,22 @@ export function confirmPackageDowngrade(
       });
 }
 
-export async function updateSystemServicePackage(
+export async function tryRunSystemServicePackageUpdate(
   opts: UpdateCommandOptions,
-  root: string,
-  unit: SystemdServiceAccountMismatch,
-): Promise<void> {
+): Promise<boolean> {
+  if (
+    opts.dryRun ||
+    opts.run ||
+    opts.sourceUpdate ||
+    process.env.OPENCLAW_UPDATE_POST_CORE === "1"
+  ) {
+    return false;
+  }
+  const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+  const unit = root && (await findSystemServicePackageUnit(process.env, root));
+  if (!root || !unit) {
+    return false;
+  }
   const deadline = Date.now() + (parseUpdateTimeoutMs(opts.timeout) ?? prepareTimeoutMs());
   const remaining = (cap = Infinity) =>
     Math.min(cap, requireTimeLeft(deadline, "System-service update timed out."));
@@ -225,25 +224,21 @@ export async function updateSystemServicePackage(
     );
   }
   if ((await gatewayServiceCommandMatchesRoot(root, unit)) !== true) {
-    const requested = normalizeTag(opts.tag) ?? "";
-    const refusal = formatSystemServiceAccountRefusal(
+    const spec = normalizeTag(opts.tag) ?? "";
+    const { message } = formatSystemServiceAccountRefusal(
       {
         root,
         installation: { packageManager: manager },
-        target: {
-          spec: requested,
-          source: path.isAbsolute(requested) ? "artifact" : "registry",
-          channel,
-        },
+        target: { spec, source: path.isAbsolute(spec) ? "artifact" : "registry", channel },
       },
       unit,
     );
-    process.stderr.write(`${refusal.message}\n`);
+    process.stderr.write(`${message}\n`);
     throw new ExpectedCliError({
-      message: refusal.message,
-      humanOutput: refusal.message,
+      message,
+      humanOutput: message,
       humanOutputWritten: true,
-      machineOutput: refusal.message,
+      machineOutput: message,
     });
   }
   const installTarget = await resolveGlobalInstallTarget({
@@ -341,15 +336,15 @@ export async function updateSystemServicePackage(
         ? undefined
         : async (activeRoot) => {
             const startedAt = Date.now();
-            const started = await restartUntilStarted(unitName, deadline - Date.now());
-            gatewayPort = "port" in started ? started.port : undefined;
+            const { port, failure } = await restartUntilStarted(unitName, deadline - Date.now());
+            gatewayPort = port;
             return {
               name: "service-start",
               command: `systemctl restart ${unitName}`,
               cwd: activeRoot,
               durationMs: Date.now() - startedAt,
-              exitCode: "port" in started ? 0 : 1,
-              stderrTail: "failure" in started ? started.failure : null,
+              exitCode: failure === undefined ? 0 : 1,
+              stderrTail: failure ?? null,
             };
           },
   });
@@ -416,4 +411,5 @@ export async function updateSystemServicePackage(
     defaultRuntime.log(message);
   }
   process.exitCode = 0;
+  return true;
 }

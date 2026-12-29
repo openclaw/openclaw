@@ -121,6 +121,9 @@ export async function updateInstallationMismatch(
   return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. ${owner && owner !== prefix ? "Another profile updated that shared installation, so this profile needs its own: https://docs.openclaw.ai/gateway/multiple-gateways#give-a-profile-its-own-installation" : `To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`}`;
 }
 
+const inspectGatewayOwner = (env: NodeJS.ProcessEnv, timeoutMs: number) =>
+  readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs });
+
 export async function isNodeOnlyUpdateInstallation(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
@@ -132,11 +135,7 @@ export async function isNodeOnlyUpdateInstallation(
   return (
     ((await resolveNodeService().hasInstalledDefinition?.({ env }).catch(ig)) === true ||
       (Boolean(savedNode?.gateway) && !(await mayConfigureLocalGateway(env)))) &&
-    (await readActiveGatewayLockIdentity({
-      env,
-      requireInspection: true,
-      timeoutMs: resolveTimeoutMs("update.installation-identity", 10_000),
-    })
+    (await inspectGatewayOwner(env, resolveTimeoutMs("update.installation-identity", 10_000))
       .then((owner) => !owner)
       .catch(ig)) === true
   );
@@ -311,14 +310,10 @@ async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, fo
     }
   }
   if (!target || forPin) {
-    owner = await readActiveGatewayLockIdentity({
+    owner = await inspectGatewayOwner(
       env,
-      requireInspection: true,
-      timeoutMs: resolveTimeoutMs(
-        "update.installation-identity.inspect-installation-owner",
-        10_000,
-      ),
-    });
+      resolveTimeoutMs("update.installation-identity.inspect-installation-owner", 10_000),
+    );
     if (owner) {
       const argv =
         owner.pid === process.pid

@@ -118,11 +118,10 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
     options: requestOptions,
     profile: "provider",
     prepare: async () => {
-      const sdkDefault = requestOptions?.client || requestOptions?.createClient ? 0 : 600_000;
       const timeoutMs =
         requestOptions?.timeoutMs ??
         getAiTransportHost().resolveModelRequestTimeoutMs(model) ??
-        (resolvePackageTimeoutMs("ai.anthropic-sdk-request", sdkDefault) || undefined);
+        (resolvePackageTimeoutMs("ai.anthropic-sdk-request", 0) || undefined);
       let client = requestOptions?.client;
       let isOAuthToken = false;
       let serverSideFallback = false;
@@ -241,7 +240,6 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
         const { default: Anthropic } = await (anthropicSdkModule ??= import("@anthropic-ai/sdk"));
         client = new Anthropic({
           ...clientOptions,
-          timeout: timeoutMs,
           apiKey: configuredApiKey,
           authToken,
           defaultHeaders,

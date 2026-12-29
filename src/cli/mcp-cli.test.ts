@@ -10,7 +10,6 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { createTempHomeEnv } from "../test-utils/temp-home.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
-import { probeMcpServersOrFail } from "./mcp-cli-probe.js";
 import {
   cleanupMcpCliTestState,
   createWorkspace,
@@ -611,6 +610,7 @@ it.each([
         }),
       );
     });
+    const { probeMcpServersOrFail } = await import("./mcp-cli-probe.js");
     await probeMcpServersOrFail({
       config: setting === undefined ? {} : { timeouts: { "cli.mcp-probe-initialize": setting } },
       servers,

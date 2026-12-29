@@ -280,9 +280,7 @@ describe("Dockerfile", () => {
       beforeDownload,
       "ARG DOCKER_GPG_CONNECT_TIMEOUT_SECONDS=10\n",
       "ARG DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS=120\n",
-      'for seconds in "$DOCKER_GPG_CONNECT_TIMEOUT_SECONDS" "$DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS"',
-      'case "$seconds" in ""|*[!0-9]*) exit 1',
-      '[ "$seconds" -gt 0 ] && [ "$seconds" -le 2147000 ] || exit 1',
+      'curl -fsSL --connect-timeout "$DOCKER_GPG_CONNECT_TIMEOUT_SECONDS"',
     );
     expect(beforeDownload).toMatch(
       /curl -fsSL --connect-timeout "\$DOCKER_GPG_CONNECT_TIMEOUT_SECONDS" --max-time "\$DOCKER_GPG_DOWNLOAD_TIMEOUT_SECONDS"$/u,

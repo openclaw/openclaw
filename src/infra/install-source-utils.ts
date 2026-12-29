@@ -75,6 +75,10 @@ async function runNpmMetadataCommand(
   });
 }
 
+function resolveNpmViewTimeoutMs(timeoutMs?: number): number {
+  return timeoutMs ?? resolveTimeoutMs("infra.install-source-utils.npm-spec-metadata", 60_000);
+}
+
 export async function loadNpmPackageVersions({
   packageName,
   timeoutMs,
@@ -86,7 +90,7 @@ export async function loadNpmPackageVersions({
 }): Promise<string[] | null> {
   const versions = await runNpmMetadataCommand(["view", packageName, "versions", "--json"], {
     ...commandOptions,
-    timeoutMs: Math.max(timeoutMs ?? 0, 60_000),
+    timeoutMs: resolveNpmViewTimeoutMs(timeoutMs),
   });
   if (versions.code !== 0) {
     return null;
@@ -168,9 +172,7 @@ export async function resolveNpmSpecMetadata(params: {
   const res = await runNpmMetadataCommand(
     ["view", params.spec, "name", "version", "dist.integrity", "dist.shasum", "openclaw", "--json"],
     {
-      timeoutMs:
-        params.timeoutMs ??
-        resolveTimeoutMs("infra.install-source-utils.npm-spec-metadata", 60_000),
+      timeoutMs: resolveNpmViewTimeoutMs(params.timeoutMs),
       signal: params.signal,
     },
   );

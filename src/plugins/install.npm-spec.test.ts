@@ -1202,12 +1202,21 @@ describe("installPluginFromNpmSpec", () => {
       }),
       { ...compatible, expectedDependencySpec: "2026.5.26" },
     ]);
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "infra.install-source-utils.npm-spec-metadata": 17_000 }),
+    );
     const result = await installNpm({
       spec: "@openclaw/whatsapp",
       mode: "update",
       logger: warningLogger(warnings),
     });
     assert(result.ok, JSON.stringify(result));
+    expect(
+      runCommandMock.mock.calls
+        .filter(([argv]) => npmCommandArgs(argv)?.[0] === "view")
+        .map(([, options]) => options.timeoutMs),
+    ).toEqual([17_000, 17_000, 17_000]);
     expect(result.npmResolution?.resolvedSpec).toBe("@openclaw/whatsapp@2026.5.26");
     expect(warnings.join("\n")).toContain("using newest compatible @openclaw/whatsapp@2026.5.26");
     expect(

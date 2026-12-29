@@ -16,13 +16,19 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import * as commandExec from "../../process/exec.js";
 import { isPidAlive } from "../../shared/pid-alive.js";
+import { createCommandResult } from "../../test-utils/process-result.js";
 import {
   clearCronJobActive,
   markCronJobActive,
   requestActiveCronJobCancellation,
 } from "../active-jobs.js";
+import { buildBackupScheduleJob } from "../backup-command.js";
 import { runCronCommandJob } from "../command-runner.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import * as proactiveReceipts from "../proactive-job-receipt.js";
@@ -67,6 +73,62 @@ function commandFixture(
   });
   return { job, state, sendCronWebhook, settle: () => command };
 }
+
+it.for([
+  [undefined, undefined, 600_000, 86_400_000],
+  [1_001, undefined, 600_000, 2_000],
+  [96_000_000, undefined, 600_000, 96_000_000],
+  [1_001, 45, 45_000, 45_000],
+  [1_001, 0, 2_147_483_647, 2_147_483_647],
+  [1_001, 86_400, 86_400_000, 86_400_000],
+] as const)(
+  "passes direct and scheduled backup waits to the process: setting=%s ms, saved=%s s",
+  async ([configured, savedSeconds, directMs, scheduledMs], { onTestFinished }) => {
+    using spawn = vi
+      .spyOn(commandExec, "runCommandWithTimeout")
+      .mockResolvedValue(createCommandResult());
+    const { job, state } = commandFixture("backup-timeout");
+    const backup = buildBackupScheduleJob({
+      mode: "offsite",
+      everyMs: 60_000,
+      location: "archive",
+      namespace: "test",
+      includeWorkspace: false,
+    });
+    if (backup.payload.kind !== "command") {
+      throw new Error("expected backup command");
+    }
+    job.declarationKey = backup.declarationKey;
+    job.delivery = backup.delivery;
+    job.payload =
+      savedSeconds === undefined
+        ? backup.payload
+        : { ...backup.payload, timeoutSeconds: savedSeconds };
+    onTestFinished(() => {
+      clearRuntimeConfigSnapshot();
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+    setRuntimeConfigSnapshot(
+      configured === undefined ? {} : { timeouts: { "cron.backup": configured } },
+    );
+
+    await expect(runCronCommandJob({ job })).resolves.toMatchObject({ status: "ok" });
+    await expect(
+      executeJobCoreWithTimeout(state, job, { migrationPending: false }),
+    ).resolves.toMatchObject({ status: "ok" });
+    expect(spawn).toHaveBeenNthCalledWith(
+      1,
+      expect.any(Array),
+      expect.objectContaining({ timeoutMs: directMs }),
+    );
+    expect(spawn).toHaveBeenNthCalledWith(
+      2,
+      expect.any(Array),
+      expect.objectContaining({ timeoutMs: scheduledMs }),
+    );
+  },
+);
 
 describe("scheduled command timeouts", () => {
   let receipts: FixtureReceiptChannel;

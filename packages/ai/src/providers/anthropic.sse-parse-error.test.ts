@@ -228,6 +228,62 @@ describe("Anthropic SDK host fetch wiring", () => {
     expect(hostFetch).not.toHaveBeenCalled();
   });
 
+  it.for([
+    ["omitted", undefined, undefined, undefined, undefined],
+    ["configured zero", 0, undefined, undefined, undefined],
+    ["configured null", null, undefined, undefined, undefined],
+    ["shorter setting", 2_000, undefined, undefined, 2_000],
+    ["longer setting", 700_000, undefined, undefined, 700_000],
+    ["explicit SDK default", 600_000, undefined, undefined, 600_000],
+    ["model over setting", 2_000, 40_000, undefined, 40_000],
+    ["call over model and setting", 700_000, 40_000, 7_000, 7_000],
+  ] as const)(
+    "uses the %s timeout for built-in and factory clients",
+    async ([, configured, modelMs, timeoutMs, expectedMs], { onTestFinished }) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "ai.anthropic-sdk-request": configured }));
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const sdkTimeoutSeconds: number[] = [];
+      const hostFetch = vi.fn<typeof fetch>((input, init) => globalThis.fetch(input, init));
+      const buildModelFetch = vi.fn(() => hostFetch);
+      configureAiTransportHost({ buildModelFetch, resolveModelRequestTimeoutMs: () => modelMs });
+      await withLoopback(
+        (request, response) => {
+          sdkTimeoutSeconds.push(Number(request.headers["x-stainless-timeout"]));
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.end(
+            WELL_FORMED_FRAMES.map(([event, data]) => `event: ${event}\ndata: ${data}\n\n`).join(
+              "",
+            ),
+          );
+          request.resume();
+        },
+        async (baseURL) => {
+          const model = makeModel(baseURL);
+          for (const factory of [false, true]) {
+            const result = await streamAnthropic(model, context, {
+              apiKey: "synthetic",
+              timeoutMs,
+              createClient: factory
+                ? (options) => new Anthropic({ ...options, apiKey: "synthetic", timeout: 90_000 })
+                : undefined,
+            }).result();
+            expect(result.stopReason).toBe("stop");
+          }
+          expect(hostFetch).toHaveBeenCalledTimes(2);
+          expect(buildModelFetch.mock.calls).toStrictEqual([
+            [model, expectedMs, undefined],
+            expectedMs === undefined ? [model] : [model, expectedMs],
+          ]);
+          expect(sdkTimeoutSeconds).toEqual(
+            expectedMs === undefined ? [600, 90] : [expectedMs / 1000, expectedMs / 1000],
+          );
+        },
+      );
+    },
+  );
+
   it("routes every non-Cloudflare client branch through the host fetch", async () => {
     const requests: CapturedRequest[] = [];
     await withLoopback(

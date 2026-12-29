@@ -119,11 +119,12 @@ async function workerFixture(
   const port = new EventEmitter();
   const send = vi.fn();
   Object.assign(port, { postMessage: send });
-  const end = vi.spyOn(pg.Client.prototype, "end").mockResolvedValue(undefined);
   const asyncClient: {
     connect(): Promise<unknown>;
+    end(): Promise<void>;
     query(query: string | pg.QueryConfig): Promise<pg.QueryResult>;
   } = pg.Client.prototype;
+  const end = vi.spyOn(asyncClient, "end").mockResolvedValue(undefined);
   const connect = vi.spyOn(asyncClient, "connect").mockResolvedValue(undefined);
   const query = vi.spyOn(asyncClient, "query").mockResolvedValue(result);
   vi.spyOn(pg.Client.prototype, "getTransactionStatus").mockReturnValue("I");

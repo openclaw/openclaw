@@ -70,21 +70,35 @@ afterEach(async () => {
   await state.cleanup();
 });
 
+const metadataKey = "infra.install-source-utils.npm-spec-metadata";
 it.each([
-  ["install", undefined, 300_000, 120_000, 120_000],
-  ["update", undefined, undefined, undefined, 120_000],
-  ["update", 37, 37, 37, 60_000],
+  [{ mode: "install" }, 300_000, 120_000, 120_000],
+  [{ mode: "update" }, undefined, undefined, 120_000],
+  [{ mode: "update", timeoutMs: 37 }, 37, 37, 60_000],
+  [{ mode: "install", config: { timeouts: { [metadataKey]: 15_000 } } }, 300_000, 120_000, 15_000],
+  [
+    {
+      mode: "update",
+      timeoutMs: 37,
+      workTimeoutMs: 11,
+      config: { timeouts: { [metadataKey]: 180_000 } },
+    },
+    11,
+    11,
+    180_000,
+  ],
+  [{ mode: "update", timeoutMs: 90_000, workTimeoutMs: null }, undefined, undefined, 90_000],
+  [{ mode: "update", timeoutMs: 0, config: { timeouts: { [metadataKey]: 0 } } }, 0, 0, 60_000],
 ] as const)(
-  "preserves %s work deadlines (timeout=%s, work=%s, planning=%s, metadata=%s)",
-  async (mode, timeoutMs, work, planning, metadata) => {
+  "preserves npm phase deadlines (%j, work=%s, planning=%s, metadata=%s)",
+  async (options, work, planning, metadata) => {
     const result = await installPluginFromNpmSpec({
       spec: "deadline-fixture@1.0.0",
       expectedPluginId: "deadline-fixture",
-      mode,
-      timeoutMs,
       npmDir: path.join(state.root, "npm"),
       extensionsDir: path.join(state.root, "extensions"),
       config: {},
+      ...options,
     });
     expect(result).toMatchObject({ ok: true });
     expect(commandTimeouts("view")).toEqual([metadata]);
