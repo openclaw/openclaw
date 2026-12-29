@@ -93,7 +93,7 @@ fallback model. See [Model failover](/concepts/model-failover).
 - The limits apply to one outage. A completed model response resets them.
 - Waits start around one second and grow, up to 60 seconds for rate limits and 30 seconds for other failures.
 - OpenClaw honors a wait stated by the provider, up to `retry.provider.maxRetryDelayMs`. A longer rate-limit wait moves to another profile or model. If none is left, you see the rate-limit error.
-- With a fallback available, retries stop once half of the run timeout is used, so the fallback has time to run.
+- With a fallback available, no new retry starts once half of the run timeout is used, so the fallback has time to run. A request already in progress is not cut off. This limit does not apply if you set `retry.provider.maxRetries` or a provider request timeout.
 - The run shows one retry indicator while it waits. You can cancel it.
 
 ### When the computer goes offline
@@ -154,11 +154,11 @@ These keys go in `settings.json`, not `openclaw.json`. Agent-wide settings, enab
 bundles, and trusted project settings are merged. A running session keeps the values
 it started with.
 
-| Key                              | Default              | Meaning                                                                                                                                  |
-| -------------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `retry.provider.maxRetries`      | See the limits above | Retries for temporary model failures. `0` turns them off. Rate limits stay capped at 15. Also applies to local Codex, Copilot, and Muse. |
-| `retry.provider.maxRetryDelayMs` | `60000`              | Longest provider-stated wait to honor. `0` removes the cap. Built-in runtime only.                                                       |
-| `retry.provider.timeoutMs`       | -                    | Model request timeout. Built-in runtime only.                                                                                            |
+| Key                              | Default              | Meaning                                                                                                                                                                                                                                                                                                      |
+| -------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `retry.provider.maxRetries`      | See the limits above | Retries for temporary model failures. `0` turns them off. Rate limits stay capped at 15. Also applies to local Codex, Copilot, and Muse.                                                                                                                                                                     |
+| `retry.provider.maxRetryDelayMs` | `60000`              | Longest provider-stated wait to honor. `0` removes the cap. Built-in runtime only.                                                                                                                                                                                                                           |
+| `retry.provider.timeoutMs`       | -                    | Wait for the model to start responding (response headers), per request in the built-in runtime. Applies to the OpenAI Chat and Responses, Anthropic, and Google Gemini APIs, but not Vertex AI or ChatGPT subscription models. Streaming stalls use the [model idle timeout](/concepts/agent-loop#timeouts). |
 
 `OPENCLAW_SDK_RETRY_MAX_WAIT_SECONDS=<seconds>` caps how long the Anthropic and
 OpenAI SDKs wait internally on `Retry-After` (default `60`). Set it to `0`, `false`,

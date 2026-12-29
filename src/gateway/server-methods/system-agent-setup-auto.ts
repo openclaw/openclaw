@@ -305,7 +305,6 @@ async function autoSetup(): Promise<SystemAgentSetupAutoResult> {
     if (
       codex &&
       (refreshLimit === undefined || ranked.indexOf(codex) < refreshLimit) &&
-      attempts.length < 4 &&
       (await activate(codex))
     ) {
       return result("activated", codex);

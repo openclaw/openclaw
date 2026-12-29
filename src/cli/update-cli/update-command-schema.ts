@@ -393,6 +393,7 @@ export async function previewUpdateCommand(params: {
         opts,
         {
           record: run,
+          printedWarning: prepared.nodeSecurityWarning,
           ...(!canReadHistory ? { readHistory: false } : {}),
         },
       );

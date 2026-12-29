@@ -453,7 +453,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     currentInboundContext?: CurrentInboundPromptContext,
     prepareInjection?: () => Promise<void>,
     onAccepted?: () => void,
-    timing?: "after-tool",
+    timing?: "after-tool" | "after-step",
   ): Promise<void> {
     if (text.startsWith("/")) {
       this.throwIfExtensionCommand(text);
@@ -591,7 +591,11 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       : promptMessage;
   }
 
-  private queueSteer(message: AgentMessage, text: string, timing?: "after-tool"): () => void {
+  private queueSteer(
+    message: AgentMessage,
+    text: string,
+    timing?: "after-tool" | "after-step",
+  ): () => void {
     this.trackQueuedUserMessage(message, "steering", text);
     const notifyAgent = this.agent.admitSteeringMessage(message, timing);
     return () => {

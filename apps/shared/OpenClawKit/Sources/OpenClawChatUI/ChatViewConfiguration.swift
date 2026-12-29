@@ -107,7 +107,7 @@ final class ChatExcerptFocus {
 
 /// Only an explicitly requested draft takes focus, after the covering drawer finishes closing.
 struct ChatNewDraftFocus: ViewModifier {
-    @Environment(\.openClawChatIsObscured) private var isObscured
+    @OpenClawChatObscured private var isObscured
     let composer: OpenClawChatComposer
 
     func body(content: Content) -> some View {

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { resolvePreviewPython } from "./lib/docs-preview-python.mjs";
+import { createStaticDirectoryServer } from "./lib/static-directory-server.mjs";
 import { buildCmdExeCommandLine, resolveWindowsCmdExePath } from "./windows-cmd-helpers.mjs";
 
 const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -78,34 +79,21 @@ if (build.status !== 0) {
   process.exit(build.status ?? 1);
 }
 if (!values["build-only"]) {
-  const python = resolvePreviewPython();
-  const server = spawn(
-    python.command,
-    [
-      ...python.args,
-      "-m",
-      "http.server",
-      values.port,
-      "--bind",
-      "127.0.0.1",
-      "--directory",
-      outputDir,
-    ],
-    { stdio: "inherit" },
-  );
-  server.on("error", (error) => {
-    console.error(
-      `Preview server could not start: ${error.message}. Install Python 3 or serve ${outputDir} locally.`,
+  try {
+    const server = await createStaticDirectoryServer(outputDir);
+    server.listen(Number(values.port), "127.0.0.1");
+    await once(server, "listening");
+    console.log(
+      `Docs preview: http://127.0.0.1:${values.port}/ — re-run this command after editing.`,
     );
+    for (const signal of ["SIGINT", "SIGTERM"]) {
+      process.once(signal, () => {
+        server.close();
+        server.closeAllConnections();
+      });
+    }
+  } catch (error) {
+    console.error(`Could not serve the docs preview on port ${values.port}: ${error.message}`);
     process.exitCode = 1;
-  });
-  for (const signal of ["SIGINT", "SIGTERM"]) {
-    process.on(signal, () => server.kill(signal));
   }
-  server.on("exit", (code, signal) => {
-    process.exitCode = code ?? (signal === "SIGINT" || signal === "SIGTERM" ? 0 : 1);
-  });
-  console.log(
-    `Docs preview: http://127.0.0.1:${values.port}/ — re-run this command after editing.`,
-  );
 }

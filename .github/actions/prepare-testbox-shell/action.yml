@@ -134,7 +134,7 @@ runs:
         fi
 
         # The image's SSH debug profile must not override command-selected cwd.
-        sudo python3 -I -S "$GITHUB_ACTION_PATH/preserve-command-cwd.py" \
+        sudo env -i /usr/local/bin/node "$GITHUB_ACTION_PATH/preserve-command-cwd.mjs" \
           /etc/profile.d/blacksmith.sh
 
         workspace="$(cd "$GITHUB_WORKSPACE" && pwd -P)"

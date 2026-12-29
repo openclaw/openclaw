@@ -1314,7 +1314,7 @@ extension OpenClawChatViewModel {
             if connected == false {
                 self.errorText = "not connected"
             } else if !history.cancelled {
-                self.reportChatLoadFailure(error)
+                self.reportChatLoadFailure(error, catchingUp: history.runIsPartial)
             }
             return
         }

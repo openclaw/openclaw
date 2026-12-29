@@ -43,6 +43,7 @@ import { logSessionTurnCreated } from "../../logging/diagnostic.js";
 import {
   isCronExecutionInputProvenance,
   internalTurnRunProjection,
+  readHiddenWakeSource,
 } from "../../sessions/input-provenance.js";
 import { turnInputRecorders } from "../../sessions/reply-operation-steered-input.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
@@ -192,12 +193,15 @@ async function executeAgentTurnInternalLoop(
         ? { onRestartResumeSaved: AsyncLocalStorage.bind(params.opts.onRestartResumeSaved) }
         : {}),
       sessionEventDelivery: resolveReplySessionEventDelivery(params.opts, params.followupRun.run),
+      privateParentCompletion:
+        params.followupRun.run.internalEventExecution?.privateParentCompletion,
       sessionEventScheduledOrigin: params.followupRun.run.internalEventExecution?.scheduledOrigin,
       sessionEventRequesterOrigin: params.followupRun.run.internalEventExecution?.requesterOrigin,
       sessionEventRequesterSteerEligible:
         params.followupRun.run.internalEventExecution?.requesterSteerEligible,
       execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
       resumesRunId: params.followupRun.run.internalEventExecution?.resumesRunId,
+      wakeSource: readHiddenWakeSource(params.followupRun.run.inputProvenance),
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }
@@ -585,8 +589,8 @@ async function executeAgentTurnInternalLoop(
   }
   const groupChat = isNonDirectConversationContext(params.sessionCtx);
   const showDetail = isProviderErrorDetailsEnabled(runtimeConfig, groupChat ? "group" : "direct");
-  const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null) =>
-    showDetail ? appendProviderErrorDetail(copy, raw, reason, undefined, groupChat) : copy;
+  const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null, code?: string) =>
+    showDetail ? appendProviderErrorDetail(copy, raw, reason, code, groupChat) : copy;
   if (groupChat || !showDetail) {
     for (const payload of runResult.payloads ?? []) {
       const metadata = getReplyPayloadMetadata(payload);
@@ -596,7 +600,7 @@ async function executeAgentTurnInternalLoop(
       const failure = metadata?.providerFailure;
       const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
       if (payload.isError && copy && (failure || copy !== payload.text)) {
-        payload.text = withDetail(copy, failure?.rawError, failure?.reason);
+        payload.text = withDetail(copy, failure?.rawError, failure?.reason, failure?.code);
       }
     }
   }

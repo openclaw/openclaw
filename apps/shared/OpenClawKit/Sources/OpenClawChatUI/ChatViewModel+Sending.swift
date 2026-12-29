@@ -600,15 +600,23 @@ extension OpenClawChatViewModel {
     }
 
     private func restorePickedDraft(_ draft: SendDraft) {
-        _ = self.cancelInputRecall()
-        if self.input.utf8.elementsEqual(draft.input.utf8), self.composerMentionPicks == draft.mentionPicks {
-            return
+        let history = self.inputHistoriesBySession[self.visibleComposerKey]
+        let picks = if let history, history.isRecalling {
+            history.stashedPicks
+        } else {
+            self.composerMentionPicks
         }
-        let combined = OpenClawChatComposerDraft.appending(self.input, to: draft.input)
-        let offset = combined.utf16.count - self.input.utf16.count
-        let picks = draft.mentionPicks + self.composerMentionPicks.map { $0.shifted(by: offset) }
-        self.input = combined
-        self.sessionPresence.mentionPicks = picks
+        var restoredPicks = picks
+        self.editComposerDraft { current in
+            if current.utf8.elementsEqual(draft.input.utf8), picks == draft.mentionPicks {
+                return current
+            }
+            let combined = OpenClawChatComposerDraft.appending(current, to: draft.input)
+            let offset = combined.utf16.count - current.utf16.count
+            restoredPicks = draft.mentionPicks + picks.map { $0.shifted(by: offset) }
+            return combined
+        }
+        self.sessionPresence.mentionPicks = restoredPicks
     }
 
     private func captureSendDraft(

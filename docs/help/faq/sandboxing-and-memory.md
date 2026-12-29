@@ -56,9 +56,11 @@ read_when:
   </Accordion>
 
   <Accordion title="Does semantic memory search require an OpenAI API key?">
-    No. The default is **OpenAI embeddings**, with an API key or, on some accounts, a Codex login. Run `openclaw memory status --deep` to check yours.
+    No. The default is **OpenAI embeddings**, with an API key or, on some accounts, a Codex login. `openclaw memory status --deep` checks the embedding provider, but it is offline-only: stop the Gateway through its service owner, wait for it to release state ownership, then run the command.
 
-    For local search, set `memory.search.provider: "local"`. See [Memory search](/concepts/memory-search) for all providers.
+    With the provider unset, set to `"auto"`, or set to `"local"`, memory search can return keyword results when no embedding provider is available. A configured `memory.search.fallback` may preserve semantic search after a primary-provider failure when OpenClaw can resolve and start the fallback and the existing index is compatible with it. An unresolved primary adapter can fail before fallback activation. If the fallback cannot read the index, OpenClaw keeps trying the primary and resumes semantic search only when the primary can use the existing index. See [provider-specific failure behavior](/concepts/memory-search#when-the-provider-is-missing-or-fails) and [provider selection and index recovery](/reference/memory-config#provider-selection).
+
+    On a fresh setup with `memory.search.provider: "local"` and no working fallback configured, search remains keyword-only until the managed embedding server is set up. For local semantic search, follow [Set up only local embeddings](/plugins/llama-cpp#set-up-only-local-embeddings), which configures the local provider before setting up the managed server and embedding model. See [Memory search](/concepts/memory-search) for other providers.
 
   </Accordion>
 </AccordionGroup>

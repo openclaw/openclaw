@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -9,6 +10,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { holdNextCronCreatorRead } from "./creator-channel.test-support.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
 import type { CronService } from "./service.js";
 import {
@@ -26,7 +28,7 @@ import type { CronServiceDeps } from "./service/state.js";
 import { onTimer } from "./service/timer.test-support.js";
 import * as cronStoreModule from "./store.js";
 import { loadCronStore } from "./store.js";
-import type { CronJob } from "./types.js";
+import type { CronJob, CronStoredJob } from "./types.js";
 
 const sqliteTransactionLabels = vi.hoisted(() => [] as string[]);
 
@@ -456,6 +458,266 @@ describe("CronService read operations", () => {
       }
     },
   );
+
+  function scriptFixture(withRoom: boolean) {
+    const sessionKey = "agent:ops:fork:report";
+    const script: CronStoredJob = {
+      ...futureJob("z-script"),
+      agentId: "ops",
+      enabled: false,
+      declarationKey: "agent:ops:daily-report",
+      owner: { agentId: "ops", sessionKey, accountId: "work" },
+      payload: { kind: "script", script: "return {};", toolsAllow: ["read"] },
+      delivery: { mode: "none" },
+      scheduledToolPolicy: {
+        version: 1,
+        mode: "account",
+        ownerSessionKey: sessionKey,
+        ownerAccountId: "work",
+      },
+      toolsAllowProvenance: {
+        version: 1,
+        source: "authenticated-requester",
+        callerOrigin: { kind: "local" },
+      },
+    };
+    const sessionStorePath = path.join(
+      path.dirname(storePath),
+      "..",
+      "agents",
+      "ops",
+      "sessions",
+      "sessions.json",
+    );
+    if (withRoom) {
+      replaceSessionEntrySync(
+        { sessionKey, agentId: "ops", storePath: sessionStorePath },
+        {
+          sessionId: "fork-session",
+          updatedAt: nowMs,
+          forkSource: {
+            sessionKey: "agent:ops:telegram:group:dev",
+            sessionId: "room-session",
+            conversationScope: { channel: "telegram", kind: "group", id: "dev" },
+          },
+        },
+      );
+    }
+    const precondition = vi.fn();
+    const validateJob = vi.fn();
+    const captureRuntimeAuthority = vi.fn(() => undefined);
+    const replace = (cron: CronService) =>
+      cron.add(
+        { ...script, enabled: true },
+        {
+          enabledExplicit: true,
+          scheduledToolPolicy: script.scheduledToolPolicy,
+          toolsAllowProvenance: script.toolsAllowProvenance,
+          captureRuntimeAuthority,
+          validateJob,
+        },
+      );
+    const enable = (cron: CronService) =>
+      cron.updateWithPrecondition(script.id, { enabled: true }, precondition, {
+        captureRuntimeAuthority,
+      });
+    return {
+      script,
+      sessionStorePath,
+      replace,
+      enable,
+      precondition,
+      validateJob,
+      captureRuntimeAuthority,
+    };
+  }
+
+  it.for(["status", "list", "update", "declaration"] as const)(
+    "commits a healthy run while %s waits for a creator conversation",
+    async (method, { signal }) => {
+      const mutating = method === "update" || method === "declaration";
+      const fixture = scriptFixture(mutating);
+      const { script, sessionStorePath } = fixture;
+      await writeCronStoreSnapshot({ storePath, jobs: [futureJob("healthy"), script] });
+      const isolated = createDeferredIsolatedRun();
+      const finished = vi.fn();
+      const { cron } = createService({
+        defaultAgentId: "main",
+        sessionStorePath,
+        runIsolatedAgentJob: isolated.runIsolatedAgentJob,
+        onEvent: (event) => {
+          if (event.action === "finished") {
+            finished(event.jobId);
+          }
+        },
+      });
+      await cron.start();
+      const run = cron.run("healthy", "force");
+      let held: ReturnType<typeof holdNextCronCreatorRead> | undefined;
+      let operation: Promise<unknown> | undefined;
+      try {
+        await withinTest(isolated.runStarted, signal);
+        held = holdNextCronCreatorRead();
+        operation = {
+          status: () => cron.status(),
+          list: () => cron.listPage({ includeDisabled: true, sortBy: "name", limit: 1 }),
+          update: () => fixture.enable(cron),
+          declaration: () => fixture.replace(cron),
+        }[method]();
+        await held.waitFor(operation, signal);
+        expect(fixture.captureRuntimeAuthority).not.toHaveBeenCalled();
+        isolated.completeRun({ status: "ok" });
+        await expect(
+          withTimeout(run, 5_000, { message: "Blocked finalization during " + method }),
+        ).resolves.toEqual({ ok: true, ran: true });
+        expect(finished).toHaveBeenCalledWith("healthy");
+        const { jobs } = await loadCronStore(storePath);
+        const saved = jobs.find((job) => job.id === "healthy");
+        expect(saved?.state.lastRunStatus).toBe("ok");
+        expect(saved?.state.runningAtMs).toBeUndefined();
+        if (mutating) {
+          held.release();
+          await expect(operation).resolves.toMatchObject({ id: script.id, enabled: true });
+          expect(fixture.precondition).toHaveBeenCalledTimes(method === "update" ? 1 : 0);
+          expect(fixture.validateJob).toHaveBeenCalledTimes(method === "declaration" ? 1 : 0);
+          expect(fixture.captureRuntimeAuthority).toHaveBeenCalledOnce();
+          const after = await loadCronStore(storePath);
+          expect(after.jobs).toMatchObject([
+            { id: "healthy", state: { lastRunStatus: "ok" } },
+            { id: script.id, enabled: true },
+          ]);
+        } else if (method === "status") {
+          await writeCronStoreSnapshot({
+            storePath,
+            jobs: [...jobs, { ...script, id: "later", declarationKey: undefined }],
+          });
+          held.release();
+          await expect(operation).resolves.toMatchObject({ jobs: 3, reauthorizationRequired: 2 });
+        } else {
+          await cron.add(futureJob("later"));
+          held.release();
+          await expect(operation).resolves.toMatchObject({
+            total: 3,
+            jobs: [{ id: "healthy", state: { lastRunStatus: "ok" } }],
+          });
+        }
+        expect(held.reads).toHaveBeenCalledTimes(method === "status" ? 2 : 1);
+      } finally {
+        held?.release();
+        isolated.completeRun({ status: "ok" });
+        try {
+          await operation;
+          await run;
+        } finally {
+          cron.stop();
+          await cron.waitForIdle();
+          await isolated.settle(run);
+        }
+      }
+    },
+  );
+
+  it.for(["update", "declaration", "stop", "default agent", "unavailable"] as const)(
+    "does not consume authority after a creator read races %s",
+    async (change, { signal }) => {
+      const fixture = scriptFixture(true);
+      await writeCronStoreSnapshot({ storePath, jobs: [fixture.script] });
+      let defaultAgentId = "main";
+      let available = true;
+      const { cron } = createService({
+        cronEnabled: false,
+        sessionStorePath: fixture.sessionStorePath,
+        resolveDefaultAgentId: () => defaultAgentId,
+        isAgentAvailable: () => available,
+      });
+      const held = holdNextCronCreatorRead();
+      const editing = change === "declaration" ? fixture.replace(cron) : fixture.enable(cron);
+      const rejected = expect(editing).rejects.toThrow(
+        change === "unavailable"
+          ? /needs its creator channel/
+          : change === "update" || change === "declaration"
+            ? /definition no longer matches/
+            : /changed before commit/,
+      );
+      let expectedName = fixture.script.name;
+      try {
+        await held.waitFor(editing, signal);
+        switch (change) {
+          case "stop":
+            cron.stop();
+            break;
+          case "default agent":
+            defaultAgentId = "another";
+            break;
+          case "unavailable":
+            available = false;
+            break;
+          default:
+            expectedName = "Edited by peer";
+            await withinTest(cron.update(fixture.script.id, { name: expectedName }), signal);
+        }
+      } finally {
+        held.release();
+        await rejected;
+      }
+      expect(fixture.captureRuntimeAuthority).not.toHaveBeenCalled();
+      expect(fixture.validateJob).not.toHaveBeenCalled();
+      expect(fixture.precondition).toHaveBeenCalledTimes(change === "declaration" ? 0 : 1);
+      expect((await loadCronStore(storePath)).jobs).toMatchObject([
+        { id: fixture.script.id, enabled: false, name: expectedName },
+      ]);
+    },
+  );
+
+  it("keeps a sibling read responsive while a delivery edit resolves the last channel", async ({
+    signal,
+  }) => {
+    const report = {
+      ...futureJob("report"),
+      delivery: { mode: "announce" as const, channel: "last", to: "room", accountId: "work" },
+    };
+    await writeCronStoreSnapshot({ storePath, jobs: [report, futureJob("sibling")] });
+    const entered = createDeferred();
+    const release = createDeferred();
+    const { cron } = createService({
+      resolveOriginDeliveryContext: async () => {
+        entered.resolve();
+        await release.promise;
+        return { channel: "telegram" };
+      },
+    });
+    const precondition = vi.fn();
+    const edit = cron.updateWithPrecondition(
+      report.id,
+      { delivery: { channel: "telegram", to: "room" } },
+      precondition,
+    );
+    try {
+      await withinTest(
+        Promise.race([
+          entered.promise,
+          edit.then(() => {
+            throw new Error("Missing delivery read");
+          }),
+        ]),
+        signal,
+      );
+      await expect(
+        withTimeout(cron.readJob("sibling"), 5_000, {
+          message: "Blocked read during delivery edit",
+        }),
+      ).resolves.toMatchObject({ id: "sibling" });
+    } finally {
+      release.resolve();
+      await edit;
+    }
+    expect(precondition).toHaveBeenCalledOnce();
+    expect((await edit).delivery).toMatchObject({
+      channel: "telegram",
+      accountId: "work",
+      to: "room",
+    });
+  });
 
   it("keeps list and status responsive after startup defers catch-up runs", async () => {
     const isolatedRun = createDeferredIsolatedRun();

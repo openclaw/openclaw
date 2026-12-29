@@ -4237,6 +4237,7 @@
     {"path":"apps/ios/Sources/LiveActivity/LiveActivityStateMapper.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ea5944dac09f07af","source":"Thinking"},
     {"path":"apps/ios/Sources/LiveActivity/LiveActivityStateMapper.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.78588b7c2fe4364e","source":"Waiting for %lld subagents"},
     {"path":"apps/ios/Sources/LiveActivity/LiveActivityStateMapper.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.2bffdefc2ee0c3ae","source":"Waiting for 1 subagent"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatMessageVisibleText.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.973b5a8ef9b802bb","source":"This message is too large to display here."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatComposerActivity.kt","kind":"ui-call","surface":"android","id":"native.android.fa9254978d4d9870","source":"Listening…"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatComposerActivity.kt","kind":"ui-call","surface":"android","id":"native.android.0b76795c113a2bcc","source":"Preparing attachments…"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatComposerActivity.kt","kind":"ui-call","surface":"android","id":"native.android.c474dead3eb75e11","source":"Queuing message…"},

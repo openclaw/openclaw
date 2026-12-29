@@ -55,6 +55,7 @@ export type ControlUiPluginOwner = {
   };
   selections: Map<ControlUiSurface, string | null>;
   activation?: { landing?: PluginLanding };
+  subscribers?: number;
   host: ControlUiHost;
 };
 
@@ -94,6 +95,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
   private ungranted: PluginControlUiModule[] = [];
 
   pendingLanding?: PluginLanding;
+  declare openPanelReference?: ControlUiPluginCapability["openPanelReference"];
   capabilityWarnings?: (owner: Omit<ControlUiPluginOwner, "host">) => PluginControlUiDiagnostic[];
   landing?: { page: AbortSignal; failure: AbortController };
   private pendingBuiltIn?: { account: string; surfaces: ControlUiSurface[] };
@@ -182,13 +184,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     return () => this.listeners.delete(listener);
   }
 
-  invalidate(owner: Omit<ControlUiPluginOwner, "host">): void {
-    if (!this.isCurrent(owner)) {
-      throw new Error("This plugin UI activation has ended.");
-    }
-    this.publish();
-  }
-
   start(): void {
     const context = this.getContext();
     const preload = () => {
@@ -223,9 +218,25 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
 
   private syncConnection(): void {
     const snapshot = this.getContext().gateway.snapshot;
-    const client = canCallGatewayMethod(snapshot, "plugins.controlUi.list", "operator.read")
-      ? snapshot.client
-      : null;
+    if (
+      this.client &&
+      this.client === snapshot.client &&
+      snapshot.phase === "reconnecting" &&
+      snapshot.hello &&
+      !snapshot.accessLost
+    ) {
+      if (this.connectionId !== null) {
+        this.connectionId = null;
+        this.refreshGeneration += 1;
+        this.cancelLoadingOwners();
+      }
+      return;
+    }
+    const client =
+      !snapshot.accessLost &&
+      canCallGatewayMethod(snapshot, "plugins.controlUi.list", "operator.read")
+        ? snapshot.client
+        : null;
     const connectionId =
       snapshot.phase === "connected" ? (snapshot.hello?.server?.connId ?? "") : null;
     const recoveryScope = readOfflineStorageScope({
@@ -233,11 +244,25 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       connected: snapshot.phase === "connected",
     });
     const previousScope = this.recoveryScope;
-    this.recoveryScope = recoveryScope;
+    if (
+      client &&
+      this.client === client &&
+      this.connectionId !== connectionId &&
+      (!previousScope || !recoveryScope || previousScope === recoveryScope)
+    ) {
+      this.connectionId = connectionId;
+      this.recoveryScope = recoveryScope ?? previousScope;
+      this.retireUnsubscribedOwners();
+      this.reloadAfterReconnect(client);
+      return;
+    }
+    this.recoveryScope =
+      recoveryScope ?? (client && this.client === client ? previousScope : undefined);
     const sameConnection = this.client === client && this.connectionId === connectionId;
     const firstScopeDuringLoad =
       previousScope === undefined && this.loadingCatalog === "pending" && !this.hasPlugins;
-    const retire = !sameConnection || (previousScope !== recoveryScope && !firstScopeDuringLoad);
+    const retire =
+      !sameConnection || (previousScope !== this.recoveryScope && !firstScopeDuringLoad);
     if (retire) {
       this.pendingLanding = undefined;
       if (this.client && (!sameConnection || previousScope)) {
@@ -282,17 +307,40 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     if (client) {
       const reuseBootstrap = this.firstConnection;
       this.firstConnection = false;
-      const reply = !reuseBootstrap && pendingReconnectReply(client);
-      if (reply) {
-        const generation = this.refreshGeneration;
-        void reply.then((resume) => {
-          if (resume && this.refreshGeneration === generation && !this.disposed) {
-            void this.refresh();
-          }
-        });
+      if (reuseBootstrap) {
+        void this.loadCatalog(true);
       } else {
-        void this.loadCatalog(reuseBootstrap);
+        this.reloadAfterReconnect(client);
       }
+    }
+  }
+
+  private reloadAfterReconnect(client: GatewayBrowserClient): void {
+    const reply = pendingReconnectReply(client);
+    if (!reply) {
+      void this.loadCatalog(false);
+      return;
+    }
+    const generation = this.refreshGeneration;
+    void reply.then((resume) => {
+      if (resume && this.refreshGeneration === generation && !this.disposed) {
+        void this.refresh();
+      }
+    });
+  }
+
+  private retireUnsubscribedOwners(): void {
+    let retired = false;
+    for (const [id, owner] of this.owners) {
+      if (!owner.subscribers) {
+        this.holdChoices(id);
+        this.owners.delete(id);
+        this.disposeOwner(owner);
+        retired = true;
+      }
+    }
+    if (retired) {
+      this.publish();
     }
   }
 
@@ -309,20 +357,41 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }
     const context = this.getContext();
     const generation = ++this.refreshGeneration;
-    for (const owner of this.loadingOwners) {
-      this.disposeOwner(owner);
-    }
-    this.loadingOwners.clear();
+    this.cancelLoadingOwners();
     this.catalogStatus = "pending";
     this.loadingCatalog = "pending";
-    this.inlineLabels.clear();
     this.publish();
     const current = () =>
       !this.disposed && this.client === client && this.refreshGeneration === generation;
     try {
       const sameOrigin = hasSameOriginGatewayTransport(client.gatewayUrl);
-      const [catalog, bootstrap] = await Promise.all([
-        client.request<PluginsControlUiCatalog>("plugins.controlUi.list", {}),
+      const [{ catalog, installed }, bootstrap] = await Promise.all([
+        client.request<PluginsControlUiCatalog>("plugins.controlUi.list", {}).then((listed) => {
+          const modules = new Map<string, PluginControlUiModule>();
+          for (const descriptor of listed.plugins) {
+            if (!modules.has(descriptor.pluginId)) {
+              modules.set(descriptor.pluginId, descriptor);
+            }
+          }
+          if (current()) {
+            this.inlineLabels.clear();
+            for (const view of listed.inlineViews ?? []) {
+              this.inlineLabels.set(view.pluginId + "/" + view.id + "@" + view.version, view.label);
+            }
+            for (const [id, owner] of this.owners) {
+              const next = modules.get(id);
+              if (
+                !next ||
+                (owner.deliveryIdentity ?? "gateway") !== controlUiPluginDeliveryIdentity(next)
+              ) {
+                this.owners.delete(id);
+                this.disposeOwner(owner);
+              }
+            }
+            this.publish();
+          }
+          return { catalog: listed, installed: modules };
+        }),
         sameOrigin
           ? context.config.refresh({
               ifNeeded: reuseBootstrap,
@@ -333,32 +402,9 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       if (!current()) {
         return;
       }
-      for (const descriptor of catalog.inlineViews ?? []) {
-        this.inlineLabels.set(
-          descriptor.pluginId + "/" + descriptor.id + "@" + descriptor.version,
-          descriptor.label,
-        );
-      }
       this.diagnostics = catalog.diagnostics;
       this.catalogStatus = "complete";
-      const installed = new Map<string, PluginControlUiModule>();
-      for (const descriptor of catalog.plugins) {
-        const { pluginId } = descriptor;
-        if (!installed.has(pluginId)) {
-          installed.set(pluginId, descriptor);
-        }
-      }
       this.loadingCatalog = installed;
-      for (const [id, owner] of this.owners) {
-        const next = installed.get(id);
-        if (
-          !next ||
-          (owner.deliveryIdentity ?? "gateway") !== controlUiPluginDeliveryIdentity(next)
-        ) {
-          this.owners.delete(id);
-          this.disposeOwner(owner);
-        }
-      }
       this.publish();
       const reports: PluginControlUiActivation[] = [];
       this.ungranted = [];
@@ -449,6 +495,13 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }
   }
 
+  private cancelLoadingOwners(): void {
+    for (const owner of this.loadingOwners) {
+      this.disposeOwner(owner);
+    }
+    this.loadingOwners.clear();
+  }
+
   private startGrantRenewal(): void {
     if (this.grantTimer !== null) {
       return;
@@ -485,6 +538,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         widgets: new Map(),
         inlineViews: new Map(),
         noticeViews: new Map(),
+        filePreviewRenderers: new Map(),
       },
       selections: new Map<ControlUiSurface, string | null>(),
       activation: {},
@@ -712,6 +766,28 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }
   }
 
+  private holdChoices(pluginId?: string): void {
+    for (const [surface, choice] of this.choices) {
+      if (!choice) {
+        continue;
+      }
+      const view = this.selectedReplacement(surface);
+      if (pluginId !== undefined && view?.pluginId !== pluginId) {
+        continue;
+      }
+      if (view) {
+        this.choices.set(surface, {
+          key: choice.key,
+          signal: null,
+          pluginId: view.pluginId,
+          deliveryIdentity: this.owners.get(view.pluginId)?.deliveryIdentity ?? "gateway",
+        });
+      } else {
+        this.choices.delete(surface);
+      }
+    }
+  }
+
   private retireOwners(keepChoices = false): void {
     this.refreshGeneration += 1;
     this.catalogStatus = "pending";
@@ -723,22 +799,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     const owners = [...this.owners.values(), ...this.loadingOwners];
     this.pluginDefaults.clear();
     if (keepChoices) {
-      for (const [surface, choice] of this.choices) {
-        if (!choice) {
-          continue;
-        }
-        const view = this.selectedReplacement(surface);
-        if (view) {
-          this.choices.set(surface, {
-            key: choice.key,
-            signal: null,
-            pluginId: view.pluginId,
-            deliveryIdentity: this.owners.get(view.pluginId)?.deliveryIdentity ?? "gateway",
-          });
-        } else {
-          this.choices.delete(surface);
-        }
-      }
+      this.holdChoices();
     } else {
       this.choices.clear();
     }

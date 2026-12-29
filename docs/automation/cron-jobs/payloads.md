@@ -60,7 +60,7 @@ The `--clear-*` flags apply to `automations edit` and cannot be combined with th
 - Without `--tools` (or with `*`), each run uses the owner session's current tool policy. Policy changes apply from the next run.
 - Jobs from a `read-only` owner session stay `read-only` and cannot use exec.
 - Jobs that spawn subagents still count toward `agents.defaults.subagents.maxSpawnDepth`.
-- A job an agent creates cannot use more tools than the turn that created it. An entry that matches no available tool fails the save and is named in the error; fix the name or runtime, or remove it. Scripts reach MCP only through servers their list names.
+- Agent-created jobs can use only tools available at creation. Fix the reported name or runtime, or remove unavailable tools. Scripts use only listed MCP servers.
 - If policy metadata is missing, reauthorize the job as a signed-in operator, or have its creator recreate it.
 - Scheduled turns can manage only their own job.
 - Starting a job manually does not give it the caller's extra permissions.
@@ -92,9 +92,15 @@ An agent-created job cannot use another conversation’s saved workspace or work
 
 #### Channel requesters and account-bound jobs
 
-A job created by a channel sender runs with that linked person's current role; a configured command owner keeps owner access. A sender without a linked profile gets `gateway.roles.default` and its sandbox.
+Linked senders use their current roles. Command owners retain owner access. Unlinked senders use `gateway.roles.default` and its sandbox.
 
-`openclaw automations status` counts jobs flagged `reauthorizationRequired`. From the creator's original signed-in chat, save the same `toolsAllow` with `toolsAllowMode: "exact"` to exclude defaults, or pause and recreate the job from the intended account. After one-time failures, choose **Run Now** or reschedule.
+If `last` fails, choose a `delivery.channel` configured for the job's account and set `delivery.to`.
+
+`openclaw automations status` counts `reauthorizationRequired` jobs. In the creator's original signed-in chat, resave `toolsAllow` with `toolsAllowMode: "exact"` to exclude `cron.defaultTools`. Visible non-MCP tools skip MCP discovery unless stream approval is required.
+
+Re-enable failed one-time jobs to retry, or reschedule first.
+
+If chat can't renew Gateway access, pause the job under **Automations**. Recreate it from the intended channel account. Schedule one-time replacements in advance.
 
 ### Inference account continuity
 

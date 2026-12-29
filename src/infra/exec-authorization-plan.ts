@@ -88,6 +88,7 @@ export type ExecAuthorizationPlan =
       reason: string;
       inspection?: ExecCommandSegment[] | "incomplete";
       loginOperand?: ExecCommandSegment;
+      reviewPlan?: ExecAuthorizationPlan;
       groups: [];
       operators: [];
     };
@@ -700,6 +701,7 @@ function unanalyzablePlan(params: {
   reason: string;
   inspection?: ExecCommandSegment[] | "incomplete";
   loginOperand?: ExecCommandSegment;
+  reviewPlan?: ExecAuthorizationPlan;
 }): ExecAuthorizationPlan {
   return {
     ok: false,
@@ -708,9 +710,31 @@ function unanalyzablePlan(params: {
     reason: params.reason,
     inspection: params.inspection,
     loginOperand: params.loginOperand,
+    reviewPlan: params.reviewPlan,
     groups: [],
     operators: [],
   };
+}
+
+function canBindLocalizedOutput(explanation: CommandExplanation): boolean {
+  const [step] = explanation.topLevelCommands;
+  if (!step || explanation.topLevelCommands.length !== 1 || hasCommandPrelude(step)) {
+    return false;
+  }
+  if (step.executable !== "echo") {
+    const format = step.argv[1];
+    if (
+      step.executable !== "printf" ||
+      !format ||
+      format.startsWith("-") ||
+      step.argvSource?.[1]?.startsWith('$"')
+    ) {
+      return false;
+    }
+  }
+  return explanation.risks.every(
+    (risk) => risk.kind === "dynamic-argument" && /^\$"[^"$`\\]*"$/u.test(risk.text),
+  );
 }
 
 async function planFromExplanation(params: {
@@ -719,6 +743,14 @@ async function planFromExplanation(params: {
   context: PlanningContext;
 }): Promise<ExecAuthorizationPlan> {
   const blockingRisk = hasBlockingRisk(params.explanation);
+  if (params.explanation.risks.some((risk) => risk.kind === "ambiguous-token-separator")) {
+    return unanalyzablePlan({
+      dialect: "posix-shell",
+      command: params.command,
+      reason: blockingRisk ?? "ambiguous-token-separator",
+      inspection: "incomplete",
+    });
+  }
   const [topLevelStep] = params.explanation.topLevelCommands;
   const canFallBackToExactWrapper =
     params.explanation.topLevelCommands.length === 1 &&
@@ -726,10 +758,15 @@ async function planFromExplanation(params: {
       topLevelStep &&
       shellWrapperRiskForStep(topLevelStep, params.explanation.risks) &&
       !params.explanation.shapes.includes("top-level-special-assignment") &&
-      !params.explanation.risks.some((risk) => risk.kind === "ambiguous-token-separator") &&
       !findUnanalyzableRisk(params.explanation, topLevelStep),
     );
-  if (!params.explanation.ok || !topLevelStep || (blockingRisk && !canFallBackToExactWrapper)) {
+  const bindOutput =
+    blockingRisk === "dynamic-argument" && canBindLocalizedOutput(params.explanation);
+  if (
+    !params.explanation.ok ||
+    !topLevelStep ||
+    (blockingRisk && !canFallBackToExactWrapper && !bindOutput)
+  ) {
     const inspection: ExecCommandSegment[] = [];
     for (const step of [
       ...params.explanation.topLevelCommands,
@@ -818,13 +855,23 @@ async function planFromExplanation(params: {
       transport: { kind: "direct" },
       risks: params.explanation.risks,
     });
-  return {
+  const plan: ExecAuthorizationPlan = {
     ok: true,
     dialect: "posix-shell",
     originalCommand: params.command,
     groups,
     operators: params.explanation.operators ?? [],
   };
+  if (bindOutput && !params.context.localFileBinding) {
+    return unanalyzablePlan({
+      dialect: plan.dialect,
+      command: params.command,
+      reason: blockingRisk,
+      inspection: topLevelSteps.map(({ segment }) => segment),
+      reviewPlan: plan,
+    });
+  }
+  return plan;
 }
 
 export async function planShellAuthorization(

@@ -6,6 +6,7 @@ import { isArchiveHeld, undoHeldArchive } from "../../components/session-archive
 import { t } from "../../i18n/index.ts";
 import { registerSessionNavigationEnglish } from "../../i18n/locales/en-session-navigation.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   readSessionMethodAccess,
@@ -291,6 +292,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
   protected readonly createSession = async (
     harnessUpdateSummary?: string,
     newCommandText?: string,
+    newCommandAttachments?: readonly ChatAttachment[],
   ): Promise<boolean> => {
     const state = this.state;
     if (
@@ -334,7 +336,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     const scope = { context, state, client, generation: this.connectionGeneration };
     const isCurrent = () =>
       this.isConnectionScopeCurrent(scope) && this.context.sessions === sessions;
-    if (!canCreateChatSession(state, preservesBoard ? undefined : newCommandText)) {
+    if (!canCreateChatSession(state)) {
       setChatError(state, t("chat.sendErrors.newSessionBusy"));
       return false;
     }
@@ -364,6 +366,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         createParams,
         harnessUpdateSummary,
         newCommandText,
+        newCommandAttachments,
         readCreateAccess,
         signal,
         isCurrent,
