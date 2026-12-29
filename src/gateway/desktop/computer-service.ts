@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { Value } from "typebox/value";
-import type { ComputerInvokeParams } from "../../../packages/gateway-protocol/src/schema/computer.js";
+import type {
+  ComputerInvokeParams,
+  GatewayDesktopStatus,
+} from "../../../packages/gateway-protocol/src/schema/computer.js";
 import { ComputerTakeControlParamsSchema } from "../../agents/tools/computer-tool-control.js";
 import { isComputerObservationAction } from "../../agents/tools/computer-tool-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -28,6 +31,7 @@ import {
   type ComputerHostExecutionClose,
 } from "./computer-protocol.js";
 import { isBundledDesktopProvider } from "./computer-provider.js";
+import { createDesktopTestFacts, readDesktopSetupStatus } from "./computer-setup-status.js";
 import { resolveGatewayComputerTarget } from "./computer-target.js";
 import type { HostDesktopService } from "./host-source.js";
 import type { DesktopComputerLease } from "./managed-linux.js";
@@ -37,6 +41,7 @@ const log = createSubsystemLogger("gateway/computer");
 export type GatewayComputerStatus = {
   configured: boolean;
   available: boolean;
+  desktop?: GatewayDesktopStatus;
   computerUse?: ComputerUseCapabilityDescriptor;
   error?: string;
 };
@@ -76,6 +81,7 @@ export function createGatewayComputerService(options: {
   getPluginRegistry(): PluginRegistry;
   hostDesktopService?: HostDesktopService;
 }) {
+  const desktopTests = createDesktopTestFacts();
   let current: HostRuntime | undefined;
   const admissions = new Map<string, Promise<void>>();
   const reload = Symbol("provider reload");
@@ -357,6 +363,7 @@ export function createGatewayComputerService(options: {
   };
 
   return {
+    desktopTests,
     async provisionDesktop(signal: AbortSignal) {
       const target = configuredDesktopTarget();
       const provider = configuredProvider();
@@ -406,6 +413,7 @@ export function createGatewayComputerService(options: {
       }
     },
     async reconcileRuntimePolicy() {
+      desktopTests.reconcile(options.getConfig());
       if (
         provisioning &&
         (provisioning.target !== configuredDesktopTarget() ||
@@ -448,7 +456,43 @@ export function createGatewayComputerService(options: {
     async status({
       probe = true,
       signal,
-    }: { probe?: boolean; signal?: AbortSignal } = {}): Promise<GatewayComputerStatus> {
+      includeDesktop,
+    }: {
+      probe?: boolean;
+      signal?: AbortSignal;
+      includeDesktop?: boolean;
+    } = {}): Promise<GatewayComputerStatus> {
+      if (includeDesktop) {
+        if (probe) {
+          throw new Error("Desktop details require passive status");
+        }
+        signal?.throwIfAborted();
+        const config = options.getConfig();
+        const runtime = current;
+        const ready = Boolean(
+          runtime?.computerUse &&
+          !runtime.closed &&
+          !runtime.assertLogin &&
+          runtime.process?.isCurrent() &&
+          runtime.desktopTarget === resolveGatewayComputerTarget(config) &&
+          runtime.provider.command === configuredProvider()?.command &&
+          !paused &&
+          !stopped,
+        );
+        const desktop = await readDesktopSetupStatus(config, desktopTests, ready, signal);
+        signal?.throwIfAborted();
+        if (config !== options.getConfig()) {
+          throw new Error("Gateway desktop settings changed. Refresh status.");
+        }
+        if (runtime !== current || runtime?.closed) {
+          desktop.availability = "unknown";
+        }
+        return {
+          configured: configuredProvider() !== undefined || config.desktop?.computer !== undefined,
+          available: desktop.availability === "available",
+          desktop,
+        };
+      }
       const result: GatewayComputerStatus = { configured: false, available: false };
       try {
         assertAvailable();

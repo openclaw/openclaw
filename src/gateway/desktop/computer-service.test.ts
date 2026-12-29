@@ -411,6 +411,46 @@ describe("Gateway computer service", () => {
     f.config.desktop = { computer: logicalId };
   }
 
+  it("projects desktop evidence only for the tested profile and target without launching", async () => {
+    const { resolveConfigPath } = await import("../../config/paths.js");
+    selectInteractive();
+    const platform = mockProcessPlatform("darwin");
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
+    const status = async () =>
+      (await f.service.status({ probe: false, includeDesktop: true })).desktop;
+    try {
+      expect(await status()).toMatchObject({
+        platform: "darwin",
+        target: "interactive",
+        selection: "on",
+        approval: "valid",
+        availability: "unknown",
+        lastTest: null,
+        actions: ["test", "off"],
+      });
+      f.service.desktopTests.record(f.config, resolveConfigPath(), {
+        outcome: "failed",
+        step: "accessibility",
+        atMs: 42,
+      });
+      const failed = await status();
+      expect(failed?.permissions).toContainEqual({ id: "accessibility", state: "missing" });
+      expect(failed?.lastTest).toEqual({ outcome: "failed", step: "accessibility", atMs: 42 });
+      expect(JSON.stringify(failed)).not.toContain(logicalId);
+      f.config.desktop = { computer: "different-selection" };
+      capture.mockResolvedValue(async () => false);
+      expect(await status()).toMatchObject({
+        approval: "missing",
+        availability: "unavailable",
+        lastTest: null,
+        actions: ["setup", "off"],
+      });
+      expect(startHost).not.toHaveBeenCalled();
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
   it("keeps the Gateway profile in desktop recovery commands", async () => {
     await withEnvAsync(
       { OPENCLAW_PROFILE: "example", OPENCLAW_CONTAINER_HINT: undefined },

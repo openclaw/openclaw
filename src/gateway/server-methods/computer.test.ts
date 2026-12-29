@@ -127,6 +127,23 @@ describe("Gateway computer RPC", () => {
     expect(owners[0]).toBe(owners[1]);
     expect(sideEffect).toHaveBeenCalledOnce();
   });
+  it("requires explicit passive discovery for desktop details", async () => {
+    const service = {
+      status: vi.fn(async () => ({ configured: false, available: false })),
+      invoke: vi.fn(),
+    };
+    for (const params of [{ includeDesktop: true }, { probe: true, includeDesktop: true }]) {
+      expect((await invoke("computer.status", params, service))?.[0]).toBe(false);
+    }
+    expect(service.status).not.toHaveBeenCalled();
+    expect(
+      (await invoke("computer.status", { probe: false, includeDesktop: true }, service))?.[0],
+    ).toBe(true);
+    expect(service.status).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ probe: false, includeDesktop: true }),
+    );
+  });
+
   it("keeps the status action list readable by older clients", async () => {
     const computerUse = computerCapabilities({ id: "test", label: "Desktop", generation: "test" }, [
       "type",
