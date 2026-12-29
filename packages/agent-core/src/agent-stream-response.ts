@@ -791,10 +791,13 @@ export async function streamAgentResponse(
               (item) => item.type === "toolCall" && !executedIds.has(item.id),
             );
           const heldToolResponse =
-            executedIds.size > 0 &&
-            (result.stopReason === "toolUse" || lastHeldIndex >= committedContentCount);
+            recoveryEnabled &&
+            (pendingTools || executedIds.size > 0) &&
+            (lastHeldIndex >= committedContentCount ||
+              (result.stopReason === "toolUse" && (recovering || !releasedText?.size)));
           const splitAtLastCall =
-            (recovering && (pendingTools || heldToolResponse)) ||
+            heldToolResponse ||
+            (recovering && pendingTools) ||
             hasHeldLead(recovering ? result.content : finalMessage.content);
           const unfinished = canRecoverToolCalls && finalMessage.endTurn === false;
           const hold = unfinished || splitAtLastCall || shouldHoldForSettlement(result.content);

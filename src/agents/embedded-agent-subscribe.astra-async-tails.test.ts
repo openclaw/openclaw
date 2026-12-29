@@ -387,7 +387,7 @@ it.each(
         { lookup: "none", outcome: "unfinished" },
         { lookup: "none", outcome: "tools-removed" },
         ...(["sync", "async"] as const).flatMap((lookup) =>
-          (["unfinished", "followup", "lead-only", "terminal", "silent"] as const).map(
+          (["fresh", "unfinished", "followup", "lead-only", "terminal", "silent"] as const).map(
             (outcome) => ({
               lookup,
               outcome,
@@ -400,6 +400,7 @@ it.each(
 )(
   "settles $outcome recovery text after the last call ($blockReplyBreak, lookup=$lookup)",
   async ({ blockReplyBreak, lookup, outcome }) => {
+    const fresh = outcome === "fresh";
     const terminal = outcome === "terminal" || outcome === "silent";
     const sent: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
@@ -436,6 +437,14 @@ it.each(
             ? { context: { ...context, tools: [] } }
             : undefined,
         streamFn: (_model, context) => {
+          if (fresh) {
+            return requests.length === 1
+              ? responsesStream("resp_fresh", [
+                  { ...lookupCall, async: lookup === "async" },
+                  finalAnswer("msg_progress", "Still checking.", null),
+                ])
+              : responsesStream("resp_answer", answer);
+          }
           if (requests.length === 1) {
             return responsesStream(
               "resp_prior",
@@ -496,8 +505,8 @@ it.each(
     });
     await agent.prompt("Check the counter.");
     expect(sent).toEqual(outcome === "silent" ? [] : [answer]);
-    expect(requests).toHaveLength(terminal ? 3 : 4);
-    expect(reads).toHaveLength(19);
+    expect(requests).toHaveLength(fresh ? 2 : terminal ? 3 : 4);
+    expect(reads).toHaveLength(fresh ? 0 : 19);
     expect(lookups).toEqual(lookup === "none" ? [] : ["lookup"]);
     if (terminal) {
       expect(agent.state.messages.at(-1)).toMatchObject({
@@ -508,7 +517,7 @@ it.each(
       return;
     }
     if (lookup !== "none") {
-      expect(requests[3]).toContainEqual(
+      expect(requests.at(-1)).toContainEqual(
         expect.objectContaining({
           role: "toolResult",
           toolName: "lookup",
@@ -553,7 +562,7 @@ it.each(
       }
     }
     expect(savedRow).toEqual(snapshot);
-    expect(requests[3]).toContainEqual(
+    expect(requests.at(-1)).toContainEqual(
       expect.objectContaining({
         role: "assistant",
         endTurn: false,
