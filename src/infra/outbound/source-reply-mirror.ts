@@ -549,10 +549,12 @@ export async function mirrorDeliveredSourceReplyToTranscript(
             ? {
                 assertCurrent: () => params.abortSignal?.throwIfAborted(),
                 prepareDisplayContent: async () => {
+                  const { applyRefusedReplyMedia } =
+                    await import("../../auto-reply/reply/reply-media-paths.js");
                   const { assistantContent } = await contentRuntime.buildAssistantReplyContent({
                     sessionKey: params.sessionKey,
                     agentId: params.agentId,
-                    payloads: plan.map(({ payload }) => payload),
+                    payloads: plan.map(({ payload }) => applyRefusedReplyMedia(payload)),
                     mediaAccess: params.mediaAccess,
                     assertCurrent: () => params.abortSignal?.throwIfAborted(),
                     abortSignal: params.abortSignal,

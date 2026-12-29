@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -402,5 +403,34 @@ it.each([
             attachment: { code: "delivery-failed", label: "report.pdf" },
           },
     ]);
+  }),
+);
+
+it.each([
+  ["media", [{ type: "image", alt: "chart.png" }]],
+  [
+    "text",
+    [{ type: "attachment_error", attachment: { code: "delivery-failed", label: "chart.png" } }],
+  ],
+] as const)("mirrors an image that the channel reported as %s", (kind, expected) =>
+  withOpenClawTestState({ label: "source-reply-image" }, async ({ workspaceDir }) => {
+    const chart = path.join(workspaceDir, "chart.png");
+    await fs.writeFile(chart, createSolidPngBuffer(2, 2, { r: 24, g: 64, b: 128 }));
+    await expect(
+      mirrorDeliveredSourceReplyToTranscript({
+        ...direct,
+        deliveredPayload: { ok: true, messageId: "sent-1" },
+        deliveredPayloads: [
+          setReplyPayloadMetadata(
+            { mediaUrl: chart },
+            { mediaDeliveryOutcomes: new Map([[chart, kind === "media" ? "sent" : "not_sent"]]) },
+          ),
+        ],
+        mediaAccess: { localRoots: [workspaceDir] },
+      }),
+    ).resolves.toBe(true);
+
+    const prepareDisplayContent = transcriptMocks.append.mock.lastCall?.[0]?.prepareDisplayContent;
+    await expect(prepareDisplayContent?.()).resolves.toMatchObject(expected);
   }),
 );

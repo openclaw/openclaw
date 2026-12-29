@@ -650,6 +650,20 @@ export function applyPreparedReplyMedia(
   });
 }
 
+export function applyRefusedReplyMedia(payload: ReplyPayload): ReplyPayload {
+  const outcomes = getReplyPayloadMetadata(payload)?.mediaDeliveryOutcomes;
+  const refused = resolveSendableOutboundReplyParts(payload).mediaUrls.filter(
+    (url) => outcomes?.get(normalizeMediaReferenceForComparison(url)) === "not_sent",
+  );
+  return applyPreparedReplyMedia(
+    payload,
+    refused.map((source, index) => ({
+      source,
+      outcome: { failure: createReplyMediaFailure(source, index, undefined) },
+    })),
+  );
+}
+
 export function createReplyMediaPathNormalizer(
   params: Parameters<typeof createReplyMediaSourcePreparer>[0],
   readSource?: CapturedSessionEntryReadSource,

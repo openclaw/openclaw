@@ -481,13 +481,12 @@ export async function deliverOutboundPayloadsCore(
           );
           continue;
         }
-        if (payloadSummary.mediaUrls.length === 1 || deliveryHandler.supportsMediaPayload) {
-          recordMediaDeliveryOutcomes(
-            mediaDeliveryOutcomes,
-            payloadSummary.mediaUrls,
-            results.slice(beforeCount),
-          );
-        }
+        recordMediaDeliveryOutcomes(
+          mediaDeliveryOutcomes,
+          payloadSummary.mediaUrls,
+          results.slice(beforeCount),
+          deliveryHandler,
+        );
       } else if (payloadSummary.mediaUrls.length === 0) {
         if (deliveryHandler.sendFormattedText) {
           await recordIdentifiedDeliveryResults(
@@ -541,6 +540,7 @@ export async function deliverOutboundPayloadsCore(
             mediaDeliveryOutcomes,
             [unit.mediaUrl],
             results.slice(resultIndex),
+            deliveryHandler,
           );
           if (recorded) {
             mediaMessageIds.first ??= delivery.messageId;

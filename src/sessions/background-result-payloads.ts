@@ -131,8 +131,9 @@ async function buildResultDisplayContent(params: {
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }): Promise<Record<string, unknown>[]> {
+  const { applyRefusedReplyMedia } = await import("../auto-reply/reply/reply-media-paths.js");
   const documentReferences = new Map<string, Record<string, unknown>>();
-  const displayPayloads = params.payloads.map((payload) => {
+  const displayPayloads = params.payloads.map(applyRefusedReplyMedia).map((payload) => {
     const documentNames: string[] = [];
     const media = collectReplyMediaEntries(payload).filter(({ url, attachment }) => {
       const mimeType = attachment?.mimeType ?? mimeTypeFromFilePath(url);

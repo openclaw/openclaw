@@ -356,7 +356,7 @@ it("tells accepted files from refused ones in a persistent session's own convers
       {
         type: "attachment_error",
         attachment: {
-          code: "file-too-large",
+          code: "delivery-failed",
           kind: "image",
           label: "refused.gif",
           mimeType: "image/gif",

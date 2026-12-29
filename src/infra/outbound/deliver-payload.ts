@@ -46,17 +46,22 @@ export function recordMediaDeliveryOutcomes(
   outcomes: Map<string, ReplyMediaDeliveryOutcome>,
   mediaUrls: readonly string[],
   results: readonly OutboundDeliveryResult[],
+  handler: Pick<ChannelHandler, "alwaysUploadsMedia" | "supportsMediaPayload">,
 ): void {
   const kinds = results.flatMap(({ receipt }) =>
     receipt?.parts.length ? receipt.parts.map(({ kind }) => kind) : ["unknown"],
   );
   const sentCount = kinds.filter((kind) => kind === "media" || kind === "voice").length;
   const textOnly = kinds.length > 0 && kinds.every((kind) => kind === "text");
+  const reportsEachFile = mediaUrls.length === 1 || handler.supportsMediaPayload;
   for (const url of mediaUrls) {
     const key = normalizeMediaReferenceForComparison(url);
-    if (sentCount >= mediaUrls.length) {
+    if (reportsEachFile && sentCount >= mediaUrls.length) {
       outcomes.set(key, "sent");
-    } else if (textOnly && !hasHttpUrlPrefix(key)) {
+    } else if (
+      textOnly &&
+      (handler.alwaysUploadsMedia || (reportsEachFile && !hasHttpUrlPrefix(key)))
+    ) {
       outcomes.set(key, "not_sent");
     }
   }

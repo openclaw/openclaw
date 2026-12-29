@@ -347,6 +347,7 @@ function createPluginHandler(
       (durableFinal?.capabilities ?? outbound?.deliveryCapabilities?.durableFinal)?.payload ===
         true &&
       supportsUnknownSendKind("payload"),
+    alwaysUploadsMedia: outbound?.alwaysUploadsMedia,
     sanitizeText: outbound?.sanitizeText
       ? (payload) =>
           outbound.sanitizeText!({
