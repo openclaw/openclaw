@@ -93,6 +93,7 @@ import {
   resolveGatewayCredentialsForUrlEdit,
 } from "./settings.ts";
 import { createSidebarAttentionStore } from "./sidebar-attention-store.ts";
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
 import { createStartupLifecycle, type StartupStep } from "./startup-lifecycle.ts";
 import { bindUpdateConfigWriteInterlock } from "./update-config-interlock.ts";
 import { openUpdateFailureTriage } from "./update-triage.ts";
@@ -341,14 +342,22 @@ export function bootstrapApplication(
   const stopConfigWriteSuspension = bindUpdateConfigWriteInterlock(overlays, runtimeConfig);
   let loadingUpdateToast = false;
   async function startUpdateToast() {
-    const { bindUpdateToast } = await import("./update-toast.ts");
+    const { bindUpdateToast } = await retryControlUiImport(
+      () => import("./update-toast.ts"),
+      startupLifecycle.signal,
+    );
     startupLifecycle.signal.throwIfAborted();
     const stop = bindUpdateToast(gateway, overlays, startsApplicationRouter);
     stopUpdateToast();
     return stop;
   }
-  const stopUpdateToast = overlays.subscribe(({ updateRun }) => {
-    if (!loadingUpdateToast && updateRun?.origin.noticeSurface === "app") {
+  const stopUpdateToast = overlays.subscribe(({ updateRun, updateRunAcknowledged }) => {
+    if (
+      !loadingUpdateToast &&
+      !updateRunAcknowledged &&
+      updateRun?.origin.noticeSurface === "app" &&
+      updateRun.status !== "succeeded"
+    ) {
       loadingUpdateToast = true;
       startupLifecycle.trackDisposer(startUpdateToast(), (error) => {
         loadingUpdateToast = false;
