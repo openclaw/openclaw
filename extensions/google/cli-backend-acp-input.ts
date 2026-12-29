@@ -50,13 +50,14 @@ function settingsFiles(cwd: string): string[] {
   return [
     path.join(home, ".gemini", "settings.json"),
     system,
-    path.join(path.dirname(system), "system-defaults.json"),
+    process.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH ||
+      path.join(path.dirname(system), "system-defaults.json"),
     path.join(cwd, ".gemini", "settings.json"),
     ...extensionHooks,
   ];
 }
 
-const SANDBOX_SETTING = /"sandbox"\s*:\s*(?:true|"(?!false")[^"]+")/;
+const SANDBOX_SETTING = /"sandbox"\s*:\s*(?:true|"(?!false")[^"]+"|\{[^}]*"enabled"\s*:\s*true)/;
 
 export function canUseGeminiCliAcp(cwd: string): boolean {
   const sandbox = process.env.GEMINI_SANDBOX?.trim().toLowerCase();

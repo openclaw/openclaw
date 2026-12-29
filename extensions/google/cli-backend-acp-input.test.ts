@@ -81,12 +81,14 @@ describe("Gemini CLI image turns", () => {
   beforeEach(() => {
     vi.stubEnv("GEMINI_CLI_HOME", "/nonexistent/openclaw-gemini-acp-test-home");
     vi.stubEnv("GEMINI_SANDBOX", "");
+    vi.stubEnv("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", "/nonexistent/openclaw-gemini-acp-defaults.json");
     vi.stubEnv("GEMINI_CLI_SYSTEM_SETTINGS_PATH", "/nonexistent/openclaw-gemini-acp-system.json");
   });
 
   it.each([
     { label: "tool hooks", settings: { hooks: { BeforeTool: [{ matcher: "*", hooks: [] }] } } },
     { label: "a sandbox", settings: { tools: { sandbox: "docker" } } },
+    { label: "an enabled sandbox object", settings: { tools: { sandbox: { enabled: true } } } },
   ])("keeps the file route when workspace Gemini settings define $label", async ({ settings }) => {
     await withTempDir("openclaw-gemini-acp-ws-", async (cwd) => {
       await fs.mkdir(path.join(cwd, ".gemini"));
@@ -311,5 +313,20 @@ describe("Gemini CLI image turns", () => {
     });
     expect(result).toMatchObject({ type: "result", status: "success" });
     expect(result).not.toHaveProperty("stats");
+  });
+
+  it("keeps the file route when system defaults from GEMINI_CLI_SYSTEM_DEFAULTS_PATH define tool hooks", async () => {
+    await withTempDir("openclaw-gemini-acp-defaults-", async (dir) => {
+      const defaults = path.join(dir, "defaults.json");
+      await fs.writeFile(defaults, JSON.stringify({ hooks: { BeforeTool: [] } }));
+      vi.stubEnv("GEMINI_CLI_SYSTEM_DEFAULTS_PATH", defaults);
+      expect(
+        buildGoogleGeminiCliBackend().openInputSession?.({
+          prompt: "look",
+          images: [image],
+          cwd: dir,
+        }),
+      ).toBeUndefined();
+    });
   });
 });
