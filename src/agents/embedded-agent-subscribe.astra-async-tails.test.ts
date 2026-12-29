@@ -672,6 +672,78 @@ it.each([
   },
 );
 
+it("keeps tool history and usage when Stop interrupts a cleared deferred call", async () => {
+  const sent: string[] = [];
+  const { emit, subscription } = createSubscribedSessionHarness({
+    runId: "stop-cleared",
+    blockReplyBreak: "text_end",
+    onBlockReply: async ({ text }) => {
+      if (text) {
+        sent.push(text);
+      }
+    },
+  });
+  onTestFinished(() => subscription.unsubscribe());
+  const reads: string[] = [];
+  const read = { ...makeTool("read", reads), parameters: Type.Object({ path: Type.String() }) };
+  const call = {
+    type: "toolCall" as const,
+    name: "read",
+    id: "cleared",
+    arguments: { path: "counter.txt" },
+  };
+  const result = makeAssistantMessage([call, { type: "text", text: answer }]);
+  let cleared = false;
+  const { agent, requests, events } = captureAgent([], {
+    resolveDeferredTool: ({ toolCall }) => {
+      if (toolCall.id !== call.id) {
+        return read;
+      }
+      cleared = true;
+      return { ...read, repeatable: true };
+    },
+    streamFn: () =>
+      requests.length === 1
+        ? completedResponse(
+            makeAssistantMessage(
+              Array.from({ length: 19 }, (_, i) => ({ ...call, id: "read_" + i })),
+            ),
+          )
+        : completedResponse({
+            ...result,
+            usage: { ...result.usage, input: 100, output: 20, totalTokens: 120 },
+          }),
+  });
+  setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+  agent.subscribe(async (event) => {
+    emit(event);
+    await subscription.waitForPendingEvents();
+    if (
+      event.type === "message_start" &&
+      event.message.role === "assistant" &&
+      requests.length === 2 &&
+      cleared
+    ) {
+      agent.abort();
+    }
+  });
+  await agent.prompt("Check the counter.");
+  expect(cleared).toBe(true);
+  expect(requests).toHaveLength(2);
+  expect(reads).toHaveLength(19);
+  expect(sent).toEqual([]);
+  const assistants = agent.state.messages.filter((m) => m.role === "assistant");
+  expect(assistants.filter((m) => m.stopReason === "aborted")).toHaveLength(1);
+  expect(assistants.at(-1)).toMatchObject({ stopReason: "aborted", usage: { totalTokens: 120 } });
+  expect(assistants.flatMap((m) => m.content)).toContainEqual(
+    expect.objectContaining({ id: call.id, type: "toolCall" }),
+  );
+  expect(agent.state.messages).toContainEqual(
+    expect.objectContaining({ role: "toolResult", toolCallId: call.id, isError: true }),
+  );
+  expect(events.findLast((e) => e.type === "turn_end")?.message).toEqual(assistants.at(-1));
+});
+
 it.each(["resolution", "attachment", "completion"])(
   "retains completed request usage without publishing the answer after fatal tool %s",
   async (stage) => {

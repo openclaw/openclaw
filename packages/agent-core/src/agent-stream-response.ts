@@ -427,14 +427,18 @@ export async function streamAgentResponse(
             usage: message.usage,
           });
         };
+        const startFragment = async (message: AssistantMessage) => {
+          partialIndex = context.messages.push(message) - 1;
+          await emit({ type: "message_start", message: { ...message } });
+          return partialIndex;
+        };
         const commitFragment = async (
           fragment: AssistantMessage,
           delivery?: "prefix" | "progress",
         ) => {
           let message = settleAnswer(fragment);
           if (partialIndex === undefined) {
-            const index = context.messages.push(message) - 1;
-            await emit({ type: "message_start", message: { ...message } });
+            const index = await startFragment(message);
             if (signal?.aborted) {
               message = settleAnswer(message);
               context.messages[index] = message;
@@ -483,9 +487,7 @@ export async function streamAgentResponse(
               }
               const message = event.partial;
               partialMessage = message;
-              partialIndex = context.messages.length;
-              context.messages.push(message);
-              await emit({ type: "message_start", message: { ...message } });
+              await startFragment(message);
               break;
             }
 
@@ -564,9 +566,7 @@ export async function streamAgentResponse(
                 }
                 const fragment = remainingFragment(message);
                 if (partialIndex === undefined) {
-                  partialIndex = context.messages.length;
-                  context.messages.push(fragment);
-                  await emit({ type: "message_start", message: { ...fragment } });
+                  await startFragment(fragment);
                   if (signal?.aborted) {
                     continue;
                   }
@@ -696,9 +696,12 @@ export async function streamAgentResponse(
               if (executionFailure) {
                 return;
               }
+              if (!hasDenial && partialIndex === undefined && !signal?.aborted) {
+                await startFragment(original);
+              }
               if (!hasDenial && !signal?.aborted) {
                 commitAnswer = undefined;
-                await commitFragment(original);
+                finalMessage = await commitFragment(original);
                 return;
               }
               const boundary =
