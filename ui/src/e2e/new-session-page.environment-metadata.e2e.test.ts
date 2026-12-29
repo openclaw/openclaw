@@ -95,7 +95,7 @@ suite.define(() => {
                 }),
               )
               .concat(
-                ["Cedar", "Cedar Lab", "Cedar-Lab"].map((label) =>
+                ["Cedar", "Cedar Lab", "Cedar-Lab", "Never"].map((label) =>
                   deviceEnvironment("node:ssh:" + encodeURIComponent(label), label, {
                     sessionHost: false,
                     capabilities: ["ssh", "system.run"],
@@ -179,8 +179,8 @@ suite.define(() => {
       const optionIds = await choices
         .getByRole("option")
         .evaluateAll((rows) => rows.map((row) => row.id));
-      expect(optionIds).toHaveLength(3);
-      expect.soft(new Set(optionIds).size).toBe(3);
+      expect(optionIds).toHaveLength(4);
+      expect.soft(new Set(optionIds).size).toBe(4);
       const menu = await bounds(choices);
       expect(menu.y + menu.height).toBeLessThanOrEqual((await bounds(composer)).y);
       await machine.click();
@@ -192,6 +192,12 @@ suite.define(() => {
       await expect
         .poll(() => composer.inputValue())
         .toBe("Check disk space on SSH machine “Cedar Lab” tomorrow");
+      await editBefore("On /devices never restart the service", "ices");
+      await page.getByRole("option", { name: /\/devices/ }).click();
+      await machine.click();
+      await expect
+        .poll(() => composer.inputValue())
+        .toBe("On SSH machine “Cedar” never restart the service");
     });
   });
 

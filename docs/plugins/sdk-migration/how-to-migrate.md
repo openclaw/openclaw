@@ -7,17 +7,16 @@ title: "How to migrate a plugin"
 sidebarTitle: "How to migrate"
 ---
 
-Each section maps a deprecated API to its replacement. Part of the [Plugin SDK migration](/plugins/sdk-migration) guide. The [SQLite async migration](/plugins/sdk-migration/sqlite-async) page has the complete synchronous-to-async member list.
+Each section maps a deprecated API to its replacement. Part of the [Plugin SDK migration](/plugins/sdk-migration) guide. For the complete synchronous-to-async list, see [SQLite async migration](/plugins/sdk-migration/sqlite-async).
 
-**Removal dates.** Deprecated synchronous SQLite APIs on this page are supported through **2026-12-31** and removed in the **first January 2027 stable release**, without a Plugin SDK major. Items marked **Later** are removed in an announced later stable release, after explicit breaking-release approval. See the [removal timeline](/plugins/sdk-migration/removal-timeline).
+**Removal dates.** Deprecated synchronous SQLite APIs are supported through **2026-12-31** and removed in the **first January 2027 stable release**, without a Plugin SDK major. Items marked **Later** have no date. See the [removal timeline](/plugins/sdk-migration/removal-timeline).
 
 Rules for every section, unless it says otherwise:
 
-- `+ Async` means: append `Async` to the method name, keep the arguments, and await the result before you publish it, start dependent work, or release the caller's authority.
+- `+ Async` means: append `Async` to the method name, keep the arguments, and await the result.
 - Never fall back to the synchronous API after an async failure. Never retry an uncertain write.
-- Deprecated methods keep their released signatures and results until removal. They warn once per plugin and capability family per process (code `DEP_SESSION_PERSISTENCE` for session persistence). Importing a module does not warn.
-- Support older hosts only through a documented capability check before work starts.
-- Only the Doctor ingress and agent roster sections change stored state.
+- To support older hosts, check for the async method before work starts.
+- Deprecated methods warn once per plugin and API family per process (code `DEP_SESSION_PERSISTENCE` for session persistence).
 
 ## Await durable session persistence
 
@@ -42,7 +41,7 @@ Use `githubPublicationService` from the Gateway context (`GatewayRequestHandlerO
 | `githubOAuthService.cancelAuthorization(requestId)`, `retireProfile(profileId)`                                     | `cancelAuthorizationAsync`, `retireProfileAsync` | Keep synchronous results and warn            |
 | `githubOAuthService.personal.cancelAuthorization(action, requestId)`, `disconnect(action)`                          | `cancelAuthorizationAsync`, `disconnectAsync`    | Keep synchronous results and warn            |
 
-V2 request methods require `GitHubPublicationRequesterV2`, and personal methods require `PersonalGitHubSessionActionV2`. Prepare them from the admitted handler options and forward the original object. Do not build one from request parameters, a saved snapshot, or JSON.
+V2 request methods require `GitHubPublicationRequesterV2`, and personal methods require `PersonalGitHubSessionActionV2`. Prepare them from the handler options and forward the original object. Do not build one from request parameters or JSON.
 
 ```ts
 import {
@@ -103,22 +102,21 @@ try {
 | `executeExisting`                                                   | Same, but never creates a missing database                     |
 | `store.run((scope) => scope.execute(command), owner.assertCurrent)` | Separate admissions when binding commits schema initialization |
 
-Put native SQL in the paired worker backend, using `sqlite-worker-runtime`. There is no async raw-SQL callback replacement. Open external databases with `readOnly: true`. Doctor, import, and reset writes require the Gateway to be stopped. See the [raw SQLite mapping](/plugins/sdk-migration/sqlite-async#debug-proxy-capture-and-raw-sqlite).
+Put native SQL in the paired worker backend, using `sqlite-worker-runtime`. Open external databases with `readOnly: true`. Doctor, import, and reset writes require the Gateway to be stopped. See the [raw SQLite mapping](/plugins/sdk-migration/sqlite-async#debug-proxy-capture-and-raw-sqlite).
 
 ## Use worker-owned approval requests
 
-Use host-bound `api.runtime.gateway.request` for approval requests, reads, history, grants, resolution, and waiting. The deprecated approval commit guards (removal: Later) still run synchronously before the worker commits. A throw rolls back the write. They cannot query uncommitted worker rows.
+Use host-bound `api.runtime.gateway.request` for approval requests, reads, history, grants, resolution, and waiting. The deprecated approval commit guards (removal: Later) still run before the commit, and a throw rolls back the write.
 
 ## Await plugin state and conversation bindings
 
-| Deprecated                                             | Replacement                                                                                                                                                                                              |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Synchronous keyed stores                               | `api.runtime.state.openKeyedStoreV2<T>(options, assertCurrent?)`, or `createPluginStateKeyedStoreV2(pluginId, options, authority)` from `openclaw/plugin-sdk/plugin-state-store-runtime` (import lazily) |
-| Opaque `update`/`deleteIf` callbacks                   | `observe` + `compareAndApply`                                                                                                                                                                            |
-| Synchronous account-scoped binding managers            | `createAccountScopedConversationBindingManagerV2` from `openclaw/plugin-sdk/thread-bindings-runtime`                                                                                                     |
-| Synchronous adapter registrations                      | `registerSessionBindingAdapterV2`; service methods `listBySessionAsync`, `resolveByConversationAsync`, `touchAsync`                                                                                      |
-| `resolveConversationRouteOwner`                        | `prepareConversationRouteOwnersAsync` (removal: Later)                                                                                                                                                   |
-| `prepareConversationRouteOwners` (unreleased, removed) | `prepareConversationRouteOwnersAsync`                                                                                                                                                                    |
+| Deprecated                                  | Replacement                                                                                                                                                                                              |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Synchronous keyed stores                    | `api.runtime.state.openKeyedStoreV2<T>(options, assertCurrent?)`, or `createPluginStateKeyedStoreV2(pluginId, options, authority)` from `openclaw/plugin-sdk/plugin-state-store-runtime` (import lazily) |
+| Opaque `update`/`deleteIf` callbacks        | `observe` + `compareAndApply`                                                                                                                                                                            |
+| Synchronous account-scoped binding managers | `createAccountScopedConversationBindingManagerV2` from `openclaw/plugin-sdk/thread-bindings-runtime`                                                                                                     |
+| Synchronous adapter registrations           | `registerSessionBindingAdapterV2`; service methods `listBySessionAsync`, `resolveByConversationAsync`, `touchAsync`                                                                                      |
+| `resolveConversationRouteOwner`             | `prepareConversationRouteOwnersAsync` (removal: Later)                                                                                                                                                   |
 
 The opener returns synchronously; await every operation. `consume` and `registerIfAbsent` stay atomic.
 
@@ -142,7 +140,7 @@ The optional fourth `compareAndApply` argument adds conditions on other keys of 
 
 For route ownership, await the `inspectBindings(refs)` callback during preparation, then return one synchronous resolver per input and call the returned reader inside it. Do not keep the callback after you return.
 
-When state-backed reads feed a channel, move its config and security adapters to the [async channel hooks](/plugins/sdk-channel-plugins). Keep the synchronous signatures for older hosts.
+When state-backed reads feed a channel, move its config and security adapters to the [async channel hooks](/plugins/sdk-channel-plugins).
 
 ## Migrate inspection, authorization, and approval factories
 
@@ -174,11 +172,11 @@ For several routing decisions, call `resolveApprovalRequestSessionDeliveryAsync`
 
 ## Await Gateway approval publication
 
-Replace `publishRequested(kind, request)` with `await context.approvalEvents.publishRequestedAsync(kind, request)`. If an older host supplies only `publishRequested`, select it before dispatch. The old method throws a migration error before sending if any subscriber needs async eligibility.
+Replace `publishRequested(kind, request)` with `await context.approvalEvents.publishRequestedAsync(kind, request)`. The old method throws a migration error before sending if any subscriber needs async eligibility.
 
 ## Workspace mutation guards
 
-In `api.runtime.agent.ensureAgentWorkspace({ dir, guard: { assertHost } })`, use `guard.assertHost` instead of the `beforePersistentApply: () => void` option. Prepare database-derived inputs first. `assertHost` must check caller authority synchronously without SQLite access. It is rechecked at commit; the legacy callback runs only once, before each worker mutation dispatch.
+In `api.runtime.agent.ensureAgentWorkspace({ dir, guard: { assertHost } })`, use `guard.assertHost` instead of the `beforePersistentApply: () => void` option. `assertHost` must check caller authority synchronously, without SQLite access. It is checked again at commit.
 
 ## Await Mention Inbox operations
 
@@ -223,7 +221,10 @@ Removal: Later. Use + `Async` for these methods:
 | `workerSessionPlacementService` | `list`, `listForReconcile`, `listPendingWorkspaceResults`, `getWorkspaceResultReconcilingSessionIds`, `retireSessionPlacement`, `clearLocalTurnClaimsAfterRestart` | Throw                                                        |
 | `placementStandingGrants`       | `resolveBinding`, `retain`, `validate`                                                                                                                             | Throw                                                        |
 
-`workerPlacementDispatchService.getAdmittedDeviceSessionCounts` has the awaited companion `getAdmittedDeviceSessionCountsAsync`. Placement activation callbacks receive the committed placement; use it instead of reading again. `placementStandingGrants.resolveAsync` combines binding and parent validation. Await `consumeAsync` before transport handoff, then call `consume` synchronously at the effect. The async grant methods are optional on the interface for custom implementations.
+- `placementStandingGrants.resolveAsync` combines binding and parent validation.
+- Await `consumeAsync` before transport handoff, then call `consume` synchronously at the effect.
+- Placement activation callbacks receive the committed placement; use it instead of reading again.
+- `workerPlacementDispatchService.getAdmittedDeviceSessionCounts` has the awaited form `getAdmittedDeviceSessionCountsAsync`.
 
 ## Await reply tool authority
 
@@ -245,7 +246,7 @@ Optional companions for implementers:
 | Pending-question sink                     | `claimPendingUserInputAnswerAsync`, `cancelPendingUserInputAsync`                            | Pass the preparation as `authority.toolAuthorityPreparation`                                                                                                                                   |
 | Custom question dispatcher (`version: 2`) | Await `assertCurrentAsync` after transport preparation, then call `assertCurrent` before I/O | Older dispatchers that only call `assertCurrent` still work                                                                                                                                    |
 
-Legacy V1 backends accept only run-owned input; input bound to a caller, operator, or source requires V2. Prepared synchronous projections and the final authority assertion stay supported. Never use an earlier hash as permission after an await. Record: `reply-tool-authority-sync-preparation`.
+Legacy V1 backends accept only run-owned input; input bound to a caller, operator, or source requires V2. Never use an earlier hash as permission after an await.
 
 ## Prepare harness tool surfaces
 
@@ -261,9 +262,9 @@ For bundled integrations. External plugins that need raw events await `loadTrans
 | `createSessionCatalogSourceActorProjector` | `await prepareSessionCatalogSourceActorProjector({ pluginId, sourceDomain, actors })`     |
 | `createSessionCatalogGitHubLinker`         | `await prepareSessionCatalogGitHubLinker({ participants, owners })`                       |
 
-- Prepare again for each page after transport work, then project and disclose without another await. A profile change during preparation rejects the page.
-- With concurrent hosts, call each linker's `assertCurrent` before you publish a host or the aggregate result. Its `linkParticipant` and `resolveOwner` stay synchronous.
-- Recheck the source's sharing policy before disclosure. `runtime.agent.session.listSessionEntries` accepts `sessionKeys` (exact keys), `includeParticipants: false` (skip participant hydration), and `captureSource(assertCurrent)` (rejects a replaced store at the same path).
+- Prepare again for each page, then project and return it without another await.
+- With concurrent hosts, call each linker's `assertCurrent` before you publish a host or the combined result.
+- Recheck the source's sharing policy before disclosure. `runtime.agent.session.listSessionEntries` accepts `sessionKeys` (exact keys), `includeParticipants: false`, and `captureSource(assertCurrent)` (rejects a replaced store at the same path).
 
 ## Replace unbound native session deletion callbacks
 
@@ -310,7 +311,7 @@ The async reader does not create an absent database.
 
 Replace `listSessionEntries` with `listSessionEntriesAsync` (`session-store-runtime` or `api.runtime.agent.session`).
 
-Pass an explicit `agentId`, and optionally `storePath` and `env`. The async listing is read-only, never creates a missing agent database, and omits detached snapshots such as saved skill prompts. It does not accept `readOnly`, snapshot hydration, or source-capture options. Use `getSessionEntryAsync` for a complete entry.
+Pass an explicit `agentId`, and optionally `storePath` and `env`. The async listing is read-only and omits detached snapshots such as saved skill prompts. Use `getSessionEntryAsync` for a complete entry.
 
 ## Await transcript statistics
 
@@ -361,7 +362,7 @@ await applySessionEntryPatch({
 | `authority: { kind: "host", assertCurrent }` | Live ownership check without database access                              |
 | `authority: { kind: "source", source }`      | Pass an existing host source assertion unchanged                          |
 
-A conflict rejects without replaying `prepare`. Writes drop the type-only `SessionEntry.pendingDeliveryNotice`; `pendingFinalDelivery` tracks pending replies. `upsertSessionEntry` and `updateAmbientTranscriptWatermark` are unchanged.
+A conflict rejects without running `prepare` again. `upsertSessionEntry` and `updateAmbientTranscriptWatermark` are unchanged.
 
 ## Await locked transcript preparation
 
@@ -438,10 +439,10 @@ Use + `Async` for these synchronous methods:
 
 Replace `SessionManager.readSessionContext(target, read)` with `await SessionManager.readSessionContextAsync(target, read, { admission?, signal? })`, which reads full-fidelity messages. Instead of `resolveCurrentTurnEntryId()` with `includeOmittedCustomMessages`, walk the view from `await openAsync(target)`.
 
-- **Records:** `session-manager-sync-persistence` (October 1, 2026) and `session-manager-sync-context-read` (October 4, 2026). Both warn with `DEP_SESSION_PERSISTENCE`. Incognito sessions reject the deprecated methods.
+- **Deprecated records:** `session-manager-sync-persistence` and `session-manager-sync-context-read`. Both warn with `DEP_SESSION_PERSISTENCE`. Incognito sessions reject the deprecated methods.
 - **Unchanged:** synchronous getters on the prepared view, `inMemory()`, `fromEntries()`, and `resetLeaf()`. `appendModelChange`, `appendThinkingLevelChange`, and `createBranchedSession` already return promises. Use `resetLeafAsync()` to order a reset with queued writes.
 - After `finishPendingInput(disposition)`, await `waitForPendingInputSettlement()` when available before you release session admission.
-- **Codex history** (`openclaw/plugin-sdk/codex-session-transcript-runtime`): `captureCodexSessionContextReader(target, signal?)` returns a reader for incognito targets and `undefined` for durable targets. To project durable history in your own worker, await `readCodexSessionContextProjection(target, project, signal?)` and return `{ value, version }`.
+- **Codex history** (`openclaw/plugin-sdk/codex-session-transcript-runtime`): `captureCodexSessionContextReader(target, signal?)` returns a reader for incognito targets and `undefined` for durable targets. For durable history, await `readCodexSessionContextProjection(target, project, signal?)`, which returns `{ value, version }`.
 
 See [session transcript hydration](/plugins/sdk-runtime/agent#session-transcript-hydration) for read limits and cancellation.
 
@@ -454,9 +455,7 @@ See [session transcript hydration](/plugins/sdk-runtime/agent#session-transcript
 | `ExtensionAPI.setLabel`       | `ExtensionAPI.setLabelAsync(entryId, label)`       | `void`; `undefined` removes a label |
 | `AgentSession.setSessionName` | `AgentSession.setSessionNameAsync(name)`           | `void`                              |
 
-Record: `extension-session-sync-persistence`.
-
-Custom extension hosts supply `ExtensionActionsV2` through `ExtensionRunner.bindCoreAsync(...)`; `ExtensionRuntimeV2` requires those actions. Without that binding, a new async API rejects with a `bindCoreAsync` migration error. The original `ExtensionActions`, `ExtensionRuntime`, `bindCore(...)`, and `createExtensionRuntime()` stay source-compatible.
+Custom extension hosts supply `ExtensionActionsV2` through `ExtensionRunner.bindCoreAsync(...)`; `ExtensionRuntimeV2` requires those actions. Without that binding, the async APIs reject with a `bindCoreAsync` migration error.
 
 ### Await provider replay metadata
 
@@ -466,7 +465,7 @@ Custom extension hosts supply `ExtensionActionsV2` through `ExtensionRunner.bind
 | `ProviderReplaySessionState.appendCustomEntry` | `ProviderReplaySessionStateV2.appendCustomEntryAsync(customType, data): Promise<string>`                                                 |
 | `sanitizeGoogleGeminiReplayHistory`            | `sanitizeGoogleGeminiReplayHistoryAsync(ctx)` from `openclaw/plugin-sdk/provider-model-shared`, or `buildProviderReplayFamilyHooks(...)` |
 
-Record: `provider-replay-sync-persistence`. The host prefers the async hook and does not retry it through the legacy one. The awaited Gemini helper propagates metadata write failures; the legacy adapter is best-effort.
+The awaited Gemini helper reports metadata write failures; the legacy one does not.
 
 ## Await session observer and progress visibility
 
@@ -482,7 +481,7 @@ The visibility methods are optional on the event type. On older hosts, report a 
 
 ## Managed node workspace acquisition
 
-Replace `context.acquireManagedWorkspace(request)` with `await context.acquireManagedWorkspaceAsync(request)`, and release its lease in `finally`. If the host lacks the async method, report an unavailable capability instead of falling back.
+Replace `context.acquireManagedWorkspace(request)` with `await context.acquireManagedWorkspaceAsync(request)`, and release its lease in `finally`. If the host lacks the async method, report that the capability is unavailable.
 
 ## Migrate durable ingress files through Doctor
 
@@ -498,7 +497,7 @@ During repair, trusted channel plugins get `context.channelIngressQueues`. Requi
 | `importLegacyEntries({ accountId, entries })`                                             | Each item has `entry` and `sources` (`sourcePath`, `sha256`, `size`). Conflicting rows keep their source files |
 | `backup.removeSource(() => { result.markSourcesRemoved([backup.snapshot.sourcePath]); })` | After a successful import or prior receipt. The callback must be synchronous                                   |
 
-Report unresolved conflicts with `openclaw doctor --fix` guidance. After a confirmed commit, cleanup-only failures may return `warningDisposition: "recoverable"`. Do not implement import as runtime `enqueue` followed by `fail`.
+Report unresolved conflicts with `openclaw doctor --fix` guidance. After a confirmed commit, cleanup-only failures may return `warningDisposition: "recoverable"`.
 
 ## Agent roster config
 
@@ -517,7 +516,7 @@ Author rosters as `agents.entries`, keyed by agent ID, in roster order. Read `cf
 
 Current Doctor refuses a stored `agents.defaults.agentRuntime`; [upgrade through OpenClaw 2026.9.5](/install/updating#upgrading-very-old-versions) first.
 
-Plugins built against SDK releases through 2026.9.x can still read the untyped, non-enumerable runtime `agents.list` projection from [#113146](https://github.com/openclaw/openclaw/pull/113146). It is not serialized or copied by `structuredClone`, adds no warnings, and is scheduled for removal after January 2, 2027. Config mutation drafts must use `agents.entries`.
+Plugins built against SDK releases through 2026.9.x can still read a runtime-only `agents.list`. It is not serialized or copied by `structuredClone`, and is scheduled for removal after January 2, 2027. Config changes must use `agents.entries`.
 
 ## How to migrate
 
@@ -559,7 +558,7 @@ Plugins built against SDK releases through 2026.9.x can still read the untyped, 
     | Model/session overrides | `openclaw/plugin-sdk/model-session-runtime` |
     | `TtsMode`, `TtsPersonaConfig`, `TtsPersonaFallbackPolicy`, `SessionResetMode` | `openclaw/plugin-sdk/config-contracts` (unchanged) |
 
-    `api.pluginConfig` is registration-scoped, not a live getter. To replace `resolveLivePluginConfigObject(...)`, read the current config from the runtime boundary. `markdown-table-runtime` is a private, JavaScript-only host export. Talk config, cron-store operations, context-visibility config resolution, and dangerous-name checks have no typed-public mapping: adapt plugin-owned behavior or request a focused public contract.
+    `api.pluginConfig` is fixed at registration. For live config, read it from the runtime. Talk config, cron-store operations, context-visibility config resolution, dangerous-name checks, and `markdown-table-runtime` have no public replacement: adapt your code or request a public contract.
 
   </Step>
 
@@ -684,7 +683,7 @@ Plugins built against SDK releases through 2026.9.x can still read the untyped, 
     | `commandRequiresSecurityAuditSuppressionApproval` | Removed, no replacement. Suppression follows ordinary exec policy. |
     | `heartbeat-runtime` | Removed. See [executor removal mappings](/plugins/sdk-migration/removed-surfaces#heartbeat-executor-and-wake-helpers). |
 
-    No typed-public mapping: `hasErrnoCode`, `isErrno`, `stringifyNonErrorCause`, `ErrorKind`, `detectErrorKind`, some timer/expiry/hex/fraction/integer helpers, pending-delivery drain, transport readiness, concurrency, and file locking. `delivery-queue-runtime`, `fetch-runtime`, `runtime-fetch`, and `file-lock` are JavaScript-only host exports. Adapt plugin-owned behavior or request a focused public contract.
+    No public replacement: `hasErrnoCode`, `isErrno`, `stringifyNonErrorCause`, `ErrorKind`, `detectErrorKind`, some timer/expiry/hex/fraction/integer helpers, pending-delivery drain, transport readiness, concurrency, and file locking. `delivery-queue-runtime`, `fetch-runtime`, `runtime-fetch`, and `file-lock` are private host exports. Adapt your code or request a public contract.
 
     - `fetchWithSsrFGuard` takes an options object and returns `{ response, finalUrl, release, ... }`; call `release`. `ssrf-runtime` does not export `PinnedDispatcherPolicy`, `GuardedFetchOptions`, or `GuardedFetchResult`; `dedupe-runtime` does not export `DedupeCache` or `DedupeCacheOptions`.
     - System event snapshots carry an opaque `id` per queued occurrence. Preserve it through copies and serialization when consuming. It is not valid across restarts. ID-less callers fall back to structural matching.
@@ -756,7 +755,7 @@ These names differ:
 | `AuthStorage.create(path)`              | `AuthStorage.forAgentAsync` with the path's agent directory                                                                                                        |
 | `resolveAuthStorePathForDisplay`        | None. Display provider and profile identifiers; see [auth display paths](/plugins/sdk-migration/compatibility-policy#auth-display-path-compatibility).             |
 
-Legacy `isConfigured` and `resolveConfig` hooks stay supported. The async hook wins when both exist and is not retried through the legacy one.
+Legacy `isConfigured` and `resolveConfig` hooks stay supported. The async hook wins when both exist.
 
 - `loadAuthProfileStoreWithoutExternalProfilesAsync` reads persisted facts without runtime external-profile overlays.
 - `resolveProviderAuthProfileMetadataAsync` returns optional `profileId` and OAuth `accountId`, or an empty object.
@@ -765,4 +764,4 @@ Legacy `isConfigured` and `resolveConfig` hooks stay supported. The async hook w
 - `AuthStorage.forAgentAsync(agentDir, config)`: `get`, `list`, and `has` read the prepared view; `getApiKey` refreshes it. Async instances reject synchronous mutation methods.
 - `ModelRegistry.createAsync(authStorage, modelsJsonPath, options)`; for already captured plugin catalogs, `ModelRegistry.fromCapturedSources` with `options.pluginCatalogs` builds synchronously.
 - `resolveConfiguredCapabilityProviderAsync` accepts awaited `resolveProviderConfig` and `isProviderConfigured` callbacks.
-- Availability labels describe configured choices, not service health. The model request still validates credentials before its external effect.
+- Availability labels describe configured choices, not service health.

@@ -147,13 +147,15 @@ export type EmbeddedAgentRunMeta = {
     | "idle_timeout_circuit_breaker"
     | "provider_review_continuation";
   agentHarnessResultClassification?: "empty" | "reasoning-only" | "planning-only";
-  intentionalTerminalCompletion?: "tool-batch";
+  intentionalTerminalCompletion?: "tool-batch" | "pending-yield";
   terminalReply?: AgentRunTerminalReplySnapshot;
   terminalReplyExpectation?: ReplyExpectation;
   suppressErrorNotice?: boolean;
+  workspaceConflictNotice?: string;
   yielded?: boolean;
   yieldAcknowledgment?: string;
   continuationPending?: true;
+  providerRefusalHandoff?: true;
   error?: {
     kind:
       | "context_overflow"

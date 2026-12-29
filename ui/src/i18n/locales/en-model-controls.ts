@@ -10,43 +10,6 @@ const enModelControls = {
       nativeLogin: "Native login",
       default: "Default",
       defaultModel: "Default model",
-      routes: {
-        claudeCli: {
-          label: "Claude CLI · native",
-          detail:
-            "Uses Claude CLI with its native login or selected account. API-key accounts have separate API charges.",
-        },
-        anthropicApi: {
-          label: "API · OpenClaw",
-          detail:
-            "Uses the Anthropic API through OpenClaw. API charges are separate from Claude subscriptions.",
-        },
-        anthropicConfigured: {
-          label: "Configured route",
-          detail:
-            "Uses the API or Claude CLI, depending on the runtime and account. Billing follows that account.",
-        },
-      },
-      completionRoutes: {
-        api: {
-          label: "API · OpenClaw",
-          detail:
-            "Uses the provider’s API connection with OpenClaw’s runtime. API usage is billed to that provider account.",
-        },
-        cli: {
-          label: "{runtime} · native",
-          detail: "Uses {runtime} and its signed-in account. API-key accounts incur API charges.",
-        },
-        harness: {
-          label: "{runtime}",
-          detail: "Runs through the {runtime} agent runtime and the account it uses.",
-        },
-      },
-      decisionLabel: "Decision model",
-      decisionDisabled: "Disabled",
-      decisionInherit: "Use global default · {model}",
-      decisionUnavailable:
-        "This decision model isn’t available. If you can edit this setting, choose another decision model or select Disabled.",
       effort: "Effort",
       fastMode: "Speed",
       speed: "Speed",
@@ -69,35 +32,25 @@ const enModelControls = {
       switchConfirm: "Switch model",
       dontAskAgain: "Don’t ask again",
       searchModels: "Search models",
-      noMatchingModels: "No models match your search",
-      runsOn: "Runs on",
-      cooldown: "Cooldown {time}",
-      cooldownStatus: "Cooling down",
-      configureModels: "Configure models",
       selectionScopeSession: "Applies to this session only.",
       selectionScopeAgent: "Changes the default for this agent.",
       selectionScopeGlobal: "Changes the default for all agents.",
       defaultWithModel: "Default ({model})",
       defaultWithLevel: "Default ({level})",
       contextWindowAria: "Context window: {state}",
-      contextActiveAndMax: "{active} active · {maximum} max",
       chatOnly: "No tools",
-      chatOnlyHelp: "No file, command, or browser access. Choose another model to use tools.",
       refreshingSettings: "Refreshing session settings…",
       thinkingPermissionDenied: "You need write access to this session to change Effort.",
       refreshingProviderModels: "Refreshing models for {providers}…",
       modelPending: "Model pending",
       modelsUnavailable: "Models unavailable",
       runtimeUnavailable: "This harness is unavailable for this model.",
-      modelsRefreshFailed: "Couldn’t refresh the model list. Reopen the model picker to try again.",
       noModelsAvailable: "No models available",
-      claudeCliNotReady: "These Claude CLI models aren’t available to select.",
       noPermittedModels: "No models are permitted by your admin.",
       selectionRequired: "Choose a model",
+      lockedSelection:
+        "This session is locked to an unavailable model. Start a new session with a permitted model.",
       restrictedModelsHelp: "Your admin chooses which models are available.",
-      emptyModelsAction: "Manage models",
-      providerModels: "{provider} models",
-      allModels: "All models ({count})",
     },
     nativeRuntimeRecovery: {
       failed: "Couldn’t change this session’s execution permissions. Try again.\n{error}",

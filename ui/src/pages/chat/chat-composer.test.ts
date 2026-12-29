@@ -16,10 +16,11 @@ import {
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
 import type { ChatQuestionCard } from "./components/chat-question-card.ts";
+import { RealtimeTalkInputOwner } from "./talk/capture.ts";
 import { audioFixture, MockDictationAudioContext } from "./talk/input.test-support.ts";
 import * as realtimeTalkInput from "./talk/input.ts";
 
-const mockMicrophone = () => vi.spyOn(realtimeTalkInput.RealtimeTalkInputOwner.prototype, "open");
+const mockMicrophone = () => vi.spyOn(RealtimeTalkInputOwner.prototype, "open");
 
 function renderComposer(overrides: Parameters<typeof props>[0], attached = false) {
   const container = createComposerContainer();
@@ -192,7 +193,7 @@ it("keeps offline outbox rows editable across connection and sending updates", a
     ]).toEqual([offline, sending, offline]);
   await waitForSolid(() => expect(query(".chat-queue__item")).not.toBeNull());
   assertState(false, false);
-  renderComposerInto(container, { ...initial, offline: true, sending: true });
+  renderComposerInto(container, { ...initial, draft: "", offline: true, sending: true });
   assertState(true, true);
   await waitForSolid(() =>
     expect(container.querySelectorAll(".chat-queue__badge--reconnect")).toHaveLength(2),

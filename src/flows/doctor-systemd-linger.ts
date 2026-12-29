@@ -65,7 +65,7 @@ export async function detectSystemdLingerFindings(
   if (!(await isSystemdUserServiceAvailable(process.env))) {
     return [];
   }
-  const user = resolveSystemdUserServiceAccount(process.env);
+  const user = await resolveSystemdUserServiceAccount(process.env);
   if (!user) {
     return [];
   }

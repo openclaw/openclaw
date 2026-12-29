@@ -1,7 +1,10 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "../config/sessions/session-accessor.sqlite-active-events-read.js";
-import { resolveVisibleHistoryEventCount } from "../config/sessions/session-accessor.sqlite-history-projection.js";
+import {
+  resolveLogicalMessagePosition,
+  resolveVisibleHistoryEventCount,
+} from "../config/sessions/session-accessor.sqlite-history-projection.js";
 import {
   readRecentSessionTranscriptHistoryEventsFromProjection,
   readSessionTranscriptHistoryEventByIdFromProjection,
@@ -62,11 +65,13 @@ import type {
   SessionTranscriptPageReader,
   SessionTranscriptVisitor,
   SubagentCoordinationDisplayResolver,
+  VisibleMessageCursorGuard,
 } from "./session-transcript-read.types.js";
 import {
   prepareSessionTranscriptSummaryReader,
   type SessionTranscriptSummaryQuery,
 } from "./session-transcript-summary.js";
+import { matchesVisiblePrefixCursor } from "./session-visible-prefix-cursor.js";
 
 export type SessionTranscriptReadAccess = {
   subagentCoordination?: SubagentCoordinationDisplayResolver;
@@ -414,6 +419,32 @@ export function createSessionTranscriptReader(access: SessionTranscriptReadAcces
     );
   }
 
+  async function readVisibleMessageBySeqAsync(
+    scope: SessionTranscriptReadScope,
+    seq: number,
+    guard?: VisibleMessageCursorGuard,
+  ): Promise<{ message: unknown; seq: number } | undefined> {
+    if (!Number.isInteger(seq) || seq <= 0) {
+      return undefined;
+    }
+    const target = await access.resolveTarget(scope);
+    return access.readSnapshot(target, (projection) => {
+      const visible = resolveVisibleMessagePositions(projection);
+      if (guard && !matchesVisiblePrefixCursor(projection, visible, guard)) {
+        return undefined;
+      }
+      const logical = resolveLogicalMessagePosition(visible, seq - 1);
+      if (logical === undefined || logical >= visible.total) {
+        return undefined;
+      }
+      for (const entry of iterateVisibleMessageRange(projection, logical, logical + 1)) {
+        const message = asOptionalRecord(entry.event)?.message;
+        return message !== undefined ? { message, seq: entry.seq } : undefined;
+      }
+      return undefined;
+    });
+  }
+
   async function readSessionTranscriptSummaryAsync(
     scope: SessionTranscriptReadScope,
     query: SessionTranscriptSummaryQuery,
@@ -593,6 +624,7 @@ export function createSessionTranscriptReader(access: SessionTranscriptReadAcces
 
   const reader = {
     visitSessionMessagesAsync,
+    readVisibleMessageBySeqAsync,
     readSessionTranscriptSummaryAsync,
     readSessionMessageCountAsync,
     readSessionMessagesWithSourceAsync,

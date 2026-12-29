@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred, withTestTimeout } from "../../../../test/helpers/promise.js";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
@@ -11,6 +11,7 @@ import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { expectRequestCounts, makeChatHost, makeRequestMock } from "./chat-host.test-support.ts";
+import "./chat-outbox-readiness.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -174,27 +175,23 @@ it.each(["started", "in_flight"] as const)(
 );
 
 it("recovers a saved reply by the original deadline when the early status request stalls", async () => {
-  const { state, row, request, messages, tick, prompt, reply } = await sendAndObserve();
+  const { state, request, messages, tick, prompt, reply } = await sendAndObserve();
   await tick(1_100);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  cleanups.push(() => vi.useRealTimers());
-  const sent = createDeferred();
-  const status = createDeferred<{ session: GatewaySessionRow }>();
+  const requestedTimeout = createDeferred<number | null | undefined>();
+  const status = createDeferred<never>();
   request.mockImplementationOnce((_method, _params, options) => {
-    sent.resolve();
-    return withTestTimeout(status.promise, options?.timeoutMs ?? 30_000, "status timeout");
+    requestedTimeout.resolve(options?.timeoutMs);
+    return status.promise;
   });
   const pending = tick();
-  await sent.promise;
+  expect(await requestedTimeout.promise).toBe(25_000);
   messages.push(prompt, reply);
-  await tick(20_000);
-  await vi.advanceTimersByTimeAsync(20_000);
+  await tick(24_999);
   expectRequestCounts(request, { "sessions.describe": 1, "chat.history": 1 });
-  await tick();
-  await vi.advanceTimersByTimeAsync(5_000);
-  expectRequestCounts(request, { "chat.send": 1, "sessions.describe": 1, "chat.history": 2 });
-  status.resolve({ session: row });
+  await tick(1);
+  status.reject(new Error("status timeout"));
   await pending;
+  expectRequestCounts(request, { "chat.send": 1, "sessions.describe": 1, "chat.history": 2 });
   const load = getChatHistoryLoadState(state);
   if (load.phase === "in-flight") {
     await load.promise;

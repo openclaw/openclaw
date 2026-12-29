@@ -428,13 +428,13 @@ export class Agent {
 
   private createLoopConfig(options: { skipInitialSteeringPoll?: boolean } = {}): AgentLoopConfig {
     const steeringQueue = this.steeringQueue;
-    let skipInitialSteeringPoll = options.skipInitialSteeringPoll === true;
+    let firstPoll = true;
     const drainSteeringMessages = () => {
-      if (skipInitialSteeringPoll) {
-        skipInitialSteeringPoll = false;
-        return [];
-      }
-      return this.steeringQueue.drain();
+      const joiningPrompt = firstPoll;
+      firstPoll = false;
+      return joiningPrompt && options.skipInitialSteeringPoll
+        ? []
+        : steeringQueue.drain({ joiningPrompt });
     };
     const getSteeringMessages = attachInternalSyncSteeringGetter(
       async () => drainSteeringMessages(),
@@ -447,7 +447,7 @@ export class Agent {
           ...this.steeringQueue.drainContext(),
           ...this.followUpQueue.drainContext(),
         ],
-        reserve: (messages) => this.steeringQueue.reserve(messages),
+        reserve: (messages, claimed) => this.steeringQueue.reserve(messages, claimed),
         set onChange(callback: (() => void) | undefined) {
           steeringQueue.onChange = callback;
         },

@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import {
   chatSessionListResponse,
@@ -6,6 +7,7 @@ import {
   createChatFlowE2eSuite,
   installMockGateway,
 } from "./chat-flow.test-support.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 
@@ -34,7 +36,7 @@ suite.define(() => {
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, selectedSessionKey));
         if (width === 390) {
-          await navigationDrawerToggle(page).click();
+          await navigationDrawerToggle(page).press("Enter");
         }
         const link = page.locator(
           `.sidebar-recent-session[data-session-key="${sessionKey}"] .sidebar-recent-session__link`,
@@ -56,9 +58,10 @@ suite.define(() => {
         }
         const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
         await page.mouse.move(point.x, point.y);
+        await card.waitFor({ state: "visible" });
         await page.mouse.down();
         try {
-          await card.waitFor({ state: "visible" });
+          await card.waitFor({ state: "detached" });
           expect(
             await link.evaluate((element, coordinates) => {
               const hit = document.elementFromPoint(coordinates.x, coordinates.y);
@@ -78,5 +81,44 @@ suite.define(() => {
         }
       },
     );
+  });
+
+  it("opens for keyboard focus returning to a row pressed while the preview loads", async () => {
+    const sessionKey = "agent:main:selected-pointer";
+    await suite.withPage({ hasTouch: false, serviceWorkers: "block" }, async ({ page }) => {
+      await installMockGateway(page, {
+        methodResponses: {
+          "sessions.list": chatSessionListResponse([
+            { key: sessionKey, kind: "direct", label: "Selected session", updatedAt: 1 },
+          ]),
+        },
+        sessionKey,
+      });
+      const requested = createDeferred();
+      const held = createDeferred();
+      await page.route(
+        controlUiE2eBuiltModuleRequest("ui/src/components/session-progress-hovercard.runtime.tsx"),
+        async (route) => {
+          requested.resolve();
+          await held.promise;
+          await route.fallback();
+        },
+      );
+      try {
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const link = page.locator(
+          `.sidebar-recent-session[data-session-key="${sessionKey}"] .sidebar-recent-session__link`,
+        );
+        await link.hover();
+        await requested.promise;
+        await link.click();
+        await page.mouse.move(0, 0);
+        await page.keyboard.press("Tab");
+        await link.focus();
+      } finally {
+        held.resolve();
+      }
+      await page.locator(".session-progress-hovercard").waitFor({ state: "visible" });
+    });
   });
 });

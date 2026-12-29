@@ -417,15 +417,21 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       trigger: ctx.InternalTurnSource === "event" ? "event" : undefined,
     });
   const fallbackEligible = (completion = replyCompletion()) =>
-    completion.outcome === "missing" &&
+    (completion.outcome === "missing" || turnLedger.hasFailedFinal()) &&
     missingReplyNoticeAllowed &&
     !acceptedMode &&
     !sessionWriterDeliveryRevoked &&
     !channelTransformSuppressed;
   const noVisibleReplyFallbackAllowed = () => !suppressDelivery && fallbackEligible();
   let queuedSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> = "settled";
-  if (noVisibleReplyFallbackAllowed() || (explicitSilence && queuedFinal)) {
+  if (
+    noVisibleReplyFallbackAllowed() ||
+    turnLedger.hasQueuedTerminal() ||
+    turnLedger.resolveTerminalDelivery() === "pending" ||
+    (explicitSilence && queuedFinal)
+  ) {
     queuedSettleResult = await turnLedger.settleQueued(getDispatchAbortSignal());
+    throwIfDispatchOperationAborted();
   }
   if (queuedSettleResult === "settled") {
     channelTransformSuppressed ||=
@@ -456,7 +462,11 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
                 ? "This message was not queued because the session queue is full."
                 : QUEUE_CAP_REJECTION_TEXT,
           }
-        : createMissingReplyNotice();
+        : createMissingReplyNotice(
+            turnLedger.hasFailedFinal()
+              ? "Part of my reply may be missing. Please ask again."
+              : undefined,
+          );
       const result = await routeReplyToOriginating(fallbackPayload, {
         abortSignal: getDispatchAbortSignal(),
         kind: "final",
@@ -559,6 +569,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     ...(acceptedMode ? { deferredToActiveRun: acceptedMode } : {}),
     ...(queuedSettleResult === "settled" &&
     !noVisibleReplyFallbackDelivered &&
+    completion.outcome === "missing" &&
     fallbackEligible(completion)
       ? { noVisibleReplyFallbackEligible: true }
       : {}),

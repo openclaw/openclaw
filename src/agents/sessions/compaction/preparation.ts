@@ -58,6 +58,12 @@ type WorkSource<E, P> = {
   storedEntryBytes?: ReadonlyMap<string, number>;
 };
 
+export function measureStoredEntryBytes(entries: readonly SessionEntry[]): Map<string, number> {
+  return new Map(
+    entries.map((entry) => [entry.id, Buffer.byteLength(JSON.stringify(entry), "utf8") + 1]),
+  );
+}
+
 export function prepareAgentCompactionWork(
   pathEntries: SessionEntry[],
   options: AgentCompactionPreparationOptions,
@@ -73,12 +79,8 @@ export function prepareAgentCompactionWork(
     {
       ...(options.historyGuard
         ? {
-            storedEntryBytes: new Map(
-              pathEntries.map((entry) => [
-                entry.id,
-                Buffer.byteLength(JSON.stringify(entry), "utf8") + 1,
-              ]),
-            ),
+            storedEntryBytes:
+              options.historyGuard.entryBytes ?? measureStoredEntryBytes(pathEntries),
           }
         : {}),
       isPendingUser: (entry, key) =>

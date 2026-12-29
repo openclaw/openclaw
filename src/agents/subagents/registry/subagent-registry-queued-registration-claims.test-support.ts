@@ -1,6 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withTestTimeout } from "../../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../../test/helpers/promise.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { createCollectorLaunchCallbacks } from "../spawn/subagent-spawn-collector.js";
 import { restoreUncertainSubagentWrites } from "./subagent-registry-persistence.js";
@@ -43,7 +47,9 @@ function collector(
 }
 
 export function registerQueuedRegistrationClaimCases() {
-  it("resumes a waiting registration after a released kill claim loses its receipt", async () => {
+  it("resumes a waiting registration after a released kill claim loses its receipt", async ({
+    signal,
+  }) => {
     await withQueuedRegistrationFixture(async (f) => {
       await f.register();
       const kill = killControls(f);
@@ -52,13 +58,16 @@ export function registerQueuedRegistrationClaimCases() {
       const releaseAck = f.holdNextWrite();
       const releasing = f.track(kill.release(claim));
       try {
-        await withTestTimeout(releaseAck.entered, 5_000, "claim release did not commit");
+        await withinTest(
+          awaitGateBeforeSettlement(releaseAck.entered, releasing, "claim release did not commit"),
+          signal,
+        );
         releaseAck.loseReceipt(
           new SqliteWorkerError("release acknowledgement lost", "outcome-unknown"),
         );
         await expect(releasing).rejects.toMatchObject({ outcome: "unknown" });
         await restoreUncertainSubagentWrites(f.runs);
-        await withTestTimeout(settling, 5_000, "registration did not resume after readback");
+        await withinTest(settling, signal);
         expect(f.current().execution.status).toBe("terminal");
         expect(f.current().killIntent).toBeUndefined();
         expect(f.writes).toBe(4);

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import { buildSourceReplyPayloadState } from "../../agents/embedded-agent-runner/run/source-reply-payloads.js";
 import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import type { CronAgentExecutionPhaseUpdate } from "../../cron/types.js";
@@ -20,6 +21,7 @@ import {
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { CommandLane } from "../../process/lanes.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
@@ -119,6 +121,24 @@ describe("ordinary session event execution", () => {
     expect(state.runEmbeddedAgentMock).toHaveBeenLastCalledWith(expect.objectContaining({ lane }));
   });
 
+  it("tells a queued scheduled turn when its workspace was recreated", async () => {
+    const workspace = await import("../../cron/run-workspace.js");
+    using prepare = vi.spyOn(workspace, "prepareCronSessionWorktree").mockResolvedValueOnce({
+      workspaceDir: "/tmp/recreated-workspace",
+      notice: "The workspace was recreated.",
+    });
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+    await executeAgentTurn(
+      createMinimalRunAgentTurnParams({
+        followupRun: createFollowupRun({ scheduledAutomation: createScheduledAutomation() }),
+      }),
+    );
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(
+      JSON.stringify(state.runEmbeddedAgentMock.mock.lastCall?.[0].currentInboundContext),
+    ).toContain("The workspace was recreated.");
+  });
+
   it("saves a confirmed late result before publishing the continuation completion", async ({
     signal,
     onTestFinished,
@@ -168,6 +188,41 @@ describe("ordinary session event execution", () => {
       expect(context).toBeDefined();
       expect(context?.execSourceRunId).toBeUndefined();
       expect(state.runEmbeddedAgentMock).toHaveBeenCalled();
+    },
+  );
+
+  it.for(["embedded", "cli"] as const)(
+    "requests a final update without lifting privacy for the next command on a marked %s exec wake",
+    async (runtime) => {
+      const followupRun = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        internalEventExecution: {
+          ...createEventExecution(),
+          deliver: false,
+          privateParentCompletion: true,
+          replyOnExit: true,
+        },
+      });
+      if (runtime === "cli") {
+        useCliFallback(followupRun);
+      }
+      const runner = runtime === "cli" ? state.runCliAgentMock : state.runEmbeddedAgentMock;
+      runner.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      const registry = await import("../../infra/agent-run-registry.js");
+      expect(vi.mocked(registry.registerAgentRunContext)).toHaveBeenCalledWith(
+        result.runId,
+        expect.objectContaining({ sessionEventDelivery: false, privateParentCompletion: true }),
+      );
+      const turn = runner.mock.calls[0]?.[0];
+      expect(turn?.prompt).toContain("The user is waiting for this command");
+      expect(turn?.prompt).not.toContain("message(action=send");
+      expect(turn?.prompt).not.toContain("reply NO_REPLY only");
+      expect(turn?.prompt).not.toContain("Stay silent for routine output");
+      expect(turn?.prompt).toContain("must end with a visible result");
+      expect(turn?.terminalReplyExpectation).toBe("result-required");
     },
   );
 
@@ -244,6 +299,7 @@ describe("ordinary session event execution", () => {
       expect(observed).toHaveLength(2);
       const prompt = observed[0]!.prompt;
       expect(prompt).toContain(completion.prompt);
+      expect(prompt).not.toContain("The user is waiting for this command");
       expect(prompt).toContain("[OpenClaw exec completion]");
       expect(prompt).toContain("internal continuation, not a new user request");
       expect(prompt).toContain("requested results not yet delivered");
@@ -418,6 +474,8 @@ describe("ordinary session event execution", () => {
   it.each([
     { delivery: "suppressed" as const, expectsRequired: true },
     { delivery: "failed" as const, expectsRequired: true },
+    { delivery: "progress" as const, expectsRequired: true },
+    { delivery: "waiting" as const, expectsRequired: true },
     { delivery: "delivered" as const, expectsRequired: false },
   ])(
     "clears unanswered user turn state only after settled final delivery ($delivery)",
@@ -439,8 +497,17 @@ describe("ordinary session event execution", () => {
         messageProvider: "telegram",
         inputProvenance: { kind: "external_user" },
       });
+      const progress =
+        delivery === "progress"
+          ? [{ text: "Started the build.", sourceReplyFinal: false }]
+          : undefined;
+      const payloads = progress
+        ? buildSourceReplyPayloadState({ payloads: progress, sessionKey: "agent:main:main" })
+            .replyItems
+        : [{ text: "Started the build." }];
       state.runEmbeddedAgentMock.mockResolvedValueOnce({
-        payloads: [{ text: "Started the build." }],
+        payloads,
+        messagingToolSourceReplyPayloads: progress,
         meta: {
           terminalReply: { disposition: "visible" as const, text: "Started the build." },
         },
@@ -468,9 +535,19 @@ describe("ordinary session event execution", () => {
           { ok: true, delivered: false, reason: "cancelled_by_reply_payload_sending_hook" },
         );
       } else {
-        ledger.sendQueued("final", { text: "Started the build." });
+        for (const payload of payloads) {
+          ledger.sendQueued(
+            "final",
+            delivery === "waiting"
+              ? setReplyPayloadMetadata(payload, { continuationStatus: true })
+              : payload,
+          );
+        }
         dispatcher.markComplete();
         await ledger.settleQueued();
+        if (delivery === "progress") {
+          expect(ledger.hasObservedDelivery()).toBe(true);
+        }
       }
 
       let wakePrompt = "";

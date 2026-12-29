@@ -625,15 +625,35 @@ For initial owner setup use `issueOwnerKit`, not a caller-selected pin. The lowe
 `issueClientRecoveryKit(context)` issues recovery material against an existing pin, not
 an ownership registration. Supply
 `role` (`owner` or `member`), `accountId`, `clawId`, `generation` and `rootPin` as nonblank
-strings of at most 256 UTF-16 code units each. The artifact is exact JCS text (at most 8192
-code units) of those fields plus `v: 2`, `kind: "client-recovery"`, a fresh 32-byte `secret`
-and `checksum`. The checksum is SHA-256 of UTF-8 JCS without `checksum`; both binary values
-use unpadded base64url. It catches damage, not forgery. Preserve the exact text.
+strings of at most 256 UTF-16 code units each. Kits carry only a fresh 32-byte
+`secret`; recovery always supplies the context from trusted state.
 
-`withClientRecoverySeed(text, expected, consume)` reconstructs the artifact against the
-expected context before calling the client-side consumer. HKDF-SHA-256 uses the secret,
+The recovery code is `OCK2-` for owner kits or `OCM2-` for member kits, followed by
+Crockford base32 of `secret || checksum`. `checksum` is the first three bytes of SHA-256 of
+UTF-8 `openclaw/client-recovery-code/v2`, a zero byte, the four-character prefix, then
+`secret`. The 56 payload characters are written in hyphen-separated groups of four. Readers
+accept any case, spaces, hyphens, line breaks and the Crockford aliases O, I and L. They find
+the code inside a longer kit document, accept the same code repeated, and reject two
+different codes. The checksum catches typos, not forgery. The prefix names the role, so a kit
+for the other role, a v1 `OCK1`/`OCM1` code or a truncated code fails with a specific error
+before any secret is used.
+
+`clientRecoveryKitLines` formats the kit document: the code, optional kit ID and account
+label, claw address, creation date, `Account ID` and `Claw ID` lines, and a warning. The two
+ID lines let `clientRecoveryKitSubject` route sign-in before the kit is checked. They are not
+trusted.
+
+Kits issued before the code existed are exact JCS text (at most 8192 code units) of the
+context fields plus `v: 2`, `kind: "client-recovery"`, `secret` and `checksum`. The checksum
+is SHA-256 of UTF-8 JCS without `checksum`; both binary values use unpadded base64url.
+Readers still accept that artifact, after trimming surrounding whitespace, only when it
+rebuilds exactly against the expected context. The code and the artifact derive the same
+keys from the same secret.
+
+`withClientRecoverySeed(text, expected, consume)` reads the code or legacy artifact and binds
+it to the expected context before calling the client-side consumer. HKDF-SHA-256 uses the secret,
 UTF-8 salt `openclaw/client-recovery/v2` and UTF-8 JCS of the context plus `v` and `kind`
-as info. The 32-byte output is cleared when the callback settles. Never send the artifact
+as info. The 32-byte output is cleared when the callback settles. Never send the kit
 or seed to the Gateway. Strings and copies made by a consumer cannot be cleared by the codec.
 
 ## Browser client recovery enrollment (local proposal)
@@ -668,8 +688,9 @@ nonblank strings of at most 256 UTF-16 code units. The root pin and digests are 
 SHA-256 commitments supplied by the pinned trust and grant owners; their input formats
 belong to the corresponding v2 statements. Reject duplicate fields before decoding.
 
-The Gateway prepares a two-minute request from authenticated, active v2 authority and
-an independently approved registration. Retain that exact pending request. The client
+The Gateway prepares a request from authenticated, active v2 authority and an
+independently approved registration. It lasts 30 minutes when a member asks the owner to
+approve and five minutes otherwise, including kit recovery. Retain that exact pending request. The client
 checks the account binding, Gateway signature, method, time, local endpoint and signer
 pair and takes the grant and scope from that challenge. At completion the authority owner must run the supplied decision
 inside its atomic consume-and-enroll transaction with fresh authority and pending state.
@@ -681,7 +702,13 @@ The Gateway's `clientRecovery` operations use the existing serialized claw write
 trusted setup owner supplies an independently approved public registration and root pin;
 `register` accepts only an account selector. Authentication and live grant lookup are
 owner dependencies, not proof fields. One pending request per account survives restart;
-a new one replaces it. Changing membership invalidates all requests at that predecessor.
+a new one replaces it. A membership change keeps other accounts' waiting requests, with the
+same code. A request is invalid once its own account is removed or its grant, role,
+recovery key or devices change, and after a reset, unlink, upgrade or new binding. The
+request's predecessor revision and digest record the state it was issued against;
+completion checks the live grant, scope and binding and commits against the current
+revision. A signed approval still names the current revision and digest, so an approver
+must sign again if membership changes first.
 A rejoined member needs a newly approved key matching the new live grant. Replacing
 the old registration drops that incarnation’s devices and pending request atomically.
 `complete` stores the pair, consumes the request and queues a `kit_used` owner notice
@@ -740,7 +767,7 @@ Require normal channel admission separately. Client recovery cannot claim an act
 `nativeRecoveryMlDsa87` requires WebCrypto ML-DSA-87 `raw-seed` import, non-extractable
 signing, `getPublicKey` and public JWK export.
 For software recovery, pass `softwareRecoveryMlDsa87(ml_dsa87)` a trusted implementation
-whose `keygen(seed)` is deterministic for the 32-byte seed and never retains it. Check
+(this package ships [libcrux](../libcrux/README.md)) whose `keygen(seed)` is deterministic for the 32-byte seed and never retains it. Check
 against the member fixture before selecting a provider. The adapter wraps the expanded
 key in memory for the operation and clears its temporary key bytes. Do not persist the
 recovery signer. Stop if seeded derivation is unavailable; never substitute random keys
@@ -783,18 +810,23 @@ Discovery session reaches the claw origin or Gateway.
    base64url of SHA-256 of the random ASCII `verifier`) and, for reset continuation
    only, the identifier below. Keep invitation secrets, reset codes, device material
    and kits at the claw origin.
-2. Bind this handoff to independent OIDC state. Use a separate nonce and PKCE verifier,
-   `prompt=login&max_age=0` and the account host's registered `/auth/callback`. Validate
-   the response and immediately use the new ID token, never a cached or refreshed session.
+2. Bind this handoff to independent OIDC state. Use a separate nonce and PKCE verifier
+   and the account host's registered `/auth/callback`. Send `prompt=login&max_age=0` for
+   every flow except `member` and `join`. Validate the response and use the new ID token,
+   never a cached or refreshed session. For those two, an active issuer session is enough,
+   unless the person signed out on this browser. Before minting a ticket, show the claw and
+   the signed-in account, and wait for the person to confirm or choose another account
+   (`prompt=login&max_age=0`). A link alone must never send a request or accept an invitation.
 3. From that exact account `Origin`, call Discovery `POST /v2/origin-tickets` with
-   `Authorization: Bearer <fresh ID token>` and `{hostname, flow, state, challenge,
+   `Authorization: Bearer <new ID token>` and `{hostname, flow, state, challenge,
    requestId?, operationId?}` → `{ticket, origin, expiresAt}`. Discovery verifies the
-   token and active sign-in, resolves the exact live v2 hostname to one claw ID, derives
-   its HTTPS origin and checks the account against the flow below. Reject reserved, unknown, ambiguous or
-   retired names. Store only a hash of the opaque ticket, bound to that claw ID,
-   hostname and origin, the verified account, email and verification status, issuer
+   token and active sign-in, and refuses the ticket at or after the flow's sign-in deadline:
+   the token's `exp` for `member` and `join`, otherwise the earlier of `exp` and
+   `auth_time + 300`. It resolves the exact live v2 hostname to one claw ID, derives its HTTPS origin and checks the account against
+   the flow below. Reject reserved, unknown, ambiguous or retired names. Store only a hash
+   of the opaque ticket, bound to that claw ID, hostname and origin, the verified account, email and verification status, issuer
    `sid`, `iat`, `auth_time` and `exp`, flow, state and challenge. The ticket expires
-   at the earlier of 60 seconds after minting and `freshUntil`.
+   at the earlier of 60 seconds after minting and that sign-in deadline.
 4. The account host checks `origin` against the validated target and redirects only to
    that origin's `/_loader/#ticket=…&state=…`. Accept no return URL, custom path or
    forwarded query. Capture and immediately scrub the fragment with `history.replaceState`
@@ -815,9 +847,13 @@ Discovery session reaches the claw origin or Gateway.
 current access and logout status on every call. Check the actual request ID, method
 and approver against that scope, not just the route. `expiresAt` and `freshUntil` are
 Unix seconds. The session expires 15 minutes after redemption and cannot be renewed.
-For every fresh call Discovery rejects requests at or after `freshUntil`, the earlier
-of the original `exp` and `auth_time + 300` from the verified ID token. Neither minting
-nor redemption restarts that clock. Record the original `auth_time` for reset approval.
+Redemption sets `freshUntil` to the earlier of the session's `expiresAt` and the sign-in
+deadline from step 3, using the original `exp` and `auth_time` from the verified ID token.
+For every fresh call Discovery rejects requests at or after `freshUntil`. The longer
+deadline for `member` and `join` is safe because both grant nothing until the owner
+compares the code and approves. A raw ID token still needs a recent `auth_time`
+for every fresh call, including `askOwner`. Neither minting nor redemption restarts that
+clock. Record the original `auth_time` for reset approval.
 Ordinary calls may finish after freshness expires, but never after session expiry or logout.
 
 | `flow`      | Required account                            | Fresh calls                                                                                 | Session calls                                                                        |
@@ -833,7 +869,7 @@ Enrollment follow-up means reading the challenge, submitting device proof (plus 
 proof for `kit`), cancelling or polling the matching enrollment. Only `member` can set
 `askOwner`. For `join`, Discovery matches the verified account to the signed target,
 supplies verified email when available and rechecks the session on result reads. After
-session expiry, sign in again to resume the existing pending join request.
+session expiry, return through the account host to resume the existing pending join request.
 Never accept the derived bearer for setup, account unlink, v1,
 another claw, session renewal or any unlisted operation. Native raw-token calls and
 ordinary account sessions retain their existing permissions.
@@ -953,7 +989,24 @@ account and `scopeDigest` against the caller and `memberScopeDigest(memberRole)`
 contains no grant ID. The Gateway checks the live grant incarnation, role and scope
 when issuing the challenge and again before committing enrollment.
 
-**Client enrollment** (two minutes, one open request per account and claw):
+**Client enrollment** (one open request per account and claw):
+
+A member's request for owner approval (`askOwner: true`) lasts 30 minutes. Approval from
+the account's own device and kit recovery last five minutes. Discovery, the Gateway and
+the client each apply this limit, and the earliest deadline wins. An accepted create
+request from the same account replaces its own waiting approval request, so the earlier
+code can no longer be approved. A kit request, or an approval the Gateway has claimed, returns `409` until it
+settles or expires.
+
+A member's request can outlast the 15-minute browser session. If the session ends while the
+page is polling for the owner's approval, polling stops and the page says the request is
+still open. If it ends earlier, the page says the sign-in expired. Either way, continuing
+returns to the account host, where an active issuer session is enough, and the request, its
+code and its deadline don't change. Until that deadline, the same browser can redeem a new
+`member` ticket and continue the saved request: read the challenge, submit proof or read the result.
+It doesn't create another request. The owner may approve while the page isn't polling, but
+enrollment completes only after the device has submitted its proof. If the owner's
+approval expires first, the owner approves again.
 
 1. Client: `POST /v2/claws/:clawId/enroll-requests` (fresh) `{keys, peerKey, method, askOwner?}`
    → `201 {requestId}`. The holder lists requests at the same path with `GET`.

@@ -264,7 +264,38 @@ describe("scribes catalog", () => {
       ),
     ];
     const digest = createHash("sha256").update(messages.join("\n\u0000\n")).digest("hex");
-    expect(digest).toBe("774ed26495a18bbe4017d7f382a96a20a7e2da909c3338469c22ba5f737fdcf6");
+    expect(digest).toBe("0e86add29bdd348947d28a86f853c08d4ddbac91d3a6790ac7d9ec2795ae23fd");
+  });
+
+  it("marks earlier clipped-history conversation prompts as outdated", () => {
+    const previousRule =
+      "Incomplete history is not a failed step. Finish the other pending sources before ending. If any history remains incomplete after the skill's bounded retry, keep its checkpoint unchanged and end with `Scribe status: needs attention — <counts and incomplete history needs a later retry>` instead of on or done. Do not include source identifiers or content.";
+    const todayCurrent = runPrompt(
+      scribeSetup("conversations", "ongoing", { scope: "active", since: "today" }, "UTC"),
+    );
+    const todayOld = todayCurrent
+      .replace(
+        "A missing or unretried incomplete source leaves its checkpoint unchanged; continue the other pending keys. Call knowledge_finish_conversation for each completed window (including after a targeted limit: 1, maxChars: 64000 retry on an oversized message)",
+        "A missing or still-incomplete source leaves its checkpoint unchanged; continue the other pending keys. Only a completely read window may call knowledge_finish_conversation",
+      )
+      .replace(/Incomplete history is not a failed step\.[\s\S]*$/u, previousRule);
+    expect(checkRunMessage("conversations", todayOld)).toEqual({
+      state: "outdated",
+      current: todayCurrent,
+      options: { scope: "active", since: "today" },
+    });
+    const allCurrent = runPrompt(
+      scribeSetup("conversations", "ongoing", { scope: "active", since: "all" }, "UTC"),
+    );
+    const allOld = allCurrent.replace(
+      /Incomplete history is not a failed step\.[\s\S]*$/u,
+      previousRule,
+    );
+    expect(checkRunMessage("conversations", allOld)).toEqual({
+      state: "outdated",
+      current: allCurrent,
+      options: { scope: "active", since: "all" },
+    });
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {
@@ -643,6 +674,9 @@ describe("scribes state", () => {
     const repaired = await load([repair, assistant("Scribe status: on — repaired")]);
     expect([repaired.status, repaired.result?.summary]).toEqual(["on", "store is read-only"]);
     expect((await load([repair, { ...result("on"), timestamp: 1_600 }])).status).toBe("on");
+    replies.push({ ...assistant("Scribe status: on — 8 learned, 9 remaining"), timestamp: 1_700 });
+    const partial = await load([setup]);
+    expect([partial.status, partial.result?.summary]).toEqual(["on", "8 learned, 9 remaining"]);
     replies.push({ ...assistant("Checked."), timestamp: 1_800 });
     expect((await load([setup])).result).toBeUndefined();
   });

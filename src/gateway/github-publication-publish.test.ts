@@ -38,6 +38,13 @@ vi.mock("../process/exec.js", async (original) => {
       argv: string[],
       options: Parameters<typeof actual.runCommandBuffered>[1],
     ) => {
+      if (argv.includes(`file://${github.bare}`)) {
+        expect(options?.env?.GIT_ALLOW_PROTOCOL).toBe("https");
+        return await actual.runCommandBuffered(argv, {
+          ...options,
+          env: { ...options?.env, GIT_ALLOW_PROTOCOL: "file" },
+        });
+      }
       if (argv[0] !== "gh") {
         return await actual.runCommandBuffered(argv, options);
       }

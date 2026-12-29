@@ -1045,7 +1045,7 @@ delete ownerEnv.OPENCLAW_VITEST_OBSERVATION_DIR;
 const owner = createVitestWorkerRun(ownerEnv);
 try {
   const result = await runVitestShutdownCommand({
-    workerRun: owner, env: process.env,
+    workerRun: owner, env: { ...process.env, NODE_OPTIONS: ${JSON.stringify(process.env.NODE_OPTIONS)} },
     args: [${JSON.stringify(path.join(root, "scripts/run-vitest.mjs"))}, ...process.argv.slice(2)],
   });
   process.stdout.write(result.stdout);

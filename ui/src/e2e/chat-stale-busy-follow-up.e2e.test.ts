@@ -152,6 +152,7 @@ suite.define(() => {
       const stop = page.getByRole("button", { name: "Stop", exact: true });
       await stop.waitFor();
       await pauseVirtualClock(page);
+      await gateway.setHistoryMessages(completed.messages);
       await gateway.setMethodResponse("chat.history", completed);
       await gateway.setMethodResponse("chat.startup", completed);
       await gateway.setSessionsListResponse({ ts: 2, count: 1, sessions: [idle] });

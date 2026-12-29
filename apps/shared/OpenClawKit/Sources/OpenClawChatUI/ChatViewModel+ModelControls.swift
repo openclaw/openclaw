@@ -24,13 +24,18 @@ extension OpenClawChatViewModel {
         return "Default: \(defaultModelID)"
     }
 
-    func invalidateModelChoices() {
+    func invalidateModelChoices(awaitingRefresh: Bool = false) {
+        #if os(iOS)
+        self.refreshingConfirmedModel = false
+        self.isAwaitingModelCatalog = awaitingRefresh
+        #endif
         self.nextModelCatalogRequestID &+= 1
         self.presentationModelCatalogRequest?.task.cancel()
         self.presentationModelCatalogRequest = nil
         self.modelCatalogInvalidated = true
         self.hasReceivedModelCatalog = false
         self.modelChoices = []
+        self.modelFavoritesAgentID = nil
     }
 
     public var modelCatalogMessage: String? {
@@ -63,7 +68,32 @@ extension OpenClawChatViewModel {
         return task
     }
 
+    #if os(iOS)
+    var showsSavedModelName: Bool {
+        !self.hasAppliedLiveSessions && !self.isAwaitingModelCatalog &&
+            self.selectedModelChoice(for: self.activeSessionEntry()) != nil
+    }
+
+    func restoreSavedModelName() {
+        guard !self.hasAppliedLiveSessions, !self.isAwaitingModelCatalog, !self.isUpdatingSessionSettings
+        else { return }
+        if self.modelChoices.isEmpty, let key = self.modelCatalogCacheKey,
+           let saved = ChatModelCatalogCache.load(key)
+        {
+            self.modelChoices = saved
+        }
+        guard !self.modelChoices.isEmpty else { return }
+        self.syncSelectedModel()
+        self.syncThinkingLevelOptions()
+    }
+    #endif
+
     func fetchModels(sessionSnapshot: SessionSnapshot? = nil) async {
+        #if os(iOS)
+        if let sessionSnapshot, !self.isCurrentSession(sessionSnapshot) { return }
+        self.presentationModelCatalogRequest?.task.cancel()
+        self.presentationModelCatalogRequest = nil
+        #endif
         self.nextModelCatalogRequestID &+= 1
         await self.fetchModels(
             session: sessionSnapshot ?? self.currentSessionSnapshot(),
@@ -71,13 +101,28 @@ extension OpenClawChatViewModel {
     }
 
     private func fetchModels(session: SessionSnapshot, requestID: UInt64) async {
+        #if os(iOS)
+        if self.isLoading, !self.refreshingConfirmedModel, self.isWaitingForComposerModelName,
+           requestID == self.nextModelCatalogRequestID
+        {
+            self.isAwaitingModelCatalog = true
+        }
+        defer {
+            if self.isAwaitingModelCatalog, requestID == self.nextModelCatalogRequestID {
+                self.isAwaitingModelCatalog = false
+            }
+        }
+        #endif
         let target = self.currentModelPatchTarget()
         let settingsRevision = self.settingsPatchRevisionsByTarget[target, default: 0]
         // Show the last list this server sent at once; the answer below replaces it if it changed.
         let cacheKey = self.modelCatalogCacheKey
+        self.loadModelFavoritesIfNeeded()
         if self.modelChoices.isEmpty, let cacheKey, let cached = ChatModelCatalogCache.load(cacheKey) {
             self.modelChoices = cached
-            self.syncSelectedModel()
+            if self.inFlightSettingsPatchCountsByTarget[target] == nil {
+                self.syncSelectedModel()
+            }
             self.syncThinkingLevelOptions()
         }
         do {
@@ -204,7 +249,7 @@ extension OpenClawChatViewModel {
     var composerModelChoicesLocked: Bool {
         #if os(iOS)
         // A pick saves in the background: nothing waits for the previous save.
-        return !self.composerModelMutationAvailable || !self.showsModelPicker
+        return !self.composerModelMutationAvailable || !self.showsModelPicker || self.modelCatalogInvalidated
         #else
         return !self.composerModelMutationAvailable || self.isUpdatingSessionSettings
         #endif
@@ -250,6 +295,9 @@ extension OpenClawChatViewModel {
     }
 
     public var selectedModelUnavailableReason: OpenClawChatModelUnavailableReason? {
+        #if os(iOS)
+        if self.isWaitingForComposerModelName { return nil }
+        #endif
         guard self.modelAvailabilityIsSessionScoped,
               let selectedKey = self.selectedModelAvailabilityKey()
         else { return nil }
@@ -372,11 +420,6 @@ extension OpenClawChatViewModel {
         self.toggleModelPinned(self.modelSelectionID)
     }
 
-    public func toggleModelPinned(_ selectionID: String) {
-        self.modelPickerStore.toggleFavorite(selectionID)
-        self.modelPickerFavorites = self.modelPickerStore.favorites
-    }
-
     public var thinkingSelectionID: String {
         self.thinkingOverrideIsInherited ? Self.inheritedThinkingSelectionID : self.thinkingLevel
     }
@@ -422,9 +465,13 @@ extension OpenClawChatViewModel {
             model?.serviceTiers?.contains("ultrafast") == true
     }
 
-    /// Speed choices for the phone effort bar: Standard and Fast, and Ultrafast where offered.
     public var composerSpeedOptions: [String] {
-        self.selectedModelSupportsUltrafast ? ["off", "on", "ultrafast"] : ["off", "on"]
+        guard self.selectedModelSupportsFastMode else { return ["off"] }
+        return self.selectedModelSupportsUltrafast ? ["off", "on", "ultrafast"] : ["off", "on"]
+    }
+
+    var composerOffersSpeedChoices: Bool {
+        self.composerSpeedOptions.count > 1
     }
 
     /// The speed the next reply runs at, inherited or chosen.
@@ -437,11 +484,16 @@ extension OpenClawChatViewModel {
     }
 
     #if os(iOS)
-    /// On first load, show a cached name immediately, but never paint a provisional raw ID.
-    /// An empty or failed catalog still gets the usual label, including on background refresh.
     var isWaitingForComposerModelName: Bool {
-        self.isLoading && !self.hasReceivedModelCatalog && self.modelCatalogIssue == nil &&
-            self.selectedModelChoice(for: self.currentSessionEntry()) == nil
+        if self.isAwaitingModelCatalog { return true }
+        guard self.isLoading || self.showsLatestRowsOnly else { return false }
+        if self.showsSavedModelName { return false }
+        let hasModelName = self.selectedModelChoice(for: self.activeSessionEntry()) != nil
+        guard self.hasCurrentSessionMetadata || self.historyModelMetadataGeneration == self.sessionMetadataGeneration
+        else {
+            return !self.refreshingConfirmedModel || !hasModelName
+        }
+        return !self.hasReceivedModelCatalog && self.modelCatalogIssue == nil && !hasModelName
     }
     #endif
 
@@ -548,6 +600,7 @@ extension OpenClawChatViewModel {
             : effort
     }
 
+    #if !os(iOS) && !os(macOS)
     public var composerInlineEffortAngle: Double {
         guard self.thinkingLevel != "off",
               let index = self.thinkingLevelOptions.firstIndex(where: { $0.id == self.thinkingLevel })
@@ -556,6 +609,7 @@ extension OpenClawChatViewModel {
         let fraction = Double(index) / Double(self.thinkingLevelOptions.count - 1)
         return -120 + fraction * 240
     }
+    #endif
 
     public var selectedModelSupportsFastMode: Bool {
         self.fastModeProfile.supportsFastMode
