@@ -58,7 +58,8 @@ owner's time zone).
    an authorized chat need not be linked to the dashboard profile. If `visibility.mode`
    is `self` or `tree`, report that limit with the final counts. Follow
    `nextOffset` and keep only rows whose `agentId` matches this agent and whose
-   activity is inside the prompt's window. Exclude this run, sessions whose
+   activity is inside the prompt's window (for scheduled `from today on` runs,
+   unfinished conversations from yesterday stay eligible across midnight). Exclude this run, sessions whose
    `displayName` or `label` starts with `Scribe · `.
    When `batchInventory: true` is returned, the run collects the eligible
    rows. Follow `nextOffset` to the end. Call `knowledge_plan_conversations`
