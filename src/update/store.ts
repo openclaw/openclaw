@@ -9,17 +9,10 @@ import { visitDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { resolveGitReleasePrefix, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readJsonIfExists } from "../infra/json-files.js";
-import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
-import { collectPackageReleases } from "../infra/package-release-retention.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
-import {
-  capturePackageReleaseSlot,
-  switchPackageReleaseLink,
-} from "../infra/package-release-slot.js";
-import { renameStagedNpmPackageRoot, type RenameWait } from "../infra/package-update-filesystem.js";
+import type { RenameWait } from "../infra/package-update-filesystem.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
-import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 
 export type Trial = {
@@ -94,6 +87,7 @@ export async function publishStaging(staging: Staging, wait?: RenameWait): Promi
       links.push({ path: link, target, type: stat.isDirectory() ? "junction" : "file" });
     }
   }
+  const { renameStagedNpmPackageRoot } = await import("../infra/package-update-filesystem.js");
   await renameStagedNpmPackageRoot(staging.path, destination, process.platform, wait);
   const moved = (file: string) => path.join(destination, path.relative(staging.path, file));
   for (const link of links) {
@@ -247,6 +241,7 @@ export async function switchLink(target: string, prefix = resolvePrefix()): Prom
     if (process.platform === "win32") {
       await fs.stat(path.join(temporary, "package.json")).catch(async (cause: unknown) => {
         await fs.unlink(temporary).catch(ignoreMissingPath);
+        const { UpdatePreMutationError } = await import("../infra/update-pre-mutation-error.js");
         throw new UpdatePreMutationError(
           "release-link-unavailable",
           "Windows could not open the link needed for this update. Your current installation is still in place. If you’re using SSH, retry the update in PowerShell directly on the Windows PC.",
@@ -258,6 +253,8 @@ export async function switchLink(target: string, prefix = resolvePrefix()): Prom
     await syncDirectoryIfSupported(prefix);
     return;
   }
+  const { capturePackageReleaseSlot, switchPackageReleaseLink } =
+    await import("../infra/package-release-slot.js");
   const capture = await capturePackageReleaseSlot(slot);
   if (capture.kind !== "link") {
     throw new Error(`${slot} is not a release link.`);
@@ -277,6 +274,8 @@ export async function collectReleases(
   const trial = await readTrial(prefix);
   const { env, keep = [], reclaimSurplus } = options;
   const targets = trial ? [trial.target, trial.previous].map((p) => path.resolve(prefix, p)) : [];
+  const { collectPackageReleases } = await import("../infra/package-release-retention.js");
+  const { resolveOpenClawPackageRootSync } = await import("../infra/openclaw-root.js");
   const updater = reclaimSurplus && resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
   return collectPackageReleases({
     prefix,

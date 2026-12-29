@@ -768,6 +768,7 @@ const rootEntries = [
   "node-runtime-recovery.mjs!",
   "src/index.ts!",
   "src/entry.ts!",
+  "src/cli/profile-launcher.ts!",
   // Inactive phase-owner API for the staged session caller cutover. Remove these
   // audit roots once accept-input, transcript, and delivery callers activate it.
   "src/config/sessions/session-actor-contract.ts!",
