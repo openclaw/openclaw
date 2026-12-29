@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { isObservationDependencyPath, isObservationPath } from "./ci-test-observation-paths.mts";
 import { runManagedCommand } from "./managed-child-process.mts";
 import { acquireManagedCleanup } from "./managed-cleanup-handoff.mts";
+import { createVitestChildEnv } from "./vitest-local-scheduling.mts";
 import { createVitestResourceOwner } from "./vitest-resource-ownership.mts";
 import { batchVitestWork, observeVitestWork } from "./vitest-work-progress.mts";
 import {
@@ -117,7 +118,7 @@ export function createVitestWorkerRun(
           ...(preset === "full" ? [] : [`--preset=${preset}`]),
         ],
         cwd: root,
-        env,
+        env: createVitestChildEnv(env),
         shell: false,
         stdio: ["inherit", "inherit", "inherit", "ipc"],
         onReady: (compiler) => compiler.on("message", observeVitestWork(preparationAdvanced)),

@@ -68,6 +68,15 @@ export function resolveLocalVitestEnv(
   };
 }
 
+/** @internal Shared repository-script contract. */
+export function createVitestChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const childEnv = { ...env };
+  if (process.platform === "linux") {
+    childEnv.MIMALLOC_ALLOW_THP ??= "0";
+  }
+  return childEnv;
+}
+
 /** @internal Directly tested script implementation detail. */
 export function detectVitestHostInfo() {
   return {
