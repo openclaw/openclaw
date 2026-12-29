@@ -78,6 +78,7 @@ export function buildXaiImageGenerationProvider(): ImageGenerationProvider {
       defaultBaseUrl: XAI_BASE_URL,
       resolveAllowPrivateNetwork: ({ providerConfig }) =>
         providerConfig?.request?.allowPrivateNetwork === true,
+      response: { sniffMimeType: true },
       buildGenerateRequest: buildRequest,
       buildEditRequest: buildRequest,
       missingApiKeyError: "xAI API key missing",
