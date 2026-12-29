@@ -259,6 +259,20 @@ it.each([
   expect(formatError(raw)).toBe(expected);
 });
 
+it("unwraps provider-prefixed JSON and Retry-After tails in fallback notices", () => {
+  const message = "You've reached your monthly Google AI Ultra allowance in third-party apps.";
+  const payload = JSON.stringify({ error: { message } });
+  expect(formatError(`429 Google Interactions API error HTTP 429: ${payload}`)).toBe(
+    `HTTP 429: ${message}`,
+  );
+  expect(formatError(`Google Interactions API error HTTP 429: ${payload}`)).toBe(
+    `HTTP 429: ${message}`,
+  );
+  expect(formatError('429 {"error":{"message":"Slow down"}}; Retry-After: 30 seconds')).toBe(
+    "HTTP 429: Slow down",
+  );
+});
+
 it("does not attach invalid status prefixes to API payloads", () => {
   const error = { type: "server_error", message: "Provider failed." };
   const payload = JSON.stringify({ type: "error", error });

@@ -16,7 +16,7 @@ const HTTP_STATUS_CODE_PREFIX_RE = new RegExp(
   "i",
 );
 const PROVIDER_WRAPPED_HTTP_STATUS_RE =
-  /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s*\((\d{3})\)(?:\s*:\s*([\s\S]*))?$/i;
+  /^(?:[a-z][\w-]*(?:\s+[a-z][\w-]*){0,3}\s+)?api\s*error\s*(?:\(\s*|http\s+)(\d{3})(?:\s*\))?(?:\s*:\s*([\s\S]*))?$/i;
 const LABELED_HTTP_STATUS_RE =
   /^(?:status code|unexpected status|http status)\s*[:=]?\s*(\d{3})\b(?:\s*[:,]?\s*(?:message\s*:\s*)?([\s\S]*))?$/i;
 const ERROR_STATUS_ENVELOPE_RE = /^error\s*[:,]\s*/i;
@@ -88,13 +88,17 @@ export function extractErrorHttpStatus(
     extractLeadingHttpStatus(candidate) ??
     extractProviderWrappedHttpStatus(candidate) ??
     extractHttpStatusMatch(candidate.match(LABELED_HTTP_STATUS_RE));
-  if (purpose !== "rejection" || !outer) {
+  if (!outer) {
     return outer;
   }
-  const inner = extractErrorHttpStatus(outer.rest);
-  return inner && isErrorStatus(inner.code)
-    ? { code: isNonValidationStatus(outer.code) ? outer.code : inner.code, rest: inner.rest }
-    : outer;
+  const inner = extractErrorHttpStatus(outer.rest, purpose);
+  if (!inner || !isErrorStatus(inner.code)) {
+    return outer;
+  }
+  if (purpose === "rejection") {
+    return { code: isNonValidationStatus(outer.code) ? outer.code : inner.code, rest: inner.rest };
+  }
+  return inner.rest.startsWith("{") ? { code: outer.code, rest: inner.rest } : outer;
 }
 
 // The transport appends timing after a complete body. Leave the original
@@ -111,10 +115,7 @@ export function parseApiErrorInfo(raw?: string, purpose: ErrorDetailPurpose = "d
     return null;
   }
 
-  const httpPrefix =
-    purpose === "rejection"
-      ? extractErrorHttpStatus(trimmed, purpose)
-      : extractLeadingHttpStatus(trimmed);
+  const httpPrefix = extractErrorHttpStatus(trimmed, purpose);
   const body = stripRetryTiming(httpPrefix?.rest ?? trimmed);
   // An SDK can print the inner object without the usual error envelope.
   // Never interpret a trace or superseded attempt in JSON as plain prose.

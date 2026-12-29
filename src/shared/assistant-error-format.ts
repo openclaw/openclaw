@@ -303,8 +303,8 @@ export function formatRawAssistantErrorForUi(raw?: string, code?: unknown, body?
     return "LLM request failed with an unknown error.";
   }
 
-  const leading = extractLeadingHttpStatus(trimmed);
-  const candidate = leading?.rest ?? trimmed;
+  const leading = extractErrorHttpStatus(trimmed);
+  const candidate = stripRetryTiming(leading?.rest ?? trimmed);
   const json = candidate.startsWith("{");
   const payload = json ? readDiagnostic(candidate) : undefined;
   const gateway = json
