@@ -163,7 +163,24 @@ pub(crate) fn register_linux(
         info.id().as_deref() == Some(launcher.as_str())
             && info.commandline().as_deref() == Some(Path::new(name))
     };
-    let has_bare_launcher = || AppInfo::all_for_type(&mime).iter().any(bare_launcher);
+    // A remaining package entry can still win xdg-mime after the program
+    // leaves PATH. Verify its command on disk, even when GIO skips it.
+    let has_bare_launcher = || {
+        let entry = KeyFile::new();
+        entry
+            .load_from_data_dirs(
+                Path::new("applications").join(&launcher),
+                KeyFileFlags::NONE,
+            )
+            .is_ok()
+            && entry
+                .value("Desktop Entry", "Name")
+                .is_ok_and(|value| value.as_str() == product)
+            && entry
+                .value("Desktop Entry", "Exec")
+                .is_ok_and(|command| OsStr::new(command.as_str()) == name)
+            && !entry.boolean("Desktop Entry", "Hidden").unwrap_or(false)
+    };
     let active = match current.as_ref() {
         Some(info) if info.id().as_deref() == Some(generated.as_str()) => {
             if default == launcher && !has_bare_launcher() {
@@ -172,7 +189,7 @@ pub(crate) fn register_linux(
             true
         }
         Some(info) if bare_launcher(info) => false,
-        None if default != launcher => false,
+        None if default != launcher || has_bare_launcher() => false,
         _ => return Ok(()),
     };
 

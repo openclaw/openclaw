@@ -359,18 +359,24 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("Restarting the app discarded the saved Gateway dashboard's origin storage")
         record("saved Gateway dashboard keeps its origin storage across restart")
 
-        # Reinstalling can leave the same preferences without a user entry.
+        # Reinstalling can leave the same preferences and a cached package
+        # launcher, even after the packaged executable has disappeared.
         cache = applications / "mimeinfo.cache"
         saved_cache = cache.read_bytes()
         generated.unlink()
         cache.unlink()
-        expect_handler(launcher.name)
+        (installed / binary.name).unlink()
+        if self.chrome.command("xdg-mime", "query", "default", mime) != launcher.name:
+            raise RuntimeError("The system cache did not retain the unavailable launcher")
+        if not self.chrome.command("gio", "mime", mime).startswith("No default applications"):
+            raise RuntimeError("GIO still resolved the unavailable launcher")
         app = restart()
         wait("Studio Gateway", "heading")
         wait("Selected: Studio Gateway")
         expect_current_handler()
         if preferences.read_bytes() != ordered:
             raise RuntimeError("Restoring the missing handler replaced the fallback order")
+        (installed / binary.name).symlink_to(binary)
         cache.write_bytes(saved_cache)
         preferences.write_bytes(single_default)
         record("restart restores a missing handler with the same fallback order")
