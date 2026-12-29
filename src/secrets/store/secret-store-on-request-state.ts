@@ -50,8 +50,15 @@ export function refreshSecretStoreOnRequestState(): Promise<void> {
 export async function ensureSecretStoreOnRequestState(
   onError: (error: unknown) => void,
 ): Promise<void> {
-  if (state.watchers > 0 && !(await state.latest)) {
-    return;
+  while (state.watchers > 0) {
+    const latest = state.latest;
+    const failed = await latest;
+    if (state.latest === latest) {
+      if (!failed) {
+        return;
+      }
+      break;
+    }
   }
   await refreshSecretStoreOnRequestState().catch(onError);
 }

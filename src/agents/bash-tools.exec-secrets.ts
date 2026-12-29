@@ -63,7 +63,7 @@ export function selectExecStoreEntries(params: {
     }
     if (entry.allowedHosts.length === 0) {
       throw new ToolInputError(
-        `exec secrets: ${name} has no allowed hosts, so it would never be substituted. Set them first: openclaw secrets store set ${name} --allow-host <host>`,
+        `exec secrets: ${name} has no allowed hosts, so it would never be substituted. Set them first: openclaw secrets store set ${name} --allow-host <host> (a run that has already loaded the entry sees them from its next reply).`,
       );
     }
     secretSentinels[name] = entry.sentinel;

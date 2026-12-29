@@ -1,5 +1,5 @@
 const SECRET_EGRESS_USAGE_PROMPT =
-  "Gateway-host commands: use auto-injected opaque env sentinel under stored name; an on-request entry (the default for new ones) arrives only when the exec call names it in `secrets`. No secret templates; never override/print that variable. Native shell/sandbox/node: no protected injection. First command snapshots store for run; late saves need next turn unless named in `secrets`.";
+  "Gateway-host commands: use auto-injected opaque env sentinel under stored name; an on-request entry (the default for new ones) arrives only when the exec call names it in `secrets`. No secret templates; never override/print that variable. Native shell/sandbox/node: no protected injection. First command snapshots store for run; late saves need next turn, except newly added names listed in `secrets`.";
 
 export const EXEC_TOOL_DISPLAY_SUMMARY = "Run shell now.";
 export const PROCESS_TOOL_DISPLAY_SUMMARY = "Inspect/control exec sessions.";

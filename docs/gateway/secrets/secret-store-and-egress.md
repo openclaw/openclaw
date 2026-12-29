@@ -21,7 +21,7 @@ Manage the store from **Settings → Secrets** in the Control UI, or on the Gate
 - Names use uppercase letters, digits, and underscores, like environment variables.
 - A value can be up to 64 KiB, so PEM keys and service-account JSON fit. Whitespace and newlines are kept.
 - A `secret` entry cannot be empty. An `env` entry can.
-- A new or changed `env` value reaches agent commands from the next reply.
+- A new or changed `env` value applies from the next reply. Which commands get it depends on its [injection setting](#choose-what-each-command-receives).
 - `env` values do not reach the Codex native shell, ACP agents such as Claude Code, sandbox exec, or `node` exec. In Codex turns, use the `gateway_exec` tool to run a command on the Gateway host.
 - `env` entries that would replace a protected host variable are skipped with a warning.
 

@@ -84,8 +84,8 @@ This has limits:
   execution.
 - It does not provide SSH or sudo passwords, for example through `sshpass` or `sudo -S`.
 - `${secret:NAME}` is not a shell syntax.
-- A run uses the credentials that existed at its first command. Start a new run to use a new or
-  changed entry, or name it in `secrets` if it was saved after that.
+- A run uses the credentials that existed at its first command. Start a new run to use a changed
+  entry. An entry added after that command works at once when named in `secrets`.
 - A background command keeps its access after the turn ends, until the command exits or is stopped.
 
 To give a Gateway command the plaintext value, store it with

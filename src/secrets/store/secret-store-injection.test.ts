@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -225,6 +226,46 @@ describe("on-request state", () => {
       watch.stop();
     }
     expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("makes a run wait for a read that starts while it is already waiting", async () => {
+    type ExecEnvironment = secretStore.SecretStoreExecEnvironment;
+    const older = createDeferred<ExecEnvironment>();
+    const newer = createDeferred<ExecEnvironment>();
+    const reads = vi
+      .spyOn(secretStore, "readSecretStoreExecEnvironment")
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise);
+    const watch = watchSecretStoreOnRequestState(vi.fn());
+    try {
+      let ready = false;
+      const ensured = ensureSecretStoreOnRequestState(vi.fn()).then(() => {
+        ready = true;
+      });
+      const change = refreshSecretStoreOnRequestState();
+      await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+      older.resolve({});
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(ready).toBe(false);
+      newer.resolve({
+        entries: [
+          {
+            name: "REGION",
+            kind: "env",
+            injection: "on-request",
+            allowedHosts: [],
+            value: "eu",
+          },
+        ],
+      });
+      await Promise.all([ensured, change]);
+      expect(readSecretStoreOnRequestState().env).toBe(true);
+    } finally {
+      watch.stop();
+      reads.mockRestore();
+    }
   });
 
   it("makes a run wait for a watcher read that is still running", async () => {
