@@ -1,8 +1,26 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, Errored, Show } from "solid-js";
+import { createMemo, Errored, For, Show } from "solid-js";
+import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../lib/external-link.ts";
 import { formatUiError, formatUiErrorDetails, UserFacingError } from "../lib/format-error.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { Icon } from "./solid/icon.tsx";
+
+/** Plain text whose web addresses open in a new tab. */
+export function LinkedText(props: { text: string }) {
+  return (
+    <For each={props.text.split(/(https:\/\/\S*[^\s.,;:)])/u)}>
+      {(part, index) =>
+        index() % 2 ? (
+          <a href={part} target={EXTERNAL_LINK_TARGET} rel={buildExternalLinkRel()}>
+            {part}
+          </a>
+        ) : (
+          part
+        )
+      }
+    </For>
+  );
+}
 
 export function ErrorDetails(props: { error: unknown; action?: JSX.Element; label?: string }) {
   const detail = createMemo(() => (props.error == null ? "" : formatUiErrorDetails(props.error)));
