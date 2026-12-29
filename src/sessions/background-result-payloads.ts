@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   appendReplyMediaFailures,
   copyReplyPayloadMetadata,
+  getReplyMediaDeliveryOutcome,
   getReplyPayloadMetadata,
   stripReplyMediaFailureFallback,
   type ReplyPayload,
@@ -117,15 +118,19 @@ function toTranscriptPayload(payload: ReplyPayload): ReplyPayload {
   if (!spokenText) {
     return payload;
   }
+  const isRefused = (url: string) =>
+    getReplyMediaDeliveryOutcome(payload, url)?.outcome === "not_sent";
+  const mediaUrls = [...new Set([payload.mediaUrl ?? "", ...(payload.mediaUrls ?? [])])].filter(
+    (url) => url && (!isAudioFileName(url) || isRefused(url)),
+  );
+  const speechRefused = mediaUrls.some((url) => isAudioFileName(url));
   return copyReplyPayloadMetadata(payload, {
     ...payload,
-    text: spokenText,
+    text: speechRefused && payload.text?.trim() ? payload.text : spokenText,
     spokenText: undefined,
     audioAsVoice: undefined,
     mediaUrl: undefined,
-    mediaUrls: [payload.mediaUrl, ...(payload.mediaUrls ?? [])].filter(
-      (url): url is string => Boolean(url) && !isAudioFileName(url),
-    ),
+    mediaUrls,
   });
 }
 

@@ -45,6 +45,7 @@ import { captureChannelReadAuthority } from "../../shared/channel-read-authority
 import {
   appendReplyMediaFailures,
   copyReplyPayloadMetadata,
+  getReplyMediaDeliveryOutcome,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
   type ReplyMediaFailure,
@@ -651,9 +652,8 @@ export function applyPreparedReplyMedia(
 }
 
 export function applyRefusedReplyMedia(payload: ReplyPayload): ReplyPayload {
-  const outcomes = getReplyPayloadMetadata(payload)?.mediaDeliveryOutcomes;
   const refused = resolveSendableOutboundReplyParts(payload).mediaUrls.flatMap((source, index) => {
-    const result = outcomes?.get(normalizeMediaReferenceForComparison(source));
+    const result = getReplyMediaDeliveryOutcome(payload, source);
     if (result?.outcome !== "not_sent") {
       return [];
     }

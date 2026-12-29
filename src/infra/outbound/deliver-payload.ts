@@ -8,7 +8,6 @@ import type { ChannelOutboundTargetRef } from "../../channels/plugins/types.adap
 import type { ReplyPayloadDeliveryPin } from "../../interactive/payload.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
-import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { formatErrorMessage } from "../errors.js";
 import type {
@@ -48,7 +47,7 @@ export function recordMediaDeliveryOutcomes(
   results: readonly { receipt?: Pick<MessageReceipt, "parts"> }[],
   handler: Pick<ChannelHandler, "supportsMediaPayload">,
 ): void {
-  const sources = mediaUrls.map(normalizeMediaReferenceForComparison);
+  const sources = mediaUrls.map((url) => url.trim());
   const parts = [
     ...new Map(
       results.flatMap(({ receipt }) =>
@@ -57,16 +56,18 @@ export function recordMediaDeliveryOutcomes(
     ).values(),
   ];
   const listed = parts.flatMap(({ media }) => media ?? []);
+  const unlistedSlots = new Map(sources.entries());
   for (const { index, ...outcome } of listed) {
     const source = sources[index];
-    if (source !== undefined) {
+    unlistedSlots.delete(index);
+    if (source !== undefined && outcomes.get(source)?.outcome !== "sent") {
       outcomes.set(source, outcome);
     }
   }
   if (sources.length > 1 && !handler.supportsMediaPayload && listed.length === 0) {
     return;
   }
-  const unlisted = new Set(sources.filter((source) => !outcomes.has(source)));
+  const unlisted = new Set(unlistedSlots.values());
   const acceptedCount = parts.filter(
     ({ kind, media }) => !media && (kind === "media" || kind === "voice"),
   ).length;

@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  getReplyMediaDeliveryOutcome,
   getReplyPayloadMetadata,
   isReplyPayloadStatusNotice,
   readPairingQrReplyChannelData,
@@ -190,7 +191,6 @@ export async function buildAssistantReplyContentFromInputs(
     const payload = entry.payload;
     const metadataSource = payloads[entry.sourceIndex] ?? payload;
     const mediaFailures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
-    const deliveryOutcomes = getReplyPayloadMetadata(payload)?.mediaDeliveryOutcomes;
     const isPrepared = params.inputs[entry.sourceIndex]?.kind === "prepared";
     const statusNotice = isReplyPayloadStatusNotice(payload);
     const statusNoticeFields = statusNotice
@@ -256,13 +256,13 @@ export async function buildAssistantReplyContentFromInputs(
       mediaAccess: params.mediaAccess,
       continueOnPrepareError: true,
       onPrepared: (item, blocks) => {
-        const keys = [item.url, ...(sourceMedia.get(item.url.trim()) ?? [])].map(
-          normalizeMediaReferenceForComparison,
-        );
-        for (const key of keys) {
-          mediaBySource.set(key, blocks);
+        const urls = [item.url, ...(sourceMedia.get(item.url.trim()) ?? [])];
+        for (const url of urls) {
+          mediaBySource.set(normalizeMediaReferenceForComparison(url), blocks);
         }
-        const delivery = keys.map((key) => deliveryOutcomes?.get(key)).find(Boolean);
+        const delivery = urls
+          .map((url) => getReplyMediaDeliveryOutcome(payload, url))
+          .find(Boolean);
         const wasSent = delivery ? delivery.outcome === "sent" : params.countUnreportedMediaAsSent;
         const [block] = blocks;
         if (wasSent && block?.type === "attachment_error") {
@@ -284,14 +284,12 @@ export async function buildAssistantReplyContentFromInputs(
     const failureBlocks = mediaFailures.map((failure) => {
       const block = buildManagedMediaFailureBlock(failure);
       const source = failureSources?.get(failure);
-      if (source) {
+      if (source && failure.code === "unsupported-format") {
         const key = normalizeMediaReferenceForComparison(source);
-        if (failure.code === "unsupported-format") {
-          mediaBySource.set(key, [...(mediaBySource.get(key) ?? []), block]);
-        }
-        if (deliveryOutcomes?.get(key)?.outcome === "sent") {
-          sentWithoutPreview.add(block);
-        }
+        mediaBySource.set(key, [...(mediaBySource.get(key) ?? []), block]);
+      }
+      if (source && getReplyMediaDeliveryOutcome(payload, source)?.outcome === "sent") {
+        sentWithoutPreview.add(block);
       }
       return block;
     });

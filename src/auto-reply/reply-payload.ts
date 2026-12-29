@@ -368,6 +368,13 @@ export function getReplyPayloadMetadata(payload: object): ReplyPayloadMetadata |
   return replyPayloadMetadata.get(payload);
 }
 
+export function getReplyMediaDeliveryOutcome(
+  payload: object,
+  source: string,
+): ReplyMediaDeliveryOutcome | undefined {
+  return getReplyPayloadMetadata(payload)?.mediaDeliveryOutcomes?.get(source.trim());
+}
+
 export function stripImplicitReplyToId(payload: ReplyPayload): ReplyPayload {
   return payload.replyToId && getReplyPayloadMetadata(payload)?.replyToIdExplicit === false
     ? copyReplyPayloadMetadata(payload, { ...payload, replyToId: undefined })

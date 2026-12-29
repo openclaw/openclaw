@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
@@ -14,6 +15,7 @@ import {
   type ReplyPayload,
 } from "../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
+import { createReplyMediaPathNormalizer } from "../auto-reply/reply/reply-media-paths.js";
 import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
 import { createChannelMessageAdapterFromOutbound } from "../channels/message/outbound-bridge.js";
 import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
@@ -260,7 +262,7 @@ describe("confirmed visible message ownership", () => {
 
   async function historyAfterSending(
     adapter: Omit<ChannelOutboundAdapter, "deliveryMode">,
-    preparePayload: (workspaceDir: string) => Promise<ReplyPayload>,
+    preparePayload: (workspaceDir: string, stateDir: string) => Promise<ReplyPayload>,
     usesMessageAdapter = false,
   ) {
     return await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -291,7 +293,7 @@ describe("confirmed visible message ownership", () => {
           channel: "telegram",
           to: route.to,
           threadId: route.threadId,
-          payloads: [await preparePayload(state.workspaceDir)],
+          payloads: [await preparePayload(state.workspaceDir, state.stateDir)],
         });
       } finally {
         restoreActivePluginRegistrySnapshot(registry);
@@ -469,6 +471,89 @@ describe("confirmed visible message ownership", () => {
               },
             ]
           : []),
+      ]);
+    },
+  );
+
+  it("keeps the results of one file listed under two spellings apart", async () => {
+    const historyFor = (...parts: SentPart[]) =>
+      historyAfterSending(
+        {
+          deliveryCapabilities: { durableFinal: { text: true, media: true, payload: true } },
+          sendPayloadGroupsMedia: true,
+          sendPayload: async () => sentAs(...parts),
+        },
+        async (workspaceDir) => {
+          const chart = path.join(workspaceDir, "chart.png");
+          await fs.writeFile(chart, createSolidPngBuffer(2, 2, { r: 24, g: 64, b: 128 }));
+          return { text: "Report", mediaUrls: [chart, pathToFileURL(chart).href] };
+        },
+      );
+    const accepted = (index: number): SentPart => ({
+      kind: "media",
+      media: [{ index, outcome: "sent" }],
+    });
+    const text = { type: "text", text: "Report" };
+    const card = notSent("image", "chart.png", "image/png");
+    expect(await historyFor(accepted(0), refusing(1))).toEqual([
+      text,
+      expect.objectContaining({ type: "image", alt: "chart.png" }),
+      card,
+    ]);
+    expect(await historyFor(refusing(0), accepted(1))).toEqual([text, card, sentWithoutPreview]);
+  });
+
+  it("keeps the card of a file URL rejected before the send when the same path arrived", async () => {
+    const historyFor = (afterUpload: (file: string) => Promise<void>) => {
+      let chart: string;
+      return historyAfterSending(
+        {
+          sendMedia: async () => {
+            await afterUpload(chart);
+            return sentAs("media");
+          },
+        },
+        async (workspaceDir, stateDir) => {
+          chart = path.join(stateDir, "media", "outbound", "chart.png");
+          await fs.mkdir(path.dirname(chart), { recursive: true });
+          await fs.writeFile(chart, createSolidPngBuffer(2, 2, { r: 24, g: 64, b: 128 }));
+          const normalizeMedia = createReplyMediaPathNormalizer({ cfg: {}, workspaceDir });
+          return await normalizeMedia({
+            text: "Report",
+            mediaUrls: [chart, pathToFileURL(chart).href],
+          });
+        },
+      );
+    };
+    const text = { type: "text", text: "Report" };
+    const card = notSent("image", "chart.png", "image/png");
+    expect(await historyFor(async () => {})).toEqual([
+      text,
+      expect.objectContaining({ type: "image", alt: "chart.png" }),
+      card,
+    ]);
+    expect(await historyFor(fs.rm)).toEqual([text, card, sentWithoutPreview]);
+  });
+
+  it.each([
+    { caption: "Your build passed", voice: refusing(0), text: "Your build passed" },
+    { caption: undefined, voice: refusing(0), text: "Your build has passed." },
+    { caption: "Your build passed", voice: "voice" as const, text: "Your build has passed." },
+  ])(
+    "saves speech with the text that arrived (caption: $caption, voice: $voice)",
+    async ({ caption, voice, text }) => {
+      const history = await historyAfterSending(
+        { sendMedia: async () => sentAs(voice) },
+        async (workspaceDir) => ({
+          text: caption,
+          spokenText: "Your build has passed.",
+          mediaUrl: path.join(workspaceDir, "voice.ogg"),
+          audioAsVoice: true,
+        }),
+      );
+      expect(history).toEqual([
+        { type: "text", text },
+        ...(voice === "voice" ? [] : [notSent("audio", "voice.ogg", "audio/ogg")]),
       ]);
     },
   );
