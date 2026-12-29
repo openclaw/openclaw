@@ -78,7 +78,7 @@ export function createToolAccessDiagnostics(params: {
   };
   return {
     onFilter,
-    onMessageToolAvailability(available: boolean) {
+    onMessageToolAvailability: (available: boolean) => {
       messageToolAvailable = available;
     },
     finish(availableToolNames?: readonly string[]): ToolAccessDiagnostics {
