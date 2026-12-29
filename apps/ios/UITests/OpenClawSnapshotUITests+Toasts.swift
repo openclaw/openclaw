@@ -72,7 +72,7 @@ extension OpenClawSnapshotUITests {
         let settings = app.buttons["RootTabs.Sidebar.Destination.settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.tap()
-        let sheetRow = app.staticTexts["Appearance"].firstMatch
+        let sheetRow = app.buttons["SettingsHub.Appearance"].firstMatch
         XCTAssertTrue(sheetRow.waitForExistence(timeout: 5), app.debugDescription)
 
         let text = app.staticTexts["Toast.Text"]
@@ -80,13 +80,17 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual(text.label, "“Summarize today’s calendar”")
         XCTAssertTrue(sheetRow.exists, "The sheet is still open under the toast")
         self.attachScreenshot(named: "toast-over-sheet")
-        // The capsule lies over the sheet's first row, Appearance, whose menu opens from the value at
-        // its trailing end. A touch on the capsule there must land on the toast, not open that menu.
-        let appearanceRow = app.descendants(matching: .any)["SettingsHub.Appearance"]
-        XCTAssertTrue(appearanceRow.exists)
+        // On the folded Duo the toast can land above Theme. Bring its menu under the
+        // toast so the covered and uncovered taps still exercise the same point.
         let capsule = text.frame
-        XCTAssertTrue(capsule.intersects(appearanceRow.frame))
-        let overValue = CGVector(dx: capsule.maxX - 12, dy: (appearanceRow.frame.minY + capsule.maxY) / 2)
+        if !capsule.intersects(sheetRow.frame) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+            let end = start.withOffset(CGVector(dx: 0, dy: capsule.maxY - sheetRow.frame.midY - 6))
+            start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        let overlap = capsule.intersection(sheetRow.frame)
+        XCTAssertFalse(overlap.isEmpty)
+        let overValue = CGVector(dx: overlap.maxX - 30, dy: overlap.maxY - 5)
         let onCapsule = CGVector(
             dx: (overValue.dx - capsule.minX) / capsule.width,
             dy: (overValue.dy - capsule.minY) / capsule.height)
@@ -115,7 +119,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(app.buttons["System"].waitForNonExistence(timeout: 3))
         XCTAssertTrue(text.waitForNonExistence(timeout: 6))
 
-        app.swipeDown(velocity: .fast)
+        app.buttons["SettingsHub.Close"].tap()
         XCTAssertTrue(sheetRow.waitForNonExistence(timeout: 5))
         // Settings was opened from the sidebar, which is still open beside the chat.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()

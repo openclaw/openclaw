@@ -1302,21 +1302,49 @@ extension OpenClawSnapshotUITests {
         XCTAssertFalse(app.staticTexts["New Thread"].exists)
     }
 
-    func testLocalDeviceSettingsWorkWithoutDashboard() throws {
-        func openOfflineSettings(appearance: String?) throws -> XCUIApplication {
-            self.launchApp(for: Self.settingsFallbackTarget, appearance: appearance, screenshotMode: false)
-            let app = try XCTUnwrap(self.app)
-            // A previously onboarded device without a saved connection opens its details first.
-            let connection = app.navigationBars.containing(.staticText, identifier: "Settings.Title.gateway").firstMatch
-            if connection.exists {
-                connection.buttons["BackButton"].tap()
-            }
-            let settings = app.descendants(matching: .any)["SettingsHub.Native"]
-            XCTAssertTrue(settings.waitForExistence(timeout: 8))
-            return app
+    private func openOfflineSettings(appearance: String?) throws -> XCUIApplication {
+        self.launchApp(for: Self.settingsFallbackTarget, appearance: appearance, screenshotMode: false)
+        let app = try XCTUnwrap(self.app)
+        // A previously onboarded device without a saved connection opens its details first.
+        let connection = app.navigationBars.containing(.staticText, identifier: "Settings.Title.gateway").firstMatch
+        if connection.exists {
+            connection.buttons["BackButton"].tap()
         }
+        let settings = app.descendants(matching: .any)["SettingsHub.Native"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        return app
+    }
 
-        let app = try openOfflineSettings(appearance: "dark")
+    func testNativeChatTextSizeWorksOffline() throws {
+        let app = try self.openOfflineSettings(appearance: nil)
+        self.attachScreenshot(named: "native-appearance-offline")
+        let size = app.buttons["SettingsHub.ChatTextSize"]
+        XCTAssertTrue(size.waitForExistence(timeout: 5))
+        XCTAssertTrue(size.isHittable)
+        size.tap()
+        XCTAssertTrue(app.buttons["Larger"].waitForExistence(timeout: 5))
+        self.attachScreenshot(named: "native-chat-text-size-choices")
+        app.buttons["Larger"].tap()
+        self.waitForChatTextSize("Larger", in: app)
+
+        let relaunched = try self.openOfflineSettings(appearance: nil)
+        self.waitForChatTextSize("Larger", in: relaunched)
+        self.attachScreenshot(named: "native-chat-text-size-saved")
+        for choice in ["Smaller", "Default"] {
+            relaunched.buttons["SettingsHub.ChatTextSize"].tap()
+            relaunched.buttons[choice].tap()
+            self.waitForChatTextSize(choice, in: relaunched)
+        }
+    }
+
+    private func waitForChatTextSize(_ choice: String, in app: XCUIApplication) {
+        XCTAssertTrue(app.buttons.matching(identifier: "SettingsHub.ChatTextSize")
+            .matching(NSPredicate(format: "label == %@", "Chat text size, \(choice)"))
+            .firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testLocalDeviceSettingsWorkWithoutDashboard() throws {
+        let app = try self.openOfflineSettings(appearance: "dark")
         self.attachScreenshot(named: "native-settings-dark")
 
         let appearance = app.buttons["SettingsHub.Appearance"]
@@ -1324,7 +1352,7 @@ extension OpenClawSnapshotUITests {
         appearance.tap()
         app.buttons["Light"].tap()
         XCTAssertTrue(app.buttons.matching(identifier: "SettingsHub.Appearance")
-            .matching(NSPredicate(format: "label == %@", "Appearance, Light"))
+            .matching(NSPredicate(format: "label == %@", "Theme, Light"))
             .firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.webViews.firstMatch.exists)
         XCTAssertFalse(app.secureTextFields.firstMatch.exists)
@@ -1347,11 +1375,13 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(app.staticTexts["Location access"].exists)
         self.attachScreenshot(named: "native-settings-permissions")
 
-        app.navigationBars["Permissions"].buttons.element(boundBy: 0).tap()
+        // On a folded Duo, Back lives in the side rail outside the navigation bar.
+        app.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(appearance.waitForExistence(timeout: 5))
         // Relaunch without the screenshot appearance override to verify the saved preference.
-        let relaunchedApp = try openOfflineSettings(appearance: nil)
+        let relaunchedApp = try self.openOfflineSettings(appearance: nil)
         XCTAssertTrue(relaunchedApp.buttons.matching(identifier: "SettingsHub.Appearance")
-            .matching(NSPredicate(format: "label == %@", "Appearance, Light"))
+            .matching(NSPredicate(format: "label == %@", "Theme, Light"))
             .firstMatch.waitForExistence(timeout: 5))
     }
 }

@@ -69,7 +69,6 @@ struct ChatDesktopPresentations {
 
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @OpenClawChatObscured private var isChatObscured
     @Environment(\.openClawChatDrawerTrailingInset) private var drawerTrailingInset
@@ -114,7 +113,6 @@ struct ChatProTab: View {
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
     @State private var showsShare = false
-    @State private var showsChatTextSize = false
     @State private var showsVideoCall = false
     @State private var hasOpenedVideoCall = false
     @State private var sideChat: ChatSideChatVisit?
@@ -331,7 +329,7 @@ struct ChatProTab: View {
         self.isCurrentRoute && self.isChatVisible &&
             self.scenePhase == .active && self.gatewayConnected && !self.isGatewayTransitionPending &&
             self.infoVisit == nil && self.linkedAutomation == nil && self.linkedSession == nil &&
-            !self.showsPeople && !self.showsShare && !self.showsChatTextSize && !self.showsVideoCall &&
+            !self.showsPeople && !self.showsShare && !self.showsVideoCall &&
             self.sideChat == nil && self.sideChatRequest == nil
     }
 
@@ -605,11 +603,6 @@ struct ChatProTab: View {
                 return .handled
             })
             .task(id: self.linkedSession) { await self.openLinkedSession() }
-            .sheet(isPresented: self.$showsChatTextSize) {
-                ChatTextSizeSettingsView()
-                    .presentationDetents(self.dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium])
-                    .presentationDragIndicator(.visible)
-            }
             .sheet(item: self.$linkedAutomation) { link in
                 NavigationStack {
                     AutomationsScreen(gatewayID: link.gatewayID, initialJobID: link.id)
@@ -1285,7 +1278,6 @@ struct ChatProTab: View {
             hasInfoPage: self.childKey == nil && self.viewModel?.isNewChatDraft == false,
             isDisabled: self.areSessionActionsDisabled,
             canStartNewChat: self.canStartNewChat,
-            showTextSize: { self.showsChatTextSize = true },
             newChat: {
                 guard self.canStartNewChat else { return }
                 self.appModel.requestNewChat()

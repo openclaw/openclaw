@@ -64,7 +64,6 @@ struct ChatActionsMenu: View {
     let hasInfoPage: Bool
     let isDisabled: Bool
     let canStartNewChat: Bool
-    let showTextSize: () -> Void
     let newChat: () -> Void
     /// Opens the chat's Share sheet; nil where the chat can't be shared.
     var share: (() -> Void)?
@@ -157,17 +156,6 @@ struct ChatActionsMenu: View {
 
     private func menu(_ sections: [[Item]]) -> some View {
         Menu {
-            Section {
-                Button(action: self.showTextSize) {
-                    Label {
-                        Text("Chat text size")
-                            .font(OpenClawType.body)
-                    } icon: {
-                        Image(systemName: "textformat.size")
-                    }
-                }
-                .accessibilityIdentifier("chat-text-size")
-            }
             ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                 Section {
                     ForEach(section, id: \.self) { item in

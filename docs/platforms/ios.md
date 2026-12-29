@@ -179,17 +179,18 @@ Open **Automations** in the sidebar to create, edit, pause, run, or delete sched
 
 ## Settings
 
-Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work without a Dashboard connection.
+In sidebar **Settings → Appearance**, choose a **Theme** (**System**, **Light**, or **Dark**) and **Chat text size** (**Smaller**, **Default**, or **Larger**). Text size affects native chat and Side Chat on this device. iOS accessibility sizes take priority. Dashboard text size is separate.
 
-- **Appearance**: **System** (default), **Light**, or **Dark**.
-- **Notifications**: alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
-- **Voice & Talk**: Voice Wake, Talk, background listening, and speakerphone. The Gateway's Talk configuration owns provider, voice, and speech language (`talk.speechLocale`).
-- **Accessories**: Apple Watch and ESP setup. **About** has **Diagnostics**.
-- **Advanced**: Dashboard settings for full-access (`operator.admin`) connections, including channels, skills, providers, and credentials.
+**Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work offline.
 
-Tap the model in chat to adjust effort and speed. For accounts, choose **More** > **Provider sign in**.
+- **Notifications** controls alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
+- **Voice & Talk** covers Voice Wake, Talk, background listening, and speakerphone. The Gateway sets provider, voice, and language (`talk.speechLocale`).
+- **Accessories** covers Apple Watch and ESP setup. Find **Diagnostics** under **About**.
+- **Advanced** opens Dashboard settings for channels, skills, providers, and credentials.
 
-The sidebar opens these Gateway pages in the embedded Dashboard. They need a connected `operator.admin` session:
+Tap the chat model for effort and speed, or **More** > **Provider sign in** for accounts.
+
+**Advanced** and these sidebar pages require a connected `operator.admin` session.
 
 | Sidebar destination | Dashboard path      |
 | ------------------- | ------------------- |
@@ -199,7 +200,7 @@ The sidebar opens these Gateway pages in the embedded Dashboard. They need a con
 | Skill Workshop      | `/skills/workshop`  |
 | Instances           | `/settings/devices` |
 
-If the Gateway answers with a plain-text or JSON HTTP error (for example with `gateway.controlUi.enabled: false`), the app shows **Dashboard unavailable** with the HTTP status and **Reload**. If a page does not support the iOS app, a banner asks you to update the Gateway.
+For plain-text or JSON Gateway errors, **Dashboard unavailable** shows the HTTP status and **Reload**. For unsupported pages, follow the banner to update the Gateway.
 
 ## Share extension
 
