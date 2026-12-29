@@ -347,10 +347,12 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
     }
     expect(executed).toHaveLength(19);
     expect(resumed.requests).toHaveLength(1);
+    expect(JSON.stringify(resumed.requests[0])).toContain("different approach");
     expect(resumed.agent.state.messages.at(-1)).toMatchObject({ errorCode: "tool_repeat_limit" });
 
     await resumed.agent.prompt("new input");
     expect(executed).toHaveLength(20);
+    expect(JSON.stringify(resumed.requests[1])).not.toContain("different approach");
     expect(resumed.agent.state.messages.at(-1)).toMatchObject({ content: [{ text: "done" }] });
   });
 

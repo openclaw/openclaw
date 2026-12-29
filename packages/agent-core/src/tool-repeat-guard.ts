@@ -19,7 +19,12 @@ export type ToolRepeatState = {
   count: number;
   exactKey?: string;
   exactCount: number;
-  recovery?: { attempts: number; blocked: Map<string, ToolRepeatVerdict>; limit: number };
+  recovery?: {
+    attempts: number;
+    blocked: Map<string, ToolRepeatVerdict>;
+    limit: number;
+    pendingCallId?: string;
+  };
 };
 
 export type ToolRepeatVerdict = {
@@ -132,16 +137,28 @@ export function appendToolRepeatNote<T extends AgentToolResult<unknown>>(
   });
 }
 
-export function addToolRepeatRecoveryGuidance(messages: AgentMessage[], attempt: number): void {
-  const index = messages.findLastIndex((message) => message.role === "toolResult");
-  const result = messages[index];
-  if (result?.role !== "toolResult") {
-    return;
-  }
+export function addToolRepeatRecoveryGuidance(
+  messages: AgentMessage[],
+  recovery: NonNullable<ToolRepeatState["recovery"]>,
+): void {
   const text =
-    attempt === 1
+    recovery.attempts === 1
       ? "The repeated call stays blocked. Check what already completed. Use a different approach or answer with what you have."
       : "Finish now without calling tools. Answer from the results you have or explain what is missing.";
+  const index = messages.findLastIndex(
+    (message) => message.role === "toolResult" && message.toolCallId === recovery.pendingCallId,
+  );
+  const result = messages[index];
+  if (result?.role !== "toolResult") {
+    messages.push({
+      role: "user",
+      runtimeContext: {},
+      operatorMessage: { turnScoped: true },
+      content: text,
+      timestamp: Date.now(),
+    });
+    return;
+  }
   const content = result.content.slice();
   const last = content.at(-1);
   if (last?.type === "text") {

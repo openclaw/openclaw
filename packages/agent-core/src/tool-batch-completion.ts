@@ -113,24 +113,29 @@ export function combineExecutedToolBatches(
   }
   const recovery = config.toolRepeatState?.recovery;
   let repeatStop = batches.find((batch) => batch.repeatStop)?.repeatStop;
-  let repeatRecoveryAttempt: number | undefined;
+  let terminate = batches.every((batch) => batch.terminate) || completesToolTurn;
   if (repeatStop && recovery) {
     if (!batches.every((batch) => batch.repeatStop)) {
       repeatStop = undefined;
-    } else if (!completesToolTurn && recovery.attempts < recovery.limit) {
-      repeatRecoveryAttempt = ++recovery.attempts;
+    } else if (
+      !completesToolTurn &&
+      !fatal &&
+      message.stopReason !== "error" &&
+      message.stopReason !== "aborted" &&
+      recovery.attempts < recovery.limit
+    ) {
+      recovery.attempts++;
+      recovery.pendingCallId = messages.at(-1)?.toolCallId ?? repeatStop.toolCallId;
+      terminate = false;
       repeatStop = undefined;
     }
   }
-  const terminate =
-    !repeatRecoveryAttempt && (batches.every((batch) => batch.terminate) || completesToolTurn);
   return {
     messages,
     terminalToolCallIds,
     steeringMessages: [...new Set(batches.flatMap((batch) => batch.steeringMessages))],
     terminate,
     ...(repeatStop ? { repeatStop } : {}),
-    ...(repeatRecoveryAttempt ? { repeatRecoveryAttempt } : {}),
     fatal,
   };
 }

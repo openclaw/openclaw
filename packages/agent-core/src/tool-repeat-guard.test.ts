@@ -433,6 +433,31 @@ describe("agent loop repeat guard", () => {
     expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
   });
 
+  it("drops pending recovery guidance when a new user message is committed", async () => {
+    const executed: string[] = [];
+    const { agent, requests } = captureAgent([makeTool("read", executed)], {}, [
+      ...turns(21, (i) => makeCall("read", String(i))),
+      [makeCall("read", "fresh")],
+      answer,
+    ]);
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 2 });
+    agent.subscribe((event) => {
+      if (
+        event.type === "turn_end" &&
+        event.toolResults.some((result) => result.toolCallId === "20")
+      ) {
+        agent.steer({ role: "user", content: "Read it again", timestamp: 2 });
+      }
+    });
+
+    await agent.prompt("start");
+
+    expect(requests[21]?.at(-1)).toMatchObject({ role: "user", content: "Read it again" });
+    expect(JSON.stringify(requests[21])).not.toMatch(/without calling tools|different approach/u);
+    expect(executed).toHaveLength(20);
+    expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
+  });
+
   it("respects Stop before another model request", async () => {
     const { agent, requests } = captureAgent([makeTool("read")], {}, [
       ...turns(20, (i) => makeCall("read", String(i))),
