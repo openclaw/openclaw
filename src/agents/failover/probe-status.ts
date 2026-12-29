@@ -9,6 +9,7 @@ export const FAILOVER_PROBE_STATUS = {
   billing: "billing",
   server_error: "unknown",
   route_unavailable: "unknown",
+  interrupted: "unknown",
   timeout: "timeout",
   tls_certificate: "unknown",
   context_overflow: "unknown",

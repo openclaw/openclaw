@@ -24,6 +24,7 @@ const RECOVERY_BY_REASON = {
   billing: true,
   server_error: false,
   route_unavailable: false,
+  interrupted: false,
   timeout: false,
   tls_certificate: false,
   context_overflow: true,

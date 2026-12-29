@@ -3,6 +3,7 @@ import {
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
 import { plainTextProviderRejection } from "../../../../src/shared/provider-rejection-text.js";
+import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus, SessionsListResult } from "../../api/types.ts";
 import {
@@ -20,6 +21,8 @@ import {
   type ChatRunError,
 } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
+import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/index.ts";
@@ -77,11 +80,43 @@ export type ChatHistoryRunObservation = {
 export function chatFailureRunId(
   error: ChatRunError | null | undefined,
   session: GatewaySessionRow | undefined,
+  messages?: readonly unknown[],
 ) {
-  return (
-    error?.runId ??
-    (session?.status === "failed" || session?.status === "timeout" ? session.lastRunId : undefined)
-  );
+  const failed = session?.status === "failed" || session?.status === "timeout";
+  const current = error?.runId ?? (failed ? session.lastRunId : undefined);
+  if (!messages || (!current && !failed)) {
+    return current;
+  }
+  const latest = messages.at(-1);
+  const receipt = readRunFailureNotice(latest);
+  if (!receipt && !error && readChatThreadMessageIdentity(latest)?.role === "assistant") {
+    return undefined;
+  }
+  const reason = receipt?.cause?.failoverReason ?? error?.failureCause?.failoverReason;
+  if (
+    reason !== "interrupted" &&
+    reason !== "timeout" &&
+    reason !== "server_error" &&
+    reason !== "overloaded" &&
+    reason !== "empty_response"
+  ) {
+    return current;
+  }
+  const runId = current ?? receipt?.runId;
+  if (!runId || (receipt && receipt.runId !== runId)) {
+    return undefined;
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    const identity = readChatThreadMessageIdentity(message);
+    if (identity?.runId && identity.runId !== runId) {
+      return undefined;
+    }
+    if (identity?.role === "user") {
+      return isRealUserInput(message) && identity.runId === runId ? runId : undefined;
+    }
+  }
+  return undefined;
 }
 
 export type ChatRunUiStatus = {

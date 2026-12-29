@@ -508,6 +508,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
   it.each([
     ["timeout", { timeoutPhase: "provider", error: rl }, "timeout"],
     ["auth-revoked", { stopReason: "auth-revoked", error: rl }, "auth_permanent"],
+    ["interrupted", { aborted: true, stopReason: "aborted", error: plain }, "interrupted"],
     ["cancelled", { aborted: true, stopReason: "stop", error: rl }, "aborted"],
     ["restart", { stopReason: "error", error: rl }, "aborted"],
     ["unclassified", { stopReason: "error", error: plain }, "unknown"],

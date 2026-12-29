@@ -297,7 +297,7 @@ export function createChatViewFrame(
   });
   const failureActionsRunId = props.runActive
     ? undefined
-    : chatFailureRunId(props.runError, props.selectedSession);
+    : chatFailureRunId(props.runError, props.selectedSession, props.messages);
   const failureReceipt = createMemo(() => {
     const runId = props.runError ? props.runError.runId : failureActionsRunId;
     if (runId) {

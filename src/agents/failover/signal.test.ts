@@ -13,6 +13,7 @@ describe("FAILOVER_REASONS", () => {
       "server_error",
       "route_unavailable",
       "timeout",
+      "interrupted",
       "tls_certificate",
       "context_overflow",
       "model_not_found",

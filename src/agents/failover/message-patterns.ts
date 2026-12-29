@@ -238,7 +238,6 @@ const ERROR_PATTERNS = {
     /without sending (?:any )?chunks?/i,
     /\breason:\s*(?:abort|malformed_response|network_error)\b/i,
     /\bfinish_reason:\s*(?:abort|malformed_response|network_error)\b/i,
-    /\boperation was aborted\b/i,
     /\bstream (?:was )?(?:closed|aborted)\b/i,
     TERMINATED_TRANSPORT_MESSAGE_RE,
     /^stream_read_error$/i,

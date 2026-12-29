@@ -46,6 +46,7 @@ import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   isSessionPlacementSettlementClosedError,
   isAgentRunSupersededAbortReason,
+  readAgentRunAbortCause,
 } from "./run-termination.js";
 import { isSessionTranscriptTurnMismatchErrorMessage } from "./sessions/transcript-turn-error.js";
 
@@ -86,6 +87,14 @@ export function hasRecordedModelFallbackStop(error: unknown): boolean {
   return collectErrorGraphCandidates(error, resolveNestedErrors).some(isRecordedModelFallbackStop);
 }
 
+function isStoppedRequest(error: unknown): boolean {
+  if (readErrorName(error) !== "AbortError") {
+    return false;
+  }
+  const cause = readAgentRunAbortCause(error);
+  return cause === "user-stop" || cause === "stop" || cause === "rpc";
+}
+
 export function hasModelFallbackStop(error: unknown): boolean {
   return (
     isSessionPlacementSettlementClosedError(error) ||
@@ -93,6 +102,7 @@ export function hasModelFallbackStop(error: unknown): boolean {
     collectErrorGraphCandidates(error, resolveNestedErrors).some(
       (candidate) =>
         isRecordedModelFallbackStop(candidate) ||
+        isStoppedRequest(candidate) ||
         isSessionTranscriptTurnMismatchErrorMessage(readDirectErrorMessage(candidate)) ||
         (isFailoverError(candidate) && isCliTerminalStopCode(candidate.code)),
     )
@@ -448,7 +458,8 @@ function resolveFailoverClassificationFromErrorInternal(
   const classification = classifyFailoverSignal(signal);
   const nestedCandidates = getNestedErrorCandidates(err);
 
-  if (!classification || classification.kind === "context_overflow") {
+  const interrupted = classification?.kind === "reason" && classification.reason === "interrupted";
+  if (!classification || classification.kind === "context_overflow" || interrupted) {
     for (const candidate of nestedCandidates) {
       const nestedClassification = resolveFailoverClassificationFromErrorInternal(
         candidate,
@@ -479,17 +490,13 @@ function resolveFailoverClassificationFromErrorInternal(
     }
   }
 
-  if (classification) {
-    return classification;
-  }
-
-  if (isTimeoutError(err)) {
+  if ((!classification || interrupted) && isTimeoutError(err)) {
     return {
       kind: "reason",
       reason: "timeout",
     };
   }
-  return null;
+  return classification;
 }
 
 export function resolveFailoverClassificationFromError(
@@ -500,7 +507,8 @@ export function resolveFailoverClassificationFromError(
     isAgentHarnessPreflightError(err) ||
     findLocalWorkerTaskFailure(err) ||
     collectErrorGraphCandidates(err, resolveNestedErrors).some(
-      (candidate) => candidate instanceof AgentHarnessModelRequestPolicyError,
+      (candidate) =>
+        candidate instanceof AgentHarnessModelRequestPolicyError || isStoppedRequest(candidate),
     )
   ) {
     return null;

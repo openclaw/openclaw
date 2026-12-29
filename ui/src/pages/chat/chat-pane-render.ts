@@ -669,7 +669,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       cameraActive: this.conversationPresented,
       onRemoveAttachment: this.removeBrowserAnnotation,
       retryTimer: state.chatModelSwitchPromises[state.sessionKey] ? undefined : retryTimer,
-      ...(chatFailureRunId(state.chatRunError, selectedSession) &&
+      ...(chatFailureRunId(state.chatRunError, selectedSession, state.chatMessages) &&
         this.runRecoveryActions(state, {
           canSend: state.connected && composerAvailability.canSend && nativeConversation,
           canRetry: !requiredReason && !state.chatModelSwitchPromises[state.sessionKey],

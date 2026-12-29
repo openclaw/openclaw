@@ -9,6 +9,7 @@ import {
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import {
+  chatFailureRunId,
   reconcileChatRunFromCurrentSessionRow,
   reconcileChatRunFromSessionRow,
   reconcileChatRunLifecycle,
@@ -23,6 +24,17 @@ type ReconcileHost = Parameters<typeof reconcileChatRunFromCurrentSessionRow>[0]
 function sessionRow(overrides: Partial<GatewaySessionRow>) {
   return sessionsResult([{ key: "s1", kind: "direct", updatedAt: 1, ...overrides }]);
 }
+
+it("offers continuation only for the last failed user turn when the session lacks a run ID", () => {
+  const session = sessionRow({ status: "failed" }).sessions[0];
+  const runId = "turn";
+  const input = { role: "user", __openclaw: { runId } };
+  const cause = { provider: "test", failoverReason: "interrupted" };
+  const card = { openclawRunError: { runId, summary: "Interrupted", cause } };
+  expect(chatFailureRunId(null, session, [input, card])).toBe(runId);
+  expect(chatFailureRunId(null, session, [card])).toBeUndefined();
+  expect(chatFailureRunId(null, session, [input, card, { role: "assistant" }])).toBeUndefined();
+});
 
 function activeSession(overrides: Partial<GatewaySessionRow> = {}) {
   return sessionRow({ hasActiveRun: true, status: "running", ...overrides });

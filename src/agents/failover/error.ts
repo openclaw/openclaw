@@ -9,8 +9,6 @@ import type { RateLimitAccountResets } from "../auth-profiles/usage-state.js";
 import { isProviderRequestSizeCeilingError, isTimeoutErrorMessage } from "./message-patterns.js";
 import type { FailoverReason } from "./signal.js";
 
-const ABORT_TIMEOUT_RE = /request was aborted|request aborted/i;
-
 export const CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE = "cli_partial_output_rejected";
 export const MODEL_CHAT_UNSUPPORTED_TEXT = "This model doesn't support chat; pick another model.";
 export const MODEL_CHAT_REJECTED_CODE = "model_chat_rejected";
@@ -216,7 +214,8 @@ function hasTimeoutHint(err: unknown): boolean {
   if (!err) {
     return false;
   }
-  if (readErrorName(err) === "TimeoutError") {
+  const record = asOptionalObjectRecord(err);
+  if (readErrorName(err) === "TimeoutError" || (record?.status ?? record?.statusCode) === 408) {
     return true;
   }
   const message = getErrorMessage(err);
@@ -230,8 +229,7 @@ export function isTimeoutError(err: unknown): boolean {
   if (!err || typeof err !== "object" || readErrorName(err) !== "AbortError") {
     return false;
   }
-  const message = getErrorMessage(err);
-  if (message && ABORT_TIMEOUT_RE.test(message)) {
+  if ("abortCause" in err && err.abortCause === "timeout") {
     return true;
   }
   const cause = "cause" in err ? err.cause : undefined;

@@ -484,7 +484,8 @@ export async function preparePersistedCurrentUserTurn(params: {
         (current.message.role === "assistant" &&
           Reflect.get(current.message, "__openclaw")?.runId === runId &&
           (current.message.stopReason === "error" ||
-            (params.fallbackReason === "timeout" && current.message.stopReason === "aborted") ||
+            ((params.fallbackReason === "timeout" || params.fallbackReason === "interrupted") &&
+              current.message.stopReason === "aborted") ||
             (params.fallbackReason === "format" && current.message.stopReason === "length"))))
     ) {
       return undefined;

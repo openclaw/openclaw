@@ -409,6 +409,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         (params.retryTransientErrors === false &&
           (reason === "rate_limit" ||
             reason === "overloaded" ||
+            reason === "interrupted" ||
             reason === "server_error" ||
             reason === "timeout"))
       ) {
@@ -533,6 +534,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       if (
         retry.reason !== "rate_limit" &&
         retry.reason !== "overloaded" &&
+        retry.reason !== "interrupted" &&
         retry.reason !== "server_error" &&
         retry.reason !== "timeout" &&
         retry.reason !== "output_limit"

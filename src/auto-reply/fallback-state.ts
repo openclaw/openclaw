@@ -43,6 +43,7 @@ const TRANSIENT_FALLBACK_REASONS = new Set([
   "rate_limit",
   "overloaded",
   "timeout",
+  "interrupted",
   "empty_response",
   "no_error_details",
   "unclassified",
