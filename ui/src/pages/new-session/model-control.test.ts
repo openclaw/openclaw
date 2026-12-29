@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { CyberAccessProgram, GatewayAgentRow, ModelCatalogEntry } from "../../api/types.ts";
 import { resolveChatThinkingSelectState } from "../../lib/chat/thinking.ts";
@@ -1423,9 +1423,25 @@ it.each([
 });
 
 it.each([
-  ["keeps the remembered model", ["remembered"], "remembered/model", "high"],
-  ["saves the Effort choice", [], "", "low"],
-])("%s when Effort changes with %j providers pending", async (_name, pending, model, level) => {
+  {
+    name: "keeps a missing remembered model",
+    pending: ["remembered"],
+    model: "remembered/model",
+    level: "high",
+  },
+  { name: "saves Effort with a complete catalog", pending: [], model: "", level: "low" },
+  {
+    name: "saves Effort after Default is chosen",
+    pending: ["other"],
+    model: "",
+    level: "low",
+    chooseDefault: true,
+  },
+])("$name", async ({ pending, model, level, chooseDefault }) => {
+  if (!Element.prototype.animate) {
+    Element.prototype.animate = () => ({ cancel() {} }) as Animation;
+    onTestFinished(() => void Reflect.deleteProperty(Element.prototype, "animate"));
+  }
   const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
   state.context.config.current.newSessionModelDefaults = "last-used";
   state.request.mockResolvedValue({
@@ -1437,6 +1453,7 @@ it.each([
         reasoning: true,
         thinkingLevels: levels(["low", "high"]),
       },
+      ...(chooseDefault ? [{ provider: "remembered", id: "model", name: "Remembered" }] : []),
     ],
     pendingProviders: pending,
   });
@@ -1447,10 +1464,14 @@ it.each([
   );
   const agent = { id: "main", model: { primary: "example/default" } };
   control.load(state.context, "main", true, { agent, preference: { ...stored } });
-  const slider = () =>
-    renderControl(control, state.context, "main", agent).querySelector<HTMLInputElement>(
-      "[data-chat-thinking-slider]",
-    );
+  const draw = () => renderControl(control, state.context, "main", agent);
+  const slider = () => draw().querySelector<HTMLInputElement>("[data-chat-thinking-slider]");
+  if (chooseDefault) {
+    await waitForFast(() => expect(control.modelForSubmission()).toBe("remembered/model"));
+    await control.metadataRead;
+    control.selectModel("");
+    flush();
+  }
   await waitForFast(() => expect(slider()?.dataset.chatThinkingValues).toContain("low"));
   const input = slider()!;
   input.value = String(input.dataset.chatThinkingValues!.split(",").indexOf("low"));

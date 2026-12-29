@@ -624,6 +624,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.selectionGeneration += 1;
     this.initialModelPending = false;
     this.restoringPreference = false;
+    this.pendingPreference = undefined;
     const change = this.selectModelIntent(
       value,
       agentRuntime,
