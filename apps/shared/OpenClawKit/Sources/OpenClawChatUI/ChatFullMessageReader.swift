@@ -147,7 +147,7 @@ struct ChatInlineMessageReader<Content: View>: View {
         let ready = self.gateway?.isResolverReady() == true
         VStack(alignment: .leading, spacing: 4) {
             self.content(self.expanded ?? self.preview.inlinePreview())
-            if self.failed {
+            if self.failed, !self.preview.isOversizedPlaceholder {
                 Button(String(localized: "Show more")) {
                     self.attempt += 1
                 }

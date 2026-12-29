@@ -761,6 +761,10 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.sourceMetadata?.catalogSource == true && self.sourceMetadata?.catalogTruncated == true
     }
 
+    var isOversizedPlaceholder: Bool {
+        self.isTruncated && self.sourceMetadata?.reason == "oversized"
+    }
+
     var senderLabel: String?
     var senderSession: AnyCodable?
 
