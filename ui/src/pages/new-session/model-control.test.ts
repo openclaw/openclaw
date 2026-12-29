@@ -1261,3 +1261,85 @@ it.each([
     );
   },
 );
+
+it.each(["is edited again", "catalog completes", "names another model"])(
+  "keeps the saved model when Effort changes during discovery and then it %s",
+  async (next) => {
+    const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
+    state.context.config.current.newSessionModelDefaults = "last-used";
+    const row = (provider: string, id: string, stops: string[]) => ({
+      provider,
+      id,
+      name: id,
+      reasoning: true,
+      thinkingLevels: stops.map((level) => ({ id: level, label: level })),
+    });
+    const fallback = row("example", "default", ["low", "high"]);
+    const another = next === "names another model";
+    state.request.mockResolvedValueOnce({ models: [fallback], pendingProviders: ["remembered"] });
+    state.request.mockResolvedValue({
+      models: [fallback, row("remembered", another ? "b" : "a", ["high", "xhigh"])],
+    });
+    const stored: Record<string, unknown> = { model: "remembered/a", thinkingLevel: "high" };
+    const control = managed.make(
+      () => undefined,
+      (patch) => Object.assign(stored, patch),
+    );
+    const agent = { id: "main", model: { primary: "example/default" } };
+    const load = () =>
+      control.load(state.context, "main", true, { agent, preference: { ...stored } });
+    const pickLow = () => {
+      const props = control.renderProps({
+        context: state.context,
+        agent,
+        agentId: "main",
+        sending: false,
+      });
+      props.onThinkingSelect?.("low", props.sessionKey);
+    };
+    load();
+    await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+    pickLow();
+    expect(stored).toEqual({ model: "remembered/a", thinkingLevel: "high" });
+    if (another) {
+      Object.assign(stored, { model: "remembered/b", thinkingLevel: "xhigh" });
+    }
+    const saved = { ...stored };
+    load();
+    expect(control.thinkingLevel).toBe("low");
+    if (next === "is edited again") {
+      pickLow();
+    } else {
+      state.emitCatalogChanged();
+      await waitForFast(() => expect(state.request).toHaveBeenCalledTimes(2));
+      await control.metadataRead;
+    }
+    expect(stored).toMatchObject(saved);
+  },
+);
+
+it("saves Effort once Default is chosen during discovery", async () => {
+  const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
+  state.context.config.current.newSessionModelDefaults = "last-used";
+  state.request.mockResolvedValue({
+    models: [{ provider: "example", id: "default", name: "Default", reasoning: true }],
+    pendingProviders: ["remembered"],
+  });
+  const stored: Record<string, unknown> = { model: "remembered/a", thinkingLevel: "high" };
+  const control = managed.make(
+    () => undefined,
+    (patch) => Object.assign(stored, patch),
+  );
+  const agent = { id: "main", model: { primary: "example/default" } };
+  control.load(state.context, "main", true, { agent, preference: { ...stored } });
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  control.selectModel("");
+  const props = control.renderProps({
+    context: state.context,
+    agent,
+    agentId: "main",
+    sending: false,
+  });
+  props.onThinkingSelect?.("low", props.sessionKey);
+  expect(stored).toMatchObject({ model: "", thinkingLevel: "low" });
+});

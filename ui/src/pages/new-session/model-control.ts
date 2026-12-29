@@ -384,16 +384,24 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const previousScope = this.metadataScope;
     const boundScope = this.bindMetadataSubscription(client, scope);
     const rebound = boundScope !== previousScope;
-    this.pendingPreference = this.preferenceForDraft(options.preference, {
-      policy: this.modelDefaultsPolicy,
-      initialModel: this.initialModel,
-      initialModelPending: this.initialModelPending,
-    });
+    const keepsEditedDraft =
+      this.holdsSavedModel() &&
+      this.pendingSelectionGeneration !== selectionGeneration &&
+      options.preference?.model === this.pendingPreference?.model;
     this.pendingAgent = options.agent;
-    this.pendingSelectionGeneration = selectionGeneration;
+    if (!keepsEditedDraft) {
+      this.pendingPreference = this.preferenceForDraft(options.preference, {
+        policy: this.modelDefaultsPolicy,
+        initialModel: this.initialModel,
+        initialModelPending: this.initialModelPending,
+      });
+      this.pendingSelectionGeneration = selectionGeneration;
+    }
     this.applyPendingDraftSelection();
     this.restoringPreference =
-      !this.draftAccount && hasNewSessionModelPreference(this.pendingPreference);
+      !keepsEditedDraft &&
+      !this.draftAccount &&
+      hasNewSessionModelPreference(this.pendingPreference);
     if (this.metadataReader.pending) {
       this.notify();
       return;
@@ -554,6 +562,14 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     }
   }
 
+  protected override holdsSavedModel(): boolean {
+    return Boolean(
+      !this.selected &&
+      this.pendingPreference?.model &&
+      (this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length),
+    );
+  }
+
   restoreDraftSelection(selection: DurableDraftModelSelection | undefined) {
     this.pendingDraftSelection = selection;
     if (!selection) {
@@ -618,6 +634,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
 
   selectModel(value: string, agentRuntime?: string) {
     this.selectionGeneration += 1;
+    this.pendingPreference = undefined;
     this.initialModelPending = false;
     this.restoringPreference = false;
     const change = this.selectModelIntent(
