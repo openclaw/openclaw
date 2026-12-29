@@ -3,6 +3,9 @@ import { normalizeProviderAuthChoices } from "./manifest-setup-normalizers.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import type { ProviderAuthChoiceMetadata } from "./provider-auth-choices.js";
 import {
+  hasProviderModelSignIn,
+  isProviderCliLoginChoiceStartable,
+  isProviderLoginChoiceStartable,
   resolveModelProviderCapabilities,
   resolveProviderChannelLoginChoice,
   sortProviderLoginChoices,
@@ -71,6 +74,48 @@ describe("provider login choices", () => {
       { id: "meta/muse-code", brandId: "meta", kind: "device-code", requiresSetup: true },
     ]);
     expect(options[0]).not.toHaveProperty("requiresSetup");
+  });
+
+  it("labels a free start for setup without making chat login ambiguous", () => {
+    const signIn = choice({ choiceId: "browser", methodId: "oauth", appGuidedAuth: "oauth" });
+    const free = choice({
+      choiceId: "free",
+      methodId: "free",
+      appGuidedAuth: "oauth",
+      channelLogin: undefined,
+      onboardingFree: true,
+    });
+    declarations.read.mockReturnValue([signIn, free]);
+    const { capabilities } = resolveModelProviderCapabilities({
+      metadataSnapshot: createPluginMetadataSnapshotFixture({
+        plugins: [{ id: "demo", providers: ["demo"] }],
+      }),
+    });
+    expect(capabilities).toMatchObject([
+      { loginOptions: [{ id: "demo/browser" }], freeStart: { id: "demo/free", free: true } },
+    ]);
+    for (const input of ["demo", "oauth/demo/demo"]) {
+      expect(resolveProviderChannelLoginChoice(input)).toMatchObject({
+        status: "resolved",
+        choice: { choiceId: "browser" },
+      });
+    }
+  });
+
+  it("starts a free choice from setup but not from a login command", () => {
+    const free = choice({ appGuidedAuth: "oauth", onboardingFree: true });
+    expect(isProviderLoginChoiceStartable(free)).toBe(true);
+    expect(isProviderCliLoginChoiceStartable(free)).toBe(false);
+    expect(isProviderCliLoginChoiceStartable(choice())).toBe(true);
+
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "demo", providers: ["demo"] }],
+    });
+    const offersSignIn = () => hasProviderModelSignIn({ pluginId: "demo", metadataSnapshot });
+    declarations.read.mockReturnValue([free]);
+    expect(offersSignIn()).toBe(false);
+    declarations.read.mockReturnValue([free, choice()]);
+    expect(offersSignIn()).toBe(true);
   });
 
   it("orders login methods without mutating declarations", () => {

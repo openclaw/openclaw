@@ -183,6 +183,51 @@ describe("runGuidedOnboarding", () => {
     expect(localOnboarding.begin).not.toHaveBeenCalled();
   });
 
+  it("offers a sign-in saved during remote setup for another try", async () => {
+    const saved = {
+      ...existingModelCandidate(),
+      kind: "saved-auth:acme:setup-new" as const,
+      label: "Acme sign-in",
+    };
+    promptAuthChoiceGrouped
+      .mockResolvedValueOnce("acme")
+      .mockResolvedValueOnce(`candidate:${saved.kind}`);
+    const prompter = createWizardPrompter({ text: vi.fn(async () => "workspace-model") });
+    const activate = vi
+      .fn<NonNullable<GuidedOnboardingDeps["activate"]>>()
+      .mockResolvedValueOnce({ ok: false, status: "format", error: "model not found" })
+      .mockResolvedValueOnce({
+        ok: true,
+        modelRef: saved.modelRef,
+        latencyMs: 400,
+        lines: ["Connected"],
+      });
+    const deps = {
+      ...setupDeps({
+        prompter,
+        handoffMode: "chat",
+        detect: async () =>
+          detection({
+            candidates: [],
+            prepareOptions: [
+              { id: "acme", brandId: "acme", label: "Acme", actionLabel: "Sign in" },
+            ],
+          }),
+        activate,
+      }),
+      listSavedCandidates: async () => [saved],
+    };
+
+    await runGuidedOnboarding({ acceptRisk: true, workspace: "/tmp/work" }, makeRuntime(), deps);
+
+    expect(activate.mock.calls.map(([call]) => call.kind)).toEqual(["provider-auth", saved.kind]);
+    expect(promptAuthChoiceGrouped.mock.calls[1]?.[0].additionalGroups).toEqual([
+      expect.objectContaining({
+        options: [expect.objectContaining({ value: `candidate:${saved.kind}` })],
+      }),
+    ]);
+  });
+
   it("never replaces a configured model by fallthrough when its check fails", async () => {
     const existingModel = existingModelCandidate();
     promptAuthChoiceGrouped

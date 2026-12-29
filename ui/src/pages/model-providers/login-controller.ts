@@ -85,7 +85,9 @@ export function createModelProviderLogin(options: {
     requestFailedMessage: () => t("modelProviders.requestFailed"),
     sessionExpiredMessage: () => t("modelProviders.login.sessionExpired"),
     recovery: {
-      onRetry: () => signIn.restart(),
+      get onRetry() {
+        return signIn.restart;
+      },
       onOpenSettings: () => {
         reset();
         options.getScope().context.navigate("connection");
@@ -114,6 +116,7 @@ export function createModelProviderLogin(options: {
         signIn.authProviderId,
         signIn.mode === "activate",
         verifiedModelRef,
+        signIn.free,
       ),
   });
   const view = projectSource(null, {
@@ -485,6 +488,7 @@ export function createModelProviderLogin(options: {
       modelRef,
       signIn.authProviderId,
       completion.modelActivation?.modelName,
+      signIn.free,
     );
     notify();
   }
@@ -707,6 +711,7 @@ export function createModelProviderLogin(options: {
     },
     open,
     enter,
+    startChoice,
     invalidateInventory,
     reset: () => (signIn.active ? signIn.synchronize() : reset()),
   };

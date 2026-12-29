@@ -361,6 +361,20 @@
       "groupHint": "OAuth or API key",
       "onboardingScopes": ["text-inference", "music-generation"],
       "onboardingFeatured": true
+    },
+    {
+      "provider": "openrouter",
+      "method": "free",
+      "choiceId": "openrouter-free",
+      "credentialOnly": true,
+      "appGuidedAuth": "oauth",
+      "choiceLabel": "OpenRouter free models",
+      "choiceHint": "Browser sign-in, daily limit, messages may be used for training",
+      "groupId": "openrouter",
+      "groupLabel": "OpenRouter",
+      "groupHint": "OAuth or API key",
+      "onboardingScopes": ["text-inference"],
+      "onboardingFree": true
     }
   ],
   "contracts": {

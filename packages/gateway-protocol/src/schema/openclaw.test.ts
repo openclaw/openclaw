@@ -163,8 +163,19 @@ it("accepts additive presentation metadata and older results without installs", 
     setupComplete: false,
   };
 
+  detect.rejects(
+    { ...result, candidates: [{ ...result.candidates[0], free: false }] },
+    { ...result, authOptions: [{ ...result.authOptions[0], free: false }] },
+    { ...result, candidates: [{ ...result.candidates[0], unrecognized: true }] },
+    { ...result, authOptions: [{ ...result.authOptions[0], unrecognized: true }] },
+  );
   detect.accepts(
     result,
+    {
+      ...result,
+      candidates: [{ ...result.candidates[0], free: true }],
+      authOptions: [{ ...authOption, kind: "oauth", free: true }],
+    },
     {
       ...result,
       candidates: legacyOptions(result.candidates),
