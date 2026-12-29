@@ -5,6 +5,7 @@ export {
   resolveTimezone,
 } from "../infra/format-time/format-datetime.js";
 export { formatDurationCompact } from "../infra/format-time/format-duration.js";
+export { resolveTimeoutMs } from "../config/timeout-defaults.js";
 export { withTimeout } from "../infra/fs-safe.js";
 export {
   createStageTimingTracker,

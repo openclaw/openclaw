@@ -22,7 +22,7 @@ export type ClaudeCliTransport = {
   waitForExit(): Promise<void>;
   send(message: Record<string, unknown>): Promise<void>;
   initialize(): Promise<Record<string, unknown>>;
-  request(subtype: string): Promise<Record<string, unknown>>;
+  request(subtype: string, signal: AbortSignal): Promise<Record<string, unknown>>;
 };
 
 export async function createClaudeCliTransport({
@@ -214,7 +214,9 @@ export async function createClaudeCliTransport({
   };
   const sendControlRequest = async (
     request: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> => {
+    signal?.throwIfAborted();
     if (closed) {
       throw closedError;
     }
@@ -224,14 +226,18 @@ export async function createClaudeCliTransport({
     }
     const pending = createDeferred<Record<string, unknown>>();
     void pending.promise.catch(() => {});
+    const abort = () => pending.reject(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
     pendingResponses.set(id, pending);
     try {
-      await send({ type: "control_request", request_id: id, request });
-    } catch (error) {
+      const written = send({ type: "control_request", request_id: id, request });
+      void written.catch(() => {});
+      await Promise.race([written, pending.promise]);
+      return await pending.promise;
+    } finally {
+      signal?.removeEventListener("abort", abort);
       pendingResponses.delete(id);
-      throw error;
     }
-    return await pending.promise;
   };
   const dispatch = async (id: string, request: Record<string, unknown>) => {
     if (requests.has(id)) {
@@ -437,6 +443,6 @@ export async function createClaudeCliTransport({
     },
     send,
     initialize: () => sendControlRequest({ subtype: "initialize", ...initialize }),
-    request: (subtype) => sendControlRequest({ subtype }),
+    request: (subtype, signal) => sendControlRequest({ subtype }, signal),
   };
 }

@@ -296,6 +296,49 @@ describe("Claude native stdio boundary", () => {
     },
   );
 
+  it("uses the configured MCP status deadline and keeps an unresponsive warm process", async () => {
+    const context = await createContext("normal", { sessionId: SESSION_ID });
+    context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
+    const first = await runDetail(context);
+    await writeFile(fixtureFile(context, "mcp.status"), "silent");
+    vi.stubEnv("OPENCLAW_TIMEOUTS", '{"plugin.anthropic.cli-mcp-status":50}');
+    try {
+      const started = performance.now();
+      await expectWarmResume(context, first);
+      expect(performance.now() - started).toBeLessThan(4_000);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("stops waiting for MCP status when the turn is cancelled", async () => {
+    const context = await createContext("normal", { sessionId: SESSION_ID });
+    context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
+    await runDetail(context);
+    await writeFile(fixtureFile(context, "mcp.status"), "silent");
+    const controller = new AbortController();
+    const cancelled = new Error("synthetic cancel");
+    const running = collect(context, { useResume: true, abortSignal: controller.signal });
+    controller.abort(cancelled);
+    await expect(running).rejects.toBe(cancelled);
+    expect(context.liveSession.current()?.isIdle()).toBe(true);
+  });
+
+  it("retires a failed process even when the host refuses to replace it", async () => {
+    const liveSession = createLiveSession();
+    const context = await createContext("normal", { liveSession, sessionId: SESSION_ID });
+    context.env.CLAUDE_FIXTURE_MCP_SERVERS = '[{"name":"openclaw","status":"connected"}]';
+    const first = await runDetail(context);
+    const handle = liveSession.current();
+    await writeFile(fixtureFile(context, "mcp.status"), "failed");
+    const refused = new Error("Managed CLI live session is no longer reusable.");
+    vi.spyOn(liveSession, "restart").mockRejectedValueOnce(refused);
+    await expect(collect(context, { useResume: true })).rejects.toBe(refused);
+    expect(liveSession.current()).toBeUndefined();
+    await handle?.waitForExit();
+    expectRetired(context, Number(first.pid));
+  });
+
   it("cancels a turn whose initialize write is still blocked", async () => {
     const controller = new AbortController();
     const context = await harness.context("setInterval(() => {}, 1000);", {

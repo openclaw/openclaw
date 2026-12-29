@@ -384,6 +384,7 @@ export function createCliLiveSessionCapability(params: {
         throw requiredSessionError("cli_live_session_changed");
       }
       await restartCliLiveSession(params.context, params.abortSignal);
+      await ensureCliLiveSessionMemory(params.context, params.abortSignal);
     },
     register: (handle) => {
       params.abortSignal?.throwIfAborted();

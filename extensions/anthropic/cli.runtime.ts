@@ -15,7 +15,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createClaudeUserInput } from "./cli-input-message.js";
 import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
@@ -27,7 +27,6 @@ import { createClaudeCliTransport } from "./cli-transport.js";
 import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
-const MCP_STATUS_TIMEOUT_MS = 5_000;
 const log = createSubsystemLogger("anthropic-cli");
 
 export type ClaudeCliExecuteContext = CliBackendExecuteContextV2 & {
@@ -663,12 +662,10 @@ async function hasConnectedOpenClawMcp(
   if (!session.hasOpenClawMcp || !session.transport) {
     return true;
   }
-  const status = await raceWithTimeout(
-    session.transport.request("mcp_status").catch(() => undefined),
-    MCP_STATUS_TIMEOUT_MS,
-    () => undefined,
-    { signal, onAbort: () => undefined },
-  );
+  const deadline = AbortSignal.timeout(resolveTimeoutMs("plugin.anthropic.cli-mcp-status", 5_000));
+  const status = await session.transport
+    .request("mcp_status", signal ? AbortSignal.any([signal, deadline]) : deadline)
+    .catch(() => undefined);
   if (!Array.isArray(status?.mcpServers)) {
     return true;
   }
@@ -800,6 +797,7 @@ export async function* executeClaudeCli(
       : undefined;
   context.abortSignal?.throwIfAborted();
   if (!reusable && capability) {
+    candidate?.handle.close("restart");
     await capability.restart();
   }
   context.assertCurrent?.();
