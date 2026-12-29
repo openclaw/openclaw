@@ -12,12 +12,14 @@ import {
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -366,6 +368,41 @@ it("edits the requester’s personal automations from any conversation without b
     ownerProfileId: alice,
     owner: original.owner,
   });
+  const stored = async () =>
+    expectDefined(
+      (await fixture.read()).find((job) => job.id === original.id),
+      "Alice watch",
+    );
+  const before = await stored();
+  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+  const ownerPage = createOperatorClient({ profileId: alice, scopes: ["operator.write"] });
+  ownerPage.internal = { authenticatedOperator: true, authenticatedControlUi: true };
+  const ownerEdit = (id: string, patch: object) =>
+    dispatchGatewayRequestInProcess(
+      "cron.update",
+      { id, patch },
+      { client: ownerPage, context: fixture.context },
+    );
+  await ownerEdit(original.id, { schedule: { kind: "every", everyMs: 240_000 } });
+  const ownerRescheduled = await stored();
+  expect(ownerRescheduled.schedule).toMatchObject({ everyMs: 240_000 });
+  expect(ownerRescheduled.operatorSource).toEqual({
+    source: before.operatorSource?.source,
+    executionRevision: resolveCronOperatorExecutionRevision(ownerRescheduled),
+  });
+  const secondWatch = async () =>
+    expectDefined(
+      (await fixture.read()).find((job) => job.name === "Second watch"),
+      "Second watch",
+    );
+  const secondJob = await secondWatch();
+  expect(secondJob.operatorSource?.source.snapshot.profileId).toBe(alice);
+  await ownerEdit(secondJob.id, {
+    payload: { kind: "agentTurn", message: "Alice's new instructions" },
+  });
+  const rewritten = await secondWatch();
+  expect(rewritten.payload).toMatchObject({ message: "Alice's new instructions" });
+  expect(rewritten.operatorSource).toBeUndefined();
   await ensureMcpLoopbackServer();
   try {
     await turn(
