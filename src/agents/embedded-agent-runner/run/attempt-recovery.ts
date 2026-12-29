@@ -888,7 +888,8 @@ export async function recoverEmbeddedRunAttempt(input: {
       !(canRepairCurrentStep || canRecoverRejection) ||
       outputLimitFailure ||
       !canContinueSettledTools ||
-      ((modelWentSilent || temporaryFailure) && commandStillRunning) ||
+      (modelWentSilent && commandStillRunning) ||
+      (temporaryFailure && canFallback && !stepCanMoveToNextModel) ||
       (terminalAssistantError && !refusalHandoff)
     ) {
       recordRecoveryDecision("rejected", stoppedOutputDeclined ?? "replay_unsafe");

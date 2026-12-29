@@ -1223,16 +1223,34 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect(getAgentRunContext(runId)?.transcriptContinuation).toBeDefined();
     });
 
-    it("waits for a short overload before handing off", async () => {
-      const fixture = await recoverAfterTransportDrop({
-        ...overloaded,
-        errorMessage: "503 server_is_overloaded; Retry-After: 2",
-        providerRetryMaxRetries: 1,
-      });
-      expect(fixture.recovery.action).toBe("retry");
-      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
-      expect(await fixture.recover()).toHaveProperty("settledToolContinuation", "model_fallback");
-    });
+    it.each([
+      { delivery: "owed", continuation: "model_fallback" },
+      { delivery: "delivered", continuation: undefined },
+    ] as const)(
+      "after a short overload retry, respects a reply that is $delivery",
+      async ({ delivery, continuation }) => {
+        const fixture = await recoverAfterTransportDrop({
+          ...overloaded,
+          errorMessage: "503 server_is_overloaded; Retry-After: 2",
+          providerRetryMaxRetries: 1,
+          ...(delivery === "delivered" ? { resolveReplyDelivery: async () => delivery } : {}),
+        });
+        expect(fixture.recovery.action).toBe("retry");
+        expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+        fixture.attempt.currentAttemptReplayMetadata = {
+          hadPotentialSideEffects: false,
+          replaySafe: true,
+        };
+        const retried = await fixture.recover();
+        expect(retried.action).toBe("proceed");
+        expect("settledToolContinuation" in retried && retried.settledToolContinuation).toBe(
+          continuation ?? false,
+        );
+        expect(Boolean(getAgentRunContext(runId)?.transcriptContinuation)).toBe(
+          continuation !== undefined,
+        );
+      },
+    );
 
     it("moves on instead of using a configured long wait when a backup can continue", async () => {
       const longWait = { ...overloaded, providerRetryMaxDelayMs: 900_000 };
