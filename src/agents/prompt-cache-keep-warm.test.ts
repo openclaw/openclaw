@@ -1342,7 +1342,10 @@ describe("keep-warm eligibility", () => {
 
   describe("recovery of idle chats", () => {
     const keyOf = (name: string) => `agent:main:dashboard:${name}`;
-    const pass = (signal = new AbortController().signal) => runPromptCacheKeepWarm(signal);
+    const pass = async (signal = new AbortController().signal) => {
+      const next = await runPromptCacheKeepWarm(signal);
+      return next > Date.now() ? next : await runPromptCacheKeepWarm(signal);
+    };
 
     function withRecoverableChat(
       name: string,
@@ -1590,6 +1593,33 @@ describe("keep-warm eligibility", () => {
         } finally {
           resetGatewayWorkAdmission();
         }
+      });
+    });
+
+    it("pings a due chat before it retries an unreadable database", async () => {
+      await withRecoverableChat("ordered", async ({ now, targets, storePath }) => {
+        const steps: string[] = [];
+        targets.mockResolvedValue([{ agentId: "broken", storePath: `${storePath}.broken` }]);
+        vi.spyOn(promptCacheRecovery, "readPromptCacheRecoveryKeysInWorker").mockImplementation(
+          async () => {
+            steps.push("read");
+            throw new Error("database disk image is malformed");
+          },
+        );
+        vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (_params, settle) => {
+          steps.push("ping");
+          return settle(forkSuccess());
+        });
+        for (const candidate of promptCacheKeepWarmState.candidates.values()) {
+          candidate.dueAtMs = dueNow + 10_000;
+        }
+        promptCacheKeepWarmState.recoverAtMs = 0;
+
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        expect(steps).toEqual(["read"]);
+        now.mockReturnValue(dueNow + 10_000);
+        await expect(pass()).resolves.toBe(dueNow + 20_000);
+        expect(steps).toEqual(["read", "ping", "read"]);
       });
     });
 

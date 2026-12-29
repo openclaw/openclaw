@@ -1773,24 +1773,6 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
   if (isMemoryPressureHigh()) {
     return Date.now() + 60_000;
   }
-  if (state.recoverAtMs <= Date.now()) {
-    const level = state.recoverAtMs === 0 ? "warn" : "debug";
-    if (state.recoverAtMs === 0) {
-      state.recoverUntilMs = Date.now() + MAX_WARM_TTL_MS;
-      state.unreadStores.clear();
-    }
-    state.recoverAtMs = await runWithGatewayIndependentRootWorkAdmission(
-      () => recoverCandidates(cfg, Date.now()),
-      "prompt-cache-keep-warm",
-      signal,
-    ).then(
-      () => Infinity,
-      (error: unknown) => {
-        log[level](`Prompt cache keep-warm recovery failed: ${formatErrorMessage(error)}`);
-        return Date.now() + RECOVERY_RETRY_MS;
-      },
-    );
-  }
   for (const [key, candidate] of state.candidates) {
     if (signal.aborted || isGatewayRestartDraining()) {
       return Date.now() + RECOVERY_RETRY_MS;
@@ -1827,6 +1809,24 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
     candidate.forgetAtMs =
       next === undefined ? (candidate.forgetAtMs ?? Date.now() + MAX_WARM_TTL_MS) : undefined;
     candidate.dueAtMs = next ?? retryAtMs;
+  }
+  if (state.recoverAtMs <= Date.now()) {
+    const level = state.recoverAtMs === 0 ? "warn" : "debug";
+    if (state.recoverAtMs === 0) {
+      state.recoverUntilMs = Date.now() + MAX_WARM_TTL_MS;
+      state.unreadStores.clear();
+    }
+    state.recoverAtMs = await runWithGatewayIndependentRootWorkAdmission(
+      () => recoverCandidates(cfg, Date.now()),
+      "prompt-cache-keep-warm",
+      signal,
+    ).then(
+      () => Infinity,
+      (error: unknown) => {
+        log[level](`Prompt cache keep-warm recovery failed: ${formatErrorMessage(error)}`);
+        return Date.now() + RECOVERY_RETRY_MS;
+      },
+    );
   }
   return Math.min(nextDueAtMs(), state.recoverAtMs);
 }
