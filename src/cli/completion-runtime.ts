@@ -25,7 +25,7 @@ import {
 import { decodeUtf8Input, Utf8InputError } from "../infra/utf8-input.js";
 import { decodeWindowsTextFileBuffer } from "../infra/windows-encoding.js";
 import { escapeRegExp, pathExists } from "../utils.js";
-import { formatCliCommand } from "./command-format.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import { publishOutputFileAtomically } from "./output-file.runtime.js";
 import { quotePowerShellArg } from "./quote-cli-arg.js";
@@ -643,6 +643,9 @@ async function requireCompletionCache(cachePath: string, binName: string): Promi
       case "ENOTDIR":
         problem = `Completion cache directory at ${path.dirname(cachePath)} is blocked by a non-directory entry. Move that entry aside.`;
         break;
+      case "ELOOP":
+        problem = `Completion cache path has a symlink loop at ${cachePath}. Correct the link.`;
+        break;
       case "EACCES":
       case "EPERM":
         problem = `Cannot access completion cache at ${cachePath}. Check the permissions on the cache and its parent directories.`;
@@ -651,7 +654,7 @@ async function requireCompletionCache(cachePath: string, binName: string): Promi
         throw error;
     }
   }
-  const command = formatCliCommand(`${binName} completion --write-state`);
+  const command = formatRecoveryCommand(`${binName} completion --write-state`);
   throw new CompletionCacheError(terminalText`${problem} Run \`${command}\` first.`);
 }
 

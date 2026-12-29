@@ -217,6 +217,27 @@ describe("completion-cli write-state", () => {
     await expect(fs.readFile(profilePath, "utf8")).resolves.toBe(original);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "shows cache regeneration instructions for a symlink loop",
+    async () => {
+      const cachePath = resolveCompletionCachePath("bash", "openclaw");
+      await fs.mkdir(path.dirname(cachePath), { recursive: true });
+      await fs.symlink(path.basename(cachePath), cachePath);
+
+      const installation = runCompletion(["--shell", "bash", "--install"]);
+      await expect(installation).rejects.toThrow(
+        "Completion cache path has a symlink loop at " + cachePath,
+      );
+      await expect(installation).rejects.toThrow(
+        /Correct the link\. Run .*completion --write-state/,
+      );
+      expect((await fs.lstat(cachePath)).isSymbolicLink()).toBe(true);
+      await expect(fs.stat(resolveCompletionProfilePath("bash"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    },
+  );
+
   it("identifies the cache folder when a file blocks it", async () => {
     const cacheDir = path.dirname(resolveCompletionCachePath("bash", "openclaw"));
     await fs.writeFile(cacheDir, "# blocking entry\n");
