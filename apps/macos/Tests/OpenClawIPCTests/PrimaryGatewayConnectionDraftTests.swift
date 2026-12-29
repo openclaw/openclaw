@@ -50,6 +50,29 @@ struct PrimaryGatewayConnectionDraftTests {
         }
     }
 
+    private func installService(executable: String, port: Int) throws {
+        let plist = GatewayLaunchAgentManager.plistURL(
+            homeDirectory: LaunchAgentPlist.homeDirectoryURL, profile: .current)
+        try FileManager.default.createDirectory(
+            at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try PropertyListSerialization.data(
+            fromPropertyList: ["ProgramArguments": [executable, "gateway", "--port", String(port)]],
+            format: .xml, options: 0).write(to: plist)
+    }
+
+    @Test func managedGatewaySwitchesCLIToRemote() async throws {
+        try await self.withSavedConnection(remote: [:], localPort: 18789, mode: "local") { state, _ in
+            try self.installService(executable: CLIInstaller.managedExecutableLocation(), port: 18789)
+            let draft = PrimaryGatewayConnectionDraft(state: state)
+            draft.transport = .direct
+            draft.input = self.savedURL
+            try draft.save()
+
+            let gateway = OpenClawConfigFile.loadDict()["gateway"] as? [String: Any]
+            #expect(gateway?["mode"] as? String == "remote")
+        }
+    }
+
     @Test(arguments: [AppState.RemoteTransport.direct, .ssh])
     func remotePrimaryPreservesLocalGateway(transport: AppState.RemoteTransport) async throws {
         try await self.withSavedConnection(remote: [:], localPort: 18789, mode: "local") { state, _ in
@@ -58,13 +81,7 @@ struct PrimaryGatewayConnectionDraftTests {
             draft.input = self.savedURL
             draft.sshTarget = "user@saved.example.test"
             if transport == .ssh {
-                let plist = GatewayLaunchAgentManager.plistURL(
-                    homeDirectory: LaunchAgentPlist.homeDirectoryURL, profile: .current)
-                try FileManager.default.createDirectory(
-                    at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try PropertyListSerialization.data(
-                    fromPropertyList: ["ProgramArguments": ["openclaw", "gateway", "--port", "18791"]],
-                    format: .xml, options: 0).write(to: plist)
+                try self.installService(executable: "openclaw", port: 18791)
             }
             try draft.save()
 
@@ -117,7 +134,7 @@ struct PrimaryGatewayConnectionDraftTests {
     }
 
     @Test func explicitSSHListenerSurvivesReopenAndRejectedPortChange() async throws {
-        try await self.withSavedConnection(remote: [:], localPort: 18789, appPort: "29876", mode: "local") { state, _ in
+        try await self.withSavedConnection(remote: [:], localPort: 18789, appPort: "18793", mode: "local") { state, _ in
             func selection(_ port: Int) -> PrimaryGatewayControlConfiguration {
                 .ssh(
                     target: "user@saved.example.test", remotePort: 18792, localPort: port,

@@ -1186,6 +1186,12 @@ extension AppState {
 }
 
 extension AppState {
+    private static func preservesLocalMode(_ root: [String: Any]) -> Bool {
+        guard ConnectionModeResolver.fileMode(root["gateway"] as? [String: Any]) == "local" else { return false }
+        return GatewayProcessManager.shared.installation(
+            for: GatewayEnvironment.gatewayPort(root: root), whenMissing: .external) != .managed
+    }
+
     static func syncedGatewayRoot(
         currentRoot: [String: Any],
         draft: GatewayConfigSyncDraft)
@@ -1201,7 +1207,7 @@ extension AppState {
 
         if draft.dirtyFields.contains(.mode), draft.connectionMode != .unconfigured {
             let currentMode = ConnectionModeResolver.fileMode(gateway)
-            if currentMode != "local", currentMode != draft.connectionMode.rawValue {
+            if currentMode != draft.connectionMode.rawValue, !Self.preservesLocalMode(currentRoot) {
                 gateway["mode"] = draft.connectionMode.rawValue
                 changed = true
             }
@@ -1345,6 +1351,7 @@ extension AppState {
             currentRoot,
             effectiveLocalPort: RemotePortTunnel.localPort(root: currentRoot),
             preservingReferences: preservingReferences,
+            preserveLocalMode: Self.preservesLocalMode(currentRoot),
             hostsLocalGateway: self.hostsLocalGatewayWithRemotePrimary)
         try self.persistGatewayReplacement(replacement, currentRoot: currentRoot, previousSyncState: previousSyncState)
     }

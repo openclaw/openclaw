@@ -117,12 +117,13 @@ final class RemotePortTunnel: @unchecked Sendable {
                 userInfo: [NSLocalizedDescriptionKey: "Remote mode is not configured"])
         }
         let ports = Self.ports(root: root, sshHost: target.host)
+        let local = ConnectionModeResolver.fileMode(root["gateway"] as? [String: Any]) == "local"
         let reserved = Self.reservedLocalPorts(
             root: root,
             hostsLocalGateway: AppDefaults.standard.bool(forKey: hostsLocalGatewayWithRemotePrimaryKey),
+            preserveLocalMode: local,
             localGatewayPort: GatewayEnvironment.gatewayPort(root: root))
-        let gateway = root["gateway"] as? [String: Any]
-        let preferred = ConnectionModeResolver.fileMode(gateway) == "local" && reserved.contains(ports.local)
+        let preferred = local && reserved.contains(ports.local)
             ? Self.port(preferred: ports.local, avoiding: reserved, remotePort: ports.remote)
             : ports.local
         return Configuration(
@@ -134,20 +135,24 @@ final class RemotePortTunnel: @unchecked Sendable {
             reservedLocalPorts: reserved)
     }
 
-    static func reservedLocalPorts(root: [String: Any], hostsLocalGateway: Bool, localGatewayPort: Int) -> Set<Int> {
-        let gateway = root["gateway"] as? [String: Any]
-        let local = ConnectionModeResolver.fileMode(gateway) == "local"
-        guard hostsLocalGateway || local else { return [] }
+    static func reservedLocalPorts(
+        root: [String: Any],
+        hostsLocalGateway: Bool,
+        preserveLocalMode: Bool = false,
+        localGatewayPort: Int) -> Set<Int>
+    {
         let apps = (root["mcp"] as? [String: Any])?["apps"] as? [String: Any]
         let sandboxPort = (apps?["sandboxPort"] as? NSNumber)?.intValue
-        let servicePort = if local {
-            GatewayLaunchAgentManager.installedGatewayPort()
-                ?? OpenClawConfigFile.gatewayPort(root: root)
-                ?? AppProfile.current.defaultGatewayPort
-        } else {
-            localGatewayPort
+        var reserved: Set<Int> = []
+        if preserveLocalMode {
+            let configured = OpenClawConfigFile.gatewayPort(root: root) ?? AppProfile.current.defaultGatewayPort
+            let service = GatewayLaunchAgentManager.installedGatewayPort() ?? configured
+            reserved = [configured, service, sandboxPort ?? service + 1]
         }
-        return [localGatewayPort, servicePort, sandboxPort ?? servicePort + 1]
+        if hostsLocalGateway {
+            reserved.formUnion([localGatewayPort, sandboxPort ?? localGatewayPort + 1])
+        }
+        return reserved
     }
 
     static func create(configuration: Configuration) async throws -> RemotePortTunnel {

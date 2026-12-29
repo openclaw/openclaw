@@ -58,6 +58,7 @@ enum PrimaryGatewayControlConfiguration: Sendable {
         _ current: [String: Any],
         effectiveLocalPort: Int,
         preservingReferences: Set<GatewayEndpointStore.Credential> = [],
+        preserveLocalMode: Bool = false,
         hostsLocalGateway: Bool = false) throws -> Replacement
     {
         var root = current
@@ -109,17 +110,18 @@ enum PrimaryGatewayControlConfiguration: Sendable {
             let previousRemotePort = clearsTargetDefaults ? nil : RemotePortTunnel.ports(
                 root: current, sshHost: parsedTarget.host).remote
             let resolvedRemotePort = remotePort ?? previousRemotePort ?? 18789
-            let local = ConnectionModeResolver.fileMode(gateway) == "local"
             let reserved = RemotePortTunnel.reservedLocalPorts(
                 root: current,
                 hostsLocalGateway: hostsLocalGateway,
+                preserveLocalMode: preserveLocalMode,
                 localGatewayPort: GatewayEnvironment.gatewayPort(root: current))
-            if let localPort, local, reserved.contains(localPort) {
+            if let localPort, preserveLocalMode, reserved.contains(localPort) {
                 throw PrimaryGatewayControlError.reservedLocalPort
             }
+            let canReuse = previousRemotePort == resolvedRemotePort && !reserved.contains(effectiveLocalPort)
             let preserveListener = ConnectionModeResolver.resolve(root: current).mode == .remote &&
                 GatewayRemoteConfig.resolveTransport(root: current) == .ssh &&
-                (!local || (previousRemotePort == resolvedRemotePort && !reserved.contains(effectiveLocalPort)))
+                (!preserveLocalMode || canReuse)
             let tunnelPort = localPort ?? (preserveListener ? effectiveLocalPort : RemotePortTunnel.port(
                 preferred: effectiveLocalPort, avoiding: reserved, remotePort: resolvedRemotePort))
             guard (1...65535).contains(tunnelPort) else { throw PrimaryGatewayControlError.invalidPort }
@@ -138,7 +140,7 @@ enum PrimaryGatewayControlConfiguration: Sendable {
             mode = .remote
             gateway["remote"] = remote
         }
-        if mode != .unconfigured, ConnectionModeResolver.fileMode(gateway) != "local" {
+        if mode != .unconfigured, !preserveLocalMode {
             gateway["mode"] = mode.rawValue
         }
         if !preservingReferences.isEmpty, var remote = gateway["remote"] as? [String: Any] {

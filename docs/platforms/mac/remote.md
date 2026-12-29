@@ -99,9 +99,10 @@ tunnel's port, the app changes the local port once and reports it; the remote
 connection keeps its ports. If another process uses the port, resolve the conflict
 shown.
 
-If you already run a local Gateway with `gateway.mode` set to `local`, choosing
-**Remote** in the app leaves that setting in place. The app connects to the
-remote Gateway, and the `openclaw` CLI still uses the local Gateway by default.
+If you run a Gateway independently with `gateway.mode` set to `local`, choosing
+**Remote** in the app leaves that setting in place. The `openclaw` CLI still
+uses the local Gateway by default. If the app manages the local Gateway,
+choosing **Remote** switches both the app and the CLI to the remote Gateway.
 
 If `gateway.mode` is `remote`, the CLI targets the remote Gateway. To reach the
 local Gateway, use its own credentials and the port shown in Connection.
