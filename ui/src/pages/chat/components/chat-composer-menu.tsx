@@ -51,6 +51,7 @@ export function ComposerCommandWindow(props: {
     const virtualizer = new Virtualizer<HTMLDivElement, HTMLDivElement>({
       count: 0,
       getScrollElement: viewport,
+      initialOffset: () => viewport().scrollTop,
       estimateSize: () => 32,
       observeElementRect,
       observeElementOffset,
@@ -92,12 +93,17 @@ export function ComposerCommandWindow(props: {
     return null;
   }
 
-  const visible = createMemo(() => {
+  const visible = createMemo<Set<number> | null>((previous) => {
     if (!windowed()) {
       return null;
     }
     const count = size();
     const indices = new Set(range().filter((index) => index < count));
+    if (previous === null) {
+      for (let i = 0; i < WINDOW_THRESHOLD; i++) {
+        indices.add(i);
+      }
+    }
     for (let i = 0; i < WINDOW_SIZE; i++) {
       indices.add(i);
       indices.add(count - 1 - i);
