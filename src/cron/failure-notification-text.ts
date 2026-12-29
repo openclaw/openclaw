@@ -156,6 +156,12 @@ export function cronFailureDetailLines(
         ]
       : ["Ask an administrator to review the owner on the Automations page."];
   }
+  if (failureNotificationDetail.kind === "sender-not-owner") {
+    return [
+      "The person who set it up is no longer a Gateway owner.",
+      `Add them back to commands.ownerAllowFrom. ${options.endedOneTime ? "Then use Run Now." : "It then runs again by itself."}`,
+    ];
+  }
   if (failureNotificationDetail.kind === "invalid-target") {
     return [
       "Cause: invalid automation target. Update agentId or sessionTarget before re-enabling.",

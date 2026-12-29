@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { participationAllowsTool } from "../../agents/participation-ceiling.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
+import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
 import { resolveCronRunToolsAllow } from "../tools-allow.js";
 import type { CronStoredJob, CronToolsAllowExecTarget } from "../types.js";
 import {
@@ -17,6 +18,22 @@ function toolJob(toolsAllow: readonly string[] | undefined): CronStoredJob {
     payload: { kind: "script", script: "return {}", toolsAllow: toolsAllow?.slice() },
   };
 }
+
+it.each([
+  ["command", { kind: "command", argv: ["true"] }, true],
+  ["plugin command", { kind: "agentTurn", message: PLUGIN_COMMAND_SCHEDULE_MESSAGE }, false],
+  ["reminder", { kind: "systemEvent", text: "Stretch" }, false],
+] as const)("keeps the sender only where a saved command starts: %s", (_name, payload, kept) => {
+  const job = { ...toolJob(undefined), payload: structuredClone(payload) } as CronStoredJob;
+  const channelRequester = {
+    version: 1,
+    channel: "telegram",
+    accountId: "default",
+    senderId: "42",
+  } as const;
+  applyCronSaver({ job, saver: { profileId: "gateway-owner", channelRequester } });
+  expect(job.toolsAllowProvenance?.channelRequester).toEqual(kept ? channelRequester : undefined);
+});
 
 it.each(["operator", "owned", "external-content", "unknown", "external"])(
   "preserves only existing operator admission during reconciliation: %s",

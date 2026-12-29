@@ -722,7 +722,9 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : refusal && params.failureNotificationDetail?.kind !== "missing-creator-channel"
+        : refusal &&
+            params.failureNotificationDetail?.kind !== "missing-creator-channel" &&
+            params.failureNotificationDetail?.kind !== "sender-not-owner"
           ? [cronRefusalDetail(refusal)]
           : cronFailureDetailLines(
               keyHint || accountHint || unconfirmedAuth ? "auth_permanent" : errorReason,
@@ -1044,7 +1046,7 @@ function maybeEmitFailureAlert(
   const terminal = params.terminalOneShot === true;
   const endedOneTime = terminal && params.job.schedule.kind === "at";
   const senderNotOwner = params.failureNotificationDetail?.kind === "sender-not-owner";
-  const alertConfig: ResolvedFailureAlert | undefined =
+  const alertConfig: typeof params.alertConfig =
     senderNotOwner && params.job.failureAlert !== false
       ? { ...AGENT_SESSION_NOTICE, target: "owner", listedOwnerOnly: true, cooldownMs: 0 }
       : params.alertConfig;

@@ -59,11 +59,7 @@ export async function admitCronHostRun(params: {
       sandboxed: params.sandboxed,
       assertCurrent,
     });
-    if (
-      needsOwnerSender &&
-      !requester.scopeLimit &&
-      !admission.scopes.includes("operator.admin")
-    ) {
+    if (needsOwnerSender && !requester.scopeLimit && !admission.scopes.includes("operator.admin")) {
       throw new OperatorRefusalError("requester-access-ended", { action: "run this automation" });
     }
     noteActiveCronJobOperator(job.id, admission.profileId);

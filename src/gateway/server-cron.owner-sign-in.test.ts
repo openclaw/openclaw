@@ -298,15 +298,16 @@ it.each(["command", "reminder", "watched command"] as const)(
             resolveGatewayContext: () => context,
           });
           context.cron = cron;
-          const save = async (senderId?: string) =>
+          const save = async (senderId?: string, at?: string) =>
             (
               await cron.add(
                 {
                   name: kind,
                   enabled: true,
                   agentId: "main",
-                  schedule:
-                    kind === "watched command"
+                  schedule: at
+                    ? { kind: "at", at }
+                    : kind === "watched command"
                       ? { kind: "on-exit", command: "true" }
                       : { kind: "every", everyMs: 3_600_000 },
                   sessionTarget: kind === "reminder" ? "main" : "isolated",
@@ -345,7 +346,7 @@ it.each(["command", "reminder", "watched command"] as const)(
           };
           const refused =
             kind === "reminder"
-              ? { enabled: true, status: "ok" }
+              ? { enabled: true, status: "ok", error: undefined }
               : {
                   enabled: true,
                   status: "error",
@@ -372,6 +373,21 @@ it.each(["command", "reminder", "watched command"] as const)(
             expect(await run(id)).toMatchObject(refused);
             allow(["telegram:42"]);
             expect(await run(id)).toMatchObject({ enabled: true, status: "ok" });
+            if (kind === "command") {
+              allow(["telegram:7"]);
+              await cron.start();
+              const once = await save("42", new Date(Date.now() + 1_000).toISOString());
+              await vi.waitFor(
+                async () =>
+                  expect(await cron.readJob(once)).toMatchObject({
+                    enabled: false,
+                    state: { lastStatus: "error", lastError: refused.error },
+                  }),
+                { timeout: 15_000 },
+              );
+              allow(["telegram:42"]);
+              expect(await cron.run(once, "force")).toEqual({ ok: true, ran: true });
+            }
           } finally {
             await cron.stopAndDrain?.();
           }
