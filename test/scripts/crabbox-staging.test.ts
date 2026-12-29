@@ -1304,6 +1304,71 @@ for(const owner of owners)owner.finish();`);
       });
     }));
 
+  it("frees slots held by stopped commands without removing their copies", async () =>
+    withFixture("empty", async (f) => {
+      const stopped = await f.program(`${seedMirror}
+const old=[];
+for(let i=0;i<32;i++){
+  const repo=join(ctx.root,'old-'+i);fs.mkdirSync(repo);
+  if(cp.spawnSync('git',['init','--quiet','--template=',repo]).status!==0)throw new Error('fixture Git init failed');
+  const owner=createMirrorStaging(ctx.staging,repo);const source=seed(owner);
+  owner.staging.admitted(captureClaimNamespace(source));owner.finish();
+  old.push({root:owner.staging.root,id:JSON.parse(fs.readFileSync(join(owner.staging.root,'staging.json'),'utf8')).id});
+}
+console.log(JSON.stringify(old));`);
+      expect(stopped.status, stopped.stderr).toBe(0);
+      const old = JSON.parse(stopped.stdout) as { root: string; id: string }[];
+      const result = await f.program(`${seedMirror}
+const reused=[];
+for(let run=0;run<2;run++){
+  await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0,reserveSlot:true});
+  const owner=createMirrorStaging(ctx.staging,ctx.repository);
+  if(owner&&!owner.reused)seed(owner);
+  else if(owner)owner.staging.prepared({files:[],deleted:[]});
+  reused.push(owner?.reused);owner?.finish();
+}
+console.log(JSON.stringify(reused));`);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual([false, true]);
+      for (const copy of old) {
+        expect(readFileSync(join(copy.root, "payload", "source", "source.txt"), "utf8")).toBe(
+          "uncommitted mirror source\n",
+        );
+      }
+      const inspected = await f.program(
+        `process.exitCode=await runStagingCommand(['inspect',${JSON.stringify(old[0]!.id)}],ctx.staging,{binary:ctx.cli,cwd:ctx.repository});`,
+      );
+      expect(JSON.parse(inspected.stdout)).toMatchObject({
+        eligible: false,
+        reason: "Writer settlement was not recorded; PID absence does not authorize removal.",
+      });
+    }));
+
+  it.each(["receipt", "stage", "lock"])(
+    "finishes freeing a slot after a crash following the %s write",
+    async (step) =>
+      withFixture("empty", async (f) => {
+        const stopped = await f.program(`${seedMirror}
+const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(owner);
+owner.staging.admitted(captureClaimNamespace(source));owner.finish();
+console.log(JSON.stringify(owner.staging.root));`);
+        expect(stopped.status, stopped.stderr).toBe(0);
+        const root = JSON.parse(stopped.stdout) as string;
+        const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
+        const crash =
+          step === "receipt"
+            ? `const rename=fs.renameSync;fs.renameSync=(from,to)=>{rename(from,to);if(to===${JSON.stringify(join(root, "staging.json"))})process.kill(process.pid,'SIGKILL');};`
+            : `const remove=fs.rmSync;fs.rmSync=(path,...args)=>{remove(path,...args);if(path===${JSON.stringify(join(slot, step))})process.kill(process.pid,'SIGKILL');};`;
+        const trim = `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`;
+        const interrupted = await f.program(trim, crash);
+        expect(interrupted.signal, interrupted.stderr).toBe("SIGKILL");
+        const resumed = await f.program(trim);
+        expect(resumed.status, resumed.stderr).toBe(0);
+        expect(existsSync(slot)).toBe(false);
+        expect(existsSync(join(root, "payload", "source", "source.txt"))).toBe(true);
+      }),
+  );
+
   it("does not bypass a held idle slot when admitting a 33rd key", async () =>
     withFixture("empty", async (f) => {
       const [stage] = await idleMirrors(f, [f.source], true);
