@@ -566,6 +566,70 @@ it("fails a resume whose missed turns fit in no form instead of dropping them", 
   );
 });
 
+it.each([
+  ["read", true],
+  ["bash", true],
+  ["bash", false],
+] as const)(
+  "resumes after an oversized missed %s only with an answer (answered: %s)",
+  async (name, answered) => {
+    const { params, transcript } = hostSeedParams();
+    const harness = selectedHarness();
+    await runTurn(params, harness, "codex-first");
+    const later = Date.now() + 60_000;
+    const other = (text: string, offset: number) => ({
+      ...assistantMessage(text, later + offset),
+      provider: params.provider,
+      model: params.modelId,
+    });
+    const result = `BEGIN_REPORT${"a".repeat(145_000)}END_REPORT`;
+    await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
+    await transcript.appendMessageAsync({
+      ...other("", 1),
+      content: [
+        {
+          type: "toolCall",
+          id: "lookup",
+          name,
+          arguments: name === "read" ? { path: "report.txt" } : { command: "cat report.txt" },
+        },
+      ],
+      stopReason: "toolUse",
+    });
+    await transcript.appendMessageAsync(other("OFF_THREAD_PROGRESS", 2));
+    await transcript.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: "lookup",
+      toolName: name,
+      content: [{ type: "text", text: result }],
+      isError: false,
+      timestamp: later + 3,
+    });
+    if (answered) {
+      await transcript.appendMessageAsync(other("OFF_THREAD_ANSWER", 4));
+    }
+    params.contextTokenBudget = 32_000;
+    params.prompt = "What did you find?";
+    const offset = harness.requests.length;
+    const resume = runTurn(params, harness, "codex-resume");
+    if (!answered) {
+      await expect(resume).rejects.toThrow("exceed their rendered allowance");
+      expect(harness.requests.slice(offset).some(({ method }) => method === "turn/start")).toBe(
+        false,
+      );
+      return;
+    }
+    const requests = await resume;
+    expect(selectedHistoryRequests(requests)).toHaveLength(1);
+    const replay = JSON.stringify(selectedItems(requests));
+    expect(replay).toMatch(
+      /OFF_THREAD_QUESTION.*OFF_THREAD_PROGRESS.*tool result: lookup.*BEGIN_REPORT.*Text omitted.*saved chat.*unfinished work.*END_REPORT.*OFF_THREAD_ANSWER/u,
+    );
+    expect(replay).not.toContain(result);
+    expect(await fs.readFile(params.sessionFile, "utf8")).toContain(result);
+  },
+);
+
 it("delivers a missed tool result with its call to a reused host-seeded thread", async () => {
   const { params, transcript, previous } = hostSeedParams();
   const harness = selectedHarness();

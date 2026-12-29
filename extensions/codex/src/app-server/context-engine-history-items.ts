@@ -2,8 +2,16 @@ import {
   type AgentMessage,
   type assembleHarnessContextEngine,
   estimateRenderedLlmBoundaryTokenPressure,
+  isTranscriptOnlyOpenClawAssistantMessage,
+  prepareAgentRunTerminalReply,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  sanitizeAssistantVisibleText,
+  stripInlineDirectiveTagsForDelivery,
+} from "openclaw/plugin-sdk/text-chunking";
+import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { projectCodexModelHistory } from "./codex-model-history.js";
 import {
   CodexContextAttachmentError,
@@ -94,6 +102,90 @@ function appendHistoryItems(items: JsonValue[], text: string, images?: ImageCont
       throw new Error("Unexpected Codex historical input type");
     }
   }
+}
+
+function hasVisibleAnswer(message: Extract<AgentMessage, { role: "assistant" }>) {
+  const phase = Reflect.get(message, "phase");
+  if (
+    message.stopReason !== "stop" ||
+    message.errorMessage ||
+    message.provider === "openclaw" ||
+    isTranscriptOnlyOpenClawAssistantMessage(message) ||
+    (phase !== undefined && phase !== "final_answer") ||
+    Reflect.get(message, "endTurn") === false ||
+    Reflect.get(message, "openclawStreamFallback") !== undefined ||
+    Reflect.get(message, "openclawAsyncDelivery") !== undefined
+  ) {
+    return false;
+  }
+  const display = Reflect.get(message, "openclawDisplayContent");
+  const content: readonly unknown[] = Array.isArray(display) ? display : message.content;
+  const text = content
+    .flatMap((block) => {
+      const part = asOptionalRecord(block);
+      if (part?.type !== "text" || typeof part.text !== "string") {
+        return [];
+      }
+      if (typeof part.textSignature === "string" && part.textSignature.startsWith("{")) {
+        try {
+          const signature = asOptionalRecord(JSON.parse(part.textSignature));
+          if (
+            signature?.anthropicProgressUpdate ||
+            (signature?.phase && signature.phase !== "final_answer")
+          ) {
+            return [];
+          }
+        } catch {
+          return [];
+        }
+      }
+      return [part.text];
+    })
+    .join("");
+  const rawText = stripInlineDirectiveTagsForDelivery(sanitizeAssistantVisibleText(text)).text;
+  return prepareAgentRunTerminalReply({ rawText }).terminalReply.disposition === "visible";
+}
+
+export function shortenFinishedToolResults(messages: AgentMessage[]): AgentMessage[] | undefined {
+  const pending = new Set<string>();
+  const replay: AgentMessage[] = [];
+  let awaitingAnswer = false;
+  let shortened = false;
+  for (const message of messages) {
+    if (message.role === "toolResult") {
+      if (!pending.delete(message.toolCallId)) {
+        return undefined;
+      }
+      const full = message.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("\n");
+      if (full.length > 8_000) {
+        const notice =
+          "[Text omitted to fit history. The full result is in the saved chat. Check for unfinished work before assuming there is none.]";
+        const text = `${sliceUtf16Safe(full, 0, 1_000)}\n${notice}\n${sliceUtf16Safe(full, -1_000)}`;
+        replay.push({ ...message, content: [{ type: "text", text }] });
+        shortened = true;
+        continue;
+      }
+    } else if (message.role === "assistant") {
+      for (const part of message.content) {
+        if (part.type === "toolCall") {
+          if (!part.id || pending.has(part.id)) {
+            return undefined;
+          }
+          pending.add(part.id);
+          awaitingAnswer = true;
+        }
+      }
+      if (awaitingAnswer && !pending.size && hasVisibleAnswer(message)) {
+        awaitingAnswer = false;
+      }
+    } else if (awaitingAnswer) {
+      return undefined;
+    }
+    replay.push(message);
+  }
+  return shortened && !awaitingAnswer ? replay : undefined;
 }
 
 export async function buildCodexSelectedHistoryItems(params: {
