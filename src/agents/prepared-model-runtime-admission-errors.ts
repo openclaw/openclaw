@@ -146,6 +146,8 @@ export function isPreparedModelRuntimePublicationSupersededAssistantError(
 
 export class PreparedModelRuntimePluginGenerationRetiredError extends Error {}
 
+export class PreparedModelRuntimeRefreshCancelledError extends Error {}
+
 export function isPreparedModelRuntimePluginLifecycleFailure(error: unknown): boolean {
   return (
     error instanceof PluginInstanceUnavailableError ||
