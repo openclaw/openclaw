@@ -100,19 +100,22 @@ async function canHarnessServeModel(params: {
   }
   const { registry } = await shared.acquisition;
   if (loaded) {
-    // A thrown registration marks the plugin record; a rejected one only adds a diagnostic.
     for (const id of onlyPluginIds) {
-      const record = registry.plugins.find((plugin) => plugin.id === id);
-      const reasons =
-        record?.status === "error"
-          ? [record.error ?? "plugin-registration-failed"]
-          : registry.diagnostics
-              .filter((entry) => entry.pluginId === id && entry.level === "error")
-              .map((entry) => entry.message);
+      const failed = registry.plugins.some(
+        (plugin) => plugin.id === id && plugin.status === "error",
+      );
+      const reasons = registry.diagnostics
+        .filter(
+          (entry) =>
+            entry.pluginId === id &&
+            entry.level === "error" &&
+            (!failed ||
+              entry.code === "plugin-state-migration" ||
+              entry.code === "plugin-verification"),
+        )
+        .map((entry) => entry.message);
       for (const reason of new Set(reasons)) {
-        findings.push(
-          harnessInspectionFinding(`Plugin ${id} reported a registration error`, reason),
-        );
+        findings.push(harnessInspectionFinding(`Plugin ${id} was not fully loaded`, reason));
       }
     }
   }
