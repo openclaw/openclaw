@@ -865,5 +865,149 @@
     },
     "config": "sha256:tOz0-fyZWREUw6IpicrI-mq170JMTFy_MFwq5FYktrQ",
     "definition": "sha256:lw0feeHFHiMUMxyRs3CB67EN-5Sdezh2tgBBF4feHVQ"
+  },
+  "guestTurn": {
+    "job": {
+      "id": "job-1",
+      "agentId": "main",
+      "name": "Standing grant job",
+      "enabled": true,
+      "createdAtMs": 1755999999000,
+      "schedule": {
+        "kind": "cron",
+        "expr": "* * * * *",
+        "tz": "UTC"
+      },
+      "sessionTarget": "isolated",
+      "wakeMode": "now",
+      "payload": {
+        "kind": "agentTurn",
+        "message": "run the backup",
+        "toolsAllow": [
+          "read"
+        ]
+      },
+      "createdActor": {
+        "type": "human",
+        "source": "profile",
+        "id": "guest"
+      },
+      "ownerProfileId": "guest",
+      "operatorSource": {
+        "source": {
+          "version": 1,
+          "kind": "gateway",
+          "agentId": "main",
+          "sourceRunId": "run-1",
+          "snapshot": {
+            "profileId": "guest",
+            "scopes": [
+              "operator.cron",
+              "operator.sessions.read",
+              "operator.sessions.write"
+            ],
+            "localOperator": false,
+            "sourceIngress": "control-ui",
+            "deviceId": "device-1",
+            "participationCeiling": {
+              "kind": "send",
+              "profileId": "guest",
+              "sessionKey": "agent:main:invited",
+              "tools": [
+                "automations",
+                "read"
+              ],
+              "permission": "read-only",
+              "source": {
+                "agentId": "main",
+                "sessionId": "session",
+                "lifecycleRevision": null,
+                "creatorProfileId": "alice",
+                "root": "/workspace"
+              }
+            }
+          }
+        },
+        "executionRevision": "recorded"
+      },
+      "delivery": {
+        "mode": "announce"
+      },
+      "state": {}
+    },
+    "config": "sha256:GGxnVqpI3D9eim20e3afOrSJ88nJnvnJJkwsuIoJLlU",
+    "definition": "sha256:apzpUaK0Bz0Fs_Vlu9-ScOayUjurfjNkp9g4_nruAkE"
+  },
+  "guestScript": {
+    "job": {
+      "id": "job-1",
+      "agentId": "main",
+      "name": "Standing grant job",
+      "enabled": true,
+      "createdAtMs": 1755999999000,
+      "schedule": {
+        "kind": "cron",
+        "expr": "* * * * *",
+        "tz": "UTC"
+      },
+      "sessionTarget": "isolated",
+      "wakeMode": "now",
+      "payload": {
+        "kind": "script",
+        "script": "return {};",
+        "toolsAllow": [
+          "read"
+        ]
+      },
+      "createdActor": {
+        "type": "human",
+        "source": "profile",
+        "id": "guest"
+      },
+      "ownerProfileId": "guest",
+      "operatorSource": {
+        "source": {
+          "version": 1,
+          "kind": "gateway",
+          "agentId": "main",
+          "sourceRunId": "run-1",
+          "snapshot": {
+            "profileId": "guest",
+            "scopes": [
+              "operator.cron",
+              "operator.sessions.read",
+              "operator.sessions.write"
+            ],
+            "localOperator": false,
+            "sourceIngress": "control-ui",
+            "deviceId": "device-1",
+            "participationCeiling": {
+              "kind": "send",
+              "profileId": "guest",
+              "sessionKey": "agent:main:invited",
+              "tools": [
+                "automations",
+                "read"
+              ],
+              "permission": "read-only",
+              "source": {
+                "agentId": "main",
+                "sessionId": "session",
+                "lifecycleRevision": null,
+                "creatorProfileId": "alice",
+                "root": "/workspace"
+              }
+            }
+          }
+        },
+        "executionRevision": "recorded"
+      },
+      "delivery": {
+        "mode": "announce"
+      },
+      "state": {}
+    },
+    "config": "sha256:QkmrvSq-uBISMhTfgFLQPnqi_Qx986IT27v10bv-FBs",
+    "definition": "sha256:bt0QPUwRGZJQlU6IVmK7DAIX124UCq39kKFC4tfU8D0"
   }
 }
