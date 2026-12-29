@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { insideGitCheckout, runGit } from "../agents/worktrees/git.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import {
   OpenClawStateLeaseError,
   type OpenClawStateAsyncLeaseContext,
@@ -20,16 +21,20 @@ export class ProjectCheckoutBusyError extends OpenClawStateLeaseError {
   }
 }
 
+export type ProjectCheckoutAcquisition = { waitMs?: number; maxWaitMs?: number };
+
 export async function withProjectCheckoutLifecycle<T>(
   repoRoot: string,
-  options: {
+  options: ProjectCheckoutAcquisition & {
     context: OpenClawStateWorkerContext;
     signal?: AbortSignal;
-    waitMs?: number;
     operation?: string;
   },
   run: (lease: OpenClawStateAsyncLeaseContext) => Promise<T>,
 ): Promise<T> {
+  const requestedWaitMs =
+    options.waitMs ?? resolveTimeoutMs("projects.project-checkout-wait", PROJECT_CHECKOUT_WAIT_MS);
+  const waitMs = Math.min(requestedWaitMs, options.maxWaitMs ?? requestedWaitMs);
   let entered = false;
   try {
     return await withOpenClawStateLeaseAsync(
@@ -38,7 +43,7 @@ export async function withProjectCheckoutLifecycle<T>(
         key: repoRoot,
         signal: options.signal,
         leaseMs: PROJECT_CHECKOUT_LEASE_MS,
-        waitMs: options.waitMs ?? PROJECT_CHECKOUT_WAIT_MS,
+        waitMs,
         leaseLabel: "project checkout lease",
         operationLabel: options.operation ?? "projects.checkout.lifecycle",
       },
@@ -51,7 +56,7 @@ export async function withProjectCheckoutLifecycle<T>(
   } catch (error) {
     if (
       !entered &&
-      options.waitMs === 0 &&
+      waitMs === 0 &&
       error instanceof OpenClawStateLeaseError &&
       error.code === "OPENCLAW_STATE_LEASE_HELD"
     ) {

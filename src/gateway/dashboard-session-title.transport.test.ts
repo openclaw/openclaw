@@ -14,12 +14,20 @@ import { isCrustaceanSlug } from "../agents/session-slug.js";
 import { slugifyWorktreeTitle, validateName } from "../agents/worktrees/name.js";
 import * as labels from "../auto-reply/reply/conversation-label-generator.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
+import * as backoff from "../infra/backoff.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import * as sqliteAdmission from "../infra/sqlite-worker-operation-admission.js";
+import { selectStoredProjectRegistry } from "../projects/project-registry.js";
+import {
+  ensureProjectRegistrySchema,
+  insertProjectRegistryInDatabase,
+} from "../projects/project-registry.kernel.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import * as clientVoice from "../talk/client-voice-session.js";
 import { dashboardTitleRuntimeEntrypoints } from "./dashboard-session-title-runtime.test-support.js";
 import {
+  generateWorktreeSessionTitle,
   maybeGenerateDashboardSessionTitle,
   prepareDashboardSessionTitle,
 } from "./dashboard-session-title.js";
@@ -109,6 +117,70 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       );
     },
   );
+
+  it("stops optional 45-second naming at the busy checkout's earlier cutoff", async () => {
+    await withTitleProvider("Too late", async ({ cfg, env, workspaceDir, storePath, requests }) => {
+      const database = openOpenClawStateDatabase({ env });
+      ensureProjectRegistrySchema({ database });
+      const project = insertProjectRegistryInDatabase(database.db, {
+        repoRoot: workspaceDir,
+        source: "registered",
+        displayName: "Title source",
+      });
+      const selected = await selectStoredProjectRegistry(project.id, { env });
+      if (!selected) {
+        throw new Error("Title source was not registered");
+      }
+      const scope = {
+        storePath,
+        agentId: "main",
+        sessionKey: "agent:main:dashboard:checkout-wait",
+      };
+      const entry = { sessionId: "checkout-wait", updatedAt: 1 };
+      await replaceSessionEntry(scope, entry);
+      const held = createDeferred();
+      const release = createDeferred();
+      const holding = selected.withCurrent(async () => {
+        held.resolve();
+        await release.promise;
+      });
+      try {
+        await awaitGateBeforeSettlement(held.promise, holding, "checkout holder never entered");
+        let elapsed = 0;
+        using clock = vi.spyOn(performance, "now");
+        clock.mockImplementation(() => elapsed);
+        using sleep = vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async (ms) => {
+          elapsed = elapsed === 0 ? 29_999 : elapsed + ms;
+        });
+        const onError = vi.fn(() => {
+          sleep.mockRestore();
+          release.resolve();
+        });
+        await expect(
+          generateWorktreeSessionTitle({
+            ...scope,
+            ...entry,
+            entry,
+            cfg: { ...cfg, timeouts: { "session-title": 45_000 } },
+            userMessage: "Plan the upcoming release",
+            withSource: selected.withCurrent,
+            onError,
+          }),
+        ).resolves.toBeUndefined();
+        expect(onError).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ code: "OPENCLAW_STATE_LEASE_HELD" }),
+        );
+        expect(elapsed).toBe(30_000);
+        expect(requests).toHaveLength(0);
+        expect(loadSessionEntry(scope)).toMatchObject(entry);
+        expect(loadSessionEntry(scope)?.displayName).toBeUndefined();
+        expect(loadSessionEntry(scope)?.titleFallbackReady).toBeUndefined();
+      } finally {
+        release.resolve();
+        await holding;
+      }
+    });
+  });
 
   it.for(["client", "relay"] as const)(
     "titles committed %s Talk speech from its first task, skipping controls",

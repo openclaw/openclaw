@@ -1755,7 +1755,10 @@ it("reads the actual positive duration operand of shell timeout", async () => {
   const cases = [
     ["timeout 30 curl url", ["30"]],
     ["timeout '30s' curl url", ["30s"]],
-    ['env -- /usr/bin/timeout -s TERM --kill-after 9s -- "1.5m" curl url', ["1.5m"]],
+    [
+      'env -- /usr/bin/timeout -s TERM --kill-after 9s -- "1.5m" curl url',
+      ["1.5m", "--kill-after 9s"],
+    ],
     ["env -S 'printf %s' timeout 30s worker", []],
     ["env --split-string='printf %s' timeout 30s worker", []],
     ["env -iS'printf %s' timeout 30s worker", []],
@@ -1764,7 +1767,7 @@ it("reads the actual positive duration operand of shell timeout", async () => {
     ["env -u VAR -S 'timeout -s TERM' 30s worker", ["30s"]],
     ["env --split-string='timeout 30s' worker", ["30s"]],
     ["env -S 'NODE_ENV=production LOG_LEVEL=warn' timeout 30s worker", ["30s"]],
-    ["env -S '-i -u STALE KEY=value timeout -k 2s' 31s worker", ["31s"]],
+    ["env -S '-i -u STALE KEY=value timeout -k 2s' 31s worker", ["31s", "--kill-after 2s"]],
     ["env --split-string='-u STALE' KEY=value timeout 32s worker", ["32s"]],
     ["env -iS'-- KEY= timeout 33s' worker", ["33s"]],
     ["env -S 'KEY=value printf %s' timeout 30s worker", []],
@@ -1772,12 +1775,12 @@ it("reads the actual positive duration operand of shell timeout", async () => {
     ["env -S 'KEY=value -i' timeout 30s worker", []],
     ["env -S 'KEY=one\\_two timeout' 30s worker", []],
     ["env -iStimeout 30s worker", ["30s"]],
-    ["timeout -k2s --signal=TERM .5h curl url", [".5h"]],
+    ["timeout -k2s --signal=TERM .5h curl url", [".5h", "--kill-after 2s"]],
     ["2>log timeout 2>err -s 2 3>trace -- 0.5s 4>out curl url", ["0.5s"]],
-    ["timeout 1d timeout -k 3 2s worker", ["1d", "2s"]],
-    ["sh -c 'timeout --kill-after=4s 0.5s worker'", ["0.5s"]],
+    ["timeout 1d timeout -k 3 2s worker", ["1d", "2s", "--kill-after 3"]],
+    ["sh -c 'timeout --kill-after=4s 0.5s worker'", ["0.5s", "--kill-after 4s"]],
     ["timeout 0.0s worker; timeout -k 8 0 worker", []],
-    ['timeout -s 9 -k 5s "$budget" curl url', []],
+    ['timeout -s 9 -k 5s "$budget" curl url', ["--kill-after 5s"]],
     ['timeout >30s "$budget" worker', []],
     ["printf '%s' 'timeout 30s curl url'; command -v timeout 3d", []],
     ["timeout --version 20 worker; timeout --help 15 worker", []],
@@ -1814,6 +1817,7 @@ it("reads the actual positive duration operand of shell timeout", async () => {
   expect(findings).toEqual([
     "Dockerfile:1 fixed timeout 30s",
     "Dockerfile:2 fixed timeout 1m",
+    "Dockerfile:2 fixed timeout --kill-after 30s",
     ...cases.flatMap(([, values], i) =>
       values.map((value) => `scripts/probe.sh:${i + 1} fixed timeout ${value}`),
     ),
@@ -1975,6 +1979,70 @@ it("compares shell deadlines independently and blocks direct PowerShell download
       "scripts/reordered-nested.sh",
       "timeout 120 timeout 60 fetch\ntimeout 90 timeout 30 build",
       'timeout 90 timeout 0 build\ntimeout 120 timeout "$configured" fetch',
+    ],
+    [
+      "scripts/kill-added.sh",
+      "timeout 30s worker",
+      "timeout -s TERM -k '30s' 30s worker",
+      ["1 fixed timeout --kill-after 30s"],
+    ],
+    ["scripts/kill-removed.sh", "timeout --kill-after=30s 30s worker", "timeout 30s worker"],
+    [
+      "scripts/kill-units.sh",
+      "timeout --kill-after=60 -s TERM 30s worker",
+      'timeout --signal TERM -vk"1m" -- 30 worker',
+    ],
+    [
+      "scripts/kill-swapped.sh",
+      "timeout -k 5s 30s worker",
+      "timeout -k 30s 5s worker",
+      ["1 fixed timeout 5s", "1 fixed timeout --kill-after 30s"],
+    ],
+    [
+      "scripts/kill-changed.sh",
+      'timeout -k10s 30s gh api "$endpoint"',
+      'timeout --kill-after="20s" 30s gh api "$endpoint"',
+      ["1 fixed timeout --kill-after 20s"],
+    ],
+    [
+      "scripts/kill-primary.sh",
+      "timeout -k 5s 30s worker",
+      "timeout -k5 31s worker",
+      ["1 fixed timeout 31s"],
+    ],
+    [
+      "scripts/kill-configured.sh",
+      'timeout -k "$grace" "$budget" worker',
+      'timeout --kill-after "2s" "$budget" worker',
+      ["1 fixed timeout --kill-after 2s"],
+    ],
+    [
+      "scripts/kill-disabled.sh",
+      "timeout 10s worker",
+      "timeout -k2s 00.0m worker; timeout -k0.0s 10s worker",
+    ],
+    [
+      "scripts/kill-overridden.sh",
+      "timeout 30s worker",
+      'timeout -k5s --kill-after="$grace" 30s worker',
+    ],
+    [
+      "scripts/kill-transferred.sh",
+      "timeout -k8 30s build\ntimeout 30s fetch",
+      "timeout 30s build\ntimeout -k8 30s fetch",
+      ["2 fixed timeout --kill-after 8"],
+    ],
+    [
+      "scripts/kill-duplicate.sh",
+      'env sh -c "timeout -k2 30s worker"; timeout 30s worker',
+      'env sh -c "timeout -k2 30s worker"; timeout -k2 30s worker',
+      ["1 fixed timeout --kill-after 2"],
+    ],
+    [
+      "scripts/kill-nested.sh",
+      "timeout -k8s 1m sh -c 'timeout -k2s 30s worker'",
+      "timeout -k8s 60s sh -c 'timeout -k3s 30s worker'",
+      ["1 fixed timeout --kill-after 3s"],
     ],
     ["scripts/wrapper-options.sh", "timeout -v -- 60 fetch", "timeout 1m fetch"],
     [
@@ -3497,7 +3565,12 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       false,
     ],
     ["sh", "timeout-wrapper", 'timeout "$budget" curl --max-time 30 "$url"', true],
-    ["sh", "timeout-options", 'timeout -k 5 "$budget" wget --timeout 20 "$url"', true],
+    [
+      "sh",
+      "timeout-options",
+      'timeout -k 5 "$budget" wget --timeout 20 "$url"',
+      ["1 fixed timeout --kill-after 5", "1 fixed --timeout 20"],
+    ],
     [
       "ts",
       "own-read",
@@ -5088,7 +5161,11 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   );
   for (const { prefix, blocks } of rows) {
     const hits = (messages: string[]) => messages.filter((message) => message.startsWith(prefix));
-    expect.soft(hits(findings), prefix).toHaveLength(blocks ? 1 : 0);
+    if (Array.isArray(blocks)) {
+      expect.soft(hits(findings), prefix).toEqual(blocks.map((hit) => prefix + hit));
+    } else {
+      expect.soft(hits(findings), prefix).toHaveLength(blocks ? 1 : 0);
+    }
     expect.soft(hits(warnings), prefix).toHaveLength(blocks === false ? 1 : 0);
   }
 });

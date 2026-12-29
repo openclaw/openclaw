@@ -944,7 +944,8 @@ function shellDuration(literal: string) {
 }
 
 type ShellDuration = NonNullable<ReturnType<typeof shellDuration>>;
-type ShellArguments = Map<number, (ShellDuration & { operation: string }) | undefined>;
+type ShellDeadlines = { duration?: ShellDuration; killAfter?: ShellDuration };
+type ShellArguments = Map<number, (ShellDeadlines & { operation: string }) | undefined>;
 
 function shellWordIdentity({ value, node, script }: ShellWord) {
   return script ? { script } : node ? shellOperationWord(node) : value;
@@ -1002,17 +1003,14 @@ async function shellScanner(resources: DisposableStack) {
   ): ShellArguments {
     const argumentsAt: ShellArguments = new Map();
     for (const words of argv ? [[...argv]] : commandsIn(text)) {
-      const deadlines: {
-        at: number;
-        duration: ShellDuration;
-        owner: ShellWord;
-        command: ShellWord[];
-      }[] = [];
+      const deadlines: (ShellDeadlines & { at: number; owner: ShellWord; command: ShellWord[] })[] =
+        [];
       const timeoutOperands = new Set<ShellWord>();
       let restricted = pathOnly;
       let commandBuiltin = false;
       let wrapper = true;
       let durationAt: number | undefined;
+      let killAfter: ShellDuration | undefined;
       let endOptions = false;
       let wrapperOption: RegExp | undefined;
       let takesValue: RegExp | undefined;
@@ -1025,16 +1023,22 @@ async function shellScanner(resources: DisposableStack) {
             continue;
           }
           if (durationAt !== undefined) {
-            if (!endOptions && value.startsWith("-")) {
-              if (value === "--") {
+            const identity = shellWordIdentity(words[index]!);
+            const option = typeof identity === "string" ? identity : value;
+            if (!endOptions && option.startsWith("-")) {
+              const binding = /^(?:-v*([sk])(.*)|--(signal|kill-after)(?:=(.+))?)$/u.exec(option);
+              if (option === "--") {
                 endOptions = true;
-              } else if (/^(?:-v*[sk]|--(?:signal|kill-after))$/u.test(value)) {
-                operand = true;
-              } else if (
-                !/^(?:-v+|-v*[sk].+|--(?:signal|kill-after)=.+|--(?:verbose|foreground|preserve-status))$/u.test(
-                  value,
-                )
-              ) {
+              } else if (binding) {
+                const attached = binding[2] || binding[4];
+                const next = attached ? undefined : words[++index];
+                if (binding[1] === "k" || binding[3] === "kill-after") {
+                  const argument = next ? shellWordIdentity(next) : attached;
+                  killAfter = shellDuration(
+                    typeof argument === "string" ? argument : (next?.value ?? ""),
+                  );
+                }
+              } else if (!/^(?:-v+|--(?:verbose|foreground|preserve-status))$/u.test(option)) {
                 break;
               }
               continue;
@@ -1042,17 +1046,17 @@ async function shellScanner(resources: DisposableStack) {
             if (words[index + 1]) {
               const owner = words[durationAt]!;
               const duration = shellDuration(value);
-              const configured =
-                value.startsWith("$") && typeof shellWordIdentity(words[index]!) !== "string";
+              const configured = value.startsWith("$") && typeof identity !== "string";
               if ((duration || configured) && typeof shellWordIdentity(owner) === "string") {
                 for (const word of words.slice(durationAt, index + 1)) {
                   timeoutOperands.add(word);
                 }
               }
-              if (duration && duration.seconds !== "0") {
+              if ((duration ? duration.seconds !== "0" : configured) && (duration || killAfter)) {
                 deadlines.push({
                   at: owner.start + owner.value.lastIndexOf("/") + 1,
                   duration,
+                  killAfter,
                   owner,
                   command: words.slice(index + 1),
                 });
@@ -1093,6 +1097,7 @@ async function shellScanner(resources: DisposableStack) {
           }
           if (executable === "timeout") {
             durationAt = index;
+            killAfter = undefined;
             endOptions = false;
             wrapperOption = undefined;
             continue;
@@ -1138,9 +1143,10 @@ async function shellScanner(resources: DisposableStack) {
           script.script = shellOperation(owner, command);
         }
       }
-      for (const { at, duration, owner, command } of deadlines) {
+      for (const { at, duration, killAfter: grace, owner, command } of deadlines) {
         argumentsAt.set(at, {
-          ...duration,
+          duration,
+          killAfter: grace,
           operation: shellOperation(
             owner,
             command.filter((word) => !timeoutOperands.has(word)),
@@ -1535,15 +1541,22 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Shell
       if (powerShell?.has(at)) {
         continue;
       }
-      const duration = shellArguments?.get(at);
-      if (duration) {
-        hits.push({
-          label: "timeout " + duration.literal,
-          api: "shell.timeout",
-          amount: duration.seconds,
-          consumers: [{ api: duration.operation, advisory: false }],
-          line: index + 1,
-        });
+      const deadlines = shellArguments?.get(at);
+      if (deadlines) {
+        for (const [label, api, duration] of [
+          ["timeout", "shell.timeout", deadlines.duration],
+          ["timeout --kill-after", "shell.timeout.kill-after", deadlines.killAfter],
+        ] as const) {
+          if (duration && duration.seconds !== "0") {
+            hits.push({
+              label: label + " " + duration.literal,
+              api,
+              amount: duration.seconds,
+              consumers: [{ api: deadlines.operation, advisory: false }],
+              line: index + 1,
+            });
+          }
+        }
         continue;
       }
       const literal = hit[1] ?? hit[2] ?? hit[3];

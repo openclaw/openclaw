@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
 import * as labelGenerator from "../auto-reply/reply/conversation-label-generator.js";
+import * as skillCommands from "../skills/discovery/chat-commands.js";
 
 const mocks = vi.hoisted(() => ({
   generate: vi.fn(),
@@ -29,10 +30,6 @@ vi.mock("../config/sessions/session-accessor.js", () => ({
 // mock-isolation: Title orchestration reads synthetic session entries without starting storage workers.
 vi.mock("../config/sessions/session-entry-read-runtime.js", () => ({
   readSessionEntryReadOnlyInWorker: async (scope: unknown) => mocks.load(scope),
-}));
-// mock-isolation: Registry and transport behavior are covered by the real-provider title suites.
-vi.mock("../skills/discovery/chat-commands.js", () => ({
-  prepareSkillCommandsForWorkspace: mocks.prepareSkills,
 }));
 // mock-isolation: Title orchestration tests supply transcript reads without starting workers.
 vi.mock("./session-transcript-title-reader.js", () => ({
@@ -62,11 +59,19 @@ import { deriveGoalSessionTitle } from "./derive-goal-session-title.js";
 import { sessionLog } from "./session-log.js";
 import { sessionTitleRequests } from "./session-title-state.js";
 
+const realPrepareSkillCommands = skillCommands.prepareSkillCommandsForWorkspace;
+
 beforeAll(() => {
   const generate = vi
     .spyOn(labelGenerator, "generateConversationLabelWithFallback")
     .mockImplementation(mocks.generate);
-  return () => generate.mockRestore();
+  const prepare = vi
+    .spyOn(skillCommands, "prepareSkillCommandsForWorkspace")
+    .mockImplementation(mocks.prepareSkills);
+  return () => {
+    prepare.mockRestore();
+    generate.mockRestore();
+  };
 });
 
 const cfg: OpenClawConfig = {
@@ -1111,6 +1116,111 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
+  it.each([
+    ["preview", "cold import"],
+    ["dashboard", "cold import"],
+    ["native", "cold import"],
+    ["preview", "remote preparation"],
+    ["dashboard", "remote preparation"],
+    ["native", "remote preparation"],
+  ] as const)("ends %s discovery before late %s can start more work", async (target, stage) => {
+    vi.useFakeTimers();
+    const started = createDeferredCore();
+    const release = createDeferredCore();
+    const remoteSkills = await import("../skills/runtime/remote-skills.js");
+    const eligibility = await import("../agents/exec-defaults.js");
+    const commandSpecs = await import("../skills/discovery/command-specs.js");
+    using remote = vi
+      .spyOn(remoteSkills, "prepareRemoteSkillConnections")
+      .mockImplementation(async () => {
+        started.resolve();
+        await release.promise;
+      });
+    using node = vi
+      .spyOn(eligibility, "resolveNodeExecEligibilityAsync")
+      .mockResolvedValue({ canExec: false });
+    using workspace = vi
+      .spyOn(commandSpecs, "prepareWorkspaceSkillCommandSpecs")
+      .mockResolvedValue([]);
+    const prepare = vi.fn<typeof skillCommands.prepareSkillCommandsForWorkspace>();
+    using setup = new DisposableStack();
+    setup.use(
+      vi.doMock(import("../skills/discovery/chat-commands.js"), async (importOriginal) => {
+        const actual = await importOriginal();
+        prepare.mockImplementation(realPrepareSkillCommands);
+        if (stage === "cold import") {
+          started.resolve();
+          await release.promise;
+        }
+        return { ...actual, prepareSkillCommandsForWorkspace: prepare };
+      }),
+    );
+    const params = {
+      ...titleParams(),
+      cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+      userMessage: target === "preview" ? "/topic Plan the release" : "Plan the release",
+      sessionKey: target === "native" ? "agent:main:ios-topic" : titleDefaults.sessionKey,
+    };
+    const naming =
+      target === "preview"
+        ? prepareDashboardSessionTitle(params)
+        : maybeGenerateSessionTitle(params);
+    try {
+      await awaitGateBeforeSettlement(started.promise, naming, "discovery stage never started");
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(naming).resolves.toBe(target === "preview" ? null : target === "native");
+    } finally {
+      release.resolve();
+      await naming;
+      await nextTurn();
+    }
+    expectCalls(stage === "cold import" ? 0 : 1, prepare, remote);
+    expectCalls(0, node, workspace, mocks.generate, mocks.readTranscript);
+    expectCalls(target === "preview" ? 0 : 1, mocks.patch);
+    expect(mocks.load().titleFallbackReady).toBe(target === "dashboard" ? true : undefined);
+    expect(isCrustaceanSlug(mocks.load().displayName ?? "")).toBe(target === "native");
+    expect(sessionTitleRequests.get(params)).toBeUndefined();
+  });
+
+  it.each(["deadline", "abort", "access"] as const)(
+    "checks %s inside preview skill preparation even before a due timer fires",
+    async (cause) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      const caller = new AbortController();
+      let current = true;
+      const refused = new Error("Preview no longer authorized");
+      const next = vi.fn();
+      mocks.prepareSkills.mockImplementationOnce(async (_params, assertCurrent) => {
+        vi.advanceTimersByTime(1_000);
+        if (cause === "abort") {
+          caller.abort(refused);
+        } else if (cause === "access") {
+          current = false;
+        }
+        assertCurrent();
+        next();
+        return [];
+      });
+      const naming = prepareDashboardSessionTitle({
+        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+        userMessage: "/topic Plan the release",
+        agentId: "main",
+        abortSignal: caller.signal,
+        assertCurrent: () => {
+          if (!current) {
+            throw refused;
+          }
+        },
+      });
+      if (cause === "deadline") {
+        await expect(naming).resolves.toBeNull();
+      } else {
+        await expect(naming).rejects.toBe(refused);
+      }
+      expectCalls(0, next, mocks.generate, mocks.patch);
+    },
+  );
+
   it.each(["cold import", "late result", "late rejection"] as const)(
     "settles the pending title before an uncooperative %s finishes",
     async (stage) => {
@@ -1440,7 +1550,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       vi.useFakeTimers();
       const waits: Array<number | undefined> = [];
       const withSource: WorktreeSourceStage = async (run, acquisition) => {
-        waits.push(acquisition?.waitMs);
+        waits.push(acquisition?.maxWaitMs);
         if (checkout === "busy") {
           throw new Error("checkout busy");
         }
@@ -1596,11 +1706,13 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       mocks.readTranscript.mockReturnValueOnce(transcript.promise);
       const naming = pendingLabel();
       const waiters: Array<{ waitMs?: number; checkout: Deferred }> = [];
+      const waiting = createDeferredCore();
       let busy = stage === "model start";
       const withSource: WorktreeSourceStage = async (run, acquisition) => {
         if (busy) {
           const checkout = createDeferredCore();
-          waiters.push({ waitMs: acquisition?.waitMs, checkout });
+          waiters.push({ waitMs: acquisition?.maxWaitMs ?? acquisition?.waitMs, checkout });
+          waiting.resolve();
           await checkout.promise;
         }
         return run({ assertCurrent: vi.fn<() => void>() });
@@ -1626,6 +1738,11 @@ describe("maybeGenerateDashboardSessionTitle", () => {
           busy = true;
           naming.resolve("Release Planning");
         }
+        await awaitGateBeforeSettlement(
+          waiting.promise,
+          worktree,
+          "title never waited for checkout",
+        );
         await vi.advanceTimersByTimeAsync(699);
         expect(sessionTitleRequests.isPending(params)).toBe(true);
         expect(settled).not.toHaveBeenCalled();
@@ -1679,7 +1796,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         if (checkout === stage) {
           await vi.advanceTimersByTimeAsync(elapsed - 300);
         }
-        grants.push([acquisition?.waitMs, performance.now()]);
+        grants.push([acquisition?.maxWaitMs, performance.now()]);
         return run({ assertCurrent: () => {} });
       };
       if (stage === "entry read") {

@@ -8,7 +8,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import { withProjectCheckoutLifecycle } from "./project-checkout.js";
+import {
+  type ProjectCheckoutAcquisition,
+  withProjectCheckoutLifecycle,
+} from "./project-checkout.js";
 import { parseProjectGitUrl } from "./project-git-url.js";
 import {
   prepareProjectRegistration,
@@ -136,7 +139,7 @@ type ProjectRegistrySelection = {
       assertCheckoutCurrent: () => void;
       signal: AbortSignal;
     }) => T | Promise<T>,
-    acquisition?: { waitMs?: number },
+    acquisition?: ProjectCheckoutAcquisition,
   ) => Promise<T>;
   withRollback: <T>(run: (assertCurrent: () => void) => Promise<T>) => Promise<T>;
 };
@@ -180,9 +183,9 @@ export async function selectStoredProjectRegistry(
         return await withProjectCheckoutLifecycle(
           repoRoot,
           {
+            ...acquisitionOptions,
             context,
             signal: acquisition.signal,
-            waitMs: acquisitionOptions?.waitMs,
           },
           async (lease) => {
             signal?.removeEventListener("abort", abortAcquisition);

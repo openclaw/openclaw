@@ -285,24 +285,43 @@ function normalizeDashboardSessionTitle(raw: string): string | null {
   return /[^\s"'`„“”«»‘’]/u.test(normalized) ? normalized : null;
 }
 
+class SkillPreparationExpired extends Error {}
+
 async function prepareTitleSkillCommands(params: {
   cfg: OpenClawConfig;
   agentId: string;
   entry?: SessionEntry;
   sessionKey?: string;
+  budget: SessionTitleBudget;
+  abortSignal?: AbortSignal;
   assertCurrent?: () => void;
-}): Promise<SkillCommandSpec[]> {
+}): Promise<SkillCommandSpec[] | typeof ABSOLUTE_DEADLINE_EXPIRED> {
   const { prepareSkillCommandsForWorkspace } = await import("../skills/discovery/chat-commands.js");
-  return await prepareSkillCommandsForWorkspace(
-    {
-      cfg: params.cfg,
-      agentId: params.agentId,
-      workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.agentId),
-      sessionEntry: params.entry,
-      sessionKey: params.sessionKey,
-    },
-    params.assertCurrent,
-  );
+  const assertCurrent = () => {
+    params.assertCurrent?.();
+    params.abortSignal?.throwIfAborted();
+    if (params.budget.expired) {
+      throw new SkillPreparationExpired();
+    }
+  };
+  try {
+    assertCurrent();
+    return await prepareSkillCommandsForWorkspace(
+      {
+        cfg: params.cfg,
+        agentId: params.agentId,
+        workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.agentId),
+        sessionEntry: params.entry,
+        sessionKey: params.sessionKey,
+      },
+      assertCurrent,
+    );
+  } catch (error) {
+    if (error instanceof SkillPreparationExpired) {
+      return ABSOLUTE_DEADLINE_EXPIRED;
+    }
+    throw error;
+  }
 }
 
 function runsChatsOnly(
@@ -459,6 +478,8 @@ export async function prepareDashboardSessionTitle(params: {
         prepareTitleSkillCommands({
           cfg: params.cfg,
           agentId: params.agentId,
+          budget,
+          abortSignal: params.abortSignal,
           assertCurrent: params.assertCurrent,
         }),
       );
@@ -616,8 +637,8 @@ async function requestSessionTitle(
   const dashboard = sessionKind === "dashboard";
   const native = sessionKind === "native";
   const sourceAcquisition = () => {
-    const waitMs = budget.remainingMs;
-    return waitMs === undefined ? undefined : { waitMs };
+    const maxWaitMs = budget.remainingMs;
+    return maxWaitMs === undefined ? undefined : { maxWaitMs };
   };
   const persistTitle = async (
     entry: SessionEntry,
@@ -849,6 +870,8 @@ async function requestSessionTitle(
             agentId: params.agentId,
             entry,
             sessionKey,
+            budget,
+            abortSignal: getAsyncWorkSignal(),
             assertCurrent: assertMemoryCurrent,
           }),
         );
@@ -936,7 +959,7 @@ async function requestSessionTitle(
       async () => {
         const runInGenerationContext = AsyncLocalStorage.snapshot();
         const acquisition = sourceAcquisition();
-        if (acquisition?.waitMs === 0) {
+        if (acquisition?.maxWaitMs === 0) {
           return native && (await finishExpired(skillCommands, transcriptText));
         }
         const pending = await withSource((source) => {
