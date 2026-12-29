@@ -194,9 +194,10 @@ ${suite}`,
     expect(calls).toEqual([]);
     throw result.error ?? new Error(result.stderr);
   }
-  expect(calls.filter(([command]) => command === "--version")).toEqual([["--version"]]);
+  expect(calls.shift()).toEqual(["--version"]);
+  expect(calls.some(([command]) => command === "--version")).toBe(false);
   if (skipHotpath) {
-    expect(calls).toEqual([["--version"]]);
+    expect(calls).toEqual([]);
     return [];
   }
   const onboard = calls.findIndex(([command]) => command === "onboard");
