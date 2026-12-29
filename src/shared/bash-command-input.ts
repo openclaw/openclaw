@@ -1,3 +1,6 @@
+const MARKDOWN_AUTOLINK =
+  /^<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/;
+
 function skipCodeSpan(body: string, start: number): number {
   let open = start;
   while (body[open] === "`") {
@@ -31,6 +34,8 @@ function markdownImageTail(body: string): string | undefined {
       index += 1;
     } else if (char === "`") {
       index = skipCodeSpan(body, index) - 1;
+    } else if (char === "<" && MARKDOWN_AUTOLINK.test(body.slice(index))) {
+      index = body.indexOf(">", index);
     } else if (char === "\r" || char === "\n") {
       return undefined;
     } else if (char === "[") {
@@ -46,61 +51,105 @@ function markdownImageTail(body: string): string | undefined {
   return undefined;
 }
 
+function closingQuote(body: string, open: number): number {
+  for (let index = open + 1; index < body.length; index += 1) {
+    if (body[index] === "\\" && body[open] !== "'") {
+      index += 1;
+    } else if (body[index] === body[open]) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function closingParen(body: string, open: number): number {
+  let depth = 0;
+  for (let index = open; index < body.length; index += 1) {
+    const char = body[index];
+    if (char === "\\") {
+      index += 1;
+    } else if (char === "'" || char === '"' || char === "`") {
+      index = closingQuote(body, index);
+      if (index < 0) {
+        return -1;
+      }
+    } else if (char === "(") {
+      depth += 1;
+    } else if (char === ")" && --depth === 0) {
+      return index;
+    }
+  }
+  return -1;
+}
+
 function closesBracketTest(body: string): boolean {
   const opener = /^\[\[?(?=[\s<>]|$)/.exec(body)?.[0];
   if (!opener) {
     return false;
   }
-  const closer = opener === "[" ? "]" : "]]";
-  let word = "";
-  for (let index = opener.length; index <= body.length; index += 1) {
-    const char = body[index];
-    if (char === "\\" && (body[index + 1] === "\n" || body.startsWith("\r\n", index + 1))) {
-      index += body[index + 1] === "\n" ? 1 : 2;
-      continue;
+  const words: string[] = [];
+  let word: string | undefined;
+  let quoted = false;
+  let redirectTarget = false;
+  const finishWord = () => {
+    if (word !== undefined && !redirectTarget) {
+      words.push(word);
     }
-    if (char === undefined || /[\s<>()|&;]/.test(char)) {
-      if (word === closer) {
-        return char !== "(";
+    if (word !== undefined) {
+      redirectTarget = false;
+    }
+    word = undefined;
+    quoted = false;
+  };
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body.charAt(index);
+    const lineBreak = body.startsWith("\r\n", index + 1) ? 2 : body[index + 1] === "\n" ? 1 : 0;
+    if (char === "\\" && lineBreak) {
+      index += lineBreak;
+    } else if (/[\r\n;&|]/.test(char)) {
+      break;
+    } else if (char === " " || char === "\t") {
+      finishWord();
+    } else if (char === "<" || char === ">") {
+      if (word !== undefined && !quoted && /^\d+$/.test(word)) {
+        word = undefined;
       }
-      word = "";
-      if (char === undefined || /[\r\n|&;]/.test(char) || (opener === "[" && /[()]/.test(char))) {
+      finishWord();
+      while (/[<>&|]/.test(body[index + 1] ?? "")) {
+        index += 1;
+      }
+      redirectTarget = true;
+    } else if (char === "(" || char === ")") {
+      if (opener === "[") {
         return false;
       }
-      continue;
-    }
-    if (char === "\\") {
-      word += body.slice(index, index + 2);
+      finishWord();
+    } else if (char === "\\") {
+      word = (word ?? "") + (body[index + 1] ?? "");
+      quoted = true;
       index += 1;
-    } else if (char === "'" || char === '"' || char === "`") {
-      let end = index + 1;
-      while (end < body.length && body[end] !== char) {
-        end += char !== "'" && body[end] === "\\" ? 2 : 1;
-      }
-      if (end >= body.length) {
+    } else if (char === "'" || char === '"') {
+      const end = closingQuote(body, index);
+      if (end < 0) {
         return false;
       }
-      word += body.slice(index, end + 1);
+      const inner = body.slice(index + 1, end);
+      word = (word ?? "") + (char === "'" ? inner : inner.replace(/\\([\\"$`])/g, "$1"));
+      quoted = true;
       index = end;
-    } else if (char === "$" && body[index + 1] === "(") {
-      let depth = 0;
-      let end = index + 1;
-      for (; end < body.length; end += 1) {
-        depth += body[end] === "(" ? 1 : body[end] === ")" ? -1 : 0;
-        if (depth === 0) {
-          break;
-        }
-      }
-      if (end >= body.length) {
+    } else if (char === "`" || (char === "$" && body[index + 1] === "(")) {
+      const end = char === "`" ? closingQuote(body, index) : closingParen(body, index + 1);
+      if (end < 0) {
         return false;
       }
-      word += body.slice(index, end + 1);
+      word = (word ?? "") + body.slice(index, end + 1);
       index = end;
     } else {
-      word += char;
+      word = (word ?? "") + char;
     }
   }
-  return false;
+  finishWord();
+  return words.length > 1 && words.at(-1) === (opener === "[" ? "]" : "]]");
 }
 
 export function isBangCommandInput(text?: string): boolean {

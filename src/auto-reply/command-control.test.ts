@@ -652,6 +652,8 @@ describe("control command parsing", () => {
     "![ -f 'notes](draft).txt' ]>/dev/null",
     "![ -f \\\n'notes](draft).txt' ]",
     "![>/dev/null -f 'notes](draft).txt' ]",
+    "![ -f 'notes](draft).txt' ']'",
+    "![ $(printf '%s' ')' 'a](b)') = x ]",
   ])("requests authorization for bash input without granting mention bypass: %s", (body) => {
     expect(shouldComputeCommandAuthorized(body)).toBe(true);
     expect(hasControlCommand(body)).toBe(false);
@@ -665,6 +667,8 @@ describe("control command parsing", () => {
     '![ diagram](image.png "Press ] to close")',
     "![ alt](diagram(1).png)",
     "![ alt](image.png) see this",
+    "![See <https://example.com/a[b>](image.png)",
+    "![ diagram][ref] ] see this",
     "@bot ![diagram](https://example.com/diagram.png)",
   ])("keeps Markdown images out of command classification: %s", (body) => {
     expect(shouldComputeCommandAuthorized(body)).toBe(false);
