@@ -4,13 +4,16 @@ import {
   isProviderAuthFailureReason,
   resolveProviderAuthRecovery,
 } from "../../../../src/plugins/provider-auth-failure.js";
-import { LazyWizardStepControls } from "../../components/lazy-wizard-step-controls.tsx";
+import {
+  LazyModelSetupSignIn,
+  LazyWizardProgress,
+  LazyWizardStepControls,
+} from "../../components/lazy-wizard-step-controls.tsx";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import "../../components/modal-dialog.tsx";
-import { ModelSetupSignIn } from "../../components/wizard-sign-in.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -182,7 +185,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
               {props.cancellationFeedback}
               <Switch>
                 <Match when={browserHandoff()}>
-                  <ModelSetupSignIn
+                  <LazyModelSetupSignIn
                     step={stepState()?.step}
                     waiting
                     browserHandoff
@@ -192,10 +195,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                   />
                 </Match>
                 <Match when={displayPhase() === "starting"}>
-                  <div class="wizard-step__progress" role="status" aria-busy="true">
-                    <span class="spinner-art wizard-step__spinner" aria-hidden="true" />
-                    {t(copy().starting)}
-                  </div>
+                  <LazyWizardProgress message={t(copy().starting)} />
                 </Match>
                 <Match when={displayPhase() === "done"}>
                   <div class="model-setup-wizard__success" role="status">
@@ -308,10 +308,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                               !state().step.deviceCode
                             }
                           >
-                            <div class="wizard-step__progress" role="status" aria-busy="true">
-                              <span class="spinner-art wizard-step__spinner" aria-hidden="true" />
-                              {t("modelSetup.wizard.working")}
-                            </div>
+                            <LazyWizardProgress message={t("modelSetup.wizard.working")} />
                           </Show>
                         </>
                       );

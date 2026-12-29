@@ -16,6 +16,15 @@ const SIGN_IN_SLOW_MS = 45_000;
 const EXPIRY_TICK_MS = 15_000;
 const EXPIRY_VISIBLE_MINUTES = 5;
 
+export function WizardProgress(props: { message: string }) {
+  return (
+    <div class="wizard-step__progress" role="status" aria-busy="true">
+      <span class="spinner-art wizard-step__spinner" aria-hidden="true" />
+      {props.message}
+    </div>
+  );
+}
+
 function CopyAction(props: { value: string; label: string; class: string; icon?: boolean }) {
   let label!: HTMLSpanElement;
   return (

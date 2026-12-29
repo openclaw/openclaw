@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { type ComponentProps, Errored, lazy, Loading, onSettled } from "solid-js";
 import {
   isStaleChunkImportError,
@@ -14,7 +15,21 @@ const WizardStepControls = lazy(() => import("./wizard-step-controls.tsx"), {
   export: "WizardStepControls",
 });
 
-export function LazyWizardStepControls(props: ComponentProps<typeof WizardStepControls>) {
+const ModelSetupSignIn = lazy(() => import("./wizard-sign-in.tsx"), {
+  export: "ModelSetupSignIn",
+});
+
+const WizardProgress = lazy(() => import("./wizard-sign-in.tsx"), { export: "WizardProgress" });
+
+export function LazyWizardProgress(props: ComponentProps<typeof WizardProgress>) {
+  return (
+    <WizardBoundary pending={props.message}>
+      <WizardProgress {...props} />
+    </WizardBoundary>
+  );
+}
+
+function WizardBoundary(props: { children: JSX.Element; pending?: string }) {
   return (
     <Errored
       fallback={(error, retry) => {
@@ -52,12 +67,28 @@ export function LazyWizardStepControls(props: ComponentProps<typeof WizardStepCo
       <Loading
         fallback={
           <div role="status" aria-busy="true">
-            {t("common.loading")}
+            {props.pending ?? t("common.loading")}
           </div>
         }
       >
-        <WizardStepControls {...props} />
+        {props.children}
       </Loading>
     </Errored>
+  );
+}
+
+export function LazyWizardStepControls(props: ComponentProps<typeof WizardStepControls>) {
+  return (
+    <WizardBoundary>
+      <WizardStepControls {...props} />
+    </WizardBoundary>
+  );
+}
+
+export function LazyModelSetupSignIn(props: ComponentProps<typeof ModelSetupSignIn>) {
+  return (
+    <WizardBoundary>
+      <ModelSetupSignIn {...props} />
+    </WizardBoundary>
   );
 }
