@@ -79,7 +79,33 @@ describe("runGuidedOnboarding quick start", () => {
       return "candidate:claude-cli";
     });
     const runtime = makeRuntime();
-    await runGuidedOnboardingImpl({}, runtime, deps);
+    await withEnvAsync(
+      {
+        OPENCLAW_PROFILE: undefined,
+        OPENCLAW_CONTAINER_HINT: undefined,
+        OPENCLAW_LOCALE: "en",
+      },
+      async () => {
+        await setEntrypoint(testTempDirs.make("openclaw-guided-quick-"), "durable");
+        await runGuidedOnboardingImpl({}, runtime, deps);
+      },
+    );
+    const backgroundServiceNoteIndex = vi
+      .mocked(prompter.note)
+      .mock.calls.findIndex(([, title]) => title === "Background service");
+    expect(backgroundServiceNoteIndex).toBeGreaterThanOrEqual(0);
+    const backgroundServiceNote =
+      vi.mocked(prompter.note).mock.calls[backgroundServiceNoteIndex]?.[0] ?? "";
+    expect(backgroundServiceNote).toContain(
+      "Yes: Installs and starts the Gateway as a background service",
+    );
+    expect(backgroundServiceNote).toContain(
+      "No: Keeps the Gateway in this terminal until you press Ctrl+C.",
+    );
+    expect(backgroundServiceNote).toContain("`openclaw gateway install`");
+    expect(
+      vi.mocked(prompter.note).mock.invocationCallOrder[backgroundServiceNoteIndex]!,
+    ).toBeLessThan(vi.mocked(prompter.confirm).mock.invocationCallOrder[0]!);
     expect(prompter.confirm).toHaveBeenCalledExactlyOnceWith({
       message: "Keep OpenClaw running in the background?",
       initialValue: true,
@@ -170,6 +196,7 @@ describe("runGuidedOnboarding quick start", () => {
 
     await runGuidedOnboardingImpl({}, makeRuntime(), deps);
 
+    expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Background service");
     expect(prompter.confirm).not.toHaveBeenCalled();
     expect(deps.applySetup).toHaveBeenCalledWith(
       expect.objectContaining({ installDaemon: false }),

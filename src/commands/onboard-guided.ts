@@ -476,13 +476,25 @@ async function runGuidedOnboardingFlow(
     const { canOfferGatewayServiceForOnboarding } =
       await import("../wizard/setup.gateway-service-offer.js");
     // Every fresh guided setup asks before installing a persistent service.
-    const keepGatewayRunning =
-      !skippedInference &&
-      (await canOfferGatewayServiceForOnboarding()) &&
-      (await prompter.confirm({
+    let keepGatewayRunning = false;
+    if (!skippedInference && (await canOfferGatewayServiceForOnboarding())) {
+      const hostsForegroundGatewayOnDecline =
+        quickstart || (opts.skipUi !== true && opts.tui !== true);
+      const installCommand = await formatUserCliCommand("gateway install");
+      await prompter.note(
+        t(
+          hostsForegroundGatewayOnDecline
+            ? "wizard.guided.quickstartKeepRunningDetailsForeground"
+            : "wizard.guided.quickstartKeepRunningDetails",
+          { installCommand },
+        ),
+        t("wizard.guided.quickstartKeepRunningTitle"),
+      );
+      keepGatewayRunning = await prompter.confirm({
         message: t("wizard.guided.quickstartKeepRunningQuestion"),
         initialValue: true,
-      }));
+      });
+    }
     const applyProgress = prompter.progress(t("wizard.guided.settingUp"));
     let failureTitle = t("wizard.guided.setupFailed");
     try {

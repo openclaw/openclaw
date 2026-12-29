@@ -338,6 +338,11 @@ export const en = {
       laneCustomLabel: "Custom setup",
       laneCustomHint: "Walk through every setup option.",
       quickstartKeepRunningQuestion: "Keep OpenClaw running in the background?",
+      quickstartKeepRunningTitle: "Background service",
+      quickstartKeepRunningDetailsForeground:
+        "Yes: Installs and starts the Gateway as a background service so your apps and browser stay connected.\nNo: Keeps the Gateway in this terminal until you press Ctrl+C. Install the service later with `{installCommand}`.",
+      quickstartKeepRunningDetails:
+        "Yes: Installs and starts the Gateway as a background service so your apps and browser stay connected.\nNo: Skips installing the background service. Install it later with `{installCommand}`.",
       quickstartDashboard: "Dashboard: {url}",
       quickstartForeground: "Gateway is running in the foreground. Press Ctrl+C to stop.",
       quickstartBackground: "To keep the Gateway running in the background later: {command}",

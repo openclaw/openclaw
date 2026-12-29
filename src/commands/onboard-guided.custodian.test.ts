@@ -4,6 +4,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withEnvAsync } from "../test-utils/env.js";
+import { setEntrypoint } from "./onboard-entrypoint.test-support.js";
 import type { GuidedOrchestrationFixture as GuidedOnboardingDeps } from "./onboard-guided-runtime.test-support.js";
 import { setupGuidedCustodianTestSuite } from "./onboard-guided.custodian.test-support.js";
 
@@ -125,12 +127,43 @@ describe("runGuidedOnboarding", () => {
     });
     delete deps.launchHatchTui;
 
-    await runGuidedOnboarding(
-      { acceptRisk: true, workspace: "/tmp/work", [option]: true },
-      makeRuntime(),
-      deps,
+    await withEnvAsync(
+      {
+        OPENCLAW_PROFILE: undefined,
+        OPENCLAW_CONTAINER_HINT: undefined,
+        OPENCLAW_LOCALE: "en",
+      },
+      async () => {
+        await setEntrypoint(tempDirs.make("openclaw-guided-no-fg-"), "durable");
+        await runGuidedOnboarding(
+          { acceptRisk: true, workspace: "/tmp/work", [option]: true },
+          makeRuntime(),
+          deps,
+        );
+      },
     );
 
+    const noteCalls = vi.mocked(prompter.note).mock.calls;
+    const backgroundServiceNoteIndex = noteCalls.findIndex(
+      ([, title]) => title === "Background service",
+    );
+    expect(backgroundServiceNoteIndex).toBeGreaterThanOrEqual(0);
+    const backgroundServiceNote = noteCalls[backgroundServiceNoteIndex]?.[0] ?? "";
+    expect(backgroundServiceNote).toContain(
+      "Yes: Installs and starts the Gateway as a background service",
+    );
+    expect(backgroundServiceNote).toContain("No: Skips installing the background service.");
+    expect(backgroundServiceNote).toContain("`openclaw gateway install`");
+    expect(backgroundServiceNote).not.toContain("until you press Ctrl+C");
+    const confirmIndex = vi
+      .mocked(prompter.confirm)
+      .mock.calls.findIndex(
+        ([{ message }]) => message === "Keep OpenClaw running in the background?",
+      );
+    expect(confirmIndex).toBeGreaterThanOrEqual(0);
+    expect(
+      vi.mocked(prompter.note).mock.invocationCallOrder[backgroundServiceNoteIndex]!,
+    ).toBeLessThan(vi.mocked(prompter.confirm).mock.invocationCallOrder[confirmIndex]!);
     expect(prompter.confirm).toHaveBeenCalledWith({
       message: "Keep OpenClaw running in the background?",
       initialValue: true,
