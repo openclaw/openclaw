@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "@openclaw/normalization-core";
 import {
   asSafeIntegerInRange,
   parseStrictFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalString,
   readNonBlankString,
@@ -162,5 +164,13 @@ export function cronSchedulingInputsEqual(
 ): boolean {
   const previousIdentity = tryCronScheduleIdentity(previous);
   const nextIdentity = tryCronScheduleIdentity(next);
-  return previousIdentity !== undefined && previousIdentity === nextIdentity;
+  if (previousIdentity === undefined || previousIdentity !== nextIdentity) {
+    return false;
+  }
+  if (!keepsLearning(previous)) {
+    return true;
+  }
+  const before = asOptionalRecord(previous.payload);
+  const after = asOptionalRecord(next.payload);
+  return before?.model === after?.model && isDeepStrictEqual(before?.fallbacks, after?.fallbacks);
 }

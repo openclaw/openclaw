@@ -37,19 +37,22 @@ function throughputDeadline(refusal: Refusal, now: number, fromFallback: boolean
   if (!match || Number(match[2]) > Number(match[1]) || Number(match[2]) <= 0) {
     return undefined;
   }
-  const delay = resolveRetryAfterMs(rawError, now);
-  if (/try again|retry/i.test(rawError)) {
-    const wait = RETRY_AFTER_TEXT_RE.exec(rawError)?.[1];
+  const header = /; Retry-After: (\d+(?:\.\d+)?) seconds$/.exec(rawError);
+  const diagnostic = header ? rawError.slice(0, header.index) : rawError;
+  const delay = resolveRetryAfterMs(diagnostic, now);
+  if (/try again|retry/i.test(diagnostic)) {
+    const wait = RETRY_AFTER_TEXT_RE.exec(diagnostic)?.[1];
     if (
       delay === undefined ||
       !wait ||
       !/^\d+(?:\.\d+)?\s*[a-z]*(?:\.(?:\s|$)|\s*$)/i.test(wait) ||
-      rawError.match(/try again|retry/gi)?.length !== 1
+      diagnostic.match(/try again|retry/gi)?.length !== 1
     ) {
       return undefined;
     }
   }
-  const deadline = Math.max(now + (delay ?? 0), rateLimitResetAt ?? 0);
+  const headerDelay = header ? Math.ceil(Number(header[1]) * 1000) : 0;
+  const deadline = Math.max(now + Math.max(delay ?? 0, headerDelay), rateLimitResetAt ?? 0);
   return Number.isSafeInteger(deadline) && deadline >= now ? deadline : undefined;
 }
 
@@ -64,14 +67,30 @@ export function classifyLearningThroughput(
       }
     | { failover: FailoverError | undefined },
 ): CronRunErrorClassification | undefined {
-  if (
-    classification?.kind !== "reason" ||
-    classification.reason !== "rate_limit" ||
-    !keepsLearning(job)
-  ) {
+  if (classification?.kind !== "reason" || !keepsLearning(job)) {
     return classification;
   }
   const attempts = "failover" in source ? source.failover?.attempts : source.attempts;
+  const refusals: Refusal[] =
+    "failover" in source
+      ? []
+      : (source.payloads ?? []).flatMap((payload) => {
+          const failure = payload.isError && getReplyPayloadMetadata(payload)?.providerFailure;
+          return failure ? [failure] : [];
+        });
+  if ("error" in source && !refusals.length && source.error) {
+    refusals.push({ ...source.error, rawError: source.error.message });
+  }
+  const hasRefusal = (reason: string) =>
+    attempts?.some(
+      (attempt) => attempt.code !== MODEL_FALLBACK_SKIPPED_CODE && attempt.reason === reason,
+    ) || refusals.some((refusal) => refusal.reason === reason);
+  if (classification.reason === "billing" || hasRefusal("billing")) {
+    return { kind: "reason", reason: "billing" };
+  }
+  if (classification.reason !== "rate_limit") {
+    return hasRefusal("rate_limit") ? { kind: "reason", reason: "rate_limit" } : classification;
+  }
   const now = Date.now();
   const deadlines = [];
   for (const attempt of attempts ?? []) {
@@ -117,13 +136,6 @@ export function classifyLearningThroughput(
       );
     }
   } else {
-    const refusals: Refusal[] = (source.payloads ?? []).flatMap((payload) => {
-      const failure = payload.isError && getReplyPayloadMetadata(payload)?.providerFailure;
-      return failure ? [failure] : [];
-    });
-    if (!refusals.length && source.error) {
-      refusals.push({ ...source.error, rawError: source.error.message });
-    }
     if (!refusals.length) {
       return classification;
     }

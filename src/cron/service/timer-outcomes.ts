@@ -673,7 +673,8 @@ export function applyJobResult(
       if (
         retryDecision.retryable &&
         retryDecision.backoffMs !== undefined &&
-        (retryFloorMs <= result.endedAt + retryDecision.backoffMs ||
+        (pendingLearningWait !== undefined ||
+          retryFloorMs <= result.endedAt + retryDecision.backoffMs ||
           retryFloorMs < (computeNaturalNext(true, result.endedAt) ?? 0))
       ) {
         normalNext = computeNormalNext();
@@ -684,7 +685,7 @@ export function applyJobResult(
           if (retryNextRunAtMs === undefined) {
             return finish();
           }
-          if (retryNextRunAtMs < normalNext) {
+          if (pendingLearningWait !== undefined || retryNextRunAtMs < normalNext) {
             if (pendingLearningWait !== undefined) {
               job.state.pacedNextRunAtMs = retryNextRunAtMs;
             }

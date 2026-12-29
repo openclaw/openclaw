@@ -507,6 +507,65 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     model: "primary",
     errorIsProviderDiagnostic: true,
   } as const;
+  const longThrottle = {
+    ...primary,
+    reason: "rate_limit",
+    code: "embedded_error_payload",
+    error: tpmMessage.replace("118ms", "10 minutes"),
+  } as const;
+  const billing = { ...primary, reason: "billing", error: "Payment required" } as const;
+  const unavailable = {
+    ...primary,
+    model: "fallback",
+    reason: "server_error",
+    status: 503,
+    error: "Service unavailable",
+  } as const;
+  for (const path of ["returned", "thrown"]) {
+    it.each([longThrottle, billing, { ...primary, reason: "unknown", error: "Unknown" } as const])(
+      `handles $reason before a ${path} 503`,
+      async (first) => {
+        await useRealOutcome();
+        if (path === "thrown") {
+          harness.mockRunCronFallbackPassthrough();
+          harness.runEmbeddedAgentMock.mockImplementationOnce(
+            failAfterStart(
+              new FailoverError(unavailable.error, {
+                ...unavailable,
+                attempts: [first, unavailable],
+              }),
+            ),
+          );
+        } else {
+          mockAgentRun(
+            {
+              payloads: [{ text: unavailable.error, isError: true }],
+              meta: {
+                stopReason: "error",
+                error: {
+                  kind: "incomplete_turn",
+                  reason: unavailable.reason,
+                  message: unavailable.error,
+                },
+              },
+            },
+            [first],
+          );
+        }
+        const result = await runTurn({ job: learningJob });
+        expect(result.status).toBe("error");
+        expect(result.errorClassification).toStrictEqual({
+          kind: "reason",
+          reason: first.reason === "unknown" ? unavailable.reason : first.reason,
+        });
+      },
+    );
+  }
+  it("accepts a successful fallback after provider refusals", async () => {
+    await useRealOutcome();
+    mockAgentRun({ payloads: [{ text: "Complete" }] }, [longThrottle, billing]);
+    expect((await runTurn({ job: learningJob })).status).toBe("ok");
+  });
   it.each([
     { kind: "codex-prompt", hadPotentialSideEffects: true },
     { kind: "codex-prompt", hadPotentialSideEffects: false },
@@ -516,20 +575,19 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     {
       kind: "billing-tpm",
       hadPotentialSideEffects: true,
-      attempts: [{ ...primary, reason: "billing", error: "Payment required" }],
+      attempts: [billing],
     },
     {
       kind: "longer-tpm",
       hadPotentialSideEffects: true,
-      attempts: [
-        {
-          ...primary,
-          reason: "rate_limit",
-          code: "embedded_error_payload",
-          error: tpmMessage.replace("118ms", "10 minutes"),
-        },
-      ],
+      attempts: [longThrottle],
       wait: 600_000,
+    },
+    {
+      kind: "header-tpm",
+      hadPotentialSideEffects: false,
+      message: `${tpmMessage}; Retry-After: 90 seconds`,
+      wait: 90_000,
     },
     {
       kind: "compound-tpm",
@@ -615,7 +673,10 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       expect(res.hadPotentialSideEffects === true).toBe(hadPotentialSideEffects);
       if (learning) {
         const classification = res.errorClassification;
-        expect(classification).toMatchObject({ kind: "reason", reason: "rate_limit" });
+        expect(classification).toMatchObject({
+          kind: "reason",
+          reason: kind === "billing-tpm" ? "billing" : "rate_limit",
+        });
         const retry = classification?.kind === "reason" && classification.learningRetryAtMs;
         if (wait) {
           expect(retry).toBeGreaterThanOrEqual(before + wait);
@@ -629,7 +690,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         expect(res.rateLimitResetAt !== undefined).toBe(!codexErr);
       }
       expect(resolveCronRunErrorReason(res.error, "openai", res.errorClassification)).toBe(
-        "rate_limit",
+        kind === "billing-tpm" ? "billing" : "rate_limit",
       );
     },
   );
