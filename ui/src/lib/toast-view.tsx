@@ -16,9 +16,10 @@ export function ToastView(props: {
       if (!shell) {
         return undefined;
       }
+      const app = shell.closest<HTMLElement>("openclaw-app") ?? shell;
       shell.dataset.updateStrip = "";
       const measure = () => {
-        shell.style.setProperty("--update-strip-height", `${lanes.offsetHeight + 16}px`);
+        app.style.setProperty("--update-strip-height", `${lanes.offsetHeight + 16}px`);
       };
       measure();
       const observer = new ResizeObserver(measure);
@@ -26,7 +27,7 @@ export function ToastView(props: {
       return () => {
         observer.disconnect();
         delete shell.dataset.updateStrip;
-        shell.style.removeProperty("--update-strip-height");
+        app.style.removeProperty("--update-strip-height");
       };
     });
     return null;

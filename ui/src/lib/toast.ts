@@ -204,28 +204,14 @@ class ToastOwner {
     }
     const homeLayer = this.homeLayer;
     if (inModal && homeLayer) {
-      const syncPlacement = () => {
-        this.host.toggleAttribute(
-          "data-mobile-update",
-          Boolean(this.updateShell?.matches(".shell--mobile-nav[data-update-strip]")),
-        );
+      const syncPlacement = () =>
         this.host.style.setProperty(
           "--app-toast-shell-top",
           getComputedStyle(homeLayer).getPropertyValue("--app-toast-shell-top"),
         );
-      };
       syncPlacement();
-      const observer = new MutationObserver(syncPlacement);
-      observer.observe(this.updateShell ?? homeLayer, {
-        attributeFilter: ["class", "style", "data-update-strip"],
-      });
-      const stop = listen(window, "resize", syncPlacement);
-      this.stopPlacementSync = () => {
-        stop();
-        observer.disconnect();
-      };
+      this.stopPlacementSync = listen(window, "resize", syncPlacement);
     } else {
-      this.host.removeAttribute("data-mobile-update");
       this.host.style.removeProperty("--app-toast-shell-top");
     }
     this.host.popover = "manual";
@@ -260,7 +246,7 @@ class ToastOwner {
     this.releaseCutouts?.();
     this.releaseCutouts = undefined;
     if (inOverlay && this.homeLayer?.isConnected) {
-      this.homeLayer.append(this.host);
+      (restingToastLayer() ?? this.homeLayer).append(this.host);
       queueMicrotask(() => this.moveToActiveModal());
       return;
     }
@@ -289,16 +275,9 @@ class ToastOwner {
     return true;
   }
 
-  moveToActiveModal(
-    updateRun = this.live.every((entry) => entry.options.updateRun && !entry.options.dismissible),
-  ): boolean {
+  moveToActiveModal(): boolean {
     const modal = activeModalToastLayer();
-    if (
-      !modal ||
-      (modal.owner.classList.contains("cmd-palette-overlay") &&
-        this.updateShell?.classList.contains("shell--mobile-nav") &&
-        updateRun)
-    ) {
+    if (!modal) {
       return false;
     }
     if (this.host.parentElement !== modal.container) {
@@ -527,7 +506,7 @@ export function showToast(options: ToastOptions): boolean {
     return false;
   }
   const owner = toastOwnerFor(host);
-  owner.moveToActiveModal(Boolean(options.updateRun && !options.dismissible));
+  owner.moveToActiveModal();
   owner.show(options);
   return true;
 }

@@ -261,12 +261,21 @@
     margin-bottom: var(--update-strip-space);
   }
 
-  .chat-pane-primary-column {
-    padding-top: var(--update-strip-space);
+  &.shell--connection-notice {
+    --update-connection-space: 44px;
   }
 
-  &.shell--connection-notice .chat-pane-primary-column {
-    padding-top: calc(var(--update-strip-space) + 44px);
+  .chat-pane-primary-column,
+  .sidebar-region > .chat[data-region="main"] {
+    padding-top: calc(var(--update-strip-space) + var(--update-connection-space, 0px));
+  }
+
+  .chat-mobile-host {
+    max-height: calc(100% - 54px - var(--update-strip-space) - var(--update-connection-space, 0px));
+  }
+
+  .chat-mobile-host .chat-pane-primary-column {
+    padding-top: 0;
   }
 
   .agent-chat__header--mobile .mobile-header__notices {
@@ -288,7 +297,7 @@
 }
 
 .shell--mobile-nav[data-update-strip],
-openclaw-toast-host[data-mobile-update] {
+openclaw-app:has(.shell--mobile-nav[data-update-strip]) openclaw-toast-host {
   @media (width > 768px) and (height > 500px) {
     .app-toast-lanes {
       position: fixed;
@@ -329,6 +338,12 @@ openclaw-toast-host[data-mobile-update] {
   }
 }
 
-.cmd-palette-overlay openclaw-toast-host[data-mobile-update] .app-toast-lanes {
-  top: calc(var(--safe-area-top) + 8px);
+openclaw-app:has(.shell--mobile-nav[data-update-strip]) .cmd-palette-overlay {
+  > .oc-modal-dialog {
+    --cmd-palette-top: max(min(20dvh, 160px), var(--safe-area-top) + var(--update-strip-height));
+  }
+
+  .app-toast-lanes {
+    top: calc(var(--safe-area-top) + 8px);
+  }
 }
