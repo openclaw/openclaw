@@ -136,6 +136,21 @@ it("keeps a bare encoded minimax non-invoke mention off the whole-reply re-scan"
   expect(markdownOwnershipWork.scannedCharacters).toBe(0);
 });
 
+it("settles a fenced bare encoded minimax example before long trailing prose", () => {
+  const example =
+    '```xml\n]<]minimax[>[<invoke name="exec">]<]minimax[>[<command>ls]<]minimax[>[</command>]<]minimax[>[</invoke>\n```\n\n';
+  const source =
+    example +
+    Array.from({ length: 100 }, (_, index) => `Paragraph ${index}: the reply continues.\n`).join(
+      "",
+    );
+  const projection = createTextProjection([minimaxToolCallTextFilter(true)]);
+  markdownOwnershipWork.scannedCharacters = 0;
+  streamChunks(source, 4, projection);
+  expect(projection.text).toBe(source);
+  expect(markdownOwnershipWork.scannedCharacters).toBeLessThan(source.length * 4);
+});
+
 it("keeps a split tool header across an unbounded whitespace gap", () => {
   const chunks = ["Before\n[too", "l:write]", "\r\n" + " ".repeat(5000), '{"content":"ok"}\nDone.'];
   const stream = createAssistantVisibleStreamText("final_answer");

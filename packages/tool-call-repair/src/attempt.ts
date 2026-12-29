@@ -270,20 +270,163 @@ function findReplayNotationCallName(
 }
 
 const MINIMAX_TRANSPORT_BOUNDARY_RE = /\]?<\]minimax\[>\[/gi;
-const ENCODED_MINIMAX_CALL_RE = /^\]?<\]minimax\[>\[<(tool_call|invoke)(?=[\s>])[\s\S]*<\/\1>$/i;
+const ENCODED_MINIMAX_JSON_LOOKAHEAD_RE = /\s*(?:(?:\]?<\]minimax\[>\[)\s*)*[{[]/iy;
 
-function normalizeEncodedMinimaxToolCall(text: string): string {
-  return ENCODED_MINIMAX_CALL_RE.test(text)
-    ? text.replace(MINIMAX_TRANSPORT_BOUNDARY_RE, "")
-    : text;
+function parseEncodedInvokeHeader(
+  text: string,
+  start: number,
+): { end: number; isSelfClosing: boolean; name?: string } | undefined {
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  let close = -1;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "<") {
+      return undefined;
+    } else if (ch === ">") {
+      close = i;
+      break;
+    }
+  }
+  if (close === -1) {
+    return undefined;
+  }
+  const inner = text.slice(start, close);
+  const isSelfClosing = /\/\s*$/.test(inner);
+  const attrs = isSelfClosing ? inner.replace(/\/\s*$/, "") : inner;
+  const nameMatch = /^\s+name\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$/i.exec(attrs);
+  const name = nameMatch?.[1] ?? nameMatch?.[2];
+  return { end: close + 1, isSelfClosing, ...(name ? { name } : {}) };
+}
+
+function findClosingEncodedTag(
+  text: string,
+  contentStart: number,
+  tagName: "tool_call" | "invoke",
+): { start: number; end: number } | undefined {
+  ENCODED_MINIMAX_JSON_LOOKAHEAD_RE.lastIndex = contentStart;
+  let isInsideQuote: ((pos: number) => boolean) | undefined;
+  if (ENCODED_MINIMAX_JSON_LOOKAHEAD_RE.test(text)) {
+    let quote: '"' | "'" | null = null;
+    let escaped = false;
+    let cursor = contentStart;
+    isInsideQuote = (end: number) => {
+      for (; cursor < end; cursor += 1) {
+        const ch = text[cursor];
+        if (quote) {
+          if (escaped) {
+            escaped = false;
+          } else if (ch === "\\") {
+            escaped = true;
+          } else if (ch === quote) {
+            quote = null;
+          }
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        }
+      }
+      return quote !== null;
+    };
+  }
+  const closeRe = new RegExp(String.raw`(?:\]?<\]minimax\[>\[)?<\/${tagName}>`, "gi");
+  closeRe.lastIndex = contentStart;
+  let close = closeRe.exec(text);
+  if (isInsideQuote) {
+    while (close && isInsideQuote(close.index)) {
+      close = closeRe.exec(text);
+    }
+  }
+  return close ? { start: close.index, end: close.index + close[0].length } : undefined;
+}
+
+function findEncodedMinimaxCallName(
+  text: string,
+  hasToolName: PlainTextToolCallNameMatcher["hasExactName"],
+  allowPlainInvoke = false,
+): string | undefined {
+  const openRe = allowPlainInvoke
+    ? /(?:\]?<\]minimax\[>\[)?<invoke(?=[\s>])/iy
+    : /\]?<\]minimax\[>\[<(tool_call|invoke)(?=[\s>])/iy;
+  let cursor = 0;
+  let matchedAny = false;
+  let firstAllowed: string | undefined;
+  while (cursor < text.length) {
+    while (cursor < text.length && /\s/.test(text[cursor] ?? "")) {
+      cursor += 1;
+    }
+    if (cursor >= text.length) {
+      break;
+    }
+    openRe.lastIndex = cursor;
+    const open = openRe.exec(text);
+    if (!open) {
+      return undefined;
+    }
+    matchedAny = true;
+    const tagKind = allowPlainInvoke ? "invoke" : open[1]?.toLowerCase();
+    const afterName = openRe.lastIndex;
+    if (tagKind === "invoke") {
+      const header = parseEncodedInvokeHeader(text, afterName);
+      if (!header?.name) {
+        return undefined;
+      }
+      if (header.isSelfClosing) {
+        cursor = header.end;
+      } else {
+        const close = findClosingEncodedTag(text, header.end, "invoke");
+        if (!close) {
+          return undefined;
+        }
+        cursor = close.end;
+      }
+      if (!firstAllowed && hasToolName(header.name)) {
+        firstAllowed = header.name;
+      }
+      continue;
+    }
+    if (text[afterName] !== ">") {
+      return undefined;
+    }
+    const close = findClosingEncodedTag(text, afterName + 1, "tool_call");
+    if (!close) {
+      return undefined;
+    }
+    const inner = text.slice(afterName + 1, close.start).trim();
+    const innerName =
+      findEncodedMinimaxCallName(inner, hasToolName, true) ??
+      classifyJsonValue(
+        safeParseJson(inner.replace(MINIMAX_TRANSPORT_BOUNDARY_RE, "")),
+        hasToolName,
+      )?.toolName;
+    if (!innerName) {
+      return undefined;
+    }
+    firstAllowed ??= innerName;
+    cursor = close.end;
+  }
+  return matchedAny ? firstAllowed : undefined;
 }
 
 function findStructuredCallName(
   text: string,
   hasToolName: PlainTextToolCallNameMatcher["hasExactName"],
 ): string | undefined {
-  const unwrapped = unwrapToolCallTag(normalizeEncodedMinimaxToolCall(text));
-  const body = normalizeEncodedMinimaxToolCall(unwrapped ?? text);
+  const unwrapped = unwrapToolCallTag(text);
+  const encodedName = findEncodedMinimaxCallName(unwrapped ?? text, hasToolName);
+  if (encodedName) {
+    return encodedName;
+  }
+  const body = unwrapped ?? text;
   const replayed = findReplayNotationCallName(body, hasToolName);
   if (replayed) {
     return replayed;

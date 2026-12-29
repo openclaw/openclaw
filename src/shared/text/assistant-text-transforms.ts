@@ -80,29 +80,45 @@ function findMinimaxInvokeClose(
   return close;
 }
 
-export function stripMinimaxToolCallXml(
+export type MinimaxToolCallScan = {
+  text: string;
+  canSettle: boolean;
+  retainedOutputStart: number;
+};
+
+export function scanMinimaxToolCallXml(
   text: string,
-  options?: { recoverUnclosed?: boolean },
-): string {
+  options?: {
+    recoverUnclosed?: boolean;
+    codeRegions?: ReturnType<typeof findCodeRegions>;
+    settleBefore?: number;
+  },
+): MinimaxToolCallScan {
   const encodedTransportBoundaryRe = /\]?<\]minimax\[>\[/g;
   const encodedToolCallOpenRe = /\]?<\]minimax\[>\[<tool_call>/g;
   const encodedToolCallCloseRe = /\]?<\]minimax\[>\[<\/tool_call>/g;
   const encodedInvokeOpenRe = /(\]?<\]minimax\[>\[)(<invoke(?=[\s>]))/gi;
   const encodedInvokeCloseRe = /(?:\]?<\]minimax\[>\[)?<\/invoke>/gi;
+  const settleBefore = options?.settleBefore;
+  const defaultRetained = settleBefore ?? 0;
   const hasEncodedToolCall = encodedToolCallOpenRe.test(text);
   const hasEncodedInvoke = encodedInvokeOpenRe.test(text);
   if (!text || (!/minimax:tool_call/i.test(text) && !hasEncodedToolCall && !hasEncodedInvoke)) {
-    return text;
+    return { text, canSettle: true, retainedOutputStart: defaultRetained };
   }
   encodedToolCallOpenRe.lastIndex = 0;
   encodedInvokeOpenRe.lastIndex = 0;
 
+  let canSettle = true;
   let normalized = text;
+  let normalizedSettleBefore = settleBefore;
   let unclosedToolCallStart = Number.POSITIVE_INFINITY;
+  let sourceCodeRegions = options?.codeRegions;
   if (hasEncodedToolCall) {
-    const sourceCodeRegions = findCodeRegions(text);
+    sourceCodeRegions ??= findCodeRegions(text);
     normalized = "";
     let envelopeCursor = 0;
+    let mappedSettleBefore: number | undefined;
     for (const openMatch of text.matchAll(encodedToolCallOpenRe)) {
       const start = openMatch.index;
       if (start < envelopeCursor || isInsideCode(start, sourceCodeRegions)) {
@@ -116,10 +132,18 @@ export function stripMinimaxToolCallXml(
       }
       if (!closeMatch) {
         unclosedToolCallStart = normalized.length + (start - envelopeCursor);
+        if (settleBefore !== undefined && start < settleBefore) {
+          canSettle = false;
+        }
         break;
       }
 
       const end = closeMatch.index + closeMatch[0].length;
+      if (settleBefore !== undefined && mappedSettleBefore === undefined && settleBefore <= start) {
+        mappedSettleBefore = normalized.length + (settleBefore - envelopeCursor);
+      } else if (settleBefore !== undefined && start < settleBefore && end > settleBefore) {
+        canSettle = false;
+      }
       normalized += text.slice(envelopeCursor, start);
       if (sourceCodeRegions.some((region) => region.start >= start && region.end <= end)) {
         envelopeCursor = end;
@@ -128,14 +152,21 @@ export function stripMinimaxToolCallXml(
       normalized += text.slice(start, end).replace(encodedTransportBoundaryRe, "");
       envelopeCursor = end;
     }
+    if (settleBefore !== undefined && mappedSettleBefore === undefined && canSettle) {
+      mappedSettleBefore = normalized.length + (settleBefore - envelopeCursor);
+    }
     normalized += text.slice(envelopeCursor);
+    normalizedSettleBefore = mappedSettleBefore;
   }
 
+  let bareCodeRegions = normalized === text ? sourceCodeRegions : undefined;
+  let strippedSettleBefore = normalizedSettleBefore;
   if (hasEncodedInvoke && encodedInvokeOpenRe.test(normalized)) {
     encodedInvokeOpenRe.lastIndex = 0;
-    const bareCodeRegions = findCodeRegions(normalized);
+    bareCodeRegions ??= findCodeRegions(normalized);
     let stripped = "";
     let bareCursor = 0;
+    let mappedSettleBefore: number | undefined;
     for (const openMatch of normalized.matchAll(encodedInvokeOpenRe)) {
       const start = openMatch.index;
       if (start >= unclosedToolCallStart) {
@@ -146,7 +177,36 @@ export function stripMinimaxToolCallXml(
       }
       const tagStart = start + (openMatch[1]?.length ?? 0);
       const tag = parseXmlTagAt(normalized, tagStart);
-      if (!tag || tag.isTruncated) {
+      if (!tag) {
+        continue;
+      }
+      if (tag.isTruncated) {
+        if (normalizedSettleBefore !== undefined && start < normalizedSettleBefore) {
+          canSettle = false;
+        }
+        if (options?.recoverUnclosed === false) {
+          stripped += normalized.slice(bareCursor, start);
+          bareCursor = normalized.length;
+          break;
+        }
+        continue;
+      }
+      if (tag.isSelfClosing) {
+        if (
+          normalizedSettleBefore !== undefined &&
+          mappedSettleBefore === undefined &&
+          normalizedSettleBefore <= start
+        ) {
+          mappedSettleBefore = stripped.length + (normalizedSettleBefore - bareCursor);
+        } else if (
+          normalizedSettleBefore !== undefined &&
+          start < normalizedSettleBefore &&
+          tag.end > normalizedSettleBefore
+        ) {
+          canSettle = false;
+        }
+        stripped += normalized.slice(bareCursor, start);
+        bareCursor = tag.end;
         continue;
       }
       const close = findMinimaxInvokeClose(
@@ -160,20 +220,56 @@ export function stripMinimaxToolCallXml(
         },
       );
       if (!close) {
+        if (normalizedSettleBefore !== undefined && start < normalizedSettleBefore) {
+          canSettle = false;
+        }
+        if (options?.recoverUnclosed === false) {
+          stripped += normalized.slice(bareCursor, start);
+          bareCursor = normalized.length;
+        }
         break;
       }
+      const end = close.index + close[0].length;
+      if (
+        normalizedSettleBefore !== undefined &&
+        mappedSettleBefore === undefined &&
+        normalizedSettleBefore <= start
+      ) {
+        mappedSettleBefore = stripped.length + (normalizedSettleBefore - bareCursor);
+      } else if (
+        normalizedSettleBefore !== undefined &&
+        start < normalizedSettleBefore &&
+        end > normalizedSettleBefore
+      ) {
+        canSettle = false;
+      }
       stripped += normalized.slice(bareCursor, start);
-      bareCursor = close.index + close[0].length;
+      bareCursor = end;
+    }
+    if (normalizedSettleBefore !== undefined && mappedSettleBefore === undefined && canSettle) {
+      mappedSettleBefore = stripped.length + (normalizedSettleBefore - bareCursor);
     }
     stripped += normalized.slice(bareCursor);
+    bareCodeRegions = stripped === normalized ? bareCodeRegions : undefined;
     normalized = stripped;
+    strippedSettleBefore = mappedSettleBefore;
   }
 
   if (!/minimax:tool_call/i.test(normalized)) {
-    return normalized;
+    return {
+      text: normalized,
+      canSettle,
+      retainedOutputStart: canSettle ? (strippedSettleBefore ?? 0) : 0,
+    };
   }
 
-  const codeRegions = findCodeRegions(normalized);
+  const codeRegions = bareCodeRegions ?? findCodeRegions(normalized);
+  for (const nsMatch of normalized.matchAll(/minimax:tool_call/gi)) {
+    if (!isInsideCode(nsMatch.index, codeRegions)) {
+      canSettle = false;
+      break;
+    }
+  }
   const minimaxToolXmlRe = /(<invoke\b[^>]*>)|<\/?minimax:tool_call>/gi;
   let result = "";
   let cursor = 0;
@@ -188,19 +284,34 @@ export function stripMinimaxToolCallXml(
       if (!tag || tag.isTruncated) {
         continue;
       }
-      const close = findMinimaxInvokeClose(normalized, tag.end, codeRegions, /<\/invoke>/gi, {
-        recoverUnclosed: options?.recoverUnclosed,
-      });
-      if (!close) {
-        continue;
+      if (tag.isSelfClosing) {
+        end = tag.end;
+      } else {
+        const close = findMinimaxInvokeClose(normalized, tag.end, codeRegions, /<\/invoke>/gi, {
+          recoverUnclosed: options?.recoverUnclosed,
+        });
+        if (!close) {
+          continue;
+        }
+        end = close.index + close[0].length;
       }
-      end = close.index + close[0].length;
     }
     result += normalized.slice(cursor, start);
     cursor = end;
   }
   result += normalized.slice(cursor);
-  return result;
+  return {
+    text: result,
+    canSettle,
+    retainedOutputStart: canSettle ? (strippedSettleBefore ?? 0) : 0,
+  };
+}
+
+export function stripMinimaxToolCallXml(
+  text: string,
+  options?: { recoverUnclosed?: boolean },
+): string {
+  return scanMinimaxToolCallXml(text, options).text;
 }
 
 export type LegacyBracketBlockScan = {

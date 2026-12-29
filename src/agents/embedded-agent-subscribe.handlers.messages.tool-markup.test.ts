@@ -253,3 +253,96 @@ describe("native tool-call marker boundaries", () => {
     });
   });
 });
+
+describe("anthropic-messages bare encoded MiniMax markup delivery", () => {
+  const bare =
+    ']<]minimax[>[<invoke name="exec">]<]minimax[>[<command>echo hidden]<]minimax[>[</command>]<]minimax[>[</invoke>';
+  const nativeCall = {
+    type: "toolCall" as const,
+    id: "call-native-1",
+    name: "exec",
+    arguments: { command: "pwd" },
+  };
+
+  it("withholds bare MiniMax arguments across unphased streaming deltas and non-final snapshots", async () => {
+    const events = vi.fn();
+    const ctx = createMessageUpdateContext({ onAgentEvent: events });
+    ctx.params.onBlockReply = vi.fn();
+    const chunks = [
+      "Visible\n",
+      ']<]minimax[>[<invoke name="exec">',
+      "]<]minimax[>[<command>echo hidden",
+      "]<]minimax[>[</command>",
+      "]<]minimax[>[</invoke>\nDone.",
+    ];
+    let text = "";
+    for (const delta of chunks) {
+      text += delta;
+      const partial = makeAgentAssistantMessage({
+        api: "anthropic-messages",
+        content: [textPart(text)],
+      });
+      await updateMessage(ctx, {
+        message: partial,
+        assistantMessageEvent: { type: "text_delta", delta, partial, contentIndex: 0 },
+      });
+      const snapshot = extractAssistantStreamSnapshot(ctx, partial, { final: false });
+      expect(snapshot.blockText).not.toContain("echo hidden");
+      expect(snapshot.blockText).not.toContain("<command>");
+      expect(ctx.state.assistantStream?.text).not.toContain("echo hidden");
+    }
+    const finalMessage = makeAgentAssistantMessage({
+      api: "anthropic-messages",
+      stopReason: "toolUse",
+      content: [textPart(text), nativeCall],
+    });
+    await updateMessage(ctx, {
+      message: finalMessage,
+      assistantMessageEvent: {
+        type: "text_end",
+        content: text,
+        partial: finalMessage,
+        contentIndex: 0,
+      },
+    });
+    for (const [event] of events.mock.calls) {
+      expect(event.data.text).not.toContain("echo hidden");
+      expect(event.data.delta).not.toContain("echo hidden");
+      expect(event.data.text).not.toContain("<command>");
+    }
+    expect(ctx.state.assistantStream?.text).toBe("Visible\n\nDone.");
+    expect(extractAssistantStreamSnapshot(ctx, finalMessage)).toMatchObject({
+      text: "Visible\n\nDone.",
+      blockText: "Visible\n\nDone.",
+    });
+  });
+
+  it("bounds Markdown parse work after a fenced bare encoded MiniMax example", async () => {
+    const ctx = createMessageUpdateContext({ onAgentEvent: vi.fn() });
+    ctx.params.onBlockReply = vi.fn();
+    const regions = vi.spyOn(codeRegions, "findCodeRegions");
+    onTestFinished(() => regions.mockRestore());
+    const source =
+      `\`\`\`xml\n${bare}\n\`\`\`\n\n` +
+      Array.from({ length: 100 }, (_, index) => `Paragraph ${index}: the reply continues.\n`).join(
+        "",
+      );
+    let text = "";
+    for (let offset = 0; offset < source.length; offset += 8) {
+      const delta = source.slice(offset, offset + 8);
+      text += delta;
+      const partial = makeAgentAssistantMessage({
+        api: "anthropic-messages",
+        content: [textPart(text)],
+      });
+      await updateMessage(ctx, {
+        message: partial,
+        assistantMessageEvent: { type: "text_delta", delta, partial, contentIndex: 0 },
+      });
+    }
+    expect(ctx.state.assistantStream?.text).toBe(source.trimEnd());
+    expect(regions.mock.calls.reduce((total, [parsed]) => total + parsed.length, 0)).toBeLessThan(
+      source.length * 8,
+    );
+  });
+});

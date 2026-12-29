@@ -9,6 +9,7 @@ import {
 } from "../shared/chat-message-content.js";
 import {
   hasUnsettledPlainTextToolCall,
+  minimaxToolCallTextFilter,
   toolCallXmlTextFilter,
 } from "../shared/text/assistant-visible-text.js";
 import { downgradedToolCallTextFilter } from "../shared/text/downgraded-tool-call-text.js";
@@ -434,6 +435,7 @@ export function handleMessageUpdate(
             kind === "raw"
               ? createTextProjection([
                   downgradedToolCallTextFilter(),
+                  minimaxToolCallTextFilter(true),
                   toolCallXmlTextFilter({ stripFunctionCallsXmlPayloads: true }, true),
                   trimTextFilter("both", { preserveCodeIndentation: true }),
                 ])

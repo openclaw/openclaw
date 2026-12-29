@@ -216,7 +216,7 @@ describe("MiniMax tool envelopes", () => {
       sanitizeAssistantVisibleTextWithProfile(spacedUnclosedQuote, "final-answer-delivery"),
     ).toBe("Ready.\n\nDone.");
     expect(sanitizeAssistantVisibleTextWithProfile(spacedUnclosedQuote, "delivery", true)).toBe(
-      spacedUnclosedQuote,
+      "Ready.",
     );
 
     const mixedCaseUnclosedQuote =
@@ -225,7 +225,7 @@ describe("MiniMax tool envelopes", () => {
       sanitizeAssistantVisibleTextWithProfile(mixedCaseUnclosedQuote, "final-answer-delivery"),
     ).toBe("Ready.\n\nDone.");
     expect(sanitizeAssistantVisibleTextWithProfile(mixedCaseUnclosedQuote, "delivery", true)).toBe(
-      mixedCaseUnclosedQuote,
+      "Ready.",
     );
 
     const withBacktickJson = `Ready.\n]<]minimax[>[<invoke name="exec">]<]minimax[>[${JSON.stringify({ command: "printf `", note: "TAIL_SENTINEL" })}]<]minimax[>[</invoke>\nAfter \`done\`.`;
@@ -241,9 +241,7 @@ describe("MiniMax tool envelopes", () => {
     expect(sanitizeAssistantVisibleTextWithProfile(unclosedQuote, "final-answer-delivery")).toBe(
       "Ready.\n\nDone.",
     );
-    expect(sanitizeAssistantVisibleTextWithProfile(unclosedQuote, "delivery", true)).toBe(
-      unclosedQuote,
-    );
+    expect(sanitizeAssistantVisibleTextWithProfile(unclosedQuote, "delivery", true)).toBe("Ready.");
   });
 
   it("preserves bare encoded MiniMax invocations in code and internal-scaffolding", () => {
@@ -256,15 +254,53 @@ describe("MiniMax tool envelopes", () => {
     expect(sanitizeAssistantVisibleTextWithProfile(bare, "internal-scaffolding")).toBe(bare);
   });
 
-  it("replaces projected text when a split bare encoded MiniMax invocation closes", () => {
+  it("withholds arguments when a split bare encoded MiniMax invocation streams", () => {
     const projection = createTextProjection(assistantVisibleTextFilters("delivery", true));
     const prefix = "Before ]<]mini";
     const payload = 'max[>[<invoke name="exec">]<]minimax[>[<command>ls]<]minimax[>[</command>';
     const closing = "]<]minimax[>[</invoke>After";
     expect(projection.append(prefix)).toEqual({ text: prefix, delta: prefix });
-    expect(projection.append(payload)).toEqual({ text: prefix + payload, delta: payload });
-    expect(projection.append(closing)).toEqual({ text: "Before After", delta: null });
+    expect(projection.append(payload)).toEqual({ text: "Before", delta: null });
+    expect(projection.append(closing)).toEqual({ text: "Before After", delta: " After" });
     expect(projection.append(".")).toEqual({ text: "Before After.", delta: "." });
+
+    const clean = createTextProjection(assistantVisibleTextFilters("delivery", true));
+    expect(clean.append("Before ")).toEqual({ text: "Before", delta: "Before" });
+    expect(clean.append(']<]minimax[>[<invoke name="exec">')).toEqual({
+      text: "Before",
+      delta: "",
+    });
+    expect(clean.append("]<]minimax[>[<command>secret")).toEqual({
+      text: "Before",
+      delta: "",
+    });
+    expect(clean.append("]<]minimax[>[</command>]<]minimax[>[</invoke>After")).toEqual({
+      text: "Before After",
+      delta: " After",
+    });
+  });
+
+  it("preserves prose after a self-closing bare encoded MiniMax invoke", () => {
+    const input = [
+      ']<]minimax[>[<invoke name="read" />',
+      "The report is ready.",
+      ']<]minimax[>[<invoke name="exec">]<]minimax[>[<command>ls]<]minimax[>[</command>]<]minimax[>[</invoke>',
+    ].join("\n");
+    for (const profile of [
+      "delivery",
+      "final-answer-delivery",
+      "history",
+      "tool-progress",
+    ] as const) {
+      expect(sanitizeAssistantVisibleTextWithProfile(input, profile)).toBe(
+        profile === "history" ? "\nThe report is ready.\n" : "The report is ready.",
+      );
+    }
+    const nsInput =
+      '<minimax:tool_call><invoke name="read" />The report is ready.<invoke name="exec">ls</invoke></minimax:tool_call>';
+    expect(sanitizeAssistantVisibleTextWithProfile(nsInput, "delivery")).toBe(
+      "The report is ready.",
+    );
   });
 
   it("stops searching after no closer exists for repeated incomplete bare encoded invocations", () => {

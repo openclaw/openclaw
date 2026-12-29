@@ -256,7 +256,7 @@ describe("attempt result projection", () => {
       expectedTool: undefined,
     },
     {
-      name: "mixed toolUse turn keeps native call without text-tool-call recovery",
+      name: "toolUse attempt with existing native toolCall block skips recovery and hides stray text in prepared reply",
       stopReason: "toolUse" as const,
       withNativeToolCall: true,
       allowedToolNames: ["exec"],

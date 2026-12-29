@@ -4,6 +4,7 @@ import {
   normalizeAssistantPhase,
   parseAssistantTextSignature,
 } from "../chat-message-content.js";
+import { stripMinimaxToolCallXml } from "./assistant-text-transforms.js";
 import { findCodeRegions, isInsideCode } from "./code-regions.js";
 import { toolCallXmlTextFilter } from "./tool-call-xml.js";
 
@@ -33,7 +34,7 @@ export function findNativeToolMarkerTextBlocks(message: unknown): ReadonlySet<nu
       !phased &&
       text.includes("<") &&
       !toolCallXmlTextFilter({ stripFunctionCallsXmlPayloads: true }, true)
-        .transform(text.trimEnd())
+        .transform(stripMinimaxToolCallXml(text.trimEnd(), { recoverUnclosed: false }))
         .trim() &&
       !isInsideCode(
         markdownPrefix.length + text.indexOf("<"),
