@@ -109,12 +109,17 @@ function latestAudioInput(
   catalogs: readonly (AudioCatalog | undefined)[],
 ) {
   let input = initial;
+  const now = performance.now();
   for (const catalog of catalogs) {
-    if (!catalog) {
+    if (!catalog || now - catalog.listedAt >= CODEX_MODEL_CACHE_TTL_MS) {
       continue;
     }
     const next = (catalog.audioInputs ?? mergeCodexAudioInputs(catalog, catalog.models)).get(model);
-    if (next && (!input || newerCodexModelListing(next, input))) {
+    if (
+      next &&
+      now - next.listedAt < CODEX_MODEL_CACHE_TTL_MS &&
+      (!input || newerCodexModelListing(next, input))
+    ) {
       input = next;
     }
   }
@@ -125,19 +130,25 @@ export async function resolveCodexRecordingModel(params: {
   client: CodexAppServerClient;
   model: string;
   account: string;
+  accountChanged?: boolean;
   request: CodexAppServerScopedRequest;
   catalogs?: readonly (AudioCatalog | undefined)[];
 }) {
   const { client, model, account } = params;
-  const latest = latestAudioInput(model, threadAudioInput(client, model), params.catalogs ?? []);
-  if (latest && latest.account !== account) {
+  const before = threadAudioInput(client, model);
+  const latest = latestAudioInput(model, before, params.catalogs ?? []);
+  const refresh =
+    (latest && latest.account !== account) || (params.accountChanged && !latest?.excludesAudio);
+  if (refresh) {
     await listCodexThreadModels(client, params.request, account);
   }
   const current = threadAudioInput(client, model);
+  const observed = current?.account === account ? current : undefined;
   return {
     id: model,
     account,
-    observed: current?.account === account ? current : undefined,
+    observed,
+    unconfirmed: Boolean(refresh && (!observed || observed === before)),
   };
 }
 
@@ -146,6 +157,9 @@ export function codexModelExcludesAudio(
   selection: string | Awaited<ReturnType<typeof resolveCodexRecordingModel>>,
   ...catalogs: (AudioCatalog | undefined)[]
 ): boolean | undefined {
+  if (typeof selection !== "string" && selection.unconfirmed) {
+    return undefined;
+  }
   const model = typeof selection === "string" ? selection : selection.id;
   const current = threadAudioInput(client, model);
   const unverified =

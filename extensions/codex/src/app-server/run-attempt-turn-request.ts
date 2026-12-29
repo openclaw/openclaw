@@ -427,6 +427,10 @@ export async function prepareCodexAttemptTurnRequest(
         client: turnClient,
         model: selectedModel,
         account: key,
+        accountChanged: Boolean(
+          (accountKey && accountKey !== key) ||
+          (publishedCatalog && publishedCatalog.account !== key),
+        ),
         catalogs: recordingCatalogs(key),
         request: async <T>({
           method,

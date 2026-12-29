@@ -597,6 +597,9 @@ it.each([
   "read-catalog-other",
   "read-catalog-approved",
   "read-selected-other",
+  "read-selected-other-audio",
+  "read-selected-other-missing",
+  "read-selected-expired",
   "read-selected-recovered",
   "read-owned-catalog-other",
   "read-owned-catalog-approved",
@@ -691,7 +694,9 @@ it.each([
   const catalog = scenario.startsWith("catalog-");
   const ownedSwitch = scenario === "read-owned-selected-catalog-approved";
   const recovered = scenario === "read-selected-recovered";
-  const selectedRead = scenario === "read-selected-other" || recovered || ownedSwitch;
+  const changedWorkspace = scenario.startsWith("read-selected-other");
+  const expiredRead = scenario === "read-selected-expired";
+  const selectedRead = changedWorkspace || expiredRead || recovered || ownedSwitch;
   if (catalog || selectedRead) {
     params.cyberAccessProgram = "daybreak_blue";
   }
@@ -770,8 +775,15 @@ it.each([
             : {}),
           availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] },
         });
+        if (reads > 1 && (expiredRead || scenario === "read-selected-other-missing")) {
+          return { data: [], nextCursor: null };
+        }
         const supportsAudio =
-          scenario.endsWith("-audio") || ownedSwitch || (recovered && reads > 1);
+          (changedWorkspace
+            ? scenario.endsWith("-audio") && reads > 1
+            : scenario.endsWith("-audio")) ||
+          ownedSwitch ||
+          (recovered && reads > 1);
         const switched =
           reads === 0 && (scenario === "ultrafast-text" || scenario === "ultrafast-audio");
         return {
@@ -820,7 +832,8 @@ it.each([
               : "approved-user",
         workspaceRouting: observed
           ? {
-              chatgptAccountId: selectedRead && !recovered && reads === 1 ? "other" : observed,
+              chatgptAccountId:
+                (changedWorkspace || ownedSwitch) && reads === 1 ? "other" : observed,
             }
           : null,
       };
@@ -918,10 +931,16 @@ it.each([
       Object.assign(harness.client, { maxFrameBytes: 175 });
     }
     const deliversAudio =
+      expiredRead ||
+      scenario === "read-selected-other-audio" ||
       recovered ||
       scenario === "read-native-approved" ||
       scenario === "read-approved" ||
-      scenario.endsWith("-other");
+      (!changedWorkspace && scenario.endsWith("-other"));
+    const now = performance.now.bind(performance);
+    const clock = expiredRead
+      ? vi.spyOn(performance, "now").mockImplementation(() => now() + 301_000)
+      : undefined;
     const reply = await harness.handleServerRequest({
       id: "read",
       method: "item/tool/call",
@@ -929,6 +948,10 @@ it.each([
         path: remoteRead ? path.basename(file) : deliversAudio ? file.replace("’", "'") : file,
       }),
     });
+    clock?.mockRestore();
+    if (changedWorkspace) {
+      expect(requestsFor(harness, "model/list")).toHaveLength(2);
+    }
     if (scenario === "read-frame-limit") {
       expect(Buffer.byteLength(JSON.stringify({ id: "read", result: reply }))).toBeLessThanOrEqual(
         175,
@@ -949,7 +972,9 @@ it.each([
                   ? "read"
                   : scenario.endsWith("switched")
                     ? "Check your Codex account"
-                    : scenario === "ultrafast-read" || scenario.endsWith("-catalog-approved")
+                    : scenario === "ultrafast-read" ||
+                        scenario === "read-selected-other" ||
+                        scenario.endsWith("-catalog-approved")
                       ? "Choose a model that accepts audio"
                       : "Audio omitted",
               ),
