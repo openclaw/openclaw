@@ -70,6 +70,7 @@ Hosted providers with an OpenAI-compatible API share one setup flow: see
 - [Mistral](/providers/mistral)
 - [Moonshot AI (Kimi + Kimi Coding)](/providers/moonshot)
 - [Neon AI Gateway](/providers/neon)
+- [Nodecode](/providers/nodecode)
 - [NovitaAI](/providers/novita)
 - [NVIDIA](/providers/nvidia)
 - [Ollama (cloud + local models)](/providers/ollama)

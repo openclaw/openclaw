@@ -190,6 +190,7 @@ New Gemini CLI and Antigravity sign-ins are not supported. Existing valid Gemini
 | Mistral                                 | `mistral`                        | `MISTRAL_API_KEY`                              | `mistral/mistral-large-latest`                             |
 | Moonshot                                | `moonshot`                       | `MOONSHOT_API_KEY`                             | `moonshot/kimi-k2.6`                                       |
 | NVIDIA                                  | `nvidia`                         | `NVIDIA_API_KEY`                               | `nvidia/nvidia/nemotron-3-ultra-550b-a55b`                 |
+| [Nodecode](/providers/nodecode)         | `nodecode`                       | `NODECODE_API_KEY`                             | `nodecode/nodecode-cyber-v1`                               |
 | NovitaAI                                | `novita`                         | `NOVITA_API_KEY`                               | `novita/deepseek/deepseek-v3-0324`                         |
 | [Ollama Cloud](/providers/ollama-cloud) | `ollama-cloud`                   | `OLLAMA_API_KEY`                               | `ollama-cloud/kimi-k2.6`                                   |
 | [omp pass](/providers/stencil)          | `stencil`                        | `STENCIL_API_KEY`                              | `stencil/deepseek/deepseek-v4.1-flash`                     |
