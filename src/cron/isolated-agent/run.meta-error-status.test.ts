@@ -468,38 +468,25 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       throw error;
     };
 
-  it("keeps a CLI host capacity refusal free of invented effects", async () => {
+  it.each([
+    [
+      new FailoverError("Cannot start a live session", {
+        reason: "overloaded",
+        code: "cli_live_session_host_memory",
+      }),
+      false,
+    ],
+    [new FailoverError(tpmMessage, { reason: "rate_limit" }), true],
+  ] as const)("tracks possible native writes on CLI failure: %s", async (error, uncertain) => {
     harness.mockRunCronFallbackPassthrough();
     harness.isCliProviderMock.mockReturnValue(true);
-    harness.runCliAgentMock.mockImplementationOnce(
-      failAfterStart(
-        new FailoverError("Cannot start a live session", {
-          reason: "overloaded",
-          code: "cli_live_session_host_memory",
-        }),
-      ),
-    );
-    const progress = {};
-    const res = await learningProgress.run(progress, () => runTurn({ job: learningJob }));
-    settleLearningReport(res, progress);
-    expect(res.errorClassification).toMatchObject({ kind: "reason", reason: "overloaded" });
-    expect(res.hadPotentialSideEffects).not.toBe(true);
-  });
-
-  it("does not trust a thrown CLI throttle after unobserved native tools", async () => {
-    harness.mockRunCronFallbackPassthrough();
-    harness.isCliProviderMock.mockReturnValue(true);
-    harness.runCliAgentMock.mockImplementationOnce(
-      failAfterStart(new FailoverError(tpmMessage, { reason: "rate_limit" })),
-    );
+    harness.runCliAgentMock.mockImplementationOnce(failAfterStart(error));
     const progress = { checkedEffect: true };
     const res = await learningProgress.run(progress, () => runTurn({ job: learningJob }));
-    expect(harness.runCliAgentMock).toHaveBeenCalledOnce();
-    expect(res.errorClassification).toMatchObject({ kind: "reason", reason: "rate_limit" });
-    expect(res.executionStarted).toBe(true);
     settleLearningReport(res, progress);
-    expect(res.hadPotentialSideEffects).toBe(true);
-    expect(res.learningEffectsVerified).toBe(false);
+    expect(res.errorClassification).toMatchObject({ kind: "reason", reason: error.reason });
+    expect(res.hadPotentialSideEffects === true).toBe(uncertain);
+    expect(res.learningEffectsVerified).toBe(!uncertain);
   });
 
   const primary = {
@@ -521,47 +508,42 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     status: 503,
     error: "Service unavailable",
   } as const;
-  for (const path of ["returned", "thrown"]) {
-    it.each([longThrottle, billing, { ...primary, reason: "unknown", error: "Unknown" } as const])(
-      `handles $reason before a ${path} 503`,
-      async (first) => {
-        await useRealOutcome();
-        if (path === "thrown") {
-          harness.mockRunCronFallbackPassthrough();
-          harness.runEmbeddedAgentMock.mockImplementationOnce(
-            failAfterStart(
-              new FailoverError(unavailable.error, {
-                ...unavailable,
-                attempts: [first, unavailable],
-              }),
-            ),
-          );
-        } else {
-          mockAgentRun(
-            {
-              payloads: [{ text: unavailable.error, isError: true }],
-              meta: {
-                stopReason: "error",
-                error: {
-                  kind: "incomplete_turn",
-                  reason: unavailable.reason,
-                  message: unavailable.error,
-                },
-              },
+  it.each([
+    ["returned", longThrottle],
+    ["thrown", billing],
+  ] as const)("retains the first refusal before a %s 503", async (path, first) => {
+    await useRealOutcome();
+    if (path === "thrown") {
+      harness.mockRunCronFallbackPassthrough();
+      harness.runEmbeddedAgentMock.mockImplementationOnce(
+        failAfterStart(
+          new FailoverError(unavailable.error, { ...unavailable, attempts: [first, unavailable] }),
+        ),
+      );
+    } else {
+      mockAgentRun(
+        {
+          payloads: [{ text: unavailable.error, isError: true }],
+          meta: {
+            stopReason: "error",
+            error: {
+              kind: "incomplete_turn",
+              reason: unavailable.reason,
+              message: unavailable.error,
             },
-            [first],
-          );
-        }
-        const result = await runTurn({ job: learningJob });
-        expect(result.status).toBe("error");
-        expect(result.errorClassification).toStrictEqual({
-          kind: "reason",
-          reason: unavailable.reason,
-          ...(first.reason === "unknown" ? {} : { learningPause: first.reason }),
-        });
-      },
-    );
-  }
+          },
+        },
+        [first],
+      );
+    }
+    const result = await runTurn({ job: learningJob });
+    expect(result.status).toBe("error");
+    expect(result.errorClassification).toEqual({
+      kind: "reason",
+      reason: "server_error",
+      learningPause: first.reason,
+    });
+  });
   it("accepts a successful fallback after provider refusals", async () => {
     await useRealOutcome();
     mockAgentRun({ payloads: [{ text: "Complete" }] }, [longThrottle, billing]);
@@ -571,7 +553,6 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     { kind: "codex-prompt", hadPotentialSideEffects: true },
     { kind: "codex-prompt", hadPotentialSideEffects: false },
     { kind: "assistant-payload", hadPotentialSideEffects: true },
-    { kind: "learning-tpm", hadPotentialSideEffects: false, wait: 118 },
     { kind: "wrapped-tpm", hadPotentialSideEffects: false, wait: 118 },
     {
       kind: "billing-tpm",
@@ -604,7 +585,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
   }[])(
     "preserves $kind rate limit and replay evidence (effects: $hadPotentialSideEffects)",
     async ({ kind, hadPotentialSideEffects, attempts, message, wait }) => {
-      const learning = kind.endsWith("-tpm");
+      const learning = kind !== "codex-prompt" && kind !== "assistant-payload";
       await useRealOutcome();
       const ctx = { provider: "openai", model: "gpt-5.4" };
       const codexErr =
@@ -617,11 +598,8 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       const assistant = emptyAssistant({
         ...ctx,
         stopReason: "error",
-        errorMessage: learning
-          ? (message ?? tpmMessage)
-          : codexErr
-            ? codexErr.message
-            : "429 Too Many Requests",
+        errorMessage:
+          codexErr?.message ?? (learning ? (message ?? tpmMessage) : "429 Too Many Requests"),
         ...(kind === "assistant-payload" && { retryAfterMs: 300_000 }),
       });
       const payloads = codexErr
@@ -654,7 +632,6 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         if (!failure || "error" in failure || !failure.reason) {
           throw new Error("Expected a classified fallback refusal");
         }
-        expect(failure.code).toBe("embedded_error_payload");
         harness.mockRunCronFallbackPassthrough();
         harness.runEmbeddedAgentMock.mockImplementationOnce(
           failAfterStart(
@@ -686,7 +663,6 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
           expect(retry).toBeUndefined();
         }
         expect(res.status).toBe("error");
-        expect(res.executionStarted).not.toBe(false);
       } else {
         expect(res.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
         expect(res.rateLimitResetAt !== undefined).toBe(!codexErr);

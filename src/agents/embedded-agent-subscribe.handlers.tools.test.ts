@@ -743,38 +743,25 @@ describe("handleToolExecutionEnd cron mutation tracking", () => {
     work.observe("sessions_history", { details: page }, false);
     ctx.params.onAgentToolResult = ({ toolName, result, isError }) =>
       work.observe(toolName, result, isError);
+    const complete = (toolName: string, details: Record<string, unknown>, isError = false) =>
+      executeTool(ctx, {
+        toolName,
+        toolCallId: toolName,
+        args: {},
+        result: resultWithDetails(details),
+        isError,
+      });
     await learningProgress.run({}, async () => {
-      await executeTool(ctx, {
-        toolName: "knowledge_status",
-        toolCallId: "status",
-        args: {},
-        result: resultWithDetails({ scope: "private", writesEnabled: true }),
+      await complete("knowledge_status", { scope: "private", writesEnabled: true });
+      await complete("knowledge_finish_conversation", {
+        sessionKey,
+        through: 10,
+        state: "published",
+        items: [{ key: "checkpoint" }],
       });
-      await executeTool(ctx, {
-        toolName: "knowledge_finish_conversation",
-        toolCallId: "finish",
-        args: {},
-        result: resultWithDetails({
-          sessionKey,
-          through: 10,
-          state: "published",
-          items: [{ key: "checkpoint" }],
-        }),
-      });
-      await executeTool(ctx, {
-        toolName: "knowledge_verify",
-        toolCallId: "verify",
-        args: { records: [{ id: "synthetic-lesson" }] },
-        result: resultWithDetails({ checked: 1, passed: 1, failed: 0 }),
-      });
+      await complete("knowledge_verify", { checked: 1, passed: 1, failed: 0 });
       expect(learningProgress.getStore()).toEqual({ checkedEffect: true });
-      await executeTool(ctx, {
-        toolName: "knowledge_save_page",
-        toolCallId: "other",
-        args: {},
-        isError: true,
-        result: resultWithDetails({ status: "error" }),
-      });
+      await complete("knowledge_save_page", { status: "error" }, true);
       expect(learningProgress.getStore()?.unverifiedEffect).toBe(true);
     });
   });
