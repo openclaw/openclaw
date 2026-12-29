@@ -204,14 +204,29 @@ function contiguousTextParts(parts: SnapshotPart[]) {
   return runs;
 }
 
+function sharedPrefixLength(raw: string, final: string) {
+  const limit = Math.min(raw.length, final.length);
+  let length = 0;
+  while (length < limit && raw[length] === final[length]) {
+    length++;
+  }
+  return length;
+}
+
+function uniquePosition(text: string, source: string) {
+  if (!source) {
+    return undefined;
+  }
+  const at = text.indexOf(source);
+  return at >= 0 && !text.includes(source, at + 1) ? at : undefined;
+}
+
 function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
   const raw = before.map((part) => part.text).join("");
   const final = after.map((part) => part.text).join("");
   const shared = Math.min(raw.length, final.length);
-  let prefix = 0;
-  while (prefix < shared && raw[prefix] === final[prefix]) {
-    prefix++;
-  }
+  const embedded = uniquePosition(final, raw);
+  let prefix = sharedPrefixLength(raw, final);
   let suffix = 0;
   while (suffix < shared && raw[raw.length - suffix - 1] === final[final.length - suffix - 1]) {
     suffix++;
@@ -230,12 +245,16 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
   return {
     raw,
     offsets,
+    embedded,
     locate(index: number, length: number, inside: number) {
       const base = offsets[index];
       if (base === undefined || inside < 0) {
         return undefined;
       }
       const start = base + inside;
+      if (embedded !== undefined && raw.length > length) {
+        return embedded + start;
+      }
       if (start + length <= prefix) {
         return start;
       }
@@ -611,7 +630,12 @@ export function createResponsesOutputTracker(
           const extended = accumulated.text.length > seed.text.length;
           const locate = (fragment: string, inside: number, length = fragment.length) => {
             const at = alignment.locate(seed.index, length, inside);
-            if (at === undefined || (!extended && at !== alignment.offsets[seed.index])) {
+            if (
+              at === undefined ||
+              (!extended &&
+                at !== alignment.offsets[seed.index] &&
+                (alignment.embedded === undefined || alignment.raw.length <= length))
+            ) {
               return false;
             }
             runs ??= contiguousTextParts(parts);
@@ -655,19 +679,39 @@ export function createResponsesOutputTracker(
             if (found || locate(seed.text, 0)) {
               continue;
             }
+            const samePart =
+              indexed?.refusal === seed.refusal
+                ? sharedPrefixLength(accumulated.text, indexed.text)
+                : 0;
             if (
-              indexed?.refusal === seed.refusal &&
-              indexed.text.startsWith(seed.text) &&
-              accumulated.text.startsWith(indexed.text) &&
-              !accumulated.text.includes(indexed.text, 1)
+              samePart >= seed.text.length &&
+              uniquePosition(accumulated.text, accumulated.text.slice(0, samePart)) === 0
             ) {
               includeText(contentIndex, candidate, seed.text, offsets[seed.index]);
               continue;
             }
             trimmed ??= recoverTrimmedSeeds(entries, project);
             const fragment = trimmed.get(seed);
-            if (fragment && locate(fragment, seed.text.indexOf(fragment))) {
-              continue;
+            if (fragment) {
+              const inside = seed.text.indexOf(fragment);
+              if (locate(fragment, inside)) {
+                continue;
+              }
+              const context = accumulated.text.slice(inside);
+              if (
+                uniquePosition(alignment.raw, context) ===
+                (alignment.offsets[seed.index] ?? 0) + inside
+              ) {
+                for (const run of runs) {
+                  if (run.refusal === seed.refusal && run.text.includes(context)) {
+                    includeText(contentIndex, candidate, run.text, run.offset, fragment, context);
+                    found = true;
+                  }
+                }
+                if (found) {
+                  continue;
+                }
+              }
             }
             candidates.delete(candidate);
             continue;

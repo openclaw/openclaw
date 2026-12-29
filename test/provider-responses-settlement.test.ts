@@ -9332,6 +9332,55 @@ const displacedSnapshots: Array<{
   prefix?: string;
   later?: string;
 }> = [
+  ...["", "."].flatMap((ending) =>
+    [true, false].map((remove) => ({
+      name: "shifted sibling, extra=" + String(ending.length) + " remove=" + String(remove),
+      seed: "draft",
+      delta: "",
+      later: ":internal",
+      raw: ["draft answer\n", "draft:internal" + ending],
+      from: remove ? "draft:internal" : "draft answer\n",
+      visible: (remove ? "draft answer\n" : "draft:internal") + ending,
+      bound: remove ? 100 : 20,
+    })),
+  ),
+  {
+    name: "trimmed accumulation then added suffix",
+    seed: "[tag]answer",
+    delta: "!",
+    raw: "answer!.",
+    from: "[tag]",
+    visible: "answer!.",
+    bound: 20,
+  },
+  {
+    name: "trimmed accumulation plus added prefix and suffix",
+    seed: "[tag]answer",
+    delta: "!",
+    raw: "(answer!)",
+    from: "[tag]",
+    visible: "(answer!)",
+    bound: 20,
+  },
+  {
+    name: "same-index retained prefix after sibling and suffix edits",
+    prefix: "[draft]",
+    seed: "answer",
+    delta: ":internal",
+    raw: ["[final]", "answer:int."],
+    from: "[final]",
+    visible: "answer:int.",
+    bound: 20,
+  },
+  {
+    name: "earlier fragment dropped before suffix added",
+    seed: "[tag]answer",
+    delta: "/answer",
+    raw: "/answer!",
+    from: "[tag]",
+    visible: "/answer!",
+    bound: undefined,
+  },
   {
     name: "relocation plus terminal suffix",
     seed: "draft",
@@ -9630,7 +9679,9 @@ it.each(
         seen.push(event.delta);
       }
     }
-    expect(seen.join("")).toBe(!delta && boundary === "response" ? visible : delta);
+    const terminalReplay =
+      boundary === "response" && (!delta || (typeof raw === "string" && raw.startsWith(delta)));
+    expect(seen.join("")).toBe(terminalReplay ? visible : delta);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: visible }]);
     expect(await exportedTiming()).toEqual({
       first: bound === undefined ? 60 : undefined,
