@@ -75,6 +75,7 @@ function captureToolPreview(
   }
 }
 type TextProjection = { text: string; end: number };
+export type AssistantTextSlice = { end: number; owner: number };
 type TextArrival = {
   pendingOutput?: "text" | "tool" | { confirmed?: boolean };
   replayGroup?: object;
@@ -92,7 +93,6 @@ type TextAppend = TextArrival & {
   reconstructed?: true;
   releaseEnd?: number;
   project?: () => TextProjection;
-  possibleEnd?: number;
   previous?: TextAppend;
 };
 
@@ -142,11 +142,16 @@ function unverifiedArrival(times: AssistantEventTiming, buffered?: boolean): Tex
   };
 }
 
-function textArrivals(times: AssistantEventTiming, length: number, buffered?: boolean): TextAppend {
+function textArrivals(
+  times: AssistantEventTiming,
+  length: number,
+  buffered?: boolean,
+  reconstructed?: true,
+): TextAppend {
   const end = times.firstTextLength ?? length;
   const first = { ...textArrival(times, buffered), end };
   return end < length && times.tail
-    ? { ...times.tail, end: length, reconstructed: true, previous: first }
+    ? { ...times.tail, end: length, reconstructed, previous: first }
     : first;
 }
 
@@ -321,7 +326,7 @@ export function recordAssistantEventSnapshot(
 export function updateAssistantTextPrefix(
   event: Record<string, unknown>,
   length: number,
-  liveRange?: number[],
+  slices?: AssistantTextSlice[],
   projectPrefix?: (
     sourceEnd: number,
     outputStart: number,
@@ -329,7 +334,6 @@ export function updateAssistantTextPrefix(
     standalone?: string,
     reconstructed?: boolean,
   ) => TextProjection,
-  sourceOrder?: number[],
 ) {
   const times = assistantEventTimes.get(event);
   if (!times) {
@@ -342,35 +346,19 @@ export function updateAssistantTextPrefix(
   if (times.firstTextLength === undefined) {
     return;
   }
-  if (times.textAppends && liveRange) {
+  if (times.textAppends && slices) {
     const originals: TextAppend[] = [];
     for (let next: TextAppend | undefined = times.textAppends; next; next = next.previous) {
       originals.push(next);
     }
-    const arrivals = sourceOrder?.length
-      ? sourceOrder.toReversed().map((index) => originals[originals.length - 1 - index])
-      : originals;
+    const arrivals = slices.map(({ owner }) => originals[originals.length - 1 - owner]);
     let live: TextAppend | undefined;
     let first: TextAppend | undefined;
     let foundLive = false;
-    let offset = 0;
-    for (let i = arrivals.length - 1; i >= 0; i--) {
+    for (const [i, { end }] of slices.entries()) {
       const part = arrivals[i];
-      const start = liveRange[offset];
-      const latestStart = liveRange[offset + 1];
-      const end = liveRange[offset + 2];
-      const latestEnd = liveRange[offset + 3];
-      offset += 2;
-      if (
-        !part ||
-        start === undefined ||
-        (!first && start !== latestStart) ||
-        end === undefined ||
-        latestEnd === undefined
-      ) {
-        break;
-      }
-      if (latestEnd <= start) {
+      const start = slices[i - 1]?.end ?? 0;
+      if (!part || end <= start) {
         continue;
       }
       const sourceStart = part.previous?.end ?? times.firstTextLength;
@@ -395,8 +383,8 @@ export function updateAssistantTextPrefix(
         proof = { text: event.delta, end: event.delta.length };
         if (part.replayGroup && projectPrefix && part.first < times.last) {
           let last = i;
-          while (last > 0 && arrivals[last - 1]?.replayGroup === part.replayGroup) {
-            last--;
+          while (arrivals[last + 1]?.replayGroup === part.replayGroup) {
+            last++;
           }
           const boundary = arrivals[last];
           if (boundary && boundary !== part) {
@@ -421,7 +409,6 @@ export function updateAssistantTextPrefix(
         reconstructed: part.reconstructed,
         pendingOutput: part.pendingOutput,
         end,
-        possibleEnd: latestEnd,
         project: proof ? () => proof : project,
         previous: live,
       };
@@ -431,7 +418,7 @@ export function updateAssistantTextPrefix(
       assistantEventTimes.set(event, {
         ...unverifiedArrival(times),
         last: times.last,
-        pendingOutput: arrivals.every((part) => part?.pendingOutput === "text")
+        pendingOutput: originals.every((part) => part.pendingOutput === "text")
           ? "text"
           : undefined,
       });
@@ -778,7 +765,12 @@ export class AssistantMessageEventStream
             Boolean(previous.buffered) !== Boolean(event.buffered);
           let textAppends = start.textAppends;
           if (tracking && previous.delta && event.delta) {
-            textAppends ??= textArrivals(start, previous.delta.length, previous.buffered);
+            textAppends ??= textArrivals(
+              start,
+              previous.delta.length,
+              previous.buffered,
+              end.trackTextAppends ? undefined : true,
+            );
             if (end.textAppends || end.firstTextLength) {
               const additions: TextAppend[] = [];
               const incoming =
@@ -792,8 +784,6 @@ export class AssistantMessageEventStream
                 textAppends = {
                   ...part,
                   end: prefix.length + part.end,
-                  possibleEnd:
-                    part.possibleEnd === undefined ? undefined : prefix.length + part.possibleEnd,
                   releaseEnd:
                     part.releaseEnd === undefined ? undefined : prefix.length + part.releaseEnd,
                   project: project

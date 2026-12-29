@@ -1,5 +1,6 @@
 import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
 import {
+  type AssistantTextSlice,
   copyAssistantEventTimes,
   prepareAssistantTextProjection,
   updateAssistantTextPrefix,
@@ -50,7 +51,6 @@ function* replacementOffsets(text: string, from: string | RegExp): Generator<Reg
   }
 }
 
-type SourceSlice = { end: number; owner: number };
 type ProjectCopy = (start: number, end: number, output: number, literalLength?: number) => void;
 
 function replacementWidth(
@@ -165,7 +165,7 @@ function replacementWidth(
     prefixEnd,
     suffixStart,
     copied,
-    capture,
+    capture: capture && capture[1] - capture[0] === retained ? capture : undefined,
   };
 }
 
@@ -224,25 +224,25 @@ function rewrittenPrefixLength(
 
 type SourceRange = {
   sourceStart?: number;
-  slices?: SourceSlice[];
+  slices?: AssistantTextSlice[];
 };
 
 type QueuedPrefix = SourceRange & {
   length: number;
   standalone?: string;
   standaloneRange?: SourceRange;
-  liveRange?: number[];
+  arrivals?: AssistantTextSlice[];
   reconstructed?: boolean;
 };
 
 function projectSlices(
-  input: SourceSlice[],
+  input: AssistantTextSlice[],
   text: string,
   from: string | RegExp,
   to: string,
   side: 0 | 1,
 ) {
-  const slices: SourceSlice[] = [];
+  const slices: AssistantTextSlice[] = [];
   const append = (owner: number, end: number) => {
     const previous = slices.at(-1);
     if (previous?.owner === owner) {
@@ -278,7 +278,48 @@ function projectSlices(
       }
     }
   };
-  mapSnapshotRanges(text, [text.length], from, to, project);
+  const substitution = to.includes("$");
+  let cursor = 0;
+  let shift = 0;
+  for (const spans of replacementOffsets(text, from)) {
+    const match = spans[0];
+    if (!match) {
+      continue;
+    }
+    const [start, end] = match;
+    if (start > cursor) {
+      project(cursor, start, cursor + shift);
+    }
+    cursor = end;
+    const replacement = substitution
+      ? replacementWidth(spans, spans, text, text.length, to, project, start + shift)
+      : undefined;
+    const width = replacement?.retained ?? to.length;
+    if (!substitution && width) {
+      let prefix = 0;
+      const shared = Math.min(width, end - start);
+      while (prefix < shared && text[start + prefix] === to[prefix]) {
+        prefix++;
+      }
+      let suffix = 0;
+      while (suffix < shared - prefix && text[end - suffix - 1] === to[width - suffix - 1]) {
+        suffix++;
+      }
+      if (prefix) {
+        project(start, start + prefix, start + shift);
+      }
+      if (prefix + suffix < width) {
+        project(start + prefix, end - suffix, start + shift + prefix, width - prefix - suffix);
+      }
+      if (suffix) {
+        project(end - suffix, end, start + shift + width - suffix);
+      }
+    }
+    shift += width - (end - start);
+  }
+  if (cursor < text.length) {
+    project(cursor, text.length, cursor + shift);
+  }
   return slices;
 }
 
@@ -293,18 +334,12 @@ function mapSourceRange(
   if (!start && !range.slices) {
     return;
   }
-  if (range.slices || to.includes("$")) {
-    const input = range.slices ?? [
-      { end: start, owner: 0 },
-      { end: text.length, owner: 1 },
-    ];
-    range.slices = projectSlices(input, text, from, to, side);
-    range.sourceStart = range.slices[0]?.owner === 0 ? range.slices[0].end : 0;
-    return;
-  }
-  const bounds = [start, start, text.length];
-  mapSnapshotRanges(text, bounds, from, to);
-  range.sourceStart = bounds[side];
+  const input = range.slices ?? [
+    { end: start, owner: 0 },
+    { end: text.length, owner: 1 },
+  ];
+  range.slices = projectSlices(input, text, from, to, side);
+  range.sourceStart = range.slices[0]?.owner === 0 ? range.slices[0].end : 0;
 }
 
 export function applyPluginTextReplacements(
@@ -323,11 +358,8 @@ export function applyPluginTextReplacements(
   }
   let index = 0;
   for (const { from, to } of replacements) {
-    if (queuedPrefix?.liveRange && queuedPrefix.slices) {
-      queuedPrefix.slices = projectSlices(queuedPrefix.slices, next, from, to, 1);
-    } else if (queuedPrefix?.liveRange) {
-      mapSnapshotRanges(next, queuedPrefix.liveRange, from, to);
-      queuedPrefix.length = queuedPrefix.liveRange[0] ?? 0;
+    if (queuedPrefix?.arrivals) {
+      queuedPrefix.arrivals = projectSlices(queuedPrefix.arrivals, next, from, to, 1);
     } else if (queuedPrefix?.length) {
       queuedPrefix.length = rewrittenPrefixLength(
         next,
@@ -456,27 +488,17 @@ function transformAssistantEventText(
   if (next.type === "text_delta" && typeof next.delta === "string") {
     const timing = prepareAssistantTextProjection(next, observeTiming);
     const length = timing?.firstTextLength;
-    let liveRange: number[] | undefined;
-    if (timing?.textAppends && length !== undefined) {
-      liveRange = [];
+    const prefix: QueuedPrefix | undefined = length !== undefined ? { length } : undefined;
+    if (prefix && timing?.textAppends) {
+      const ends: number[] = [];
       for (
-        let append: typeof timing.textAppends | undefined = timing.textAppends;
-        append;
-        append = append.previous
+        let part: typeof timing.textAppends | undefined = timing.textAppends;
+        part;
+        part = part.previous
       ) {
-        liveRange.push(append.possibleEnd ?? append.end, append.end);
+        ends.push(part.end);
       }
-      liveRange.push(length, length);
-      liveRange.reverse();
-      liveRange.push(next.delta.length);
-    }
-    const prefix: QueuedPrefix | undefined =
-      length !== undefined ? { length, liveRange } : undefined;
-    if (prefix && liveRange && !length && replacements.some(({ to }) => to.includes("$"))) {
-      prefix.slices = [];
-      for (let i = 2; i < liveRange.length - 1; i += 2) {
-        prefix.slices.push({ owner: i / 2 - 1, end: liveRange[i]! });
-      }
+      prefix.arrivals = ends.toReversed().map((end, owner) => ({ end, owner }));
     }
     const source = next.delta;
     const initial =
@@ -488,24 +510,22 @@ function transformAssistantEventText(
     if (rewritten === "") {
       updateAssistantTextPrefix(next, 0);
     } else if (prefix) {
-      const slices = prefix.slices;
+      const arrivals = prefix.arrivals;
       updateAssistantTextPrefix(
         next,
         prefix.length,
-        slices
-          ? [0, 0, ...slices.flatMap(({ end }) => [end, end]), rewritten.length]
-          : prefix.liveRange,
+        arrivals,
         initial
           ? (sourceEnd, outputStart, sourceStart, standalone, reconstructed) => {
               const proven: QueuedPrefix = {
                 length: sourceEnd,
                 sourceStart,
-                reconstructed: reconstructed && !timing?.trackTextAppends,
+                reconstructed,
                 standalone:
                   standalone ??
-                  (liveRange && sourceEnd < source.length ? source.slice(0, sourceEnd) : undefined),
+                  (arrivals && sourceEnd < source.length ? source.slice(0, sourceEnd) : undefined),
               };
-              if (liveRange) {
+              if (arrivals) {
                 applyPluginTextReplacements(
                   source,
                   copyReplacementState(initial),
@@ -550,7 +570,7 @@ function transformAssistantEventText(
               const limit = Math.min(
                 early.length,
                 rewritten.length,
-                liveRange ? proven.length : prefix.length,
+                arrivals ? proven.length : prefix.length,
               );
               let end = outputStart;
               while (end < limit && early.codePointAt(end) === rewritten.codePointAt(end)) {
@@ -563,7 +583,6 @@ function transformAssistantEventText(
               return { text: early, end: end > outputStart ? end : 0 };
             }
           : undefined,
-        slices?.map(({ owner }) => owner),
       );
     }
   }
@@ -618,17 +637,10 @@ function wrapStreamTextTransforms(
   return stream;
 }
 
-function mapSnapshotRanges(
-  text: string,
-  ends: number[],
-  from: string | RegExp,
-  to: string,
-  projectCopy?: ProjectCopy,
-) {
+function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, to: string) {
   const lengthIndex = ends.length - 1;
   const cursors = [0, 1];
   const substitution = to.includes("$");
-  let cursor = 0;
   let shift = 0;
   for (const spans of replacementOffsets(text, from)) {
     const match = spans[0];
@@ -636,17 +648,10 @@ function mapSnapshotRanges(
       continue;
     }
     const [start, end] = match;
-    if (start > cursor) {
-      projectCopy?.(cursor, start, cursor + shift);
-    }
-    cursor = end;
     const replacement = substitution
-      ? replacementWidth(spans, spans, text, text.length, to, projectCopy, start + shift)
+      ? replacementWidth(spans, spans, text, text.length, to)
       : undefined;
     const width = replacement?.retained ?? to.length;
-    if (!substitution && width) {
-      projectCopy?.(start, end, start + shift, width);
-    }
     for (const side of [0, 1]) {
       let index = cursors[side]!;
       while (index < lengthIndex) {
@@ -668,11 +673,7 @@ function mapSnapshotRanges(
           ends[index] = start + shift + replacement.suffixStart;
         } else if (position === start) {
           ends[index] = start + shift + side * (replacement?.prefixEnd ?? 0);
-        } else if (
-          replacement?.capture &&
-          (position <= replacement.capture[1] ||
-            replacement.capture[1] - replacement.capture[0] === width)
-        ) {
+        } else if (replacement?.capture) {
           ends[index] =
             start + shift + Math.min(width, Math.max(0, position - replacement.capture[0]));
         } else if (to.startsWith("$&")) {
@@ -692,9 +693,6 @@ function mapSnapshotRanges(
     }
   }
   ends[lengthIndex] = text.length + shift;
-  if (cursor < text.length) {
-    projectCopy?.(cursor, text.length, cursor + shift);
-  }
 }
 
 function projectSnapshotText(
