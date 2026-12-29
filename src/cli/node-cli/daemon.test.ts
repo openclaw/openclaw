@@ -465,15 +465,16 @@ describe("runNodeDaemonInstall", () => {
   });
 
   it.each([
-    ["/home/pi", "OPENCLAW_CONFIG_PATH=/home/pi/node.json"],
-    [undefined, undefined],
+    [path.join(path.parse(process.cwd()).root, "home", "pi"), true],
+    [undefined, false],
   ])(
     "names the service config file in the pairing tip with working directory %s",
-    async (workingDirectory, configSelector) => {
+    async (workingDirectory, namesConfig) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
       vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+      const stateDir = path.join(path.parse(process.cwd()).root, "srv", "node-state");
       const environment = {
-        OPENCLAW_STATE_DIR: "/srv/node-state",
+        OPENCLAW_STATE_DIR: stateDir,
         OPENCLAW_CONFIG_PATH: "./node.json",
       };
       const definition = { programArguments: directLaunch, environment, workingDirectory };
@@ -488,17 +489,46 @@ describe("runNodeDaemonInstall", () => {
         "\n",
       );
       expect(output).toContain(
-        "To keep the current pairing, reinstall the node with OPENCLAW_STATE_DIR=/srv/node-state set",
+        `To keep the current pairing, reinstall the node with OPENCLAW_STATE_DIR=${quoteCliArg(stateDir)} set`,
       );
       expect(output).not.toContain(path.resolve("node.json"));
-      if (configSelector) {
-        expect(output).toContain(`${configSelector} set`);
+      if (namesConfig && workingDirectory) {
+        expect(output).toContain(
+          `OPENCLAW_CONFIG_PATH=${quoteCliArg(path.join(workingDirectory, "node.json"))} set`,
+        );
       } else {
         expect(output).not.toContain("OPENCLAW_CONFIG_PATH=");
-        expect(output).toContain("verify the config file it reads before reinstalling");
+        expect(output).toContain("set to that verified absolute path");
       }
     },
   );
+
+  it("treats a relative config under a saved wrapper as unverified in the pairing tip", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    const root = path.parse(process.cwd()).root;
+    const workingDirectory = path.join(root, "home", "pi");
+    const environment = {
+      OPENCLAW_STATE_DIR: path.join(root, "srv", "node-state"),
+      OPENCLAW_CONFIG_PATH: "./node.json",
+      OPENCLAW_WRAPPER: path.join(root, "srv", "node-config", "wrapper"),
+    };
+    const definition = { programArguments: directLaunch, environment, workingDirectory };
+    mocks.service.isLoaded.mockResolvedValue(true);
+    mocks.service.readCommand.mockResolvedValue({
+      ...definition,
+      managedDefinition: definition,
+    });
+    await runNodeDaemonInstall({ force: true });
+    expect(mocks.service.install).not.toHaveBeenCalled();
+    const output = [...mocks.runtime.error.mock.calls, ...mocks.runtime.log.mock.calls].join(
+      "\n",
+    );
+    expect(output).not.toContain(
+      `OPENCLAW_CONFIG_PATH=${quoteCliArg(path.join(workingDirectory, "node.json"))}`,
+    );
+    expect(output).toContain("set to that verified absolute path");
+  });
 
   it("names the service-only settings a fresh install would drop", async () => {
     vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);

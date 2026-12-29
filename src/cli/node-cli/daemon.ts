@@ -229,9 +229,12 @@ function resolveServiceConfigPath(
   if (!relative) {
     return resolveConfigPath(startupEnv);
   }
+  const launcher = classifyNodeRunLauncher(effective?.programArguments ?? managed.programArguments);
   if (
     !managed.workingDirectory ||
     effective?.managedOverrides?.launcher ||
+    managed.environment?.OPENCLAW_WRAPPER?.trim() ||
+    (launcher && launcher.kind !== "standalone") ||
     effective?.workingDirectory !== managed.workingDirectory
   ) {
     return undefined;
@@ -569,7 +572,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
           : []),
         ...(!serviceConfig
           ? [
-              "The service's OPENCLAW_CONFIG_PATH is relative and its working directory could not be confirmed, so verify the config file it reads before reinstalling.",
+              "The service's OPENCLAW_CONFIG_PATH is relative and the directory it is resolved from could not be confirmed, so verify the config file the service reads, then reinstall with OPENCLAW_CONFIG_PATH set to that verified absolute path along with the state settings above.",
             ]
           : []),
         `To use ${shellState} instead, pair a node from this shell if it has none. If the Gateway uses Cloudflare Access, set its variables in this shell. Then run ${formatCliCommand("openclaw node uninstall")}. Once that succeeds, run ${formatCliCommand("openclaw node install")}.`,
