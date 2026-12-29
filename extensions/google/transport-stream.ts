@@ -487,9 +487,7 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
       throw await createProviderHttpError(response, params.errorPrefix, {
         requestHeaders: params.headers,
         includeRetryFloor:
-          params.kind === "google-vertex" &&
-          params.options?.openclawProviderRetryManaged &&
-          (response.status === 429 || response.status === 503),
+          params.kind === "google-vertex" && (response.status === 429 || response.status === 503),
       });
     }
     if (
@@ -781,7 +779,6 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           error,
           retryAfterMs:
             kind === "google-vertex" &&
-            options?.openclawProviderRetryManaged &&
             error instanceof ProviderHttpError &&
             (error.status === 429 || error.status === 503)
               ? (error.retryAfterMs ?? null)

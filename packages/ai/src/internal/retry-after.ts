@@ -484,9 +484,9 @@ function normalizeHttpRetryRecord(
       ? [
           {
             ...attempt,
-            details: asOptionalRecord(details)
-              ? normalizeHttpRetryRecord(details, remaining - 1)
-              : details,
+            details: Array.isArray(details)
+              ? undefined
+              : (normalizeHttpRetryRecord(details, remaining - 1) ?? details),
           },
         ]
       : [];
@@ -519,10 +519,9 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
       normalizeOptionalString(activeError?.code) ?? normalizeOptionalString(activeError?.type),
     );
     const nested = HTTP_DIAGNOSTIC_FIELDS.map((key) => {
-      const child = collect(payload[key], depth + 1);
       return hasActiveLabels && (key === "message" || key === "error_description")
         ? undefined
-        : child;
+        : collect(payload[key], depth + 1);
     });
     const selectedNested = nested.find((entry) => entry?.attemptLabels !== undefined);
     if (selectedNested) {
@@ -564,9 +563,18 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
   const floorSeconds = maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
     nestedRetryInfoSeconds(records),
-    ...records.flatMap((record) =>
-      HTTP_DIAGNOSTIC_FIELDS.map((key) => messageDelay(record, record[key])),
-    ),
+    ...records.map((record) => {
+      const delays = HTTP_DIAGNOSTIC_FIELDS.map((key) => messageDelay(record, record[key]));
+      if (Array.isArray(record.details)) {
+        for (const value of record.details.slice(0, MAX_GOOGLE_ERROR_DETAILS)) {
+          const detail = normalizeHttpRetryRecord(value, 1);
+          if (detail) {
+            delays.push(messageDelay(detail, detail.message));
+          }
+        }
+      }
+      return maxDefined(...delays);
+    }),
     fallback ? parseRetryTextFloorSeconds(filter(params.bodyText ?? ""), nowMs) : undefined,
     fallback ? parseGoogleRetryDelaySeconds(body ?? params.bodyText, filter) : undefined,
   );

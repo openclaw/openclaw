@@ -468,6 +468,29 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         header: "2",
         expected: 12000,
       },
+      {
+        body: { error: { details: [{ message: "Try again in 12s" }] } },
+        status: 503,
+        header: "2",
+        expected: 12000,
+      },
+      {
+        body: {
+          error: { code: "service_unavailable", message: "Resource exhausted" },
+          message: JSON.stringify(attempt("75s").details),
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
+      {
+        body: {
+          attempts: [{ status: 503, details: [attempt("75s").details, busyAttempt.details] }],
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
       ...["body", "errorBody", "error"].flatMap((field) => [
         {
           body: { message: "Resource exhausted", [field]: JSON.stringify(attempt("12s").details) },
@@ -648,11 +671,7 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         await vi.runAllTimersAsync();
         expect(sentAt).toEqual(retries ? [0, expected] : [0]);
         await expect(result).resolves.toMatchObject(
-          managed
-            ? { stopReason: "error", retryAfterMs: expected }
-            : retries
-              ? completedResponse
-              : { stopReason: "error" },
+          retries ? completedResponse : { stopReason: "error", retryAfterMs: expected },
         );
       }
     },

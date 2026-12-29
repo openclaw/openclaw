@@ -726,6 +726,42 @@ describe("recoverEmbeddedRunAttempt", () => {
   it.each([
     ["direct rejection", JSON.stringify({ error: rejectedParameter }), false],
     [
+      "active error beside stale typed wait",
+      JSON.stringify({
+        error: { code: "service_unavailable", message: busy.message },
+        message: JSON.stringify({
+          details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+        }),
+      }),
+      true,
+    ],
+    [
+      "unselected records in final attempt details",
+      JSON.stringify({
+        attempts: [
+          {
+            status: 503,
+            details: [
+              {
+                details: [
+                  { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" },
+                ],
+              },
+              busy,
+            ],
+          },
+        ],
+      }),
+      true,
+    ],
+    [
+      "genuine detail-list prose",
+      JSON.stringify({ error: { details: [{ message: "Try again in 12s" }] } }),
+      true,
+      503,
+      12000,
+    ],
+    [
       "active error beside a stale message",
       JSON.stringify({
         error: { code: "service_unavailable", message: busy.message },
