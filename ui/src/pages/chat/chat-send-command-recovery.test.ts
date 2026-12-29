@@ -39,6 +39,21 @@ it.each(["/help x", " /HELP x ", "/help: x", "/help\u00a0x"])(
   },
 );
 
+it("sends attached files with an inline-help task and clears them from the composer", async () => {
+  const attachment = createStagedAttachment("help-screenshot");
+  const host = makeChatHost({
+    chatMessage: "/help x",
+    chatAttachments: [attachment],
+    requestHandlers: { "chat.send": () => ({ runId: "help-task", status: "started" }) },
+  });
+  await handleSendChat(host);
+  expect(findChatSendPayload(host)).toMatchObject({
+    message: "/help x",
+    attachments: [{ fileName: "brief.pdf" }],
+  });
+  expect(host).toMatchObject({ chatMessage: "", chatAttachments: [] });
+});
+
 it.each(["/help", " /HELP ", "/help: ", "/help\nx"])(
   "keeps existing local help behavior for %s",
   async (input) => {
@@ -678,6 +693,18 @@ describe("sending a recalled prompt over a reply draft", () => {
       expect.objectContaining({ responseUsage: "tokens" }),
     );
     expect(host).toMatchObject(draft);
+  });
+
+  it("sends the paste with a recalled /help question forwarded to the Gateway", async () => {
+    const host = await recallAndSend("/help What do these notes mean?", {
+      "chat.send": (params: unknown) => ({
+        runId: (params as { idempotencyKey: string }).idempotencyKey,
+        status: "started",
+      }),
+    });
+    expect(findChatSendPayload(host).message).toContain(
+      "/help What do these notes mean?\n\nBudget notes",
+    );
   });
 
   it("sends the paste with a recalled /model prompt forwarded to the Gateway", async () => {
