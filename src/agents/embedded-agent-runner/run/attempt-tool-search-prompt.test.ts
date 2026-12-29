@@ -297,6 +297,9 @@ it.each([
 it.each([false, true])("retires prior dispatch guidance with Code Mode %s", async (codeMode) => {
   const { prepared } = await promptFixture(codeMode, codeMode ? "tools" : "direct");
   const fragments = prepared.runtimeContextFragments;
+  if (!fragments) {
+    throw new Error("Expected runtime context fragments after switching tool modes");
+  }
   const prior = buildRuntimeContextCustomMessage("ignored", [
     {
       kind: "runtime-instruction",
