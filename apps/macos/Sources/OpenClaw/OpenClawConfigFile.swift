@@ -84,16 +84,17 @@ enum OpenClawConfigFile {
             let files = AppHostedGatewayAuth.trustedDotEnvURLs(environment: environment)
                 .map { $0.map(self.readAuthDotEnv) } ?? [.unreadable]
             let createsLocalGateway = isMissing && initializeLocalGatewayMode && !self.mayHaveBackup(of: url)
-            if createsLocalGateway, ProcessInfo.processInfo.isNixMode ||
+            let decision = AppHostedGatewayAuth.decision(
+                root: root, environment: environment, trustedDotEnvFiles: files)
+            guard decision == .persist || createsLocalGateway else { return }
+            if isMissing, ProcessInfo.processInfo.isNixMode ||
                 AppHostedGatewayAuth.isConfigReadOnly(environment: environment, trustedDotEnvFiles: files)
             {
+                guard createsLocalGateway else { return }
                 throw GatewayHostingError(message: "\(url.path) is missing, and OpenClaw can't create it " +
                     "because the configuration is read-only. Add the file where you manage the configuration, " +
                     "then retry setup.")
             }
-            let decision = AppHostedGatewayAuth.decision(
-                root: root, environment: environment, trustedDotEnvFiles: files)
-            guard decision == .persist || createsLocalGateway else { return }
             var output = root ?? [:]
             if decision == .persist {
                 output = try AppHostedGatewayAuth.persisting(token: AppHostedGatewayAuth.generateToken(), in: output)
@@ -285,14 +286,8 @@ enum OpenClawConfigFile {
         else { throw CocoaError(.fileWriteUnknown) }
         if renamex_np(staged.path, url.path, UInt32(RENAME_EXCL)) == 0 { return true }
         let code = errno
-        if code == EEXIST { return false }
-        guard code == ENOTSUP else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
-        do {
-            try data.write(to: url, options: [.withoutOverwriting])
-            return true
-        } catch CocoaError.fileWriteFileExists {
-            return false
-        }
+        guard code == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+        return false
     }
 
     static func gatewayUpdateChannel() -> String? {
