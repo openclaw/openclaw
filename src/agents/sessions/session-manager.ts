@@ -1,5 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import {
+  buildSessionContext as buildCoreSessionContext,
+  iterateSessionContextEntries,
+} from "../../../packages/agent-core/src/harness/session/session.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
 import { prepareTranscriptRewriteSync } from "../../config/sessions/session-accessor.sqlite-branch-rewrite.js";
@@ -141,7 +144,7 @@ function loadedModelWindow(
   maxEvents: number,
 ): boolean {
   const loaded = context.events.length - (findSessionTranscriptHeader(context.events) ? 1 : 0);
-  if (branch.length !== loaded || loaded > maxEvents) {
+  if (branch.length !== loaded) {
     return false;
   }
   const boundary = branch.findLast(
@@ -154,7 +157,12 @@ function loadedModelWindow(
       : !context.truncated;
   }
   const kept = context.firstKeptRanges.get(boundary.id);
-  return !context.omittedAfterBoundary && kept !== undefined && !kept.truncated;
+  return (
+    !context.omittedAfterBoundary &&
+    kept !== undefined &&
+    !kept.truncated &&
+    Array.from(iterateSessionContextEntries(branch)).length <= maxEvents
+  );
 }
 
 export class SessionManager extends SessionManagerBranching {
