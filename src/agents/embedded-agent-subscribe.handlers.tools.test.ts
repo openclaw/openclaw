@@ -742,8 +742,14 @@ describe("handleToolExecutionEnd cron mutation tracking", () => {
     work.historyAfter(sessionKey, page);
     work.observe("sessions_history", { details: page }, false);
     ctx.params.onAgentToolResult = ({ toolName, result, isError }) =>
-      work.observe(toolName, result, Boolean(isError));
+      work.observe(toolName, result, isError);
     await learningProgress.run({}, async () => {
+      await executeTool(ctx, {
+        toolName: "knowledge_status",
+        toolCallId: "status",
+        args: {},
+        result: resultWithDetails({ scope: "private", writesEnabled: true }),
+      });
       await executeTool(ctx, {
         toolName: "knowledge_finish_conversation",
         toolCallId: "finish",

@@ -232,6 +232,13 @@ export class ConversationScribeWork {
     if (!data) {
       return;
     }
+    if (name === "knowledge_status" && !error && typeof data.writesEnabled === "boolean") {
+      const progress = learningProgress.getStore();
+      if (progress) {
+        progress.verifiedResult = data;
+      }
+      return;
+    }
     if (name === "sessions_list" && !error && Array.isArray(data.sessions)) {
       if (this.batch && data.batchInventory === true) {
         return;

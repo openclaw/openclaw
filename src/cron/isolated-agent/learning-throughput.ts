@@ -1,6 +1,7 @@
 import type { FailoverError } from "../../agents/failover/error.js";
 import { resolveRetryAfterMs } from "../../agents/failover/retry-evidence.js";
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
+import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { CronRunErrorClassification } from "../types.js";
 
@@ -11,11 +12,13 @@ type Refusal = {
   rateLimitResetAt?: number;
 };
 
-function throughputDeadline(refusal: Refusal, now: number) {
+function throughputDeadline(refusal: Refusal, now: number, fromFallback: boolean) {
   const { rawError, code, reason, rateLimitResetAt } = refusal;
   if (
     reason !== "rate_limit" ||
-    (code && !/^(?:429|rate_limit_exceeded)$/i.test(code)) ||
+    (code &&
+      !(fromFallback && code === "embedded_error_payload") &&
+      !/^(?:429|rate_limit_exceeded)$/i.test(code)) ||
     !rawError ||
     /quota|subscription|billing|credits?|spend|usage.limit|daily|weekly|monthly|per day|insufficient|payment/i.test(
       rawError,
@@ -59,11 +62,36 @@ export function classifyLearningThroughput(
       return classification;
     }
     refusals = failure.attempts?.length
-      ? failure.attempts.map((attempt) => ({
-          ...attempt,
-          rawError: attempt.errorIsProviderDiagnostic ? attempt.error : undefined,
-        }))
-      : [{ ...failure, rawError: failure.rawError ?? failure.message }];
+      ? failure.attempts
+          .filter(
+            (attempt) =>
+              !(
+                attempt.code === MODEL_FALLBACK_SKIPPED_CODE &&
+                attempt.reason === "rate_limit" &&
+                !attempt.rateLimitResetAt &&
+                !attempt.errorIsProviderDiagnostic &&
+                failure.attempts?.some(
+                  (actual) =>
+                    actual.provider === attempt.provider &&
+                    actual.model === attempt.model &&
+                    actual.errorIsProviderDiagnostic,
+                )
+              ),
+          )
+          .map((attempt) => ({
+            code: attempt.code,
+            reason: attempt.reason,
+            rateLimitResetAt: attempt.rateLimitResetAt,
+            rawError: attempt.errorIsProviderDiagnostic ? attempt.error : undefined,
+          }))
+      : [
+          {
+            code: failure.code,
+            reason: failure.reason,
+            rateLimitResetAt: failure.rateLimitResetAt,
+            rawError: failure.rawError ?? failure.message,
+          },
+        ];
   } else {
     refusals = (source.payloads ?? []).flatMap((payload) => {
       const failure = payload.isError && getReplyPayloadMetadata(payload)?.providerFailure;
@@ -74,7 +102,9 @@ export function classifyLearningThroughput(
     }
   }
   const now = Date.now();
-  const deadlines = refusals.map((refusal) => throughputDeadline(refusal, now));
+  const deadlines = refusals.map((refusal) =>
+    throughputDeadline(refusal, now, "failover" in source),
+  );
   return deadlines.length &&
     deadlines.every((deadline): deadline is number => deadline !== undefined)
     ? { ...classification, learningRetryAtMs: Math.max(...deadlines) }

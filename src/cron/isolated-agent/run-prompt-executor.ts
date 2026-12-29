@@ -19,6 +19,7 @@ import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import {
   keepsLearning,
+  learningProgress,
   scheduledKnowledgeScribeBindings,
   scheduledScribe,
 } from "../../agents/knowledge-scribe-scope.js";
@@ -592,6 +593,10 @@ export function createCronPromptExecutor(
             );
             return result;
           } catch (error) {
+            const progress = learningProgress.getStore();
+            if (progress) {
+              progress.unverifiedEffect = true;
+            }
             params.onFailedCandidateUsage?.(readCliExitUsage(error));
             deferredLifecycle.signal.throwIfAborted();
             throw error;

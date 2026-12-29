@@ -9,7 +9,7 @@ import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
-import { cronSchedulingInputsEqual } from "../schedule-identity.js";
+import { cronSchedulingInputsEqual, sameLearningTarget } from "../schedule-identity.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
 import type {
   CronRunEventPlan,
@@ -470,9 +470,12 @@ export function applyJobResult(
     ) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
-      job.state.lastError = learningProviderLimit
-        ? "Paused: provider limit reached. Resume when capacity is available."
-        : "Paused after three unsuccessful batches. " + (result.error ?? "Check Recent runs.");
+      job.state.lastError =
+        job.state.lastErrorReason === "billing"
+          ? "Paused: check billing on your provider account before enabling learning again."
+          : learningProviderLimit
+            ? "Paused: provider limit reached. Resume when capacity is available."
+            : "Paused after three unsuccessful batches. " + (result.error ?? "Check Recent runs.");
     } else if (
       learning &&
       isJobEnabled(job) &&
@@ -483,7 +486,12 @@ export function applyJobResult(
     ) {
       const due =
         learningRetryAtMs === undefined
-          ? result.endedAt + (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS)
+          ? Math.max(
+              result.endedAt + (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS),
+              result.admissionDeferredReason === "active-hours"
+                ? (previousScheduleState.pacedNextRunAtMs ?? 0)
+                : 0,
+            )
           : Math.max(
               learningRetryAtMs,
               retryFloorMs,
@@ -952,7 +960,14 @@ export function applyOutcomeToAuthoritativeJob(
       opts.request?.preserveCadence && scheduleOwnership === "current" && !keepsLearning(job)
         ? "preserve"
         : "advance",
-    scheduleOwnership,
+    scheduleOwnership:
+      scheduleOwnership === "stale" &&
+      result.errorClassification?.kind === "reason" &&
+      result.errorClassification.learningRetryAtMs !== undefined &&
+      isJobEnabled(job) &&
+      sameLearningTarget(result.job, job)
+        ? "current"
+        : scheduleOwnership,
     triggeredCronRetryAfterMs:
       triggerOwnership === "current" ? opts.triggeredCronRetryAfterMs : undefined,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,

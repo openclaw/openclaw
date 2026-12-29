@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { mergeAcceptedSessionSpawnsForRun } from "../../agents/accepted-session-spawn.js";
+import { classifyEmbeddedRunnerResultForModelFallback } from "../../agents/embedded-agent-runner/result-fallback-classifier.js";
 import { captureAgentTerminalSnapshot } from "../../agents/embedded-agent-runner/run/attempt-terminal-snapshot.js";
 import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
 import {
@@ -8,6 +9,8 @@ import {
   expectComplete,
   resolveTerminal,
 } from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import { FailoverError } from "../../agents/failover/error.js";
+import { learningProgress } from "../../agents/knowledge-scribe-scope.js";
 import { createOperationalRunInstanceRef } from "../../agents/operational-run-instance.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { persistRegistryFixture } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
@@ -19,6 +22,7 @@ import { onAgentEvent } from "../../infra/agent-events.js";
 import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { settleLearningReport } from "../conversation-learning.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
@@ -446,14 +450,49 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     });
   });
 
+  const learningJob = {
+    declarationKey: "knowledge:scribe:conversations",
+    payload: {
+      kind: "agentTurn",
+      message:
+        "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+    },
+  };
+  const tpmMessage =
+    "Rate limit reached for synthetic in organization synthetic on tokens per min (TPM): Limit 40000000, Used 40000000, Requested 36153. Please try again in 118ms.";
+
+  const failAfterStart =
+    (error: FailoverError) => async (params: { onExecutionStarted: () => Promise<void> }) => {
+      await params.onExecutionStarted();
+      throw error;
+    };
+
+  it("does not trust a thrown CLI throttle after unobserved native tools", async () => {
+    harness.mockRunCronFallbackPassthrough();
+    harness.isCliProviderMock.mockReturnValue(true);
+    harness.runCliAgentMock.mockImplementationOnce(
+      failAfterStart(new FailoverError(tpmMessage, { reason: "rate_limit" })),
+    );
+    const progress = { checkedEffect: true };
+    const res = await learningProgress.run(progress, () => runTurn({ job: learningJob }));
+    expect(harness.runCliAgentMock).toHaveBeenCalledOnce();
+    expect(res.errorClassification).toMatchObject({ kind: "reason", reason: "rate_limit" });
+    expect(res.executionStarted).toBe(true);
+    settleLearningReport(res, progress);
+    expect(res.hadPotentialSideEffects).toBe(true);
+    expect(res.learningEffectsVerified).toBe(false);
+  });
+
   it.each([
     { kind: "codex-prompt", hadPotentialSideEffects: true },
     { kind: "codex-prompt", hadPotentialSideEffects: false },
     { kind: "assistant-payload", hadPotentialSideEffects: true },
     { kind: "learning-tpm", hadPotentialSideEffects: false },
+    { kind: "wrapped-tpm", hadPotentialSideEffects: false },
   ])(
     "preserves $kind rate limit and replay evidence (effects: $hadPotentialSideEffects)",
     async ({ kind, hadPotentialSideEffects }) => {
+      const learning = kind.endsWith("-tpm");
       await useRealOutcome();
       const ctx = { provider: "openai", model: "gpt-5.4" };
       const codexErr =
@@ -466,12 +505,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       const assistant = emptyAssistant({
         ...ctx,
         stopReason: "error",
-        errorMessage:
-          kind === "learning-tpm"
-            ? "Rate limit reached for synthetic in organization synthetic on tokens per min (TPM): Limit 40000000, Used 40000000, Requested 36153. Please try again in 118ms."
-            : codexErr
-              ? codexErr.message
-              : "429 Too Many Requests",
+        errorMessage: learning ? tpmMessage : codexErr ? codexErr.message : "429 Too Many Requests",
         ...(kind === "assistant-payload" && { retryAfterMs: 300_000 }),
       });
       const payloads = codexErr
@@ -495,24 +529,34 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         },
       });
       expectComplete(resolved);
-      expect(resolved.result.meta.error?.fallbackSafe).toBe(kind === "learning-tpm");
-      mockAgentRun(resolved.result);
+      expect(resolved.result.meta.error?.fallbackSafe).toBe(learning);
+      if (kind === "wrapped-tpm") {
+        const failure = classifyEmbeddedRunnerResultForModelFallback({
+          ...ctx,
+          result: resolved.result,
+        });
+        if (!failure || "error" in failure || !failure.reason) {
+          throw new Error("Expected a classified fallback refusal");
+        }
+        expect(failure.code).toBe("embedded_error_payload");
+        harness.mockRunCronFallbackPassthrough();
+        harness.runEmbeddedAgentMock.mockImplementationOnce(
+          failAfterStart(
+            new FailoverError(failure.message, { ...failure, reason: failure.reason }),
+          ),
+        );
+      } else {
+        mockAgentRun(resolved.result);
+      }
       const onPotentialSideEffects = vi.fn();
       const before = Date.now();
       const res = await runTurn({
         onPotentialSideEffects,
-        job: {
-          declarationKey: "knowledge:scribe:conversations",
-          payload: {
-            kind: "agentTurn",
-            message:
-              "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
-          },
-        },
+        job: learningJob,
       });
       expect(onPotentialSideEffects).toHaveBeenCalledTimes(hadPotentialSideEffects ? 1 : 0);
       expect(res.hadPotentialSideEffects === true).toBe(hadPotentialSideEffects);
-      if (kind === "learning-tpm") {
+      if (learning) {
         const classification = res.errorClassification;
         expect(
           classification?.kind === "reason" && classification.learningRetryAtMs,

@@ -215,7 +215,7 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     ["billing", () => throttle("Billing disabled", "billing")],
     ["unknown 429", () => throttle("429 Too Many Requests. Please try again in 60s.")],
     ["oversized request", () => throttle(tpm.replace("36153", "40000001"))],
-  ] as const)("pauses learning on %s without safe replay", async (_, failure) => {
+  ] as const)("pauses learning on %s without safe replay", async (kind, failure) => {
     const { storePath } = await makeStorePath();
     const cron = restartService(storePath, { runIsolatedAgentJob: async () => failure() });
     try {
@@ -226,6 +226,39 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       const saved = await cron.readJob(job.id);
       expect(saved?.enabled).toBe(false);
       expect(saved?.state.nextRunAtMs).toBeUndefined();
+      if (kind === "billing") {
+        expect(saved?.state.lastError).toContain("check billing");
+      }
+    } finally {
+      cron.stop();
+    }
+  });
+  it.each(["skip", "edit"])("respects a pending provider deadline across %s", async (action) => {
+    const { storePath } = await makeStorePath();
+    const deadline = FIRST_RUN_AT + (21 * 60 + 5) * MINUTE;
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockImplementation(async () => ({ ...throttle(), rateLimitResetAt: deadline }));
+    const cron = restartService(storePath, { runIsolatedAgentJob: run });
+    try {
+      await cron.start();
+      const job = await cron.add({
+        ...learning,
+        activeHours: { start: "09:00", end: "17:00", timezone: "UTC" },
+      });
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(deadline);
+      vi.setSystemTime(FIRST_RUN_AT + 301 * MINUTE);
+      if (action === "skip") {
+        await cron.run(job.id, "if-enabled");
+      } else {
+        await cron.update(job.id, {
+          schedule: { kind: "cron", expr: "0 9 * * *", tz: "UTC", staggerMs: 0 },
+        });
+      }
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(deadline);
+      expect(run).toHaveBeenCalledOnce();
     } finally {
       cron.stop();
     }
