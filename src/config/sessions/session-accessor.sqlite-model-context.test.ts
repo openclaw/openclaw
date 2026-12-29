@@ -75,6 +75,9 @@ it("streams long full-fidelity contexts and closes early readers", () =>
       const sizes = scans.mock.calls.map(([entries]) => Array.from(entries).length);
       expect(Math.max(...sizes)).toBeLessThan(messages.length);
     }
+    const byteLimited = (maxEvents: number) =>
+      readSessionTranscriptModelContext(scope, undefined, { maxBytes: 4096, maxEvents }).events;
+    expect(byteLimited(16)).toEqual(byteLimited(17));
     expect(readSessionTranscriptContextMessages(scope, (context) => [...context])).toEqual(
       messages,
     );

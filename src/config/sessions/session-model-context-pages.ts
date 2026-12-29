@@ -74,6 +74,7 @@ type NavigationSnapshot = {
   thinking?: ContextEntry;
   prefixCount: number;
   prefixBytes: number;
+  discardedReplyBytes: number;
   prefixHasUser: boolean;
   pairing: ReturnType<typeof createModelContextPairing>;
 };
@@ -141,10 +142,14 @@ function trimRequests(
     ({ entry }) => entry.type === "message" && entry.message.role === "user",
   );
   const removed = candidates.splice(0, Math.max(0, candidates.length - snapshot.maxEvents));
-  if (turnStart >= 0 && turnStart < removed.length) {
-    candidates.unshift(...removed.splice(turnStart, 1));
+  if (turnStart !== 0) {
+    snapshot.discardedReplyBytes = 0;
   }
-  for (const request of removed) {
+  for (const [index, request] of removed.entries()) {
+    if (index === turnStart) {
+      candidates.unshift(request);
+      continue;
+    }
     const { entry, omitCheckpoint } = request;
     const page = snapshot.pages.get(Math.floor(entry.seq / MODEL_CONTEXT_PAGE_SIZE))!;
     const bytes = rowBytes(source.get(entry.seq)!, omitCheckpoint);
@@ -155,6 +160,9 @@ function trimRequests(
     snapshot.prefixCount += 1;
     snapshot.prefixHasUser ||= entry.type === "message" && entry.message.role === "user";
     snapshot.prefixBytes += bytes;
+    if (turnStart >= 0 && index > turnStart) {
+      snapshot.discardedReplyBytes += bytes;
+    }
     if (!initialRows) {
       snapshot.rows.delete(entry.seq);
     }
@@ -271,6 +279,7 @@ function preparedNavigation(snapshot: NavigationSnapshot) {
       prefix: {
         count: snapshot.prefixCount,
         bytes: snapshot.prefixBytes,
+        discardedReplyBytes: snapshot.discardedReplyBytes,
         hasUser: snapshot.prefixHasUser,
         pairing: snapshot.pairing.read(),
       },
@@ -365,7 +374,10 @@ export function readModelContextNavigationPages(params: {
       const token = readPageToken(pageIndex);
       if (page.token !== token || (token === undefined && !unchanged)) {
         dirtyPages++;
-        if (snapshot.compacted && dirtyPages === snapshot.pages.size) {
+        if (
+          (snapshot.compacted && dirtyPages === snapshot.pages.size) ||
+          (snapshot.discardedReplyBytes > 0 && page.membership)
+        ) {
           snapshot = undefined;
           break;
         }
@@ -471,6 +483,7 @@ export function readModelContextNavigationPages(params: {
       entries: [],
       prefixCount: 0,
       prefixBytes: 0,
+      discardedReplyBytes: 0,
       prefixHasUser: false,
       model: entries.findLast(isModelContextSource),
       thinking: entries.findLast((entry) => entry.type === "thinking_level_change"),

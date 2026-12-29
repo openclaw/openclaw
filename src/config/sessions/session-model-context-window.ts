@@ -19,6 +19,7 @@ export type ModelContextRequest = {
 export type ModelContextPrefix = {
   count: number;
   bytes: number;
+  discardedReplyBytes?: number;
   hasUser: boolean;
   pairing: ModelContextPairingFacts;
 };
@@ -40,6 +41,7 @@ export function selectBoundedModelRequests(
   readSizes: (requests: readonly ModelContextRequest[]) => Map<ContextEntry, number>,
   limits: SessionModelContextLimits,
   prefix?: ModelContextPrefix,
+  prefixBytes = prefix?.bytes ?? 0,
 ): ModelContextRequest[] {
   const boundary = requests.find(
     ({ entry }) => entry.type === "compaction" || entry.type === "reset",
@@ -98,7 +100,7 @@ export function selectBoundedModelRequests(
     for (const size of readSizes(candidates.slice(0, -sizingCandidates.length)).values()) {
       totalBytes += size;
     }
-    totalBytes += prefix?.bytes ?? 0;
+    totalBytes += prefixBytes;
     const step = Math.max(1, Math.floor(capacity / 4));
     byteLimit = bytes + totalBytes - Math.ceil((totalBytes - capacity) / step) * step;
   }
@@ -177,11 +179,17 @@ export function selectBoundedModelRequests(
       (sizes.get(turnRequest.entry) ?? readSizes([turnRequest]).get(turnRequest.entry)!) +
       (boundary ? sizes.get(boundary.entry)! : 0);
     try {
-      const tail = selectBoundedModelRequests(candidates.slice(turnStart + 1), readSizes, {
-        ...limits,
-        maxBytes: limits.maxBytes - reserved,
-        maxEvents: limits.maxEvents - (boundary ? 2 : 1),
-      });
+      const tail = selectBoundedModelRequests(
+        candidates.slice(turnStart + 1),
+        readSizes,
+        {
+          ...limits,
+          maxBytes: limits.maxBytes - reserved,
+          maxEvents: limits.maxEvents - (boundary ? 2 : 1),
+        },
+        undefined,
+        prefix?.discardedReplyBytes,
+      );
       if (keepsToolOwnership(tail)) {
         return boundary ? [boundary, turnRequest, ...tail] : [turnRequest, ...tail];
       }
