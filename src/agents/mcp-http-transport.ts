@@ -13,12 +13,17 @@ import {
   type Transport,
   type JSONRPCMessage,
   isInitializeRequest,
+  isInitializedNotification,
 } from "@modelcontextprotocol/client";
 import { isSensitiveUrlQueryParamName } from "@openclaw/net-policy/redact-sensitive-url";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
-import { runInDetachedGuardedFetchContext } from "../infra/net/fetch-request-authority.js";
+import {
+  captureGuardedFetchRequestAuthority,
+  runInDetachedGuardedFetchContext,
+  withGuardedFetchRequestAuthority,
+} from "../infra/net/fetch-request-authority.js";
 import {
   collectRequestHeaderSecretValues,
   createNormalizedSecretRedactor,
@@ -45,6 +50,17 @@ class McpHttpResponseTooLargeError extends Error {
 
 function isMcpSseEventTooLargeError(error: Error): boolean {
   return error.message.includes(`MCP SSE event exceeds ${STDIO_DEFAULT_MAX_BUFFER_SIZE} bytes`);
+}
+
+function isInitializedNotificationBody(body: unknown): boolean {
+  if (typeof body !== "string") {
+    return false;
+  }
+  try {
+    return isInitializedNotification(JSON.parse(body));
+  } catch {
+    return false;
+  }
 }
 
 function isEventStreamResponse(response: Response): boolean {
@@ -512,6 +528,7 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   private readonly cleanupFetch: FetchLike;
   private readonly requestInit?: RequestInit;
   private failedStartupSessionId?: string;
+  private initializedNotificationAuthority?: () => void;
   private pendingExpiredNotificationGet = false;
   private terminatedSessionId?: string;
 
@@ -534,8 +551,10 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
         this.postRefused = false;
       }
       const cleanupFetch = () =>
-        init?.method === "GET"
-          ? runInDetachedAsyncContext(() => this.cleanupFetch(input, init))
+        post && this.initializedNotificationAuthority && isInitializedNotificationBody(init?.body)
+          ? withGuardedFetchRequestAuthority(this.initializedNotificationAuthority, () =>
+              this.cleanupFetch(input, init),
+            )
           : this.cleanupFetch(input, init);
       const fetchResponse = async () =>
         limitMcpHttpResponse(
@@ -629,26 +648,38 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
   }
 
   async send(message: JSONRPCMessage, options?: Parameters<Transport["send"]>[1]): Promise<void> {
-    if (
+    const outgoing: JSONRPCMessage =
       this.modernClientCapabilities &&
       "method" in message &&
       (message.method === "server/discover" || (this.protocolVersion ?? "") >= "2026-07-28")
-    ) {
-      return this.transport.send(
-        {
-          ...message,
-          params: {
-            ...message.params,
-            _meta: {
-              ...message.params?._meta,
-              [CLIENT_CAPABILITIES_META_KEY]: this.modernClientCapabilities,
+        ? {
+            ...message,
+            params: {
+              ...message.params,
+              _meta: {
+                ...message.params?._meta,
+                [CLIENT_CAPABILITIES_META_KEY]: this.modernClientCapabilities,
+              },
             },
-          },
-        },
-        options,
-      );
+          }
+        : message;
+    if (isInitializedNotification(outgoing)) {
+      const authority = captureGuardedFetchRequestAuthority();
+      if (!authority) {
+        return this.transport.send(outgoing, options);
+      }
+      return runInDetachedAsyncContext(async () => {
+        this.initializedNotificationAuthority = authority;
+        try {
+          return await this.transport.send(outgoing, options);
+        } finally {
+          if (this.initializedNotificationAuthority === authority) {
+            this.initializedNotificationAuthority = undefined;
+          }
+        }
+      });
     }
-    return this.transport.send(message, options);
+    return this.transport.send(outgoing, options);
   }
 
   async terminateSession(): Promise<void> {

@@ -3,6 +3,10 @@ import type { Socket } from "node:net";
 import { Client, SdkErrorCode, SdkHttpError } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
+import {
+  captureGuardedFetchRequestAuthority,
+  withGuardedFetchRequestAuthority,
+} from "../infra/net/fetch-request-authority.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import {
@@ -881,6 +885,138 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
     await client.connect(transport);
     await vi.waitFor(() => expect(onclose).toHaveBeenCalledOnce());
     expect(fetchMock.mock.calls.filter((call) => call[1]?.method === "GET")).toHaveLength(3);
+  });
+
+  it("detaches only standalone notification streams from short-lived caller authority", async () => {
+    const authorityError = new Error("notification POST authority expired");
+    const deadPostFetch = vi.fn(async () => new Response(null, { status: 202 }));
+    const deadPostTransport = new OpenClawStreamableHTTPClientTransport(
+      new URL("http://mcp.invalid/mcp"),
+      { fetch: deadPostFetch },
+    );
+    await deadPostTransport.start();
+    try {
+      await expect(
+        withGuardedFetchRequestAuthority(
+          () => {
+            throw authorityError;
+          },
+          () =>
+            deadPostTransport.send({
+              jsonrpc: "2.0",
+              method: "notifications/initialized",
+            }),
+        ),
+      ).rejects.toBe(authorityError);
+      expect(deadPostFetch).not.toHaveBeenCalled();
+    } finally {
+      await deadPostTransport.close();
+    }
+
+    const encoder = new TextEncoder();
+    const upstreamGetLastEventIds: Array<string | null> = [];
+    const notificationControllers: Array<ReadableStreamDefaultController<Uint8Array>> = [];
+    const resumptionGetArrived = createDeferredCore();
+    const releaseResumptionGet = createDeferredCore();
+    const resumptionGetBlocked = createDeferredCore<unknown>();
+    const requestAuthorityError = new Error("request resumption caller expired");
+    let requestLive = true;
+
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "GET") {
+        const lastEventId = new Headers(init.headers).get("last-event-id");
+        if (lastEventId === "req-42") {
+          resumptionGetArrived.resolve();
+          await releaseResumptionGet.promise;
+          try {
+            captureGuardedFetchRequestAuthority()?.();
+          } catch (error) {
+            resumptionGetBlocked.resolve(error);
+            throw error;
+          }
+        }
+        upstreamGetLastEventIds.push(lastEventId);
+        let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+            const onAbort = () => {
+              try {
+                controller.close();
+              } catch {
+                // Stream already closed.
+              }
+            };
+            if (init.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            init.signal?.addEventListener("abort", onAbort, { once: true });
+          },
+        });
+        if (streamController) {
+          notificationControllers.push(streamController);
+        }
+        return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+      }
+      return new Response(null, { status: 202 });
+    });
+
+    const transport = new OpenClawStreamableHTTPClientTransport(new URL("http://mcp.invalid/mcp"), {
+      fetch: fetchMock,
+      reconnectionOptions: {
+        initialReconnectionDelay: 10,
+        maxReconnectionDelay: 10,
+        reconnectionDelayGrowFactor: 1,
+        maxRetries: 5,
+      },
+    });
+    await transport.start();
+    try {
+      await withGuardedFetchRequestAuthority(
+        () => undefined,
+        () =>
+          transport.send({
+            jsonrpc: "2.0",
+            method: "notifications/initialized",
+          }),
+      );
+      await vi.waitFor(() => expect(notificationControllers).toHaveLength(1));
+      expect(upstreamGetLastEventIds).toEqual([null]);
+
+      // Close the caller scope; priming + reconnect GET must still proceed detached.
+      notificationControllers[0]?.enqueue(encoder.encode("id: notif-9\ndata:\n\n"));
+      notificationControllers[0]?.close();
+      await vi.waitFor(() => expect(upstreamGetLastEventIds).toEqual([null, "notif-9"]));
+
+      const releaseScope = createDeferredCore();
+      const scopedResumption = withGuardedFetchRequestAuthority(
+        () => {
+          if (!requestLive) {
+            throw requestAuthorityError;
+          }
+        },
+        async () => {
+          await transport.send(
+            { jsonrpc: "2.0", id: 77, method: "tools/call" },
+            { resumptionToken: "req-42" },
+          );
+          await releaseScope.promise;
+        },
+      );
+      try {
+        await resumptionGetArrived.promise;
+        requestLive = false;
+        releaseResumptionGet.resolve();
+        await expect(resumptionGetBlocked.promise).resolves.toBe(requestAuthorityError);
+        expect(upstreamGetLastEventIds).toEqual([null, "notif-9"]);
+      } finally {
+        releaseScope.resolve();
+        await scopedResumption;
+      }
+    } finally {
+      await transport.close();
+    }
   });
 
   it("closes a stateful Streamable session when its initial notification GET expired", async () => {

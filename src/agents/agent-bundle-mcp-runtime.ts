@@ -77,6 +77,14 @@ const BUNDLE_MCP_FAILURE_THRESHOLD = 3;
 const BUNDLE_MCP_FAILURE_COOLDOWN_MS = 60_000;
 const BUNDLE_MCP_CATALOG_FAILURE_RETRY_MS = 5_000;
 
+type ActiveSessionValidation = {
+  session: BundleMcpSession;
+  promise: Promise<void>;
+  failureRecorded: boolean;
+  authorityAborted: boolean;
+  callers: Set<{ assert?: () => void }>;
+};
+
 export function createSessionMcpRuntime(
   params: Parameters<CreateSessionMcpRuntime>[0],
   previous = new Map<string, ServerMcpRuntime>(),
@@ -147,14 +155,7 @@ function createServerMcpRuntime(
   };
   let currentSession: BundleMcpSession | undefined;
   let suspectSession: BundleMcpSession | undefined;
-  let validationInFlight:
-    | {
-        promise: Promise<void>;
-        failureRecorded: boolean;
-        authorityAborted: boolean;
-        callers: Set<{ assert?: () => void }>;
-      }
-    | undefined;
+  let validationInFlight: ActiveSessionValidation | undefined;
   const nativeContextKey = nativeContext
     ? stableStringify({ capabilities: nativeContext.capabilities, roots: nativeContext.roots })
     : undefined;
@@ -774,6 +775,78 @@ function createServerMcpRuntime(
       });
     return staleCatalog;
   };
+  const resolveValidationCallerAuthority = (
+    options?: McpRequestOptions & { assertCurrent?: () => void },
+  ) => {
+    const inheritedFetchAuthority = captureGuardedFetchRequestAuthority();
+    const callerAuthority = getSessionMcpToolCallAuthority();
+    return inheritedFetchAuthority || options?.assertCurrent || callerAuthority
+      ? () => {
+          inheritedFetchAuthority?.();
+          options?.assertCurrent?.();
+          callerAuthority?.();
+        }
+      : undefined;
+  };
+  const joinActiveValidation = async (
+    activeValidation: ActiveSessionValidation,
+    options?: McpRequestOptions & { assertCurrent?: () => void },
+    preRegisteredCaller?: { assert?: () => void },
+  ): Promise<void> => {
+    const tracksFailureBackoff = options?.failureBackoff !== "ignore";
+    const assertCallerAuthority = preRegisteredCaller
+      ? preRegisteredCaller.assert
+      : resolveValidationCallerAuthority(options);
+    if (!preRegisteredCaller) {
+      assertCallerAuthority?.();
+    }
+    const callerToken = preRegisteredCaller ?? { assert: assertCallerAuthority };
+    activeValidation.callers.add(callerToken);
+    const signal = getSessionMcpRequestSignal();
+    try {
+      await racePromiseWithAbortSignal(activeValidation.promise, signal);
+    } catch (error) {
+      if (!signal?.aborted) {
+        assertCallerAuthority?.();
+      }
+      if (
+        !activeValidation.failureRecorded &&
+        tracksFailureBackoff &&
+        !signal?.aborted &&
+        !(error instanceof McpStartupBackoffError) &&
+        !lifecycleAbortController.signal.aborted &&
+        suspectSession === activeValidation.session &&
+        currentSession === activeValidation.session &&
+        !activeValidation.session.retiring &&
+        !activeValidation.authorityAborted
+      ) {
+        activeValidation.failureRecorded = true;
+        const failures = recordServerFailure(activeValidation.session);
+        const {
+          errors: { isMcpRequestTimeoutError, redactMcpDiagnosticError },
+        } = await loadBundleMcpRuntimeModules();
+        if (
+          isMcpRequestTimeoutError(error) &&
+          failures >= BUNDLE_MCP_FAILURE_THRESHOLD &&
+          currentSession === activeValidation.session &&
+          !activeValidation.session.retiring
+        ) {
+          serverBackoff = undefined;
+          scheduleCatalogServerRetry("repeated request timeouts");
+          logWarn(`bundle-mcp: recycling server "${serverName}" after repeated request timeouts`);
+          void retireSessionIfCurrent(activeValidation.session).catch((retireError: unknown) => {
+            logWarn(
+              `bundle-mcp: failed to retire server "${serverName}" after repeated request timeouts: ${redactMcpDiagnosticError(retireError)}`,
+            );
+          });
+        }
+      }
+      throw error;
+    } finally {
+      activeValidation.callers.delete(callerToken);
+    }
+    assertCallerAuthority?.();
+  };
   const validateSuspectSession = async (
     session: BundleMcpSession,
     options?: McpRequestOptions & { assertCurrent?: () => void },
@@ -795,20 +868,12 @@ function createServerMcpRuntime(
     ) {
       return;
     }
-    const inheritedFetchAuthority = captureGuardedFetchRequestAuthority();
-    const callerAuthority = getSessionMcpToolCallAuthority();
-    const assertCallerAuthority =
-      inheritedFetchAuthority || options?.assertCurrent || callerAuthority
-        ? () => {
-            inheritedFetchAuthority?.();
-            options?.assertCurrent?.();
-            callerAuthority?.();
-          }
-        : undefined;
+    const assertCallerAuthority = resolveValidationCallerAuthority(options);
     assertCallerAuthority?.();
     const callerToken = { assert: assertCallerAuthority };
     if (!validationInFlight) {
-      const activeEntry = {
+      const activeEntry: ActiveSessionValidation = {
+        session,
         promise: Promise.resolve(),
         failureRecorded: false,
         authorityAborted: false,
@@ -833,7 +898,7 @@ function createServerMcpRuntime(
       activeEntry.promise = runInDetachedAsyncContext(() =>
         (async (): Promise<void> => {
           const {
-            lifecycle: { isMcpHttpSessionExpired, isMcpProtocolError },
+            lifecycle: { isMcpHttpSessionExpired, isMcpHttpRateLimitError, isMcpProtocolError },
           } = await loadBundleMcpRuntimeModules();
           const clearSuspectSession = () => {
             if (suspectSession === session) {
@@ -851,6 +916,9 @@ function createServerMcpRuntime(
           } catch (error) {
             if (activeEntry.authorityAborted) {
               throw error;
+            }
+            if (isMcpHttpRateLimitError(error)) {
+              return;
             }
             if (isMcpProtocolError(error)) {
               clearSuspectSession();
@@ -919,51 +987,7 @@ function createServerMcpRuntime(
       validationInFlight = activeEntry;
     }
     const activeValidation = validationInFlight;
-    activeValidation.callers.add(callerToken);
-    const signal = getSessionMcpRequestSignal();
-    try {
-      await racePromiseWithAbortSignal(activeValidation.promise, signal);
-    } catch (error) {
-      if (!signal?.aborted) {
-        assertCallerAuthority?.();
-      }
-      if (
-        !activeValidation.failureRecorded &&
-        tracksFailureBackoff &&
-        !signal?.aborted &&
-        !(error instanceof McpStartupBackoffError) &&
-        !lifecycleAbortController.signal.aborted &&
-        suspectSession === session &&
-        currentSession === session &&
-        !session.retiring &&
-        !activeValidation.authorityAborted
-      ) {
-        activeValidation.failureRecorded = true;
-        const failures = recordServerFailure(session);
-        const {
-          errors: { isMcpRequestTimeoutError, redactMcpDiagnosticError },
-        } = await loadBundleMcpRuntimeModules();
-        if (
-          isMcpRequestTimeoutError(error) &&
-          failures >= BUNDLE_MCP_FAILURE_THRESHOLD &&
-          currentSession === session &&
-          !session.retiring
-        ) {
-          serverBackoff = undefined;
-          scheduleCatalogServerRetry("repeated request timeouts");
-          logWarn(`bundle-mcp: recycling server "${serverName}" after repeated request timeouts`);
-          void retireSessionIfCurrent(session).catch((retireError: unknown) => {
-            logWarn(
-              `bundle-mcp: failed to retire server "${serverName}" after repeated request timeouts: ${redactMcpDiagnosticError(retireError)}`,
-            );
-          });
-        }
-      }
-      throw error;
-    } finally {
-      activeValidation.callers.delete(callerToken);
-    }
-    assertCallerAuthority?.();
+    await joinActiveValidation(activeValidation, options, callerToken);
   };
   const getActiveSession = async (
     requestedServer: string,
@@ -977,6 +1001,10 @@ function createServerMcpRuntime(
     failIfDisposed();
     waitingSessionCalls += 1;
     try {
+      const activeValidation = validationInFlight;
+      if (activeValidation) {
+        await joinActiveValidation(activeValidation, options);
+      }
       if (startsOnFirstUse && !currentSession && !processStart) {
         processStart = loadCatalog();
       }
