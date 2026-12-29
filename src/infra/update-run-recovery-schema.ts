@@ -531,7 +531,7 @@ export function inspectUpdateRecovery(raw: string, runId: string): UpdateRecover
 export class UpdateRecoveryRequiredError extends Error {
   constructor(readonly record: UpdateRecoveryRecord) {
     super(
-      `Update ${record.runId} has unfinished recovery; reconcile it before starting another update.`,
+      `Update ${record.runId} has unfinished recovery. Run openclaw update repair before starting another update.`,
     );
     this.name = "UpdateRecoveryRequiredError";
   }

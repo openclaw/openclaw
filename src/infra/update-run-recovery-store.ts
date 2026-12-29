@@ -32,6 +32,8 @@ import {
   type PluginCohortRecoveryWriteBinding,
 } from "./update-plugin-cohort-schema.js";
 import { withUpdateRunRead } from "./update-run-read-admission.js";
+import { readUpdateRunRecord } from "./update-run-read.kernel.js";
+import { isAcknowledgedAbandonedUpdateRun } from "./update-run-record.js";
 import { UPDATE_RECOVERY_KEY_END, UPDATE_RECOVERY_KEY_PREFIX } from "./update-run-recovery-keys.js";
 import {
   decodeUpdateRecovery,
@@ -44,10 +46,16 @@ import type { UpdateRecoveryFence } from "./update-run-recovery-types.js";
 type RecoveryDatabase = Pick<DB, "update_runs" | "config_machine_state">;
 
 export function readUpdateRecoveryAdmissionFacts(db: EngineConnection) {
-  return runSqliteReadSnapshotSync(db, () => ({
-    cohorts: inspectPluginCohortRecoveryRows(db),
-    recoveries: inspectRecoveryRows(db),
-  }));
+  return runSqliteReadSnapshotSync(db, () => {
+    const cohorts = inspectPluginCohortRecoveryRows(db);
+    const repairedRunIds = cohorts
+      .map(({ cohort }) => cohort.runId)
+      .filter((runId) => {
+        const run = readUpdateRunRecord(db, runId);
+        return run && isAcknowledgedAbandonedUpdateRun(run);
+      });
+    return { cohorts, recoveries: inspectRecoveryRows(db), repairedRunIds };
+  });
 }
 
 function readRecoveryRows(db: EngineConnection, runId?: string) {

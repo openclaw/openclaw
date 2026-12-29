@@ -68,7 +68,10 @@ export function assertUpdateRecoveryAdmissionFacts(
 ): PluginCohortRecoveryPair | undefined {
   let admittedCohort: PluginCohortRecoveryPair | undefined;
   const pending = facts?.recoveries.find((entry) => {
-    if (!isUpdateRecoveryPending(entry.record)) {
+    if (
+      !isUpdateRecoveryPending(entry.record) ||
+      facts.repairedRunIds.includes(entry.record.runId)
+    ) {
       return false;
     }
     const continuation = options.pluginCohort;
