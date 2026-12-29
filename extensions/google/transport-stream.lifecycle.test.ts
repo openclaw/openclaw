@@ -415,33 +415,32 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
       vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
       vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
       for (const managed of [true, false]) {
-        guardedFetch
-          .mockReset()
-          .mockResolvedValueOnce(
-            Response.json(body, { status: 429, headers: { "retry-after": header } }),
-          )
-          .mockResolvedValueOnce(response([terminal]));
+        const sentAt: number[] = [];
+        guardedFetch.mockReset().mockImplementation(async () => {
+          sentAt.push(Date.now());
+          return sentAt.length === 1
+            ? Response.json(body, { status: 429, headers: { "retry-after": header } })
+            : response([terminal]);
+        });
         const stream = await createGoogleVertexTransportStreamFn()(
           makeVertexModel(),
           { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
           { apiKey: "fixture-key", openclawProviderRetryManaged: managed, maxRetryDelayMs: 2_000 },
         );
-        const completed = vi.fn();
-        const result = stream.result().then(completed);
+        const result = stream.result();
         const retries = !managed && expected <= 2000;
-        await vi.advanceTimersByTimeAsync(0);
-        await vi.advanceTimersByTimeAsync(Math.min(expected, 2000) - 1);
-        expect(guardedFetch).toHaveBeenCalledOnce();
-        await vi.advanceTimersByTimeAsync(1);
-        expect(completed.mock.calls[0]?.[0]).toMatchObject(
+        await vi.runAllTimersAsync();
+        expect(sentAt).toHaveLength(retries ? 2 : 1);
+        if (retries) {
+          expect(sentAt[1] - sentAt[0]).toBe(expected);
+        }
+        await expect(result).resolves.toMatchObject(
           managed
             ? { stopReason: "error", retryAfterMs: expected }
             : retries
               ? completedResponse
               : { stopReason: "error" },
         );
-        await result;
-        expect(guardedFetch).toHaveBeenCalledTimes(retries ? 2 : 1);
       }
     },
   );
