@@ -12,42 +12,44 @@ const BOOKKEEPING =
   /^(schema_meta|session_key_contract|memory_index_state|cache_entries|auth_profile_\w+|\w+_fts_(config|data))$/u;
 const seen = new Set<string>();
 
-function isLeftoverFolder(agentsDir: string, name: string): boolean {
-  const databaseIn = (id: string) => path.join(agentsDir, id, "agent", "openclaw-agent.sqlite");
-  const pathname = databaseIn(name);
+export function isLeftoverFolder(folder: string): boolean {
+  const siblingDatabase = (id: string) =>
+    path.join(path.dirname(folder), id, "agent", "openclaw-agent.sqlite");
+  const pathname = siblingDatabase(path.basename(folder));
   if (agentEngineInput() || seen.has(pathname) || !fsSync.existsSync(pathname)) {
     return false;
   }
-  const owner = inspectOpenClawAgentDatabaseOwner(pathname);
-  if (owner.status !== "owned" || owner.agentId === normalizeAgentId(name)) {
-    if (owner.status === "owned") {
+  try {
+    const inspection = inspectOpenClawAgentDatabaseOwner(pathname);
+    const owner = inspection.status === "owned" ? inspection.agentId : undefined;
+    if (owner === normalizeAgentId(path.basename(folder))) {
       seen.add(pathname);
     }
+    const others = fsSync.readdirSync(folder).filter((entry) => entry !== "agent");
+    if (
+      !owner ||
+      seen.has(pathname) ||
+      !fsSync.existsSync(siblingDatabase(owner)) ||
+      others.some((entry) => fsSync.readdirSync(path.join(folder, entry)).length > 0)
+    ) {
+      return false;
+    }
+    using database = openNodeSqliteDatabase(pathname, { readOnly: true });
+    const used = database
+      .prepare("SELECT name FROM pragma_table_list WHERE schema = 'main'")
+      .all()
+      .map((table) => String(table.name))
+      .filter((table) => !table.startsWith("sqlite_") && !BOOKKEEPING.test(table))
+      .some((table) => database.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get());
+    if (!used && !seen.has(folder)) {
+      seen.add(folder);
+      const message = `Skipping folder ${folder}: it has no chats and belongs to agent "${owner}".`;
+      createSubsystemLogger("agents").info(message);
+    }
+    return !used;
+  } catch {
     return false;
   }
-  const folder = path.join(agentsDir, name);
-  const files = fsSync.readdirSync(folder, { recursive: true, withFileTypes: true });
-  if (
-    !fsSync.existsSync(databaseIn(owner.agentId)) ||
-    files.some((file) => file.isFile() && !/^openclaw-agent\.sqlite(-wal|-shm)?$/u.test(file.name))
-  ) {
-    return false;
-  }
-  using database = openNodeSqliteDatabase(pathname, { readOnly: true });
-  const tables = database.prepare("SELECT name FROM pragma_table_list WHERE schema = 'main'").all();
-  const used = tables.some(
-    ({ name: table }) =>
-      !/^sqlite_/u.test(String(table)) &&
-      !BOOKKEEPING.test(String(table)) &&
-      database.prepare(`SELECT 1 FROM "${String(table)}" LIMIT 1`).get(),
-  );
-  if (!used && !seen.has(folder)) {
-    seen.add(folder);
-    createSubsystemLogger("agents").info(
-      `Skipping folder ${folder}: it has no chats and belongs to agent "${owner.agentId}", whose chats are in ${path.join(agentsDir, owner.agentId)}.`,
-    );
-  }
-  return !used;
 }
 
 function mapAgentSessionDirs(
@@ -57,12 +59,8 @@ function mapAgentSessionDirs(
 ): string[] {
   return (
     entries
-      .filter(
-        (entry) =>
-          entry.isDirectory() &&
-          (includeDirName?.(entry.name) ?? true) &&
-          !isLeftoverFolder(agentsDir, entry.name),
-      )
+      .filter((entry) => entry.isDirectory() && (includeDirName?.(entry.name) ?? true))
+      .filter((entry) => !isLeftoverFolder(path.join(agentsDir, entry.name)))
       .map((entry) => path.join(agentsDir, entry.name, "sessions"))
       // oxlint-disable-next-line unicorn/no-array-sort -- map creates a private array of session paths.
       .sort((a, b) => a.localeCompare(b))

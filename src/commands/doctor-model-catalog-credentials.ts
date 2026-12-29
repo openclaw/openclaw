@@ -24,6 +24,7 @@ import {
   isGeneratedPluginModelCatalog,
   loadPersistedPluginModelCatalogsReadOnly,
 } from "../agents/plugin-model-catalog.js";
+import { isLeftoverFolder } from "../agents/session-dirs.js";
 import { resolveStateDir } from "../config/paths.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -337,7 +338,7 @@ export async function maybeMigrateModelCatalogCredentials(params: {
   );
   const agentDirs = listAgentModelsJsonPaths(params.cfg, stateDir, env)
     .map((modelsPath) => path.dirname(modelsPath))
-    .filter((agentDir) => !isRetained(agentDir));
+    .filter((agentDir) => !isRetained(agentDir) && !isLeftoverFolder(path.dirname(agentDir)));
   const mainStore = loadPersistedSharedAuthProfileStore(env) ?? emptyStore();
   const catalogs = agentDirs.map((agentDir) => collectAgentCatalogs(agentDir, warnings, findings));
   const childStores = catalogs

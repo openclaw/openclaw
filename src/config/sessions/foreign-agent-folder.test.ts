@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveAgentSessionDirs } from "../../agents/session-dirs.js";
 import { repairLegacySessionEntryStates } from "../../commands/doctor-session-delivery-state.js";
+import { listOrphanAgentDirs } from "../../commands/doctor-state-integrity.orphan-dirs.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -279,4 +280,18 @@ it("keeps listing the folder when it holds old session files", async () => {
   fs.mkdirSync(path.join(agentsDir, "formerext", "sessions"));
   fs.writeFileSync(path.join(agentsDir, "formerext", "sessions", "old.jsonl"), "{}\n");
   expect(await listFolders(stateDir)).toEqual(["ext", "formerext"]);
+});
+
+it("skips the folder although it holds logins and model settings", async () => {
+  const { env, stateDir, agentsDir, database } = await createDatabases({
+    formerext: "ext",
+    ext: "ext",
+  });
+  addRow(database, "INSERT INTO auth_profile_store VALUES ('primary', '{}', 1)");
+  fs.writeFileSync(path.join(agentsDir, "formerext", "agent", "models.json"), "{}");
+  expect(await listFolders(stateDir)).toEqual(["ext"]);
+  const cfg: OpenClawConfig = { agents: { entries: { main: {}, ext: {} } } };
+  vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+  expect(listOrphanAgentDirs(cfg, stateDir)).toEqual([]);
+  vi.unstubAllEnvs();
 });
