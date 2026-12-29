@@ -15,7 +15,10 @@ import { getSkillsSnapshotVersion, shouldRefreshSnapshotForVersion } from "./ref
 import { ensureSkillsWatcher } from "./refresh.js";
 import { prepareRemoteSkillConnections } from "./remote-skills.js";
 import { prepareSkillReadIndex } from "./skill-read-index.js";
-import { recordSkillRootsExecutionFileHost } from "./skill-snapshot-provenance.js";
+import {
+  matchesSkillSnapshotSource,
+  recordSkillRootsExecutionFileHost,
+} from "./skill-snapshot-provenance.js";
 import { fingerprintSkillSnapshotConfig } from "./snapshot-config-fingerprint.js";
 
 const skillSnapshotCache = new Map<string, SkillSnapshot>();
@@ -139,16 +142,9 @@ export async function resolveReusableWorkspaceSkillSnapshot(
     const matchesSnapshotSkill = (skill: Skill) =>
       !retainedSnapshot ||
       retainedSnapshot.skills.some((saved) => {
-        if (saved.name !== skill.name) {
-          return false;
-        }
-        const source =
-          saved.source ??
-          (saved.gatewayFilePath
-            ? { filePath: saved.gatewayFilePath, fileHost: "gateway" }
-            : undefined);
-        if (source) {
-          return source.filePath === skill.filePath && source.fileHost === skill.fileHost;
+        const matchesSource = matchesSkillSnapshotSource(saved, skill);
+        if (matchesSource !== undefined) {
+          return matchesSource;
         }
         const location = resolveSkillReadPath(compactPromptSkills([skill])[0]!);
         return (

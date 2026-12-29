@@ -737,13 +737,13 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
-it("names an unavailable explicit skill and root", async () => {
+it("names an unbound explicit skill and root", async () => {
   await writeSkill("visible");
   const missingPath = path.join(workspace, "skills", "missing", "SKILL.md");
 
   await expect(
     prepare(await loadSnapshot(), [{ name: "missing", path: missingPath }]),
-  ).rejects.toMatchObject(invalidBundle(/skill="missing".*root=.*missing.*ENOENT/s));
+  ).rejects.toMatchObject(invalidBundle(/skill="missing".*root=.*missing.*prepared catalog/s));
 });
 
 it("materializes directory-name skills and contained aliases with exact bytes and permissions", async () => {
@@ -1104,6 +1104,49 @@ it.each([
       const legacyDelivery = await prepare(legacySnapshot, selections, workspace);
       expect(legacyDelivery?.skills.map((skill) => skill.name)).toEqual(["visible", canonicalName]);
       expect(legacySnapshot).toEqual(legacyBefore);
+      const alternateRoot = path.join(workspace, "alternate-manual");
+      const alternateFile = path.join(alternateRoot, "review.md");
+      const alternateMarkdown =
+        `---\nname: ${canonicalName}\ndescription: Alternate manual\n` +
+        "user-invocable: true\ndisable-model-invocation: true\n---\n" +
+        "Alternate instructions.\n";
+      await fs.mkdir(alternateRoot);
+      await fs.writeFile(alternateFile, alternateMarkdown);
+      await fs.writeFile(
+        path.join(alternateRoot, "reference.txt"),
+        "Unselected alternate companion",
+      );
+      const alternateEntries = loadSkillRootRecords({
+        dir: alternateFile,
+        source: "openclaw-extra",
+        markdown: true,
+      });
+      const alternateCommands = buildWorkspaceSkillCommandSpecs(workspace, {
+        entries: alternateEntries,
+      });
+      expect(alternateCommands.map((command) => command.skillName)).toEqual([canonicalName]);
+      const alternateSelections = skillCommandsToExplicitSelections(alternateCommands);
+      expect(alternateSelections).toEqual([{ name: commandAlias, path: alternateFile }]);
+      const alternateBefore = structuredClone(alternateSelections);
+      const rootRead = vi.spyOn(fs, "realpath");
+      try {
+        await expect(prepare(snapshot, alternateSelections, workspace)).rejects.toThrow(
+          "Explicit skill no longer matches the prepared catalog",
+        );
+        expect(rootRead).not.toHaveBeenCalledWith(alternateRoot);
+      } finally {
+        rootRead.mockRestore();
+      }
+      const alternateSnapshot = await buildSkillSnapshot(workspace, { entries: alternateEntries });
+      const alternateDelivery = await prepare(alternateSnapshot, alternateSelections, workspace);
+      expect(alternateDelivery?.skills[0]?.files.map((file) => file.path)).toEqual(["SKILL.md"]);
+      const alternateWorker = await materialize(alternateDelivery!);
+      const alternate = alternateWorker.snapshot.resolvedSkills[0]!;
+      expect(await read(alternate.filePath)).toBe(alternateMarkdown);
+      await expect(read(path.join(alternate.baseDir, "reference.txt"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(alternateSelections).toEqual(alternateBefore);
     } else {
       await expect(read(path.join(hidden.baseDir, "reference.txt"))).rejects.toMatchObject({
         code: "ENOENT",

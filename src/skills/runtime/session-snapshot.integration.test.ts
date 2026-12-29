@@ -202,127 +202,150 @@ it.each([
   },
 );
 
-it("preserves extra-directory companions without replacing a retained flat alias", async () => {
-  const pluginRoot = path.join(params.workspaceDir, "alias-reviewer");
-  const directory = path.join(pluginRoot, "content/reviewer");
-  const alias = path.join(pluginRoot, "reviewer-alias");
-  const aliasFile = path.join(alias, "SKILL.md");
-  const directoryFile = path.join(directory, "SKILL.md");
-  const content = "---\nname: reviewer\ndescription: Review changes\n---\nReviewer instructions.\n";
-  const companion = "Review correctness and ownership.\n";
-  fs.mkdirSync(directory, { recursive: true });
-  fs.mkdirSync(path.join(pluginRoot, ".claude-plugin"));
-  fs.writeFileSync(directoryFile, content);
-  fs.writeFileSync(path.join(directory, "reference.txt"), companion);
-  fs.symlinkSync(directory, alias, process.platform === "win32" ? "junction" : "dir");
-  fs.writeFileSync(
-    path.join(pluginRoot, ".claude-plugin/plugin.json"),
-    JSON.stringify({ name: "alias-reviewer", agents: ["./reviewer-alias/SKILL.md"] }),
-  );
-  params.config.plugins = {
-    load: { paths: [pluginRoot] },
-    entries: { "alias-reviewer": { enabled: true } },
-  };
-  params.config.skills = { load: { extraDirs: [directory], watch: false } };
-  try {
-    await withPluginCache(createPluginCache(), async () => {
-      const pluginMetadataSnapshot = loadPluginMetadataSnapshot({
-        config: params.config,
-        workspaceDir: params.workspaceDir,
-        env: process.env,
-      });
-      const manifest = expectDefined(
-        pluginMetadataSnapshot.plugins.find((plugin) => plugin.id === "alias-reviewer"),
-        "real bundle metadata",
-      );
-      const options = { config: params.config, pluginMetadataSnapshot, watch: false };
-      const fresh = await workspaceSkillLoader.prepareWorkspaceSkillEntries(
-        params.workspaceDir,
-        options,
-      );
-      const selected = expectDefined(
-        fresh.entries.find(({ skill }) => skill.name === "reviewer"),
-        "fresh reviewer",
-      );
-      expect(selected).toMatchObject({
-        sourceOrder: 0,
-        skill: { filePath: directoryFile, baseDir: directory },
-      });
-      expect(selected.skill.resourceScope).toBeUndefined();
-      expect(fs.readFileSync(selected.skill.filePath, "utf8")).toBe(content);
-      const directoryFiles = await readSkillResourceFiles(selected.skill, {
-        allowMissingRoot: false,
-      });
-      expect(directoryFiles?.find((entry) => entry.path === "reference.txt")).toMatchObject({
-        encoding: "utf8",
-        content: companion,
-      });
-      await expect(
-        readPluginSkill(manifest, "reviewer", {
+it.each([
+  { directorySource: "extra", samePath: false },
+  { directorySource: "plugin", samePath: false },
+  { directorySource: "plugin", samePath: true },
+])(
+  "preserves $directorySource companions without replacing a retained flat (samePath=$samePath)",
+  async ({ directorySource, samePath }) => {
+    const pluginRoot = path.join(params.workspaceDir, "alias-reviewer");
+    const directory = path.join(pluginRoot, "content/reviewer");
+    const alias = path.join(pluginRoot, "reviewer-alias");
+    const selectedFile = path.join(samePath ? directory : alias, "SKILL.md");
+    const directoryFile = path.join(directory, "SKILL.md");
+    const content =
+      "---\nname: reviewer\ndescription: Review changes\n---\nReviewer instructions.\n";
+    const companion = "Review correctness and ownership.\n";
+    fs.mkdirSync(directory, { recursive: true });
+    fs.mkdirSync(path.join(pluginRoot, ".claude-plugin"));
+    fs.writeFileSync(directoryFile, content);
+    fs.writeFileSync(path.join(directory, "reference.txt"), companion);
+    fs.symlinkSync(directory, alias, process.platform === "win32" ? "junction" : "dir");
+    fs.writeFileSync(
+      path.join(pluginRoot, ".claude-plugin/plugin.json"),
+      JSON.stringify({
+        name: "alias-reviewer",
+        agents: [samePath ? "./content/reviewer/SKILL.md" : "./reviewer-alias/SKILL.md"],
+        ...(directorySource === "plugin" ? { commands: ["./content/reviewer"] } : {}),
+      }),
+    );
+    params.config.plugins = {
+      load: { paths: [pluginRoot] },
+      entries: { "alias-reviewer": { enabled: true } },
+    };
+    params.config.skills = {
+      load: { extraDirs: directorySource === "extra" ? [directory] : [], watch: false },
+    };
+    try {
+      await withPluginCache(createPluginCache(), async () => {
+        const pluginMetadataSnapshot = loadPluginMetadataSnapshot({
+          config: params.config,
+          workspaceDir: params.workspaceDir,
+          env: process.env,
+        });
+        const manifest = expectDefined(
+          pluginMetadataSnapshot.plugins.find((plugin) => plugin.id === "alias-reviewer"),
+          "real bundle metadata",
+        );
+        const options = { config: params.config, pluginMetadataSnapshot, watch: false };
+        const fresh = await workspaceSkillLoader.prepareWorkspaceSkillEntries(
+          params.workspaceDir,
+          options,
+        );
+        const selected = expectDefined(
+          fresh.entries.find(({ skill }) => skill.name === "reviewer"),
+          "fresh reviewer",
+        );
+        if (directorySource === "extra") {
+          expect(selected).toMatchObject({
+            sourceOrder: 0,
+            skill: { filePath: directoryFile, baseDir: directory },
+          });
+        } else {
+          expect(fs.realpathSync(selected.skill.filePath)).toBe(fs.realpathSync(directoryFile));
+          expect(fs.realpathSync(selected.skill.baseDir)).toBe(fs.realpathSync(directory));
+        }
+        expect(selected.skill.resourceScope).toBeUndefined();
+        expect(fs.readFileSync(selected.skill.filePath, "utf8")).toBe(content);
+        const directoryFiles = await readSkillResourceFiles(selected.skill, {
+          allowMissingRoot: false,
+        });
+        expect(directoryFiles?.find((entry) => entry.path === "reference.txt")).toMatchObject({
+          encoding: "utf8",
+          content: companion,
+        });
+        const preview = readPluginSkill(manifest, "reviewer", {
           config: params.config,
           metadataSnapshot: pluginMetadataSnapshot,
           path: "reference.txt",
-        }),
-      ).rejects.toThrow("Plugin skill file not found");
-      const retained = await workspaceSkillLoader.prepareWorkspaceSkillEntries(
-        params.workspaceDir,
-        {
+        });
+        if (directorySource === "extra") {
+          await expect(preview).rejects.toThrow("Plugin skill file not found");
+        } else {
+          expect((await preview).files.find((file) => file.path === "reference.txt")).toMatchObject(
+            {
+              content: companion,
+            },
+          );
+        }
+        const originalEntries = loadSkillRootRecords({
+          dir: selectedFile,
+          source: "openclaw-extra",
+          markdown: true,
+        }).map(createSkillEntry);
+        expect(originalEntries).toHaveLength(1);
+        expect(originalEntries[0]?.skill.resourceScope).toBe("file");
+        const original = await buildSkillSnapshot(params.workspaceDir, {
           ...options,
-          matchesSnapshotSkill: (skill) =>
-            skill.name === "reviewer" &&
-            skill.filePath === aliasFile &&
-            skill.fileHost === undefined,
-        },
-      );
-      expect(retained.entries).toHaveLength(1);
-      expect(retained.entries[0]?.skill.resourceScope).toBe("file");
-      const original = await buildSkillSnapshot(params.workspaceDir, {
-        ...options,
-        entries: retained.entries,
-        snapshotVersion: getSkillsSnapshotVersion(params.workspaceDir),
+          entries: originalEntries,
+          snapshotVersion: getSkillsSnapshotVersion(params.workspaceDir),
+        });
+        const saved = expectDefined(persist(original), "retained alias snapshot");
+        const before = structuredClone(saved);
+        const hydrated = await params.resolve({
+          existingSnapshot: saved,
+          snapshotVersion: original.version,
+          pluginMetadataSnapshot,
+        });
+        expect(original.version).toBe(getSkillsSnapshotVersion(params.workspaceDir));
+        expect(hydrated.shouldRefresh).toBe(false);
+        expect(hydrated.snapshot.prompt).toBe(original.prompt);
+        expect(hydrated.snapshot.skills).toEqual(original.skills);
+        expect(names(hydrated.snapshot.discoverySkills)).toEqual(["reviewer"]);
+        const restored = expectDefined(
+          hydrated.snapshot.discoverySkills?.find((skill) => skill.name === "reviewer"),
+          "retained alias",
+        );
+        expect(restored.filePath).toBe(selectedFile);
+        expect(restored.fileHost).toBeUndefined();
+        expect(restored.resourceScope).toBe("file");
+        expect(fs.readFileSync(restored.filePath, "utf8")).toBe(content);
+        const restoredFiles = await readSkillResourceFiles(restored, { allowMissingRoot: false });
+        expect(restoredFiles?.map((entry) => entry.path)).toEqual(["SKILL.md"]);
+        expect(restoredFiles?.[0]).toMatchObject({
+          encoding: "base64",
+          content: Buffer.from(content).toString("base64"),
+        });
+        expect(saved).toEqual(before);
+        const otherHost: SkillSnapshot = structuredClone(saved);
+        const source = expectDefined(
+          otherHost.skills.find((skill) => skill.name === "reviewer")?.source,
+          "saved source",
+        );
+        source.fileHost = "workspace";
+        const denied = await params.resolve({
+          existingSnapshot: otherHost,
+          snapshotVersion: original.version,
+          pluginMetadataSnapshot,
+        });
+        expect(names(denied.snapshot.discoverySkills)).not.toContain("reviewer");
       });
-      const saved = expectDefined(persist(original), "retained alias snapshot");
-      const before = structuredClone(saved);
-      const hydrated = await params.resolve({
-        existingSnapshot: saved,
-        snapshotVersion: original.version,
-        pluginMetadataSnapshot,
-      });
-      expect(hydrated.shouldRefresh).toBe(false);
-      expect(hydrated.snapshot.prompt).toBe(original.prompt);
-      expect(hydrated.snapshot.skills).toEqual(original.skills);
-      const restored = expectDefined(
-        hydrated.snapshot.discoverySkills?.find((skill) => skill.name === "reviewer"),
-        "retained alias",
-      );
-      expect(restored.filePath).toBe(aliasFile);
-      expect(restored.fileHost).toBeUndefined();
-      expect(restored.resourceScope).toBe("file");
-      expect(fs.readFileSync(restored.filePath, "utf8")).toBe(content);
-      const restoredFiles = await readSkillResourceFiles(restored, { allowMissingRoot: false });
-      expect(restoredFiles?.map((entry) => entry.path)).toEqual(["SKILL.md"]);
-      expect(restoredFiles?.[0]).toMatchObject({
-        encoding: "base64",
-        content: Buffer.from(content).toString("base64"),
-      });
-      expect(saved).toEqual(before);
-      const otherHost: SkillSnapshot = structuredClone(saved);
-      const source = expectDefined(
-        otherHost.skills.find((skill) => skill.name === "reviewer")?.source,
-        "saved source",
-      );
-      source.fileHost = "workspace";
-      const denied = await params.resolve({
-        existingSnapshot: otherHost,
-        snapshotVersion: original.version,
-        pluginMetadataSnapshot,
-      });
-      expect(names(denied.snapshot.discoverySkills)).not.toContain("reviewer");
-    });
-  } finally {
-    await skillsRefresh.closeSkillsWatchers(true);
-  }
-});
+    } finally {
+      await skillsRefresh.closeSkillsWatchers(true);
+    }
+  },
+);
 
 it("does not revive an ineligible source during cold snapshot hydration", async () => {
   await params.write("env-probe", "Environment prerequisite", {

@@ -521,9 +521,7 @@ function selectPluginEntries(
         : context,
     );
     seedEntries = new Set([...context, ...retained]);
-    candidates = admitted.filter(
-      (file) => !inScope(file) || !("entry" in file) || retained.has(file.entry),
-    );
+    candidates = admitted;
   }
   const unresolved = new Set<string>();
   const knownNames = new Map<string, string>();
@@ -550,7 +548,9 @@ function selectPluginEntries(
       continue;
     }
     if ("entry" in file) {
-      unresolved.delete(file.entry.skill.name);
+      if (!seedEntries || seedEntries.has(file.entry)) {
+        unresolved.delete(file.entry.skill.name);
+      }
       entries.push(file.entry);
       continue;
     }

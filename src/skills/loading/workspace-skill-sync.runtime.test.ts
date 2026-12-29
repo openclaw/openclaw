@@ -9,12 +9,14 @@ import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createNestedGitEnv } from "../../../test/helpers/temp-repo.js";
 import { remapSkillReferencePaths } from "../../agents/embedded-agent-runner/sandbox-skills.js";
+import { stripRuntimeOnlySessionSkillsFields } from "../../config/sessions/store-entry-shape.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { nodeFilePath } from "../../test-utils/node-file-path.js";
 import {
+  getSkillsResourceVersion,
   getSkillsSnapshotVersion,
   markSkillsSupportingFilesChanged,
 } from "../runtime/refresh-state.js";
@@ -25,6 +27,8 @@ import { writePluginWithSkill } from "../test-support/skill-plugin-fixtures.test
 import { resolveWorkshopSkillsDir } from "../test-support/workshop-config.test-support.js";
 import { useLoadingFixture, writeSkillFixture as writeSkill } from "./loading.test-support.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
+import { createSkillEntry } from "./skill-entry-metadata.js";
+import { loadSkillRootRecords } from "./skill-root-loader.js";
 import { prepareWorkspaceSkills } from "./workspace-skill-loader.js";
 import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
 import { syncWorkspaceSkills } from "./workspace-skill-sync.runtime.js";
@@ -419,19 +423,214 @@ describe("syncWorkspaceSkills", () => {
     params.skillsSnapshot ??= await buildSnapshot(source);
     const ignorePath = skillPath(target, ".gitignore");
     await fs.utimes(ignorePath, 1, 1);
+    const alphaContent = await readText(skillPath(source, "alpha", "SKILL.md"));
+    const hiddenContent = await readText(skillPath(source, "hidden", "SKILL.md"));
     await fs.rm(path.join(source, "skills"), { recursive: true, force: true });
     const second = await syncWorkspaceSkills(params);
 
     expect((await fs.stat(ignorePath)).mtimeMs).toBe(1000);
     expect(second).toEqual(first);
+    const legacySnapshot = {
+      ...params.skillsSnapshot,
+      skills: params.skillsSnapshot.skills.map(
+        ({ source: _source, gatewayFilePath: _gatewayFilePath, ...skill }) => skill,
+      ),
+      resolvedSkills: undefined,
+      discoverySkills: undefined,
+    };
+    expect(await syncWorkspaceSkills({ ...params, skillsSnapshot: legacySnapshot })).toEqual(
+      second,
+    );
     expect(await exists(skillPath(target, "alpha", "SKILL.md"))).toBe(true);
     expect(await exists(skillPath(target, "hidden", "SKILL.md"))).toBe(true);
+    expect(await readText(skillPath(target, "alpha", "SKILL.md"))).toBe(alphaContent);
+    expect(await readText(skillPath(target, "hidden", "SKILL.md"))).toBe(hiddenContent);
     await fs.writeFile(ignorePath, "edited\n");
     await syncWorkspaceSkills(params);
     expect(await readText(ignorePath)).toBe("*\n");
     await fs.chmod(ignorePath, 0o444);
     await syncWorkspaceSkills(params);
     expect((await fs.stat(ignorePath)).mode & 0o200).toBe(0o200);
+  });
+
+  it("keeps retained file selections through cold copies, warm reuse and failed admission", async () => {
+    const { source, target } = await setupSkills();
+    const pluginRoot = path.join(source, "retained-bundle");
+    const directory = path.join(pluginRoot, "reviewer");
+    const filePath = path.join(directory, "SKILL.md");
+    const content = "---\nname: reviewer\ndescription: Review changes\n---\nReview instructions.\n";
+    const companion = "Directory-only reference.\n";
+    await writeFiles(pluginRoot, {
+      ".claude-plugin/plugin.json": JSON.stringify({
+        name: "skill-sync-fixture",
+        commands: ["./reviewer/SKILL.md", "./reviewer"],
+        agents: ["./reviewer/SKILL.md"],
+      }),
+      "reviewer/SKILL.md": content,
+      "reviewer/reference.txt": companion,
+    });
+    const options = {
+      config: { ...pluginConfig(pluginRoot), skills: { load: { watch: false } } },
+      pluginSkillsDir: path.join(source, ".plugin-skills"),
+      skillFilter: ["reviewer"],
+    };
+    const directorySnapshot = await buildSnapshot(source, options);
+    const fileEntries = loadSkillRootRecords({
+      dir: filePath,
+      source: "openclaw-extra",
+      markdown: true,
+    }).map(createSkillEntry);
+    const fileSnapshot = await buildSnapshot(source, { ...options, entries: fileEntries });
+    expect(directorySnapshot.skills).toHaveLength(1);
+    expect(directorySnapshot.skills[0]?.source?.resourceScope).toBeUndefined();
+    expect(fileSnapshot.skills[0]?.source?.resourceScope).toBe("file");
+    expect(fileSnapshot.resolvedSkills?.[0]?.resourceRootIdentity).toMatchObject({
+      realPath: await fs.realpath(directory),
+    });
+    const fileBefore = structuredClone(fileSnapshot);
+    const compact = stripRuntimeOnlySessionSkillsFields({
+      sessionId: "retained",
+      updatedAt: 1,
+      skillsSnapshot: fileSnapshot,
+    }).skillsSnapshot!;
+    const before = structuredClone(compact);
+    const cold = await newDir("retained-cold");
+    const warmDirectory = await sync(source, target, {
+      ...options,
+      skillsSnapshot: directorySnapshot,
+    });
+    expect(await readText(path.dirname(warmDirectory[0]!.readPath), "reference.txt")).toBe(
+      companion,
+    );
+    expect(fileSnapshot.version).toBe(getSkillsSnapshotVersion(source));
+    expect(directorySnapshot.version).toBe(fileSnapshot.version);
+    for (const destination of [cold, target]) {
+      const selected = await sync(source, destination, { ...options, skillsSnapshot: compact });
+      expect(selected).toHaveLength(1);
+      expect(selected[0]).toMatchObject({
+        sourceFilePath: filePath,
+        resourceScope: "file",
+        skillName: "reviewer",
+      });
+      expect(await readText(selected[0]!.readPath)).toBe(content);
+      expect(await fs.readdir(path.dirname(selected[0]!.readPath))).toEqual(["SKILL.md"]);
+      const reused = await sync(source, destination, { ...options, skillsSnapshot: compact });
+      expect(reused).toEqual(selected);
+      expect(await readText(reused[0]!.readPath)).toBe(content);
+      expect(await fs.readdir(path.dirname(reused[0]!.readPath))).toEqual(["SKILL.md"]);
+    }
+    expect(compact).toEqual(before);
+    const resourceVersion = getSkillsResourceVersion(source);
+    const parked = path.join(pluginRoot, "parked-reviewer");
+    await fs.rename(directory, parked);
+    const failed = await buildSnapshot(source, { ...options, entries: fileEntries });
+    expect(failed.resolvedSkills?.[0]?.resourceRootIdentity).toMatchObject({
+      error: expect.any(String),
+    });
+    const failedBefore = structuredClone(failed);
+    await fs.rename(parked, directory);
+    expect(failed.version).toBe(compact.version);
+    expect(failed.version).toBe(getSkillsSnapshotVersion(source));
+    expect(getSkillsResourceVersion(source)).toBe(resourceVersion);
+    const rejected = await sync(source, target, { ...options, skillsSnapshot: failed });
+    expect(rejected).toEqual([]);
+    expect(await exists(skillPath(target, "reviewer"))).toBe(false);
+    expect(await exists(skillPath(target, ".openclaw-sync.json"))).toBe(false);
+    const restored = await sync(source, target, { ...options, skillsSnapshot: fileSnapshot });
+    expect(await readText(restored[0]!.readPath)).toBe(content);
+    expect(await fs.readdir(path.dirname(restored[0]!.readPath))).toEqual(["SKILL.md"]);
+    await fs.rename(directory, parked);
+    await writeFiles(directory, { "SKILL.md": content });
+    const replaced = await sync(source, await newDir("retained-replaced"), {
+      ...options,
+      skillsSnapshot: fileSnapshot,
+    });
+    expect(replaced).toEqual([]);
+    expect(failed).toEqual(failedBefore);
+    expect(fileSnapshot).toEqual(fileBefore);
+    expect(compact).toEqual(before);
+
+    const legacyWorkspace = await newDir("legacy-source");
+    const legacyPlugin = await newDir("legacy-plugin");
+    const legacyFile = path.join(legacyPlugin, "payload/review.md");
+    await writeFiles(legacyPlugin, {
+      ".claude-plugin/plugin.json": JSON.stringify({
+        name: "skill-sync-fixture",
+        agents: ["./payload/review.md"],
+      }),
+      "payload/review.md": content,
+    });
+    const legacyConfig = {
+      ...pluginConfig(legacyPlugin),
+      skills: { load: { watch: false } },
+    };
+    const strongerDirectory = skillPath(legacyWorkspace, "reviewer");
+    const strongerContent =
+      "---\nname: reviewer\ndescription: Workspace reviewer\n---\nWorkspace instructions.\n";
+    await writeFiles(strongerDirectory, {
+      "SKILL.md": strongerContent,
+      "reference.txt": "Workspace-only companion.\n",
+    });
+    const legacyParams = {
+      workspaceDir: legacyWorkspace,
+      config: legacyConfig,
+      skillFilter: options.skillFilter,
+      watch: false,
+    };
+    const fresh = await resolveReusableWorkspaceSkillSnapshot(legacyParams);
+    expect(fresh.snapshot.resolvedSkills).toHaveLength(1);
+    expect(fresh.snapshot.resolvedSkills?.[0]?.filePath).toBe(
+      path.join(strongerDirectory, "SKILL.md"),
+    );
+    expect(fresh.snapshot.resolvedSkills?.[0]?.resourceScope).toBeUndefined();
+    expect(await readText(fresh.snapshot.resolvedSkills![0]!.filePath)).toBe(strongerContent);
+    const selectedA = await buildSkillSnapshot(legacyWorkspace, {
+      config: legacyConfig,
+      skillFilter: options.skillFilter,
+      entries: loadSkillRootRecords({
+        dir: legacyFile,
+        source: "openclaw-extra",
+        markdown: true,
+      }).map(createSkillEntry),
+      snapshotVersion: getSkillsSnapshotVersion(legacyWorkspace),
+    });
+    const legacy: NonNullable<Parameters<typeof syncWorkspaceSkills>[0]["skillsSnapshot"]> =
+      stripRuntimeOnlySessionSkillsFields({
+        sessionId: "legacy",
+        updatedAt: 1,
+        skillsSnapshot: selectedA,
+      }).skillsSnapshot!;
+    legacy.skills = legacy.skills.map(
+      ({ source: _source, gatewayFilePath: _gatewayFilePath, ...skill }) => skill,
+    );
+    const legacyBefore = structuredClone(legacy);
+    const hydrated = await resolveReusableWorkspaceSkillSnapshot({
+      ...legacyParams,
+      existingSnapshot: legacy,
+    });
+    expect(hydrated.shouldRefresh).toBe(false);
+    expect(legacy.version).toBe(getSkillsSnapshotVersion(legacyWorkspace));
+    expect(hydrated.snapshot.skills).toEqual(legacy.skills);
+    for (const records of [hydrated.snapshot.resolvedSkills, hydrated.snapshot.discoverySkills]) {
+      expect(records).toHaveLength(1);
+      expect(records?.[0]).toMatchObject({ filePath: legacyFile, resourceScope: "file" });
+      expect(records?.[0]?.fileHost).toBeUndefined();
+    }
+    const hydratedBefore = structuredClone(hydrated.snapshot);
+    const legacyUsage = await sync(legacyWorkspace, await newDir("legacy-cold"), {
+      config: legacyConfig,
+      skillFilter: options.skillFilter,
+      skillsSnapshot: hydrated.snapshot,
+    });
+    expect(legacyUsage).toHaveLength(1);
+    expect(await readText(legacyUsage[0]!.readPath)).toBe(content);
+    expect(legacyUsage[0]).toMatchObject({ sourceFilePath: legacyFile, resourceScope: "file" });
+    expect(await fs.readdir(path.dirname(legacyUsage[0]!.readPath))).toEqual(["SKILL.md"]);
+    expect(legacy).toEqual(legacyBefore);
+    expect(hydrated.snapshot).toEqual(hydratedBefore);
+    expect(await readText(path.join(strongerDirectory, "reference.txt"))).toBe(
+      "Workspace-only companion.\n",
+    );
   });
 
   it("reuses retained skills after registering the same tree and reconciles edits", async () => {

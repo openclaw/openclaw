@@ -20,7 +20,11 @@ import {
 import { getSkillsSnapshotVersion, getSkillsResourceVersion } from "../runtime/refresh-state.js";
 import { syncSkillsFilesystem } from "../runtime/refresh.js";
 import { isStandaloneSkill } from "../runtime/resource-root.js";
-import { resolveSkillSnapshotExecutionFileHost } from "../runtime/skill-snapshot-provenance.js";
+import {
+  matchesSkillSnapshotSource,
+  resolveSkillSnapshotExecutionFileHost,
+  resolveSkillSourceBinding,
+} from "../runtime/skill-snapshot-provenance.js";
 import { fingerprintSkillSnapshotConfig } from "../runtime/snapshot-config-fingerprint.js";
 import { resolveSkillKey } from "../skill-key.js";
 import type {
@@ -29,6 +33,7 @@ import type {
   SkillSnapshot,
   SkillUsagePath,
 } from "../types.js";
+import type { Skill } from "./skill-contract.js";
 import { resolveSkillTelemetrySource } from "./source.js";
 import { prepareWorkspaceSkills } from "./workspace-skill-loader.js";
 import { SKILLS_SYNC_BATCH_SIZE } from "./workspace-skill-sync-files.js";
@@ -52,8 +57,11 @@ const syncedSkillsUsageCache = new Map<
   }
 >();
 
-function resolveSyncedSkillIdentity(skillKey: string, skillName: string): string {
-  return JSON.stringify([skillKey, skillName]);
+function resolveSyncedSkillIdentity(
+  skillKey: string,
+  skill: Parameters<typeof resolveSkillSourceBinding>[0],
+): string {
+  return JSON.stringify([skillKey, skill.name, sha256Hex(resolveSkillSourceBinding(skill))]);
 }
 
 function parseSyncedSkillsManifest(value: unknown): SyncedSkillsManifest | null {
@@ -124,19 +132,61 @@ export async function syncWorkspaceSkills(params: {
     const skillRoots = skillsSnapshot?.skillRoots;
     const executionWorkspaceFileHost = resolveSkillSnapshotExecutionFileHost(skillsSnapshot);
     const sourceWorkspace = skillRoots?.agentWorkspaceDir ?? sourceDir;
-    const skillRootsFingerprint = sha256Hex(
-      JSON.stringify([
-        sourceDir,
-        params.agentId ? normalizeAgentId(params.agentId) : undefined,
-        params.config ? fingerprintSkillSnapshotConfig(params.config) : undefined,
-        params.managedSkillsDir,
-        params.bundledSkillsDir,
-        params.pluginSkillsDir,
-        skillRoots?.agentWorkspaceDir,
-        skillRoots?.executionWorkspaceDir,
-        executionWorkspaceFileHost,
-        skillsSnapshot?.librarySelections,
-      ]),
+    const sourceContext = [
+      sourceDir,
+      params.agentId ? normalizeAgentId(params.agentId) : undefined,
+      params.config ? fingerprintSkillSnapshotConfig(params.config) : undefined,
+      params.managedSkillsDir,
+      params.bundledSkillsDir,
+      params.pluginSkillsDir,
+      skillRoots?.agentWorkspaceDir,
+      skillRoots?.executionWorkspaceDir,
+      executionWorkspaceFileHost,
+      skillsSnapshot?.librarySelections,
+    ];
+    const skillRootsFingerprint = sha256Hex(JSON.stringify(sourceContext));
+    const retainedSkills = [
+      ...(skillsSnapshot?.resolvedSkills ?? []),
+      ...(skillsSnapshot?.discoverySkills ?? []),
+    ];
+    const retainedCatalog = skillsSnapshot?.skills.map((saved) => {
+      if (saved.source) {
+        return saved;
+      }
+      const concrete = retainedSkills.filter((skill) => skill.name === saved.name);
+      if (concrete.length === 0) {
+        return saved;
+      }
+      const sources = new Map(
+        concrete
+          .filter((skill) => matchesSkillSnapshotSource(saved, skill) !== false)
+          .map((skill) => [resolveSkillSourceBinding(skill), skill]),
+      );
+      const source = sources.values().next().value;
+      if (sources.size !== 1 || !source) {
+        return undefined;
+      }
+      return {
+        ...saved,
+        source: {
+          filePath: source.filePath,
+          fileHost: source.fileHost,
+          resourceScope: source.resourceScope,
+        },
+      };
+    });
+    const matchesSnapshotSkill = retainedCatalog
+      ? (skill: Skill) =>
+          retainedCatalog.some(
+            (saved) => saved !== undefined && (matchesSkillSnapshotSource(saved, skill) ?? true),
+          )
+      : undefined;
+    const failedFileAdmission = retainedSkills.some(
+      (skill) =>
+        isStandaloneSkill(skill) &&
+        matchesSnapshotSkill?.(skill) &&
+        skill.resourceRootIdentity &&
+        "error" in skill.resourceRootIdentity,
     );
     phases.mark("attempt.setup.sandbox.layout.skills_sync.directory");
     const filesystem = (operation: Parameters<typeof syncSkillsFilesystem>[0]) =>
@@ -154,23 +204,54 @@ export async function syncWorkspaceSkills(params: {
     const manifest = parseSyncedSkillsManifest(prepared.manifest);
     assertCurrent?.();
     phases.mark("attempt.setup.sandbox.layout.skills_sync.reuse");
+    const cachedUsage = syncedSkillsUsageCache.get(targetSkillsDir);
+    const manifestKey = manifest
+      ? resolveSyncedSkillsManifestKey(manifest, Object.keys(manifest.destinations).toSorted())
+      : undefined;
+    const retainedIdentities = retainedCatalog?.flatMap((saved) => {
+      if (!saved) {
+        return [];
+      }
+      if (saved.source) {
+        return [
+          resolveSyncedSkillIdentity(saved.skillKey ?? saved.name, {
+            ...saved.source,
+            name: saved.name,
+          }),
+        ];
+      }
+      if (!cachedUsage || cachedUsage.manifestKey !== manifestKey) {
+        return [];
+      }
+      const previous = cachedUsage.skillUsagePaths.flatMap((usage) => {
+        if (!usage.sourceFilePath) {
+          return [];
+        }
+        const cachedSource = {
+          name: usage.skillName,
+          filePath: usage.sourceFilePath,
+          fileHost: usage.fileHost,
+          resourceScope: usage.resourceScope,
+        };
+        return (matchesSkillSnapshotSource(saved, cachedSource) ?? true)
+          ? [resolveSyncedSkillIdentity(saved.skillKey ?? saved.name, cachedSource)]
+          : [];
+      });
+      return previous.length === 1 ? previous : [];
+    });
     const expectedManifestKey =
-      skillsSnapshot?.version === getSkillsSnapshotVersion(sourceWorkspace)
+      skillsSnapshot?.version === getSkillsSnapshotVersion(sourceWorkspace) &&
+      retainedIdentities?.length === skillsSnapshot.skills.length &&
+      !failedFileAdmission
         ? resolveSyncedSkillsManifestKey(
             {
               skillRootsFingerprint,
               skillsVersion: skillsSnapshot.version,
               sourceVersion: getSkillsResourceVersion(sourceWorkspace),
             },
-            skillsSnapshot.skills
-              .map((skill) => resolveSyncedSkillIdentity(skill.skillKey ?? skill.name, skill.name))
-              .toSorted(),
+            retainedIdentities.toSorted(),
           )
         : undefined;
-    const cachedUsage = syncedSkillsUsageCache.get(targetSkillsDir);
-    const manifestKey = manifest
-      ? resolveSyncedSkillsManifestKey(manifest, Object.keys(manifest.destinations).toSorted())
-      : undefined;
     if (
       expectedManifestKey &&
       manifestKey === expectedManifestKey &&
@@ -195,6 +276,7 @@ export async function syncWorkspaceSkills(params: {
       ...loadOptions,
       executionWorkspaceDir: skillRoots?.executionWorkspaceDir,
       executionWorkspaceFileHost,
+      matchesSnapshotSkill,
     });
     assertCurrent?.();
     const sourceVersion = getSkillsResourceVersion(sourceWorkspace);
@@ -219,8 +301,25 @@ export async function syncWorkspaceSkills(params: {
       identity: string;
       pin?: NonNullable<SkillSnapshot["librarySelections"]>[number];
     }> = [];
-    for (const entry of entries) {
-      const identity = resolveSyncedSkillIdentity(resolveSkillKey(entry), entry.skill.name);
+    for (const loaded of entries) {
+      const retained = isStandaloneSkill(loaded.skill)
+        ? retainedSkills.filter(
+            (skill) =>
+              skill.resourceRootIdentity !== undefined &&
+              matchesSkillSnapshotSource({ name: skill.name, source: skill }, loaded.skill),
+          )
+        : [];
+      const admitted =
+        retained.find(
+          (skill) => skill.resourceRootIdentity && "error" in skill.resourceRootIdentity,
+        ) ?? retained[0];
+      const entry = admitted
+        ? {
+            ...loaded,
+            skill: { ...loaded.skill, resourceRootIdentity: admitted.resourceRootIdentity },
+          }
+        : loaded;
+      const identity = resolveSyncedSkillIdentity(resolveSkillKey(entry), entry.skill);
       const pin = skillsSnapshot?.librarySelections?.find(
         (selection) => selection.name === entry.skill.name,
       );
@@ -515,6 +614,7 @@ export async function syncWorkspaceSkills(params: {
             : path.relative(entry.skill.baseDir, entry.skill.filePath),
         ),
         sourceFilePath: entry.skill.filePath,
+        fileHost: entry.skill.fileHost,
         resourceScope: entry.skill.resourceScope,
         skillFile: resolvedSkillFiles[index] ?? entry.skill.filePath,
         skillName: entry.skill.name,

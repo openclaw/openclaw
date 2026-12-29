@@ -312,6 +312,16 @@ export async function prepareSkillResourceDelivery(
         ? catalogSources.find((source) => canonicalizePath(source.sourcePath) === selected.path)
         : undefined)
     )?.entry;
+    const catalogCandidates = preparedCatalog
+      ? [preparedCatalog]
+      : snapshot.skills.filter(
+          (skill) =>
+            skill.source === undefined &&
+            (fileHost === "gateway"
+              ? skill.gatewayFilePath === selected.path ||
+                (selectedFileHost === undefined && skill.gatewayFilePath === undefined)
+              : skill.gatewayFilePath === undefined),
+        );
     const readSelection = copyExplicitSkillSelectionFileHost(selected, {
       ...selected,
       name:
@@ -322,39 +332,35 @@ export async function prepareSkillResourceDelivery(
           ? pathSyntax.basename(skillDir).trim()
           : selected.name),
     });
-    let loaded: Skill | null;
+    let loaded: Skill | null = null;
     try {
-      loaded = await (
-        fileHost === "gateway" ? localSkillResourceReader : getSourceReader()
-      ).resolveExplicitSkill(readSelection);
-      if (loaded) {
-        loaded = recordSkillFileHost({ ...loaded }, fileHost);
+      if (catalogCandidates.length > 0) {
+        loaded = await (
+          fileHost === "gateway" ? localSkillResourceReader : getSourceReader()
+        ).resolveExplicitSkill(readSelection);
+        if (loaded) {
+          loaded = recordSkillFileHost({ ...loaded }, fileHost);
+        }
       }
     } catch (error) {
       throw contextualizeSkillResourceError({ name: selected.name, baseDir: skillDir }, error);
     }
     library.assertCurrent();
-    const admitted = snapshot.skills.find(
-      (skill) =>
-        skill.name === loaded?.name &&
-        (preparedCatalog
-          ? skill === preparedCatalog
-          : fileHost === "gateway"
-            ? skill.gatewayFilePath === selected.path ||
-              (selectedFileHost === undefined && skill.gatewayFilePath === undefined)
-            : skill.gatewayFilePath === undefined),
-    );
+    const admitted = catalogCandidates.find((skill) => skill.name === loaded?.name);
     if (
       !loaded ||
       loaded.filePath !== selected.path ||
       !admitted ||
       candidates.some((skill) => skill.name === loaded.name)
     ) {
-      throw new Error(
+      const error = new Error(
         `Explicit skill no longer matches the prepared catalog: skill=${JSON.stringify(selected.name)} ` +
           `root=${JSON.stringify(skillDir)} path=${JSON.stringify(selected.path)}. ` +
           "Refresh skill selection and retry.",
       );
+      throw catalogCandidates.length === 0
+        ? contextualizeSkillResourceError({ name: selected.name, baseDir: skillDir }, error)
+        : error;
     }
     loaded.resourceScope = admitted.source?.resourceScope;
     candidates.push(loaded);
