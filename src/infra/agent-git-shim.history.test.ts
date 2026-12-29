@@ -802,6 +802,9 @@ it.skipIf(process.platform === "win32")(
       const tip = git(origin, ["rev-parse", "refs/heads/main"]).trim();
       const patch = ["show", "--format=", "-U0", tip];
       const gitExecPath = git(origin, ["--exec-path"]).trim();
+      const sibling = path.join(root, "nested", "sibling");
+      git(base, ["worktree", "add", "--detach", "--no-checkout", sibling]);
+      git(base, ["remote", "set-url", "origin", path.relative(linked, origin)]);
       const traceShow = async (name: string, args: string[], cwd = linked, offline = false) => {
         const trace = path.join(root, `show-${name}.trace`);
         const result = await invoke(args, cwd, {
@@ -837,6 +840,8 @@ it.skipIf(process.platform === "win32")(
         probes: 1,
       };
       expect(await traceShow("missing", patch)).toEqual(bounded);
+      const older = git(origin, ["rev-parse", `${tip}~3`]).trim();
+      expect(await traceShow("sibling", [...patch.slice(0, -1), older], sibling)).toEqual(bounded);
       expect(await traceShow("present", ["show", "--unified=0", "--format=", tip])).toEqual(
         bounded,
       );
