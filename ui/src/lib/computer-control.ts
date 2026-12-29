@@ -77,11 +77,14 @@ export class ComputerControlSession {
         this.saved = false;
         this.message = "off";
       }
-      if (
-        this.message === "off" &&
-        (this.offState === "off" || (source === "refresh" && this.desktop?.selection === "on"))
-      ) {
-        this.message = undefined;
+      if (this.message === "off" || (source === "refresh" && this.message === "unknown")) {
+        const refreshedOn =
+          source === "refresh" &&
+          this.desktop?.selection === "on" &&
+          (this.message === "off" || this.desktop.approval === "valid");
+        if (this.offState === "off" || refreshedOn) {
+          this.message = undefined;
+        }
       }
     } catch {
       if (this.generation === generation) {

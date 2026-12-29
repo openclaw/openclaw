@@ -318,6 +318,78 @@ it.each(receiptStates)(
   },
 );
 
+it.each(["off", "on"])(
+  "resolves an interrupted Off only on definitive explicit refresh: %s",
+  async (selection) => {
+    const on = {
+      desktop: {
+        ...desktopStatus.desktop,
+        selection: "on",
+        target: "interactive",
+        approval: "valid",
+        availability: "available",
+        actions: ["test", "off"],
+      },
+    };
+    const off = { desktop: { ...desktopStatus.desktop, selection: "off" } };
+    const status = vi
+      .fn()
+      .mockResolvedValueOnce(on)
+      .mockResolvedValueOnce(selection === "off" ? on : {})
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ desktop: { ...off.desktop, approval: "unknown", actions: [] } })
+      .mockResolvedValueOnce({
+        desktop: { ...on.desktop, approval: "missing", actions: ["setup", "off"] },
+      })
+      .mockResolvedValueOnce(selection === "off" ? off : on);
+    const current = source(
+      createTestGatewayClient(async (method: string) => {
+        if (method === "computer.status") {
+          return status();
+        }
+        if (method === "wizard.start") {
+          return {
+            sessionId: "stop",
+            done: false,
+            step: { id: "off", type: "confirm", message: "Disable Studio?" },
+          };
+        }
+        if (method === "wizard.next") {
+          return { done: true, status: "error", desktopOutcome: "unknown" };
+        }
+        return deviceSystemInfo;
+      }),
+    );
+    publish(current, { hello: desktopHello("operator.admin") });
+    const { page } = await mount(current.gateway);
+    const click = async (label: string) => {
+      await waitForPage(() => expect(findButton(page, label)?.disabled).toBe(false));
+      findButton(page, label)!.click();
+    };
+    await click("Turn off");
+    await click("Yes");
+    const warning = "The result is uncertain";
+    await waitForPage(() => expect(page.textContent).toContain(warning));
+    for (const expected of [
+      "Couldn’t read Computer Control status",
+      "Couldn’t check the previous local approval",
+      "This computer needs approval.",
+    ]) {
+      await click("Refresh Computer Control");
+      await waitForPage(() => expect(page.textContent).toContain(expected));
+      expect(page.textContent).toContain(warning);
+    }
+    await click("Refresh Computer Control");
+    await waitForPage(() =>
+      expect(page.textContent).toContain(
+        selection === "off" ? "Gateway desktop control is off." : "On · Available",
+      ),
+    );
+    expect(page.textContent).not.toContain(warning);
+    expect(status).toHaveBeenCalledTimes(6);
+  },
+);
+
 const offStates = [
   "manual",
   "managed",
