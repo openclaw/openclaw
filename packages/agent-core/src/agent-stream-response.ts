@@ -1,5 +1,6 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import {
+  finalAnswerPhaseAfterToolCalls,
   hasFinalAnswerAfterToolCalls,
   hasUnphasedAnswerBesideCommentary,
   isUnphasedText,
@@ -425,6 +426,7 @@ export async function streamAgentResponse(
         let lastHeldIndex = -1;
         let releasedText: Map<number, TextContent> | undefined;
         let streamedTurnId: string | undefined;
+        let emittedStopSnapshot = false;
 
         const remainingFragment = (message: AssistantMessage) =>
           committedContentCount === 0
@@ -479,9 +481,19 @@ export async function streamAgentResponse(
           return partialIndex;
         };
         const commitFragment = async (
-          fragment: AssistantMessage,
+          source: AssistantMessage,
           delivery?: "prefix" | "progress",
         ) => {
+          const fragment: AssistantMessage =
+            delivery &&
+            source.content.some((block) => block.type === "toolCall") &&
+            source.content.some((block) => block.type === "text")
+              ? {
+                  ...source,
+                  openclawSplitAnswer: true,
+                  ...(source.stopReason === "stop" ? { endTurn: false } : {}),
+                }
+              : source;
           let message = settleAnswer(fragment);
           if (partialIndex === undefined) {
             const index = await startFragment(message);
@@ -522,6 +534,9 @@ export async function streamAgentResponse(
           }
           partialIndex = undefined;
           newMessages.push(message);
+          if (emittedStopSnapshot && message.stopReason === "stop") {
+            return message;
+          }
           await emit({
             type: "message_end",
             message,
@@ -796,6 +811,11 @@ export async function streamAgentResponse(
             finalMessage.content.some(
               (item) => item.type === "toolCall" && !executedIds.has(item.id),
             );
+          const snapshotAnswer =
+            recoveryEnabled &&
+            result.stopReason === "stop" &&
+            (pendingTools || executedIds.size > 0) &&
+            finalAnswerPhaseAfterToolCalls(finalMessage) === "unphased";
           const heldToolResponse =
             recoveryEnabled &&
             (pendingTools || executedIds.size > 0) &&
@@ -808,10 +828,63 @@ export async function streamAgentResponse(
           const unfinished = canRecoverToolCalls && finalMessage.endTurn === false;
           const hold = unfinished || splitAtLastCall || shouldHoldForSettlement(result.content);
           const canFinish = hold && hasFinalAnswerAfterToolCalls(finalMessage);
-          if (pendingTools && !canFinish && partialIndex === undefined && !signal?.aborted) {
+          async function splitOffCalls(original: AssistantMessage) {
+            const boundary =
+              original.content.findLastIndex((block) => block.type === "toolCall") + 1;
+            const prefix = await commitFragment(
+              {
+                ...original,
+                stopReason: "toolUse",
+                content: original.content.slice(0, boundary),
+                usage: createEmptyTransportUsage(),
+              },
+              "prefix",
+            );
+            committedContentCount += boundary;
+            const tail: AssistantMessage = {
+              ...original,
+              content: original.content.slice(boundary),
+              stopReason: "stop",
+              openclawSplitAnswer: true,
+            };
+            return { prefix, tail };
+          }
+          if (
+            pendingTools &&
+            !snapshotAnswer &&
+            !canFinish &&
+            partialIndex === undefined &&
+            !signal?.aborted
+          ) {
             await startFragment(finalMessage);
           }
-          if (pendingTools && (canFinish || signal?.aborted)) {
+          if (snapshotAnswer) {
+            if (pendingTools) {
+              const { prefix, tail } = await splitOffCalls(finalMessage);
+              finalMessage = tail;
+              enqueueTools(prefix);
+            } else {
+              finalMessage = { ...finalMessage, openclawSplitAnswer: true };
+            }
+            commitAnswer = commitFragment;
+            if (hold && !splitAtLastCall && repeatDecision) {
+              await repeatDecision;
+            }
+            if (!splitAtLastCall && !responseHasDenial && !executionFailure && !signal?.aborted) {
+              if (partialIndex === undefined) {
+                await startFragment(finalMessage);
+              }
+              if (!signal?.aborted) {
+                emittedStopSnapshot = true;
+                await emit({
+                  type: "message_end",
+                  message: finalMessage,
+                  holdForToolSettlement: true,
+                });
+              }
+            }
+            await executions;
+          } else if (pendingTools && (canFinish || signal?.aborted)) {
             const original = finalMessage;
             commitAnswer = commitFragment;
             enqueueTools(original, async (hasDenial) => {
@@ -831,24 +904,7 @@ export async function streamAgentResponse(
                 finalMessage = await commitFragment(original);
                 return;
               }
-              const boundary =
-                original.content.findLastIndex((block) => block.type === "toolCall") + 1;
-              await commitFragment(
-                {
-                  ...original,
-                  stopReason: "toolUse",
-                  content: original.content.slice(0, boundary),
-                  usage: createEmptyTransportUsage(),
-                },
-                "prefix",
-              );
-              committedContentCount += boundary;
-              finalMessage = {
-                ...original,
-                content: original.content.slice(boundary),
-                stopReason: "stop",
-                openclawSplitAnswer: true,
-              };
+              finalMessage = (await splitOffCalls(original)).tail;
             });
             await executions;
           } else {

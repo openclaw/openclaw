@@ -105,14 +105,14 @@ export function hasUnphasedAnswerBesideCommentary(message: AssistantMessage): bo
   return commentary && answer;
 }
 
-export function hasFinalAnswerAfterToolCalls(
+export function finalAnswerPhaseAfterToolCalls(
   message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn">,
-): boolean {
+): "final_answer" | "unphased" | undefined {
   if (
     message.endTurn === false ||
     (message.stopReason !== "stop" && message.stopReason !== "toolUse")
   ) {
-    return false;
+    return undefined;
   }
   const lastCall = message.content.findLastIndex((block) => block.type === "toolCall");
   let answer = "";
@@ -134,7 +134,13 @@ export function hasFinalAnswerAfterToolCalls(
   const visible = answer.includes("<")
     ? stripReasoningTagsFromMarkdown(answer, { mode: "strict", scope: "all" })
     : answer;
-  return visible.trim().length > 0;
+  return visible.trim() ? (marked ? "final_answer" : "unphased") : undefined;
+}
+
+export function hasFinalAnswerAfterToolCalls(
+  message: Pick<AssistantMessage, "content" | "stopReason" | "endTurn">,
+): boolean {
+  return finalAnswerPhaseAfterToolCalls(message) !== undefined;
 }
 
 export function hasOnlyAssistantReasoningContent(message: AssistantTurnLike): boolean {

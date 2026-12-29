@@ -72,6 +72,7 @@ export {
   describeUnsupportedToolResultMedia,
   extractToolResultText,
   formatToolResultText,
+  restoreSplitResponses,
   isImageWithMediaPayload,
   sortPromptCacheToolsByName,
   splitSystemPromptRelocatableBoundary,

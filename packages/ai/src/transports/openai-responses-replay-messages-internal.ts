@@ -38,7 +38,6 @@ import {
   extractToolResultBlockText,
   extractToolResultText,
 } from "../providers/tool-result-text.js";
-import { restoreSplitResponses } from "../replay-turn-classification.js";
 import { transformMessages as transformTranscriptMessages } from "../transcript-transform.js";
 import { shortHash } from "../utils/hash.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
@@ -383,14 +382,10 @@ function convertResponsesMessagesWithStyle(
     }
     return `${normalizedCallId}|${normalizedItemId}`;
   };
-  const replayPlan = resolveOpenAIResponsesItemRecovery(
-    restoreSplitResponses(context.messages),
-    model,
-    {
-      sessionId: options?.sessionId,
-      mode: options?.replayMode,
-    },
-  );
+  const replayPlan = resolveOpenAIResponsesItemRecovery(context.messages, model, {
+    sessionId: options?.sessionId,
+    mode: options?.replayMode,
+  });
   if (replayPlan.anchor) {
     options?.onItemRecovery?.();
   }

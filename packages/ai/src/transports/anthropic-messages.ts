@@ -57,10 +57,7 @@ import {
   formatReplayToolResult,
   formatReplayToolResults,
 } from "../providers/tool-result-text.js";
-import {
-  restoreSplitResponses,
-  STREAM_ERROR_FALLBACK_TEXT,
-} from "../replay-turn-classification.js";
+import { STREAM_ERROR_FALLBACK_TEXT } from "../replay-turn-classification.js";
 import { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
 import { resolveAnthropicMessagesUrl } from "./anthropic-endpoint.js";
 import {
@@ -262,7 +259,7 @@ export async function buildAnthropicRequest(
   const cacheBreakpointOptOutMessageIndexes = new Set<number>();
   const transformed = managed
     ? getAiTransportHost().transformTransportMessages(
-        restoreSplitResponses(context.messages),
+        context.messages,
         model,
         normalizeAnthropicToolCallId,
         { preserveUnframedToolResults: preparedRequestSuffix.has(context) },

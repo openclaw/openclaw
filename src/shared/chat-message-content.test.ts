@@ -42,6 +42,22 @@ it.each(["The final answer.", "NO_REPLY"])(
   },
 );
 
+it("retains a pending tool lead as progress without reviving the unselected answer draft", () => {
+  const explicit = phasedText("Selected.", "final_answer", "answer");
+  const message = {
+    ...assistant([
+      { type: "text", text: "Checking." },
+      { type: "toolCall", id: "lookup", name: "lookup", arguments: {} },
+      { type: "text", text: "Unsent draft." },
+      explicit,
+    ]),
+    openclawSplitAnswer: true,
+    stopReason: "toolUse",
+  };
+  expect(extract(message, { phase: "commentary" })).toBe("Checking.\nSelected.");
+  expect(extract(message, { phase: "final_answer" })).toBeUndefined();
+});
+
 it.each(["The final answer.", "NO_REPLY"])(
   "keeps signed narration out of an unphased split answer: %s",
   (text) => {

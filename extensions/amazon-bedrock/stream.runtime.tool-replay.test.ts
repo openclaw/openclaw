@@ -3,7 +3,9 @@ import {
   ConversationRole,
   StopReason as BedrockStopReason,
 } from "@aws-sdk/client-bedrock-runtime";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runSplitToolResponse } from "../../test/helpers/split-tool-response.js";
 import type { BedrockOptions } from "./bedrock-options.js";
 import { bedrockModel, streamEvents } from "./bedrock.test-support.js";
 import { streamSimpleBedrock } from "./stream.runtime.js";
@@ -74,6 +76,45 @@ describe("Bedrock tool-result replay", () => {
       parameters: { type: "object", properties: {} },
     },
   ];
+
+  it("sends the split response before its result in Converse", async () => {
+    const [, continuation, followup] = await runSplitToolResponse(false);
+    const model = bedrockModel({});
+    const tools = [
+      { name: "lookup", description: "Look up a counter", parameters: Type.Object({}) },
+    ];
+    const expected = [
+      { role: "user", content: [{ text: "Check the counter." }] },
+      {
+        role: "assistant",
+        content: [
+          { text: "Checking the counter." },
+          { toolUse: { toolUseId: "lookup_1", name: "lookup", input: {} } },
+          { text: "The counter might be closed." },
+        ],
+      },
+      {
+        role: "user",
+        content: [{ toolResult: { toolUseId: "lookup_1", content: [{ text: "lookup result" }] } }],
+      },
+    ];
+    for (const [index, messages] of [continuation!, followup!].entries()) {
+      const saved = structuredClone(messages);
+      const input = await captureCommandInput(model, { messages, tools });
+      expect
+        .soft(input.messages)
+        .toMatchObject(
+          index === 0
+            ? expected
+            : [
+                ...expected,
+                { role: "assistant", content: [{ text: "Counter B is open." }] },
+                { role: "user", content: [{ text: "Where is it?" }] },
+              ],
+        );
+      expect(messages).toEqual(saved);
+    }
+  });
 
   it("drops model-bound opaque reasoning when switching between Claude models", async () => {
     const input = await captureCommandInput(

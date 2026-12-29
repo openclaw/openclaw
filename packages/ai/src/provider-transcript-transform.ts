@@ -8,7 +8,6 @@ import type {
   ProviderMessage,
   ProviderModel,
 } from "./provider-types.js";
-import { restoreSplitResponses } from "./replay-turn-classification.js";
 import { transformMessages } from "./transcript-transform.js";
 import type { Message, Model as CanonicalModel } from "./types.js";
 
@@ -36,7 +35,7 @@ export function transformProviderMessages<TApi extends Api>(
     input: model.input.filter((type) => type === "text" || type === "image"),
   };
   return transformMessages(
-    restoreSplitResponses(projectProviderMessages(messages, model)),
+    projectProviderMessages(messages, model),
     target,
     normalizeToolCallId,
     toolResultOrder,

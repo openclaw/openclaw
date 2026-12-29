@@ -2,7 +2,13 @@ import path from "node:path";
 import { createSessionProjection, reduceSessionProjection } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { runSplitToolResponse } from "../../test/helpers/split-tool-response.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { extractText } from "../../ui/src/lib/chat/message-extract.ts";
+import { extractToolCardsCached } from "../../ui/src/lib/chat/tool-cards.ts";
+import { resolveAssistantReplyPhase } from "../../ui/src/pages/chat/chat-assistant-reply.ts";
+import { buildChatItems } from "../../ui/src/pages/chat/chat-thread-build.ts";
+import { SessionManager } from "../agents/sessions/session-manager.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { composeTranscriptDisplay } from "../chat/transcript-display-position.js";
 import {
@@ -407,6 +413,99 @@ describe("chat.history cursor catch-up", () => {
     }
     expect(avatarUrls[1]).not.toBe(avatarUrls[0]);
   });
+
+  test.each([true, false])(
+    "reopens held pre-call text as progress (async=%s)",
+    async (asyncCall) => {
+      const { context, storePath } = await createCursorSession([]);
+      const scope = currentScope(storePath);
+      const manager = await SessionManager.openAsync(scope);
+      const requests = await runSplitToolResponse(asyncCall, async (message) => {
+        await manager.appendMessageAsync(message);
+      });
+      expect(requests).toHaveLength(3);
+      const reopened = (await SessionManager.openAsync(scope))
+        .getBranch()
+        .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+      expect.soft(reopened).toMatchObject([
+        { role: "user" },
+        {
+          role: "assistant",
+          content: [{ text: "Checking the counter." }, { type: "toolCall", id: "lookup_1" }],
+          stopReason: "toolUse",
+          openclawSplitAnswer: true,
+          usage: { totalTokens: 0 },
+        },
+        { role: "toolResult", toolCallId: "lookup_1" },
+        {
+          role: "assistant",
+          content: [{ text: "The counter might be closed." }],
+          endTurn: false,
+          usage: { totalTokens: 8 },
+        },
+        { role: "assistant", content: [{ text: "Counter B is open." }] },
+        { role: "user", content: expect.anything() },
+        { role: "assistant", content: [{ text: "It is near the entrance." }] },
+      ]);
+      const history = await callChat<History>(context, "chat.history");
+      expect(history.ok).toBe(true);
+      const messages = history.payload!.messages;
+      for (const persistCommentary of [false, true]) {
+        const items = buildChatItems({
+          paneId: "reopened",
+          sessionKey,
+          messages,
+          streamSegments: [],
+          toolMessages: [],
+          stream: null,
+          streamStartedAt: null,
+          showToolCalls: true,
+          persistCommentary,
+        });
+        const groups = items.flatMap((item) => (item.kind === "group" ? [item] : []));
+        const replies = groups
+          .filter((group) => group.role === "assistant")
+          .flatMap((group) => group.messages.map(({ message }) => message));
+        const progress = replies.filter(
+          (message) => resolveAssistantReplyPhase(message) === "commentary",
+        );
+        expect(
+          progress.map(extractText).filter((text) => text === "Checking the counter."),
+        ).toEqual(persistCommentary ? ["Checking the counter."] : []);
+        expect(
+          replies
+            .filter((message) => resolveAssistantReplyPhase(message) !== "commentary")
+            .flatMap((message) => extractText(message) || []),
+        ).toEqual(["Counter B is open.", "It is near the entrance."]);
+        expect(
+          groups.flatMap((group) =>
+            group.messages.flatMap(({ message }) => extractToolCardsCached(message)),
+          ),
+        ).toContainEqual(
+          expect.objectContaining({
+            name: "lookup",
+            callId: "lookup_1",
+            outputText: "lookup result",
+          }),
+        );
+      }
+      expect.soft(messages).toContainEqual(
+        expect.objectContaining({
+          openclawStreamFallback: expect.objectContaining({
+            replacementText: "Checking the counter.",
+          }),
+        }),
+      );
+      expect(messages).toContainEqual(
+        expect.objectContaining({
+          content: [expect.objectContaining({ type: "toolCall", id: "lookup_1" })],
+        }),
+      );
+      expect(messages).toContainEqual(
+        expect.objectContaining({ role: "toolResult", toolCallId: "lookup_1" }),
+      );
+    },
+  );
 
   test("keeps the recovered answer after a commentary reset and in the recap", async () => {
     const { context, storePath } = await createCursorSession();

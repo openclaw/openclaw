@@ -1044,6 +1044,99 @@ it.each([
   },
 );
 
+it.each(
+  [
+    {
+      name: "sends only the lookup-backed answer when an async draft first appears at stop",
+      terminal: false,
+    },
+    {
+      name: "delivers the stop-only independent answer once after a terminal async result",
+      terminal: true,
+    },
+  ].flatMap((testCase) => [false, true].map((streamed) => ({ ...testCase, streamed }))),
+)("$name (streamed prefix=$streamed)", async ({ terminal, streamed }) => {
+  const sent: string[] = [];
+  const { emit, subscription } = createSubscribedSessionHarness({
+    runId: "snapshot-lookup",
+    blockReplyBreak: "message_end",
+    onBlockReply: async ({ text }) => {
+      if (text) {
+        sent.push(text);
+      }
+    },
+  });
+  onTestFinished(() => subscription.unsubscribe());
+  const call = {
+    type: "toolCall" as const,
+    name: "lookup",
+    id: "lookup_1",
+    arguments: {},
+    async: true,
+  };
+  const prefix = makeAssistantMessage([call]);
+  const draft = { type: "text" as const, text: terminal ? "Independent." : "Unconfirmed." };
+  const answer = { type: "text" as const, text: "Confirmed." };
+  const executed: string[] = [];
+  const lookup = makeTool("lookup", executed);
+  const { agent, events, requests } = captureAgent(
+    [
+      {
+        ...lookup,
+        execute: async (...args) => ({ ...(await lookup.execute(...args)), terminate: terminal }),
+      },
+    ],
+    {
+      streamFn: () =>
+        requests.length === 1
+          ? completedResponse(
+              { ...prefix, stopReason: "stop", content: [call, draft] },
+              streamed
+                ? [
+                    { type: "start", partial: prefix },
+                    { type: "toolcall_end", contentIndex: 0, toolCall: call, partial: prefix },
+                  ]
+                : [],
+            )
+          : completedResponse(makeAssistantMessage([answer])),
+    },
+  );
+  setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+  agent.subscribe(async (event) => {
+    emit(event);
+    await subscription.waitForPendingEvents();
+  });
+  await agent.prompt("Check.");
+  await subscription.waitForPendingEvents();
+  expect(executed).toHaveLength(1);
+  expect(requests).toHaveLength(terminal ? 1 : 2);
+  expect(sent).toEqual([terminal ? draft.text : answer.text]);
+  const candidate = (message: (typeof agent.state.messages)[number]) =>
+    message.role === "assistant" &&
+    message.content.some((block) => block.type === "text" && block.text === draft.text);
+  const saved = agent.state.messages.filter(candidate);
+  expect(saved).toHaveLength(1);
+  expect(saved[0]).toMatchObject({
+    openclawSplitAnswer: true,
+    ...(terminal ? {} : { endTurn: false }),
+  });
+  expect(
+    isVisibleAssistantResultEventForRun(
+      { message: attachSessionTranscriptRunId(saved[0]!, "snapshot-lookup") },
+      "snapshot-lookup",
+    ),
+  ).toBe(terminal);
+  expect(
+    events.filter((event) => event.type === "message_end" && candidate(event.message)),
+  ).toHaveLength(1);
+  if (!terminal) {
+    expect(requests[1]).toContainEqual(saved[0]);
+    expect(requests[1]).toContainEqual(
+      expect.objectContaining({ role: "toolResult", toolCallId: call.id }),
+    );
+  }
+});
+
 it("keeps a signed chunk released before Stop interrupts text_delta", async () => {
   const sent: string[] = [];
   const { emit, subscription } = createSubscribedSessionHarness({

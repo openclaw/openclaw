@@ -1,6 +1,7 @@
 import type { Context } from "openclaw/plugin-sdk/llm";
 import { beforeEach, expect, it, vi } from "vitest";
 import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
+import { runSplitToolResponse } from "../../test/helpers/split-tool-response.js";
 import type { AppleFmNative, AppleFmResult } from "./native.js";
 import { createAppleFmStream } from "./stream.js";
 
@@ -40,6 +41,27 @@ it("bounds saved tool arguments before native replay without changing history", 
     messages: [{ content: [{ type: "toolCall", id: call.id, name: call.name }] }, messages[1]],
   });
   expect(JSON.stringify(messages) === stored).toBe(true);
+});
+
+it("replays a split provider response as one assistant turn before its result", async () => {
+  const [, continuation] = await runSplitToolResponse(false);
+  respond({ text: "Ready." });
+  expect((await (await run(model, { messages: continuation! })).result()).stopReason).toBe("stop");
+  expect(native.run.mock.lastCall?.[0]).toMatchObject({
+    messages: [
+      { role: "user" },
+      {
+        role: "assistant",
+        content: [
+          { text: "Checking the counter." },
+          { type: "toolCall", id: "lookup_1" },
+          { text: "The counter might be closed." },
+        ],
+        usage: { totalTokens: 8 },
+      },
+      { role: "toolResult", toolCallId: "lookup_1" },
+    ],
+  });
 });
 
 it("returns a typed tool call with measured usage", async () => {

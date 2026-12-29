@@ -2,6 +2,7 @@ import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-ent
 import {
   createPayloadPatchStreamWrapper,
   normalizeOpenAICompatibleReasoningReplay,
+  restoreSplitResponses,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
@@ -43,7 +44,7 @@ export function createVeniceStreamWrapper(
     > = [];
     let hasHistoricalSignature = false;
     const requiresUnsignedCallFallback = /^gemini-3(?:[.-]|$)/.test(model.id.trim().toLowerCase());
-    for (const message of context.messages) {
+    for (const message of restoreSplitResponses(context.messages)) {
       if (
         message.role !== "assistant" ||
         message.stopReason === "error" ||

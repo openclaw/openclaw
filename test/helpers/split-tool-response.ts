@@ -1,0 +1,58 @@
+import type { Message } from "@openclaw/llm-core";
+import {
+  captureAgent,
+  makeAssistantMessage,
+  makeCall,
+  makeTool,
+  reply,
+} from "../../packages/agent-core/src/agent-loop.test-support.js";
+import { setInternalToolRepeatPolicy } from "../../packages/agent-core/src/internal-hooks.js";
+
+export async function runSplitToolResponse(
+  asyncCall: boolean,
+  persist?: (message: Message) => Promise<void>,
+) {
+  const lead = { type: "text" as const, text: "Checking the counter." };
+  const draft = { type: "text" as const, text: "The counter might be closed." };
+  const answer = { type: "text" as const, text: "Counter B is open." };
+  const call = {
+    ...makeCall("lookup", "lookup_1"),
+    ...(asyncCall ? { async: true as const } : {}),
+  };
+  const partial = makeAssistantMessage([lead]);
+  const prefix = makeAssistantMessage([lead, call]);
+  const first = {
+    ...makeAssistantMessage([lead, call, draft]),
+    responseId: "first-response",
+    endTurn: true,
+    usage: { ...partial.usage, output: 8, totalTokens: 8 },
+  };
+  const { agent, requests } = captureAgent([makeTool("lookup")], {
+    streamFn: () =>
+      requests.length === 1
+        ? reply(first, [
+            { type: "start", partial },
+            { type: "text_end", contentIndex: 0, content: lead.text, partial },
+            { type: "toolcall_end", contentIndex: 1, toolCall: call, partial: prefix },
+          ])
+        : reply(
+            makeAssistantMessage([
+              requests.length === 2 ? answer : { type: "text", text: "It is near the entrance." },
+            ]),
+          ),
+  });
+  setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+  agent.subscribe(async (event) => {
+    if (
+      event.type === "message_end" &&
+      (event.message.role === "user" ||
+        event.message.role === "assistant" ||
+        event.message.role === "toolResult")
+    ) {
+      await persist?.(event.message);
+    }
+  });
+  await agent.prompt("Check the counter.");
+  await agent.prompt("Where is it?");
+  return requests;
+}

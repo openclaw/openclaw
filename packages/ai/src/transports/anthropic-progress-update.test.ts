@@ -144,7 +144,17 @@ describe("Anthropic progress updates", () => {
     const history = requests[2] ?? [];
     expect(history.at(-1)).toMatchObject({ operatorMessage: { turnScoped: true } });
     const original = history.findLast((message) => message.role === "assistant");
+    expect(original).toMatchObject({ stopReason: "toolUse", openclawSplitAnswer: true });
     expect(original?.content.at(-1)).toEqual(shownUpdate);
+    const stored = agent.state.messages.find(
+      (message) =>
+        message.role === "assistant" &&
+        message.content.some((block) => block.type === "toolCall" && block.id === "toolu_denied"),
+    );
+    expect(stored).toMatchObject({
+      openclawSplitAnswer: true,
+      content: [expect.objectContaining({ id: "toolu_denied" }), shownUpdate],
+    });
   });
 
   it("returns a shown progress update to Anthropic as its signed thinking block", async () => {

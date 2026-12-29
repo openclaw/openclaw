@@ -234,6 +234,44 @@ it.each(["SIG-READ", undefined])("pairs reused Gemini tool-call ids: %s", async 
   expect(messages[3]).toEqual(wireResult("call_0", "write result"));
 });
 
+it("pairs signatures from split call fragments with their single replayed Gemini batch", async () => {
+  const prefix = (id: string) =>
+    makeAgentAssistantMessage({
+      api: "openai-completions",
+      provider: "venice",
+      model: GEMINI_MODEL,
+      turnId: "one-turn",
+      stopReason: "toolUse",
+      content: [
+        { type: "toolCall", id, name: "read", arguments: {}, thoughtSignature: "sig-" + id },
+      ],
+    });
+  const payload = await patchPayload(
+    {
+      model: GEMINI_MODEL,
+      messages: [wireAssistant(["first", "read"], ["second", "read"])],
+    },
+    [
+      prefix("first"),
+      prefix("second"),
+      {
+        ...prefix("second"),
+        stopReason: "stop",
+        openclawSplitAnswer: true,
+        content: [{ type: "text", text: "Done." }],
+      },
+    ],
+  );
+  expect(payload.messages).toMatchObject([
+    {
+      tool_calls: [
+        { id: "first", thought_signature: "sig-first" },
+        { id: "second", thought_signature: "sig-second" },
+      ],
+    },
+  ]);
+});
+
 it("leaves unsigned Gemini 2.5 history unchanged", async () => {
   const payload = {
     model: "gemini-2.5-flash",

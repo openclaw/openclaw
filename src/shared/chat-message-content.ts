@@ -229,11 +229,15 @@ function inferredAnswerBlocks(message: unknown) {
     return undefined;
   }
   const blocks: Record<AssistantPhase, AssistantTextBlock[]> = { commentary: [], final_answer: [] };
-  for (const block of entry.content) {
+  const lastCall =
+    pending && !inferFinal
+      ? entry.content.findLastIndex((block) => asOptionalRecord(block)?.type === "toolCall")
+      : -1;
+  for (const [index, block] of entry.content.entries()) {
     if (!isAssistantTextBlock(block)) {
       continue;
     }
-    const phase = assistantBlockPhase(inferFinal, block);
+    const phase = index < lastCall ? "commentary" : assistantBlockPhase(inferFinal, block);
     if (phase) {
       blocks[pending ? "commentary" : phase].push(block);
     }

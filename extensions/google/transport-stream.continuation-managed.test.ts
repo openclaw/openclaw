@@ -1,4 +1,6 @@
+import { convertToLlm, runAgentLoop } from "openclaw/plugin-sdk/agent-core";
 import { withServer } from "openclaw/plugin-sdk/test-env";
+import { Type } from "typebox";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
 import { buildGoogleProvider } from "./provider-registration.js";
@@ -37,6 +39,117 @@ type ManagedCase = {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("Google continuation through managed HTTP", () => {
+  it("round-trips a split Gemini tool call and its replay metadata through managed HTTP", async () => {
+    vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", "0");
+    const thoughtSignature = "b3BhcXVlLnNpZy11cmxfc2FmZX4x";
+    const lead = { text: "Checking the counter." };
+    const call = { thoughtSignature, functionCall: { id: "call_1", name: "lookup", args: {} } };
+    const draft = { text: "The counter might be closed." };
+    const answer = { text: "Counter B is open." };
+    const user = { role: "user", parts: [{ text: "Check the counter." }] };
+    const followup = { role: "user", parts: [{ text: "Where is it?" }] };
+    const path =
+      "/v1/native/google-gemini/v1beta/models/gemini-3.5-flash:streamGenerateContent?alt=sse";
+    const replies = [[lead, call, draft], [answer], [{ text: "It is near the entrance." }]];
+    const requests: { method?: string; url?: string; contents: unknown }[] = [];
+    await withServer(
+      async (request, response) => {
+        const body: Buffer[] = [];
+        for await (const chunk of request) {
+          body.push(Buffer.from(chunk));
+        }
+        const parts = replies[requests.length];
+        requests.push({
+          method: request.method,
+          url: request.url,
+          contents: JSON.parse(Buffer.concat(body).toString()).contents,
+        });
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(frame({ candidates: [{ finishReason: "STOP", content: { parts } }] }));
+      },
+      async (origin) => {
+        const model = makeProviderModel("google-generative-ai", "clawrouter", "gemini-3.5-flash", {
+          baseUrl: `${origin}/v1/native/google-gemini/v1beta`,
+        });
+        const stream = buildGoogleProvider().createStreamFn?.({
+          provider: model.provider,
+          modelId: model.id,
+          model,
+        });
+        assert(stream);
+        const tool = {
+          name: "lookup",
+          label: "Lookup",
+          description: "Look up a counter",
+          parameters: Type.Object({}),
+          execute: async () => ({
+            content: [{ type: "text" as const, text: "lookup result" }],
+            details: {},
+          }),
+        };
+        const messages = await runAgentLoop(
+          [{ role: "user", content: "Check the counter.", timestamp: 0 }],
+          { systemPrompt: "", messages: [], tools: [tool] },
+          { model, convertToLlm, toolRepeatRecoveryAttempts: 1, getApiKey: () => "test-key" },
+          () => {},
+          undefined,
+          stream,
+        );
+        expect(messages).toMatchObject([
+          { role: "user" },
+          {
+            role: "assistant",
+            provider: model.provider,
+            model: model.id,
+            openclawSplitAnswer: true,
+            content: [
+              { type: "text", ...lead },
+              { type: "toolCall", id: "call_1", thoughtSignature },
+            ],
+          },
+          { role: "toolResult", toolCallId: "call_1", isError: false },
+          { role: "assistant", content: [{ type: "text", ...draft }] },
+          { role: "assistant", content: [{ type: "text", ...answer }], stopReason: "stop" },
+        ]);
+        const history = convertToLlm([
+          ...messages,
+          { role: "user", content: "Where is it?", timestamp: 1 },
+        ]);
+        const saved = structuredClone(history);
+        const result = await (
+          await stream(model, { messages: history, tools: [tool] }, { apiKey: "test-key" })
+        ).result();
+        expect(result.stopReason).toBe("stop");
+        expect(history).toEqual(saved);
+      },
+    );
+    const continuation = [
+      user,
+      { role: "model", parts: [lead, call, draft] },
+      {
+        role: "user",
+        parts: [
+          {
+            functionResponse: {
+              id: "call_1",
+              name: "lookup",
+              response: { output: "lookup result" },
+            },
+          },
+        ],
+      },
+    ];
+    expect(requests).toEqual([
+      { method: "POST", url: path, contents: [user] },
+      { method: "POST", url: path, contents: continuation },
+      {
+        method: "POST",
+        url: path,
+        contents: [...continuation, { role: "model", parts: [answer] }, followup],
+      },
+    ]);
+  });
+
   it.each<ManagedCase>([
     { name: "completed continuation", tail: "", error: undefined },
     {

@@ -17,6 +17,7 @@ import { withoutAnthropicProgressUpdateSignature } from "./providers/anthropic-p
 import {
   FAILED_ASSISTANT_REPLAY_TEXT,
   resolveFailedAssistantReplay,
+  restoreSplitResponses,
 } from "./replay-turn-classification.js";
 import { boundToolCallArgumentsForReplay } from "./tool-arguments-replay.js";
 import { OPENAI_RESPONSES_APIS } from "./transports/openai-responses-contracts.js";
@@ -232,7 +233,7 @@ function transformAssistant<TApi extends Api>(
 }
 
 export function transformMessages<TApi extends Api>(
-  messages: Message[],
+  recordedMessages: Message[],
   model: Model<TApi>,
   replay?:
     | ((id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string)
@@ -241,6 +242,7 @@ export function transformMessages<TApi extends Api>(
   toolArgumentReplay: "normalized" | "raw" = "normalized",
   immutable?: AiTransportHost["immutableData"],
 ): Message[] {
+  const messages = restoreSplitResponses(recordedMessages);
   const normalizeToolCallId = typeof replay === "function" ? replay : undefined;
   const preserveUnsignedThinking =
     typeof replay === "object" && replay.preserveUnsignedThinkingForApi === model.api;

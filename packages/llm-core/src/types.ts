@@ -428,8 +428,8 @@ export function isPendingSplitAnswer(message: {
 }): boolean {
   return (
     message.openclawSplitAnswer === true &&
-    (message.stopReason === "stop" || message.stopReason === "toolUse") &&
-    message.endTurn === false
+    (message.stopReason === "toolUse" ||
+      (message.stopReason === "stop" && message.endTurn === false))
   );
 }
 
