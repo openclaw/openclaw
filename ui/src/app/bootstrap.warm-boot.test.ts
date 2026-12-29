@@ -9,9 +9,11 @@ import { loadChatRoute } from "../pages/chat/route-loader.ts";
 import * as snapshots from "../pages/chat/session-snapshot-invalidation.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
+import { adoptBootComposer, retireBootComposer, takeBootComposer } from "./boot-composer.ts";
 import { clearBootRecords, type BootRecord } from "./boot-record.ts";
 import { makeBootRecord, makeBootRoster, makeLocation } from "./bootstrap.test-support.ts";
 import { bootstrapApplication as createApplication } from "./bootstrap.ts";
+import { canReloadControlUiDocument } from "./document-reload-guard.ts";
 import { createGatewayStoreTestStore } from "./gateway-store.test-support.ts";
 import * as gatewayStore from "./gateway-store.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
@@ -50,6 +52,14 @@ function seedBootRecord(overrides: Partial<BootRecord> = {}): BootRecord {
   const record = makeBootRecord(gatewayCredentialScope(loadSettings().gatewayUrl), overrides);
   localStorage.setItem(BOOT_RECORD_PREFIX + record.scope, JSON.stringify(record));
   return record;
+}
+function typeAtStartup() {
+  document.documentElement.setAttribute("data-openclaw-boot-chat", "");
+  const editor = document.body.appendChild(document.createElement("textarea"));
+  editor.id = "openclaw-boot-composer";
+  adoptBootComposer(true);
+  editor.value = "Keep this input";
+  return editor;
 }
 function captureRecoveryAccount(read: () => { scope?: string; profile?: string | null }) {
   window.history.replaceState({}, "", "/chat");
@@ -91,6 +101,8 @@ describe("warm boot profile validation", () => {
   afterEach(() => {
     activeRuntime?.stop();
     activeRuntime = undefined;
+    retireBootComposer();
+    document.documentElement.removeAttribute("data-openclaw-boot-chat");
     window.history.replaceState({}, "", previousUrl);
     clearBootRecords();
     vi.restoreAllMocks();
@@ -116,7 +128,10 @@ describe("warm boot profile validation", () => {
     expectDefaults(runtime, "per-sender", true);
   });
 
-  it("admits a previously signed-in trusted-proxy account before server connection", async () => {
+  it("uses saved agent identities but waits for the live Home key before opening chat", async () => {
+    const publish = captureGatewayConnection(() => ({
+      hello: { snapshot: { sessionDefaults: { mainKey: "orchard" } } },
+    }));
     window.history.replaceState({}, "", "/chat/main");
     persistSessionToken(loadSettings().gatewayUrl, "");
     seedBootRecord({
@@ -159,14 +174,17 @@ describe("warm boot profile validation", () => {
     expect(global.assistantName).toBe("Observatory");
     expect(global.assistantAvatar).toBeNull();
     expect(agents.state.agentsList).toBeNull();
-    expectDefaults(runtime);
+    expectDefaults(runtime, "per-sender", true);
     const signal = new AbortController().signal;
-    await expect(
-      loadChatRoute(runtime.context, makeLocation("/chat/main"), "chat", signal),
-    ).resolves.toMatchObject({ kind: "session", sessionKey: "agent:main:workspace" });
+    const home = loadChatRoute(runtime.context, makeLocation("/chat/main"), "chat", signal);
+    await vi.dynamicImportSettled();
     expect(request).not.toHaveBeenCalled();
     expect(agents.state.agentsList).toBeNull();
-    gateway.snapshot.phase = "connected";
+    publish("connected");
+    await expect(home).resolves.toMatchObject({
+      kind: "session",
+      sessionKey: "agent:main:orchard",
+    });
     expect(runtime.context.offlineSessionDefaults).toBeNull();
     expect(runtime.context.agentIdentity.get("main")).toBeNull();
     gateway.snapshot.phase = "reconnecting";
@@ -188,7 +206,7 @@ describe("warm boot profile validation", () => {
     expect(create("agent:main:topic").assistantName).not.toBe("Harbor");
   });
 
-  it("does not revive warm admission after pairing rejection followed by network loss", () => {
+  it.each(["test-token", "replacement"])("keeps revoked cache private on retry: %s", (token) => {
     window.history.replaceState({}, "", "/chat");
     const { scope } = seedBootRecord({ profileId: null });
     sessionStorage.setItem("retained-draft", "Keep this draft");
@@ -196,6 +214,7 @@ describe("warm boot profile validation", () => {
     vi.spyOn(gatewayStore, "createApplicationGateway").mockReturnValue(fixture.gateway);
     const runtime = bootstrapApplication();
     expect(runtime.warmBoot).toBe(true);
+    const editor = typeAtStartup();
     fixture.gateway.connect();
     fixture.current().testOptions.onClose?.({
       code: 4008,
@@ -209,8 +228,19 @@ describe("warm boot profile validation", () => {
       .testOptions.onClose?.({ code: 1006, reason: "network unavailable", willRetry: true });
     expect(fixture.gateway.snapshot.lastErrorCode).toBeNull();
     expect(runtime.warmBoot).toBe(false);
+    expect(editor.isConnected).toBe(true);
+    expect(canReloadControlUiDocument()).toBe(false);
+    expect(runtime.bootOwnerPending).toBe(true);
     expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBeNull();
     expect(sessionStorage.getItem("retained-draft")).toBe("Keep this draft");
+    fixture.gateway.connect({ token });
+    fixture.current().testOptions.onHello?.({
+      type: "hello-ok",
+      protocol: 1,
+      auth: { role: "operator", scopes: [], method: "token", recoveryScope: "other" },
+    });
+    expect(runtime.bootOwnerPending).toBe(false);
+    expect(takeBootComposer()?.text).toBe(token === "test-token" ? "Keep this input" : undefined);
   });
 
   it("keeps a version2 roster private until live discovery and retains that discovery on reconnect failure", async () => {
@@ -367,6 +397,28 @@ describe("warm boot profile validation", () => {
       }
     },
   );
+
+  it.each(["profile-a", "profile-b"])("holds startup input until %s is confirmed", (id) => {
+    window.history.replaceState({}, "", "/chat");
+    seedBootRecord();
+    const hello = { auth: { recoveryScope: "account" } };
+    let fields: object = { lastErrorCode: "CONTROL_UI_BUILD_MISMATCH" };
+    const publish = captureGatewayConnection(() => fields);
+    const runtime = bootstrapApplication();
+    const editor = typeAtStartup();
+    for (const phase of ["reload-required", "connected"] as const) {
+      publish(phase);
+      expect(editor.isConnected).toBe(true);
+      expect(canReloadControlUiDocument()).toBe(false);
+      expect(runtime.bootOwnerPending).toBe(true);
+      fields = { lastErrorCode: null, selfProfileFailed: true, hello };
+    }
+    fields = { selfProfileFailed: false, selfUser: { id } };
+    publish("connected");
+    expect(runtime.bootOwnerPending).toBe(false);
+    expect(takeBootComposer()?.text).toBe(id === "profile-a" ? "Keep this input" : undefined);
+    expect(canReloadControlUiDocument()).toBe(true);
+  });
 
   it("waits until the client resolves an omitted scope before retiring the saved account", () => {
     const { scope } = seedBootRecord({ recoveryScope: "account-a" });

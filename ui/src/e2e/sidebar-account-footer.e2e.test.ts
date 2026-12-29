@@ -278,13 +278,15 @@ suite.define(() => {
       });
       await page.reload();
       await gateway.waitForRequest("connect");
+      await gateway.setMethodDelay("sessions.list", "forever");
+      await gateway.resolveDeferred("connect");
       await sidebar.locator('aside.sidebar[data-snapshot-state="cached"]').waitFor();
       await sidebar.getByText("Exhibit inventory", { exact: true }).waitFor();
       await avatar.locator("img").waitFor();
       await capture("saved-connecting");
       expect(await account.getAttribute("aria-label")).toContain("Riley Morgan");
       expect(await readChrome()).toEqual(connected);
-      await gateway.resolveDeferred("connect");
+      await gateway.setMethodDelay("sessions.list", null);
       await waitForControlUiGatewayReady(page);
       await sidebar.locator('aside.sidebar[data-snapshot-state="live"]').waitFor();
       expect(await account.getAttribute("aria-label")).toContain("Riley Morgan");

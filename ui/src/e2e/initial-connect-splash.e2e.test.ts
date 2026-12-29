@@ -205,12 +205,12 @@ suite.define(() => {
     expect(
       await connection
         .locator(
-          ".gateway-mascot__figure, .gateway-mascot__ground, .mount-fallback__mascot-claw-left, .mount-fallback__mascot-claw-right, .mount-fallback__mascot-lids",
+          ".gateway-mascot__figure, .gateway-mascot__ground, .gateway-mascot__claw, .gateway-mascot__lids",
         )
         .evaluateAll((elements) =>
-          elements.every((element) => getComputedStyle(element).animationName === "none"),
+          elements.map((element) => getComputedStyle(element).animationName),
         ),
-    ).toBe(true);
+    ).toEqual(["none", "none", "none", "none", "none"]);
     await page.setViewportSize(viewport);
     await page.emulateMedia({ reducedMotion: "no-preference" });
 

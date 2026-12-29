@@ -27,6 +27,7 @@ suite.define(() => {
           sessionKey: firstKey,
           sessions: [parent, peer, child],
           heldMethods: ["connect"],
+          methodDelays: { "sessions.list": "forever" },
           authMethod: "token",
           authMode: "token",
           presenceUsers: [
@@ -49,14 +50,16 @@ suite.define(() => {
         );
         await gateway.waitForRequest("connect");
         await gateway.resolveDeferred("connect");
+        await gateway.setMethodDelay("sessions.list", null);
         await childRow.waitFor();
         await sidebar.and(page.locator('[data-snapshot-saved="true"]')).waitFor();
 
         await page.reload();
         await gateway.waitForRequest("connect");
+        await gateway.resolveDeferred("connect");
         await sidebar.and(page.locator('[data-snapshot-state="cached"]')).waitFor();
         await childRow.waitFor();
-        await gateway.resolveDeferred("connect");
+        await gateway.setMethodDelay("sessions.list", null);
         await sidebar.and(page.locator('[data-snapshot-state="live"]')).waitFor();
 
         const route = await holdModuleResponse(
@@ -69,6 +72,7 @@ suite.define(() => {
           });
           await route.request;
           await gateway.waitForRequest("connect");
+          await gateway.resolveDeferred("connect");
           await sidebar.and(page.locator('[data-snapshot-state="cached"]')).waitFor();
           await toggle.waitFor();
           await support.captureUiProof(suite, page, "sidebar-disclosure-reload.png");
@@ -77,7 +81,7 @@ suite.define(() => {
         } finally {
           route.release();
         }
-        await gateway.resolveDeferred("connect");
+        await gateway.setMethodDelay("sessions.list", null);
         await sidebar.and(page.locator('[data-snapshot-state="live"]')).waitFor();
         await ui.sessionRows(sidebar)(peerKey).locator('[aria-current="page"]').waitFor();
         expect(await toggle.getAttribute("aria-expanded")).toBe("false");

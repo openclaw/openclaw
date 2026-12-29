@@ -153,7 +153,12 @@ describe("Control UI document shell", () => {
     installShell(win, "__zod_globalConfig");
     expect(win.document.documentElement.getAttribute("data-openclaw-boot-route")).toBe(expected);
 
-    vi.stubGlobal("document", win.document);
+    const previousUrl = window.location.href;
+    const previousBase = document.documentElement.getAttribute(
+      "data-openclaw-control-ui-base-path",
+    );
+    window.history.replaceState(null, "", route);
+    document.documentElement.setAttribute("data-openclaw-control-ui-base-path", basePath);
     const mounted = mountSolid(() => createComponent(ConnectingSplash, { status: "Loading" }));
     try {
       expect(mounted.container.querySelector("main")?.dataset.route).toBe(expected);
@@ -162,7 +167,12 @@ describe("Control UI document shell", () => {
       );
     } finally {
       mounted.unmount();
-      vi.unstubAllGlobals();
+      window.history.replaceState(null, "", previousUrl);
+      if (previousBase === null) {
+        document.documentElement.removeAttribute("data-openclaw-control-ui-base-path");
+      } else {
+        document.documentElement.setAttribute("data-openclaw-control-ui-base-path", previousBase);
+      }
       win.frameElement?.remove();
     }
   });
@@ -172,6 +182,7 @@ describe("Control UI document shell", () => {
     { name: "fresh timing entry", timing: "navigate", hold: false },
     { name: "fresh legacy navigation", legacy: 0, hold: false },
     { name: "reload", nav: "reload", hold: true },
+    { name: "reload with a different Gateway", nav: "reload", hold: false, remote: true },
     { name: "reload with unreadable settings", nav: "reload", settings: "{", hold: true },
     { name: "history traversal", nav: "traverse", hold: true },
     { name: "unknown navigation", hold: true },
@@ -185,7 +196,7 @@ describe("Control UI document shell", () => {
     const query = test.recovery ? "?openclaw_mount_recovery=1700000000000" : "";
     const win = createIsolatedWindow("https://gateway.example.test/chat/main/saved" + query);
     onTestFinished(() => win.frameElement?.remove());
-    const scope = "wss://gateway.example.test";
+    const scope = test.remote ? "wss://other.example.test" : "wss://gateway.example.test";
     Object.assign(win, { navigation: test.nav && { activation: { navigationType: test.nav } } });
     if (test.settings) {
       win.localStorage.setItem("openclaw.control.settings.v1:" + scope, test.settings);
@@ -202,7 +213,7 @@ describe("Control UI document shell", () => {
     win.localStorage.setItem("openclaw.control.bootRecord.v1:" + scope, "{}");
     installShell(win, "__zod_globalConfig");
     const root = win.document.documentElement;
-    expect(root.getAttribute("data-openclaw-boot-route")).toBe("chat");
+    expect(root.hasAttribute("data-openclaw-boot-reload")).toBe(test.hold || test.remote === true);
     expect(root.getAttribute("data-openclaw-warm-frame")).toBe(test.hold ? "holding" : null);
   });
 

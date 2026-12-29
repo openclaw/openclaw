@@ -1,5 +1,6 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { sessionCapRequiresHomeConfirmation } from "../lib/sessions/home-session.ts";
+import { retireBootComposer } from "./boot-composer.ts";
 import {
   clearBootRecords,
   retirePendingBootRecord,
@@ -30,6 +31,7 @@ export function subscribeWarmBootConnection(
 ) {
   let connectionRevision = gateway.connectionRevision;
   let pendingBoot = record;
+  let awaitingOwner = record;
   let retainedScope = record?.recoveryScope;
   let admittedOwner = record ? bootRecordOwner(record) : undefined;
   const stopRetirement = subscribeBootRecordChanges(
@@ -79,11 +81,6 @@ export function subscribeWarmBootConnection(
     },
   );
   const stopConnection = gateway.subscribe((snapshot) => {
-    const retrying =
-      snapshot.phase === "connecting" &&
-      snapshot.lastErrorCode === "UNAVAILABLE" &&
-      !snapshot.lastErrorPairing &&
-      !snapshot.client?.offlineRecoveryRetired;
     if (gateway.connectionRevision !== connectionRevision) {
       if (admittedOwner) {
         onRejected();
@@ -93,11 +90,7 @@ export function subscribeWarmBootConnection(
       retainedScope = undefined;
       admittedOwner = undefined;
     }
-    if (
-      pendingBoot &&
-      (snapshot.lastErrorAuthReason ||
-        (snapshot.lastErrorCode !== null && snapshot.lastErrorCode !== "GATEWAY_BUSY" && !retrying))
-    ) {
+    if (pendingBoot && (snapshot.lastErrorAuthReason || snapshot.lastErrorPairing)) {
       onRejected();
       if (admittedOwner) {
         clearBootRecords(gatewayCredentialScope(gateway.connection.gatewayUrl), admittedOwner);
@@ -113,6 +106,18 @@ export function subscribeWarmBootConnection(
     const scopeMismatch = previousScope !== undefined && previousScope !== retainedScope;
     const legacy = pendingBoot?.recoveryScope ? null : pendingBoot;
     const profile = snapshot.selfUser && snapshot.selfUser.id;
+    if (awaitingOwner && (awaitingOwner.recoveryScope || profile !== undefined)) {
+      const auth = resolveBootRecordAuth(snapshot.hello?.auth, gateway.connection.token);
+      const same = awaitingOwner.recoveryScope
+        ? awaitingOwner.recoveryScope === retainedScope
+        : awaitingOwner.profileId === profile &&
+          (profile !== null ||
+            sameBootRecordOwner(bootRecordOwner(awaitingOwner), auth ?? undefined));
+      if (!same || awaitingOwner.scope !== gatewayCredentialScope(gateway.connection.gatewayUrl)) {
+        retireBootComposer();
+      }
+      awaitingOwner = null;
+    }
     if (!scopeMismatch && legacy && profile === undefined && !snapshot.selfProfileFailed) {
       return;
     }
@@ -134,7 +139,7 @@ export function subscribeWarmBootConnection(
     stopRetirement();
     stopConnection();
   };
-  stop.pending = () => pendingBoot !== null;
+  stop.pending = () => awaitingOwner !== null;
   return stop;
 }
 

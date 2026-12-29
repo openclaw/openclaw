@@ -19,6 +19,7 @@ export function createShellViewCallbacks(host: {
         gateway.connect();
       }
     },
+    retryProfile: () => void host.context?.gateway.loadSelfProfile().catch(() => undefined),
     toggleSidebar: () => host.toggleNavigationSurface(),
     updateSidebarEntries: (entries: string[]) =>
       host.context?.navigation.update({ sidebarEntries: entries }),

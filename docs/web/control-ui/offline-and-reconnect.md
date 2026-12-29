@@ -82,11 +82,8 @@ An unreachable Gateway shows **Gateway unreachable** guidance.
 
 ## Warm reload
 
-A new or reloaded tab waits for the Gateway to confirm your account before
-showing saved content. Offline access applies only to a tab that already connected.
-
-After a successful sign-in, the browser can reopen its cached sidebar,
-conversation, and drafts while the Gateway is unreachable. This works for token,
+Keep a connected tab open to retain access to its sidebar,
+conversation, and drafts if the Gateway becomes unreachable. This works for token,
 device-token, trusted-proxy, Tailscale, and password sign-ins. Passwords are never
 saved.
 
@@ -198,7 +195,8 @@ If the app cannot start, it retries up to three times, then offers **Try again**
 
 After your first visit, reloading a built-in page can open it from the browser cache
 when the Gateway is unreachable. The browser tries the network first and falls back
-after 10 seconds.
+after 10 seconds. A new or reloaded tab can show the interface, but it needs a
+connection to confirm your account before showing saved sessions, messages, or drafts.
 
 While the browser is idle, it also caches the rest of the built-in interface. It
 skips this on Save-Data and 2G connections. It does not cache language files other than
@@ -208,7 +206,7 @@ Keeping a tab open is the most reliable way to work through outages.
 ## Fresh visits during Gateway downtime
 
 A stopped Gateway cannot serve a page. A browser that already has the
-[cached shell](#offline-page-reload) still works; a first visit, cleared cache,
+[cached shell](#offline-page-reload) can show the interface. A first visit, cleared cache,
 or unavailable storage needs a server that is still running.
 
 If you already run a reverse proxy, it can serve a holding page while the Gateway

@@ -200,6 +200,10 @@ suite.define(() => {
             expect(await saveScroll(inputOffset)).toBe(inputOffset);
             await page.reload();
             await gateway.waitForRequest("connect");
+            await page.locator("openclaw-app-shell").waitFor({ state: "attached" });
+            expect(await page.locator("aside.sidebar").count()).toBe(0);
+            await gateway.setMethodDelay("sessions.list", "forever");
+            await gateway.resolveDeferred("connect");
             await page.locator('aside.sidebar[data-snapshot-state="cached"]').waitFor();
             await page.evaluate(() => Reflect.get(window, "__sidebarPresentation").nextFrame());
             expect(
@@ -207,14 +211,14 @@ suite.define(() => {
             ).toBe(0);
             expect(
               await evaluateControlUiContext(page, (app) => app.gateway.snapshot.hello),
-            ).toBeNull();
+            ).not.toBeNull();
             const artifact = `${hasTouch ? "coarse" : "fine"}-${face}-${inputOffset}`;
             if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
               await page
                 .locator("aside.sidebar")
                 .screenshot({ path: path.join(suite.artifactDir, `${artifact}-cached.png`) });
             }
-            await gateway.resolveDeferred("connect");
+            await gateway.setMethodDelay("sessions.list", null);
             await page
               .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
               .waitFor();

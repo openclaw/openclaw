@@ -382,7 +382,7 @@ suite.define(() => {
     const blockers = page.locator(
       ".gateway-connection-view:visible, .connect-splash__status:visible, .agent-chat__composer-status-text:visible",
     );
-    const composer = pane.locator(".agent-chat__composer-combobox").locator("textarea");
+    const composer = pane.locator(".agent-chat__composer-combobox textarea");
     const expectDraft = async (value: string) => {
       expect(
         await composer.evaluate((field, options) => field.checkVisibility(options), visibility),
@@ -406,11 +406,8 @@ suite.define(() => {
     await expectWaiting(edited);
     if (retry) {
       await gateway.deferNext("connect");
-      await gateway.rejectDeferred("connect", {
-        code: "UNAVAILABLE",
-        message: "Temporary interruption",
-        retryable: true,
-      });
+      const failure = { code: "UNAVAILABLE", message: "Temporary interruption", retryable: true };
+      await gateway.rejectDeferred("connect", failure);
       await gateway.waitForRequest("connect", { after: 1 });
       expect(await boot.count()).toBe(1);
       await expectWaiting(edited);

@@ -114,13 +114,10 @@ async function prepareWarmPage(page: Page, holdConfirmation = false) {
     const asset = fixture.assets.get(new URL(route.request().url()).pathname);
     return asset ? route.fulfill(asset) : route.fallback();
   });
+  const deferredMethods = holdConfirmation ? ["connect"] : [];
   const gateway = await installMockGateway(
     page,
-    {
-      ...fixture.scenario,
-      awaitInitialRoster: false,
-      deferredMethods: holdConfirmation ? ["connect"] : [],
-    },
+    { ...fixture.scenario, awaitInitialRoster: false, deferredMethods },
     {
       requestHandlers: {
         "cron.list": (params) => fixture.listCronJobs(isRecord(params) ? params : {}),
@@ -399,6 +396,7 @@ suite.define(() => {
       await gateway.resolveDeferred("connect");
       await page.clock.runFor(100);
       expect((await readSurface(page)).routeError).toBe(true);
+      expect((await readSurface(page)).transcript).toBe(false);
     });
   });
 

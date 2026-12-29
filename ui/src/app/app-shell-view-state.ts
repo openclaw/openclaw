@@ -123,6 +123,8 @@ export function readShellView(host: ShellViewHost) {
     historyRecovering,
   );
   const presentationScope = gatewayPresentationScope(context.gateway);
+  const awaitingBootOwner =
+    runtime.bootOwnerPending || (runtime.warmBoot && !presentationScope.readyOnce);
   const initialConnection =
     !runtime.warmBoot &&
     !presentationScope.readyOnce &&
@@ -310,7 +312,7 @@ export function readShellView(host: ShellViewHost) {
     catalogOpenTarget: normalizeCatalogOpenTarget(uiSettings.catalogOpenTarget),
     sidebarEntries: navigationSnapshot.sidebarEntries,
     get navigationVisible() {
-      return !navigationSurfaceHidden();
+      return !awaitingBootOwner && !navigationSurfaceHidden();
     },
     get navigationCollapsed() {
       return navCollapsed();
@@ -423,8 +425,7 @@ export function readShellView(host: ShellViewHost) {
   return {
     readOnlyConfigNotice,
     nowMs: Date.now(),
-    awaitingBootOwner:
-      runtime.warmBoot && (runtime.bootOwnerPending || !presentationScope.readyOnce),
+    awaitingBootOwner,
     bootError: host.routeState.routeError,
     routeReady: host.routeState.routeId !== undefined || host.routeState.routeFailed,
     initialGatewayConnection,

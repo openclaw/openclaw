@@ -4177,7 +4177,7 @@ html.openclaw-native-web-chrome
 .gateway-mascot[data-pose="updated"] {
   --mascot-gy: -1px;
 }
-.gateway-mascot[data-pose="updated"] .mount-fallback__mascot-lids {
+.gateway-mascot[data-pose="updated"] .gateway-mascot__lids {
   animation: gateway-mascot-blink-once 0.9s 0.5s linear 1 both;
 }
 .gateway-mascot[data-pose="busy"] .gateway-mascot__figure {
@@ -4186,16 +4186,16 @@ html.openclaw-native-web-chrome
 .gateway-mascot[data-pose="busy"] .gateway-mascot__ground {
   animation: mount-fallback-ground 2.6s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
 }
-.gateway-mascot[data-pose="busy"] .mount-fallback__mascot-claw-left {
+.gateway-mascot[data-pose="busy"] .gateway-mascot__claw--left {
   animation: mount-fallback-pinch-left 2.6s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
 }
-.gateway-mascot[data-pose="busy"] .mount-fallback__mascot-claw-right {
+.gateway-mascot[data-pose="busy"] .gateway-mascot__claw--right {
   animation: mount-fallback-pinch-right 2.6s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate;
 }
-.gateway-mascot[data-pose="busy"] .mount-fallback__mascot-eyes {
+.gateway-mascot[data-pose="busy"] .gateway-mascot__eyes {
   animation: mount-fallback-gaze 4.8s cubic-bezier(0.45, 0, 0.2, 1) infinite;
 }
-.gateway-mascot[data-pose="busy"] .mount-fallback__mascot-lids {
+.gateway-mascot[data-pose="busy"] .gateway-mascot__lids {
   animation: mount-fallback-blink 4.8s linear infinite;
 }
 @keyframes gateway-mascot-blink-once {
@@ -4209,14 +4209,13 @@ html.openclaw-native-web-chrome
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .gateway-mascot[data-pose="busy"] .mount-fallback__mascot-eyes {
+  .gateway-mascot[data-pose="busy"] .gateway-mascot__eyes {
     animation-duration: 12s;
   }
   .gateway-mascot[data-pose] .gateway-mascot__figure,
   .gateway-mascot[data-pose] .gateway-mascot__ground,
-  .gateway-mascot[data-pose] .mount-fallback__mascot-claw-left,
-  .gateway-mascot[data-pose] .mount-fallback__mascot-claw-right,
-  .gateway-mascot[data-pose] .mount-fallback__mascot-lids {
+  .gateway-mascot[data-pose] .gateway-mascot__claw,
+  .gateway-mascot[data-pose] .gateway-mascot__lids {
     animation: none;
   }
 }

@@ -19,6 +19,7 @@ import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.
 
 type ShellDocumentTitleState = {
   activeSessionKey: string;
+  shellElement: HTMLElement;
   routeState: { routeId?: RouteId };
   runtime?: { context: ApplicationContext };
   syncDocumentTitle: () => void;
@@ -81,6 +82,7 @@ async function createConnectedSessionShell() {
 describe("OpenClaw shell document title", () => {
   function createShell(context?: ApplicationContext): ShellDocumentTitleState {
     const shell = createShellOwner() as unknown as ShellDocumentTitleState;
+    shell.shellElement = document.body.appendChild(document.createElement("div"));
     if (context) {
       shell.runtime = { context };
     }

@@ -157,10 +157,8 @@ async function waitForPersistedWarmState(page: Page): Promise<void> {
 function watchSavedAccount(markers: string[]) {
   let exposed = false;
   const sample = () => {
-    const inputs = document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
-      "input,textarea",
-    );
-    const values = Array.from(inputs, (field) => field.value);
+    type Field = HTMLInputElement | HTMLTextAreaElement;
+    const values = Array.from(document.querySelectorAll<Field>("input,textarea"), (el) => el.value);
     const text = [document.title, document.body?.textContent, ...values].join(" ");
     exposed ||= markers.some((marker) => text.includes(marker));
   };
@@ -632,13 +630,8 @@ suite.define(() => {
             expect.objectContaining({ user: expect.objectContaining({ id: "profile-a" }) }),
           ]),
         );
-        await page.addInitScript(watchSavedAccount, [
-          transcriptText,
-          "Cached only session",
-          currentRow.label,
-          "Remembered model",
-          savedDraft,
-        ]);
+        const labels = [currentRow.label, "Cached only session", "Remembered model"];
+        await page.addInitScript(watchSavedAccount, [...labels, transcriptText, savedDraft]);
 
         if (profile === "legacy-rail") {
           const { records } = await page.evaluate<
@@ -723,11 +716,7 @@ suite.define(() => {
         if (profile === "offline") {
           await gateway.setOnline(false);
           await page.reload();
-          await page
-            .locator('.gateway-connection-view[data-connection-state="reconnecting"]')
-            .waitFor();
-          await capture("warm-offline-before-socket.png");
-          await expectUnconfirmedShell(page);
+          await page.locator('.connect-splash [data-connection-state="reconnecting"]').waitFor();
           expect(
             await page.evaluate(() =>
               JSON.parse(sessionStorage.getItem("openclaw.identity-proof.placeholders") ?? "null"),
@@ -735,6 +724,8 @@ suite.define(() => {
           ).toEqual([]);
           expect(await gateway.getRequests("connect")).toEqual([]);
           expect(await gateway.getRequests("chat.send")).toEqual([]);
+          await capture("warm-offline-before-socket.png");
+          await expectUnconfirmedShell(page);
           return;
         }
         if (profile === "matching") {
@@ -768,8 +759,16 @@ suite.define(() => {
           });
         }
         await page.reload({ waitUntil: "commit" });
+        await (profile === "matching"
+          ? page.waitForFunction(() => Reflect.get(window, "warmChallengeHeld"))
+          : gateway.waitForRequest("connect"));
+        expect(await gateway.getRequests("sessions.list")).toEqual([]);
+        expect(await gateway.getRequests("chat.startup")).toEqual([]);
+        if (profile === "trusted-proxy") {
+          await capture("bootstrap-before-hello.png");
+          expect(bootstrapRequests).toBe(0);
+        }
         if (profile === "matching") {
-          await page.waitForFunction(() => Reflect.get(window, "warmChallengeHeld"));
           expect(await gateway.getRequests("connect")).toEqual([]);
           expect(await gateway.getSocketCount()).toBe(1);
           await page.evaluate(() =>
@@ -777,12 +776,6 @@ suite.define(() => {
           );
         }
         const connect = await gateway.waitForRequest("connect");
-        expect(await gateway.getRequests("sessions.list")).toEqual([]);
-        expect(await gateway.getRequests("chat.startup")).toEqual([]);
-        if (profile === "trusted-proxy") {
-          await capture("bootstrap-before-hello.png");
-          expect(bootstrapRequests).toBe(0);
-        }
         await capture(`warm-${profile}-before-hello.png`);
 
         await gateway.setSessionsListResponse({

@@ -120,6 +120,7 @@
               signals.length > 0 &&
               signals.every((type) => ["push", "replace", "navigate", 0].includes(type));
           } catch (e) {}
+          if (!freshNavigation) root.toggleAttribute("data-openclaw-boot-reload", true);
           if (
             !freshNavigation &&
             bootRoute === "chat" &&
@@ -1500,10 +1501,6 @@
     <svg width="0" height="0" aria-hidden="true" focusable="false" style="position: absolute">
       <defs>
         <!-- control-ui-status-sidebar-brand -->
-        <linearGradient id="mount-fallback-mascot-shell" x2="100%" y2="100%">
-          <stop stop-color="#ff4d4d" />
-          <stop offset="100%" stop-color="#991b1b" />
-        </linearGradient>
         <g id="openclaw-wordmark-letters">
           <path
             d="M385 -10Q219 -10 122 84Q25 178 25 335Q25 492 122 586Q219 680 385 680Q554 680 651.5 586.5Q749 493 749 335Q749 177 651.5 83.5Q554 -10 385 -10ZM229 179Q274 134 385 134Q496 134 542.5 179Q589 224 589 335Q589 446 542.5 491Q496 536 385 536Q274 536 229 491Q184 446 184 335Q184 224 229 179Z"
@@ -1656,12 +1653,19 @@
           <div class="mount-fallback__panel" tabindex="-1">
             <span class="mount-fallback__mascot" aria-hidden="true"
               ><span class="mount-fallback__mascot-ground"></span
-              ><svg
-                id="boot-mascot"
-                class="mount-fallback__mascot-figure"
-                viewBox="-2 2 124 112"
-                focusable="false"
-              >
+              ><svg class="mount-fallback__mascot-figure" viewBox="-2 2 124 112" focusable="false">
+                <defs>
+                  <linearGradient
+                    id="mount-fallback-mascot-shell"
+                    x1="0%"
+                    y1="0%"
+                    x2="100%"
+                    y2="100%"
+                  >
+                    <stop offset="0%" stop-color="#ff4d4d" />
+                    <stop offset="100%" stop-color="#991b1b" />
+                  </linearGradient>
+                </defs>
                 <g fill="none" stroke="#ff4d4d" stroke-width="3" stroke-linecap="round">
                   <path d="M45 15 Q35 5 30 8" />
                   <path d="M75 15 Q85 5 90 8" />

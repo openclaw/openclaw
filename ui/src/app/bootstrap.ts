@@ -34,7 +34,7 @@ import { ControlUiPluginRuntime } from "../plugins/control-ui-runtime.ts";
 import { createAgentSelectionCapability } from "./agent-selection.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import { AssistantDock } from "./assistant-dock.ts";
-import { finishBootFrame, retireBootComposer } from "./boot-composer.ts";
+import { finishBootFrame } from "./boot-composer.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
@@ -170,9 +170,6 @@ export function bootstrapApplication(
   const stopWarmBootConnection = ownsWarmBoot
     ? subscribeWarmBootConnection(gateway, bootRecord, () => {
         warmBoot = false;
-        if (bootRecord) {
-          retireBootComposer();
-        }
         finishBootFrame();
       })
     : undefined;
@@ -541,9 +538,13 @@ export function bootstrapApplication(
     connectionBootstrap,
     agents,
     get offlineSessionDefaults() {
-      return warmBoot && gateway.connectionRevision === warmBootConnectionRevision
-        ? (bootRecordPersistence?.readSessionDefaults() ?? null)
-        : null;
+      const defaults =
+        warmBoot && gateway.connectionRevision === warmBootConnectionRevision
+          ? (bootRecordPersistence?.readSessionDefaults() ?? null)
+          : null;
+      return defaults && stopWarmBootConnection?.pending()
+        ? { ...defaults, homeRequiresConfirmation: true }
+        : defaults;
     },
     agentIdentity: createAgentIdentityCapability(gateway, bootRecordPersistence?.readAgentIdentity),
     agentSelection,

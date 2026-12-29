@@ -1056,30 +1056,41 @@ it("releases auto-collapse on entry to Chat only when no right dock stays", asyn
 });
 
 it("holds saved chat until the first confirmed connection, not an ordinary reconnect", async () => {
-  const { runtime, gateway, refresh, query } = await mountShell();
+  const { runtime, gateway, refresh, query, route } = await mountShell();
   vi.spyOn(runtime, "warmBoot", "get").mockReturnValue(true);
-  const publish = gateway();
+  const setSnapshot = gateway();
+  const publish = (patch: Parameters<typeof setSnapshot>[0]) => {
+    setSnapshot(patch);
+    refresh();
+  };
   const connect = vi.spyOn(runtime.context.gateway, "connect").mockImplementation(() => {});
   const retry = () => query<HTMLButtonElement>(".gateway-connection-view .btn.primary");
   for (const phase of ["connecting", "offline"] as const) {
     const reconnectAt = phase === "offline" ? Date.now() + 1000 : undefined;
     publish({ phase, offlineStable: true, reconnectAt });
-    refresh();
     expect(query('.connect-splash [data-connection-state="reconnecting"]')).not.toBeNull();
     expect(retry()).toBeNull();
     expect(query(".shell")).toBeNull();
   }
   publish({ phase: "offline", offlineStable: true });
-  refresh();
   retry()?.click();
   expect(connect).toHaveBeenCalledOnce();
   expect(query(".shell")).toBeNull();
+  route("usage");
+  expect(query(".shell")).not.toBeNull();
+  expect(query("openclaw-app-sidebar")).toBeNull();
+  route("chat");
+  const pending = vi.spyOn(runtime, "bootOwnerPending", "get").mockReturnValue(true);
+  const profile = vi.spyOn(runtime.context.gateway, "loadSelfProfile").mockResolvedValue(null);
+  publish({ phase: "connected", selfProfileFailed: true });
+  expect(query(".shell")).toBeNull();
+  query<HTMLButtonElement>(".connect-splash .lazy-view-error__action")?.click();
+  expect(profile).toHaveBeenCalledOnce();
+  pending.mockReturnValue(false);
   publish({ phase: "connected" });
-  refresh();
   const shell = query(".shell");
   expect(shell).not.toBeNull();
   publish({ phase: "reconnecting", offlineStable: true });
-  refresh();
   expect(query(".shell")).toBe(shell);
 });
 

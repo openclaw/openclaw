@@ -94,6 +94,8 @@ suite.define(() => {
               requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
             }),
         );
+        await nextGateway.setMethodDelay("sessions.list", "forever");
+        await nextGateway.resolveDeferred("connect");
         await next.locator("aside.sidebar").waitFor();
         if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           await next.screenshot({
@@ -109,8 +111,9 @@ suite.define(() => {
         ).toBe("chip");
         expect(await next.locator(".sidebar-agent-card__main").count()).toBe(1);
         expect(await next.locator(".sidebar-agent-roster").count()).toBe(0);
-        await nextGateway.resolveDeferred("connect");
+        await nextGateway.setMethodDelay("sessions.list", null);
         await next.locator('aside.sidebar[data-snapshot-state="live"]').waitFor();
+        await next.locator('aside.sidebar[data-snapshot-saved="true"]').waitFor();
         expect(await next.locator(".sidebar-agent-card__main").count()).toBe(1);
       },
     );

@@ -349,6 +349,8 @@ suite.define(() => {
         });
         await page.reload();
         await gateways[0]!.waitForRequest("connect");
+        await gateways[0]!.setMethodDelay("sessions.list", "forever");
+        await gateways[0]!.resolveDeferred("connect");
         await page.locator('aside.sidebar[data-snapshot-state="cached"]').waitFor();
         await row(page, retained.key).first().waitFor();
         expect(await row(page, deleted.key).count()).toBe(0);

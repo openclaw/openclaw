@@ -125,6 +125,8 @@ suite.define(() => {
       const gateway = await installWorkboard(next, { ...scenario, heldMethods: ["connect"] });
       await next.goto(url);
       await gateway.waitForRequest("connect");
+      await gateway.setMethodDelay("sessions.list", "forever");
+      await gateway.resolveDeferred("connect");
       await next
         .locator(
           'aside.sidebar[data-snapshot-state="cached"] .sidebar-rail [data-sidebar-entry="plugin:workboard/board-ops"] a',
@@ -156,7 +158,7 @@ suite.define(() => {
           ),
         ),
       ).toEqual({ "/workboard": null, "/workboard/ops": "page" });
-      await gateway.resolveDeferred("connect");
+      await gateway.setMethodDelay("sessions.list", null);
       await next.locator(".workboard-page-title", { hasText: "Operations" }).waitFor();
     });
   }, 120_000);
