@@ -30,7 +30,7 @@ import { createStreamSteering } from "./stream-steering.js";
 import { hasTerminalToolOutput, mergeToolExecutionFailure } from "./tool-batch-completion.js";
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
 import { resolveAgentAssistantTurnId } from "./tool-execution-context.js";
-import type { ToolRepeatVerdict } from "./tool-repeat-guard.js";
+import { TOOL_REPEAT_STOP_AT, type ToolRepeatVerdict } from "./tool-repeat-guard.js";
 import { createFailureMessage } from "./turn-interruption.js";
 import { withToolResultContentSource } from "./turn-taint.js";
 import type {
@@ -271,6 +271,11 @@ export async function streamAgentResponse(
   };
   const recoveryEnabled =
     Boolean(config.toolRepeatRecoveryAttempts) && config.toolRepeatGuard !== false;
+  const repeat = config.toolRepeatState;
+  const callsUntilPossibleDenial =
+    repeat && !repeat.recovery
+      ? TOOL_REPEAT_STOP_AT - Math.max(repeat.count, repeat.exactCount)
+      : 1;
   let responseHasDenial = false;
   let repeatDecision: Promise<void> | undefined;
   const enqueueTools = (
@@ -296,7 +301,9 @@ export async function streamAgentResponse(
     const previousExecutions = executions;
     const previousAdmission = admissions;
     const decision =
-      recoveryEnabled && !commitAssistant ? Promise.withResolvers<void>() : undefined;
+      recoveryEnabled && !commitAssistant && executedIds.size >= callsUntilPossibleDenial
+        ? Promise.withResolvers<void>()
+        : undefined;
     repeatDecision = decision?.promise;
     // SAFETY: Promise construction assigns the admission release synchronously.
     let releaseAdmission!: () => void;
@@ -606,7 +613,10 @@ export async function streamAgentResponse(
             ),
           );
           let commitAnswer: ((answer: AssistantMessage) => Promise<AssistantMessage>) | undefined;
-          const canFinish = recoveryEnabled && hasFinalAnswerAfterToolCalls(finalMessage);
+          const canFinish =
+            recoveryEnabled &&
+            executedIds.size + finalMessage.content.length >= callsUntilPossibleDenial &&
+            hasFinalAnswerAfterToolCalls(finalMessage);
           if (
             canFinish &&
             finalMessage.content.some(

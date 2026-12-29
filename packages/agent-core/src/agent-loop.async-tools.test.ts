@@ -253,12 +253,17 @@ it("admits parallel work past a blocked repeat before the first result settles",
   expect(results(persisted).map((result) => result.toolCallId)).toContain("other");
 });
 
-it.each(["parallel", "sequential"] as const)(
-  "keeps an independent answer visible while a %s async tool is running with recovery enabled",
-  async (toolExecution) => {
+it.each(
+  (["parallel", "sequential"] as const).flatMap((toolExecution) =>
+    [1, 2].map((count) => ({ toolExecution, count })),
+  ),
+)(
+  "keeps an independent answer visible while $count $toolExecution async tools run with recovery enabled",
+  async ({ toolExecution, count }) => {
     const release = createDeferred();
     const visible = createDeferred();
-    const first = call("first");
+    const calls = [call("first"), call("second")].slice(0, count);
+    const second = vi.fn(async () => ({ content: [], details: {}, terminate: true }));
     const { response, run, persisted } = runFixture({
       config: { toolRepeatRecoveryAttempts: 1, toolExecution },
       tools: [
@@ -266,6 +271,7 @@ it.each(["parallel", "sequential"] as const)(
           await release.promise;
           return { content: [], details: {}, terminate: true };
         }),
+        tool("second", second),
       ],
       onEvent: (event) => {
         if (
@@ -278,13 +284,17 @@ it.each(["parallel", "sequential"] as const)(
       },
     });
     cleanup(run, [response], release.resolve);
-    startCalls(response, [first]);
-    fixtures.finishMessageStream(response, assistant([first, { type: "text", text: "Done." }]));
+    startCalls(response, calls);
+    fixtures.finishMessageStream(response, assistant([...calls, { type: "text", text: "Done." }]));
     await wait(visible.promise);
     expect(resultFor(persisted, "first")).toBeUndefined();
+    if (toolExecution === "sequential") {
+      expect(second).not.toHaveBeenCalled();
+    }
     release.resolve();
     await run;
-    expect(results(persisted)).toHaveLength(1);
+    expect(results(persisted)).toHaveLength(count);
+    expect(second).toHaveBeenCalledTimes(count - 1);
   },
 );
 
