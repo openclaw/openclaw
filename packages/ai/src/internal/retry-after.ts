@@ -485,7 +485,11 @@ function normalizeHttpRetryRecord(
           {
             ...attempt,
             details: Array.isArray(details)
-              ? details.every((entry) => typeof ownDataValue(entry, "@type") === "string")
+              ? details.every(
+                  (entry) =>
+                    typeof timingDetails(entry) === "string" ||
+                    typeof ownDataValue(entry, "@type") === "string",
+                )
                 ? details
                 : undefined
               : (normalizeHttpRetryRecord(details, remaining - 1) ?? details),
@@ -520,11 +524,13 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     const hasActiveLabels = Boolean(
       normalizeOptionalString(activeError?.code) ?? normalizeOptionalString(activeError?.type),
     );
-    const nested = HTTP_DIAGNOSTIC_FIELDS.map((key) => {
-      return hasActiveLabels && (key === "message" || key === "error_description")
-        ? undefined
-        : collect(payload[key], depth + 1);
-    });
+    const collectChildren = (record: Record<string, unknown> | undefined) =>
+      HTTP_DIAGNOSTIC_FIELDS.map((key) =>
+        hasActiveLabels && (key === "message" || key === "error_description")
+          ? undefined
+          : collect(record?.[key], depth + 1),
+      );
+    const nested = [...collectChildren(payload), ...collectChildren(selectedAttempt)];
     const selectedNested = nested.find((entry) => entry?.attemptLabels !== undefined);
     if (selectedNested) {
       return selectedNested;

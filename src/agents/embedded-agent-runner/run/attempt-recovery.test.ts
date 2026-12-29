@@ -726,6 +726,37 @@ describe("recoverEmbeddedRunAttempt", () => {
   it.each([
     ["direct rejection", JSON.stringify({ error: rejectedParameter }), false],
     [
+      "decoded final attempt message carries a wait",
+      JSON.stringify({
+        attempts: [{ status: 503, message: JSON.stringify({ message: "Try again in 12s" }) }],
+      }),
+      true,
+      503,
+      12000,
+    ],
+    [
+      "decoded final attempt message carries a rejection",
+      JSON.stringify({ attempts: [{ status: 503, message: JSON.stringify(rejectedParameter) }] }),
+      false,
+    ],
+    [
+      "mixed final attempt details",
+      JSON.stringify({
+        attempts: [
+          {
+            status: 503,
+            details: [
+              { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" },
+              "Resource exhausted",
+            ],
+          },
+        ],
+      }),
+      true,
+      503,
+      12000,
+    ],
+    [
       "competing message attached to final attempt",
       JSON.stringify({
         attempts: [

@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { createApiRegistry, createLlmRuntime } from "@openclaw/ai";
 import type { AssistantMessage, Context, SimpleStreamOptions } from "@openclaw/llm-core";
 import { afterEach, expect, it, vi } from "vitest";
+import { projectProviderError } from "../../packages/ai/src/utils/provider-error.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import * as providerHttp from "../agents/provider-transport-dispatcher-pool.js";
 import { buildGuardedModelFetch } from "../agents/provider-transport-fetch.js";
@@ -14,6 +15,7 @@ import { admitProviderRateLimitStream } from "./provider-rate-limit-stream.js";
 import {
   claimTargetedProbeFetch,
   createProviderRateLimitRequest,
+  getProviderRateLimitState,
   withProviderRateLimitRetryDeadline,
   withTargetedRateLimitProbe,
 } from "./provider-rate-limit.js";
@@ -452,6 +454,36 @@ it("merges credentials identified by the same organization and extends queued wa
   await vi.advanceTimersByTimeAsync(250);
   await expect(Promise.all([first, second])).resolves.toEqual([message, message]);
   await vi.advanceTimersByTimeAsync(60_000);
+});
+
+it("does not install an account gate from unselected provider retry advice", async () => {
+  vi.useFakeTimers();
+  const model = {
+    id: "fixture-vertex",
+    provider: "google-vertex",
+    baseUrl: "https://vertex-gate.example.invalid/v1",
+  };
+  const options = { apiKey: "synthetic-vertex-key" };
+  const request = () => createProviderRateLimitRequest(model, options);
+  const rawError = {
+    status: 429,
+    message: "429 Too many requests",
+    body: [
+      { details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }] },
+      { message: "Too many requests" },
+    ],
+  };
+  const decided = makeAgentAssistantMessage(projectProviderError(rawError, undefined, null));
+  expect(decided.retryAfterMs).toBeUndefined();
+  const observer = request().observe;
+  expect(observer).toBeDefined();
+  observer?.(decided);
+  expect(getProviderRateLimitState(model, options)).toBeUndefined();
+  await expect(request().wait()).resolves.toBeUndefined();
+  observer?.({ ...decided, retryAfterMs: 75_000 });
+  expect(getProviderRateLimitState(model, options)).toBeDefined();
+  await expect(request().wait()).rejects.toThrow("exceeds maxRetryDelayMs=60000");
+  await vi.advanceTimersByTimeAsync(135_001);
 });
 
 it("spends a targeted admission once and retires only the verified floor", async () => {

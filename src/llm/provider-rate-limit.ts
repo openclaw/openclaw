@@ -1,6 +1,7 @@
 import { randomInt } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { readProviderFailure } from "../../packages/ai/src/utils/provider-failure.js";
 import { FailoverError } from "../agents/failover/error.js";
 import { isRateLimitErrorMessage } from "../agents/failover/message-patterns.js";
 import {
@@ -487,9 +488,12 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   } else if (existing?.probe === "checking") {
     existing.probe = "superseded";
   }
+  const timing = message.errorMessage && readProviderFailure(message, message.errorMessage);
   const delay =
     message.retryAfterMs ??
-    resolveRetryAfterMs(message.errorMessage, Date.now(), message.errorBody) ??
+    (timing && timing.retryTimingResolved
+      ? undefined
+      : resolveRetryAfterMs(message.errorMessage, Date.now(), message.errorBody)) ??
     1_000;
   if (!Number.isFinite(delay) || (!sharedTpm && delay <= 60_000)) {
     return;
