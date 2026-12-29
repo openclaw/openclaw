@@ -306,6 +306,35 @@ describe("Slack live adapter reconciliation", () => {
     expectLeaseReleased();
   });
 
+  it("aborts the outstanding Web API response body at the reply deadline", async () => {
+    const held = holdSlackResponse();
+    const f = await nativeAdapterFixture((method, init) =>
+      method === "conversations.replies" ? held.respond(init) : undefined,
+    );
+    const root = await f.driver.send({ text: "hello", mention: false });
+    vi.useFakeTimers();
+    const result = f.driver.waitForReply({ threadId: root.id, timeoutMs: 2_000 }).then(
+      () => "matched",
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    const signal = await held.started;
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(signal?.aborted).toBe(true);
+      expect(await result).toBe("Timed out waiting for a correlated stored Slack SUT reply");
+    } finally {
+      if (!signal?.aborted) {
+        held.resolve({
+          ok: true,
+          messages: [{ ts: "2.000000", thread_ts: root.id, user: "U-sut" }],
+        });
+      }
+      vi.useRealTimers();
+      await result;
+      await f.cleanup();
+    }
+  });
+
   it("aborts an in-flight observer fetch when the adapter stops", async () => {
     let observedSignal: AbortSignal | undefined;
     const fetchImpl: FetchFunction = async (_url, init) => {

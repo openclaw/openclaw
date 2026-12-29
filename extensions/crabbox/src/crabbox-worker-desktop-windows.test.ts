@@ -228,8 +228,39 @@ foreach ($script in ([Console]::In.ReadToEnd() | ConvertFrom-Json)) { Check-Scri
     { scenario: "different-session", passed: false, launches: 0 },
     { scenario: "public-listener", passed: false, launches: 0 },
     { scenario: "changed-after-response", passed: false, launches: 1 },
-  ])("$scenario", ({ scenario, passed, launches }) => {
+    { scenario: "short-probe", passed: true, launches: 0, ready: 20_000, probe: 375, waits: [375] },
+    {
+      scenario: "stalled-probe",
+      passed: false,
+      launches: 0,
+      ready: 1_250,
+      probe: 7_500,
+      waits: [900],
+    },
+    {
+      scenario: "late-owner",
+      passed: false,
+      launches: 0,
+      ready: 1_250,
+      probe: 7_500,
+      waits: [900],
+    },
+  ])("$scenario", ({ scenario, passed, launches, ready, probe, waits }) => {
     const fixture = browserFixture("windows-browser-owner-");
+    if (ready !== undefined) {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.crabbox.desktop-browser-ready": ready,
+          "plugin.crabbox.desktop-browser-cdp-probe": probe,
+        }),
+      );
+      try {
+        fixture.setup = createCrabboxWindowsDesktopSetup("cbx_fixture", "c3ludGhldGlj");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
     const harness = String.raw`
 $ErrorActionPreference = 'Stop'
 $fixture = [Console]::In.ReadToEnd() | ConvertFrom-Json
@@ -260,7 +291,40 @@ if($fixture.scenario -eq 'reduced-environment') {
 }
 $global:launches=0
 $global:responded=$false
+$global:elapsed=0
+$global:waits=@()
+$global:cancels=0
+$global:reads=0
+function Start-Sleep { param([int]$Milliseconds) $global:elapsed+=$Milliseconds }
+function New-Object {
+  param($TypeName)
+  $object=[pscustomobject]@{}
+  if($TypeName -eq 'Diagnostics.Stopwatch'){
+    $object | Add-Member ScriptMethod Start { }
+    $object | Add-Member ScriptProperty ElapsedMilliseconds { $global:elapsed }
+  } elseif ($TypeName -eq 'Net.WebClient'){
+    $object | Add-Member ScriptMethod DownloadDataTaskAsync {
+      param([Uri]$endpoint)
+      if($endpoint.AbsoluteUri -ne 'http://127.0.0.1:9222/json/version'){throw 'Unexpected probe endpoint'}
+      $task=[pscustomobject]@{}
+      $task | Add-Member ScriptMethod Wait {
+        param([int]$milliseconds)
+        $global:waits+=@($milliseconds)
+        if($fixture.scenario -eq 'stalled-probe'){$global:elapsed+=$milliseconds;return $false}
+        $global:responded=$true
+        return $true
+      }
+      return $task
+    }
+    $object | Add-Member ScriptMethod CancelAsync { $global:cancels++ }
+    $object | Add-Member ScriptMethod Dispose { }
+  } else { throw "Unexpected type: $TypeName" }
+  return $object
+}
 function Get-NetTCPConnection {
+  $global:reads++
+  if($fixture.scenario -in @('stalled-probe','late-owner') -and $global:reads -eq 2){$global:elapsed+=350}
+  if($fixture.scenario -eq 'late-owner' -and $global:responded){$global:elapsed+=900}
   if($fixture.scenario -in @('reduced-environment','changed-after-response') -and $global:launches -eq 0){return}
   [pscustomobject]@{LocalAddress=$(if($fixture.scenario -eq 'public-listener'){'0.0.0.0'}else{'127.0.0.1'});OwningProcess=700}
 }
@@ -279,13 +343,15 @@ function Get-CimInstance {
 }
 function Invoke-CimMethod { param($InputObject,$MethodName) [pscustomobject]@{Sid=$InputObject.Sid} }
 function Start-Process { $global:launches++ }
-function Invoke-RestMethod { $global:responded=$true; [pscustomobject]@{Browser='Synthetic Chrome'} }
+function Invoke-RestMethod { param($Uri,$TimeoutSec) $global:waits+=@(1000*$TimeoutSec); $global:responded=$true; [pscustomobject]@{Browser='Synthetic Chrome'} }
 try { & $launcher; $passed=$true; $message=$null } catch { $passed=$false; $message=$_.Exception.Message }
-@{passed=$passed;launches=$global:launches;message=$message} | ConvertTo-Json -Compress
+@{passed=$passed;launches=$global:launches;message=$message;waits=$global:waits;cancels=$global:cancels;elapsed=$global:elapsed} | ConvertTo-Json -Compress
 `;
     expect(JSON.parse(runPowerShell(harness, { ...fixture, scenario }))).toMatchObject({
       passed,
       launches,
+      ...(waits ? { waits, cancels: scenario === "stalled-probe" ? 1 : 0 } : {}),
+      ...(scenario === "stalled-probe" || scenario === "late-owner" ? { elapsed: 1_250 } : {}),
     });
   });
   it("hands over authenticated VNC, preserves replay, and rejects changed or cancelled ownership", () => {

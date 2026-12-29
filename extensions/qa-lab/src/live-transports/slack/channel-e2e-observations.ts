@@ -177,7 +177,11 @@ export function createSlackE2eObservations(params: {
       })),
     };
   };
-  const readNative = async (input: Parameters<QaChannelE2eDriver["read"]>[0] = {}) => {
+  const readNative = async (
+    input: Parameters<QaChannelE2eDriver["read"]>[0] = {},
+    client = params.sutClient,
+    assertCanRead?: () => void,
+  ) => {
     const limit = input.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
       throw new Error("Slack read limit must be an integer between 1 and 1000");
@@ -185,6 +189,7 @@ export function createSlackE2eObservations(params: {
     const messages: QaChannelE2eMessage[] = [];
     let cursor: string | undefined;
     do {
+      assertCanRead?.();
       const args = {
         channel: params.channelId,
         oldest: input.messageId ?? input.after,
@@ -195,8 +200,8 @@ export function createSlackE2eObservations(params: {
       };
       const response = await checked("stored read", async () =>
         input.threadId
-          ? await params.sutClient.conversations.replies({ ...args, ts: input.threadId })
-          : await params.sutClient.conversations.history(args),
+          ? await client.conversations.replies({ ...args, ts: input.threadId })
+          : await client.conversations.history(args),
       );
       const page = slackHistorySchema.parse(response);
       messages.push(

@@ -55,6 +55,14 @@ export function createCodexUserInputBridge(params: {
     response: JsonValue;
   }) => void;
 }) {
+  const blockingTimeoutMs = () => {
+    const run = params.paramsForRun;
+    const budget = run.timeoutMs ?? DEFAULT_USER_INPUT_TIMEOUT_MS;
+    return Math.min(
+      run.timeoutMs ?? Infinity,
+      resolveTimeoutMs("plugin.codex.user-input.blocking", budget, run.config),
+    );
+  };
   const cleanup = new AbortController();
   const bridgeSignal = params.signal
     ? AbortSignal.any([params.signal, cleanup.signal])
@@ -125,12 +133,7 @@ export function createCodexUserInputBridge(params: {
         return emptyAgentHarnessUserInputAnswers();
       }
       const timeoutMs = requestParams.isBlocking
-        ? (params.paramsForRun.timeoutMs ??
-          resolveTimeoutMs(
-            "plugin.codex.user-input.blocking",
-            DEFAULT_USER_INPUT_TIMEOUT_MS,
-            params.paramsForRun.config,
-          ))
+        ? blockingTimeoutMs()
         : resolveTimeoutMs(
             "plugin.codex.user-input.nonblocking",
             NONBLOCKING_USER_INPUT_TIMEOUT_MS,
@@ -189,13 +192,7 @@ export function createCodexUserInputBridge(params: {
         return undefined;
       }
       const cancelValue = createCodexElicitationResponse("cancel");
-      const timeoutMs =
-        params.paramsForRun.timeoutMs ??
-        resolveTimeoutMs(
-          "plugin.codex.user-input.blocking",
-          DEFAULT_USER_INPUT_TIMEOUT_MS,
-          params.paramsForRun.config,
-        );
+      const timeoutMs = blockingTimeoutMs();
       return await enqueue(
         {
           cancelValue,

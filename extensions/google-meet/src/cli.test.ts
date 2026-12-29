@@ -220,6 +220,30 @@ it.each([
   },
 );
 
+it.each([
+  [undefined, "150000"],
+  [45_000, "45000"],
+] as const)(
+  "reserves room for browser creation and joining under gateway override %s",
+  async (outer, expected) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "plugin.google-meet.browser.create": 90_000,
+        "plugin.google-meet.gateway.operation": outer,
+      }),
+    );
+    const callGatewayFromCli = vi.fn().mockResolvedValue({ meetingUri: MEET_URL });
+    await run(["create", "--json"], { callGatewayFromCli });
+    expect(callGatewayFromCli).toHaveBeenCalledWith(
+      "googlemeet.create",
+      { json: true, timeout: expected },
+      expect.anything(),
+      { progress: false },
+    );
+  },
+);
+
 it("ignores join-only choices when creating a URL without joining", async () => {
   const api = cli.stubJsonRoutes({
     "https://meet.googleapis.com/v2/spaces": { name: "spaces/new", meetingUri: MEET_URL },

@@ -73,6 +73,9 @@ preparing the tab, set `plugin.google-meet.browser.create` in the top-level
 [timeouts map](/gateway/configuration-reference#operation-timeouts), in milliseconds.
 `plugin.google-meet.browser.create-step` limits each browser request (default:
 10,000 ms); a longer step cannot extend the evaluation or explicit create deadline.
+For a Gateway create call, OpenClaw adds the configured creation time to the
+normal join allowance. An explicit `plugin.google-meet.gateway.operation` limit
+still applies to the entire call.
 
 ### GPT-Live with Cove
 

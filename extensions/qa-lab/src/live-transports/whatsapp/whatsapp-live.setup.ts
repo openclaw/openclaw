@@ -11,15 +11,17 @@ import { waitForLiveQaChannelAccount } from "../shared/live-channel-status.js";
 const WHATSAPP_QA_READY_STABILITY_MS = 20_000;
 const WHATSAPP_QA_SIGNAL_SESSION_FILE_RE = /^session-[^/\\]+\.json$/u;
 
+export function resolveWhatsAppChannelReadyTimeoutMs(cfg?: Pick<OpenClawConfig, "timeouts">) {
+  return resolveTimeoutMs("plugin.qa-lab.whatsapp.channel-ready", 150_000, cfg);
+}
+
 export async function waitForWhatsAppChannelStable(
   gateway: Pick<QaGatewayChild, "call"> & Partial<Pick<QaGatewayChild, "cfg">>,
   accountId: string,
   options?: { timeoutMs?: number; cfg?: Pick<OpenClawConfig, "timeouts"> },
 ) {
   const cfg = options?.cfg ?? gateway.cfg;
-  const deadlineMs =
-    Date.now() +
-    (options?.timeoutMs ?? resolveTimeoutMs("plugin.qa-lab.whatsapp.channel-ready", 150_000, cfg));
+  const deadlineMs = Date.now() + (options?.timeoutMs ?? resolveWhatsAppChannelReadyTimeoutMs(cfg));
   while (Date.now() < deadlineMs) {
     const readyStatus = await waitForLiveQaChannelAccount({
       gateway,

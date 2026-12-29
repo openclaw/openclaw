@@ -155,6 +155,7 @@ describe("Feishu comment event reply delivery", () => {
       file_type: "docx",
       comment_id: "comment_1",
       content: "hello world",
+      timeoutMs: 30_000,
       is_whole_comment: false,
     });
     expect(cleanup).toHaveBeenCalledTimes(1);

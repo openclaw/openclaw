@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/error-runtime";
 import { readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { Type } from "typebox";
 import type { OpenClawPluginApi } from "../runtime-api.js";
 import { assertFeishuApiSuccess } from "./api-response.js";
@@ -154,6 +155,7 @@ type FeishuDriveListRepliesResponse = FeishuDriveApiResponse<{
 
 function requestDriveApi<T>(params: {
   client: Lark.Client;
+  timeoutMs: number;
   method: "GET" | "POST";
   url: string;
   query?: Record<string, string | undefined>;
@@ -164,6 +166,7 @@ function requestDriveApi<T>(params: {
     url: params.url,
     params: params.query ?? {},
     data: params.data ?? {},
+    timeout: params.timeoutMs,
   });
 }
 
@@ -297,13 +300,19 @@ async function getRootFileInfo(client: Lark.Client, fileToken: string) {
   return file;
 }
 
-async function createFolder(client: Lark.Client, name: string, folderToken?: string) {
+async function createFolder(
+  client: Lark.Client,
+  timeoutMs: number,
+  name: string,
+  folderToken?: string,
+) {
   const parentToken =
     folderToken && folderToken !== "0"
       ? folderToken
       : assertDriveApiSuccess(
           await requestDriveApi<FeishuExplorerRootFolderMetaResponse>({
             client,
+            timeoutMs,
             method: "GET",
             url: "/open-apis/drive/explorer/v2/root_folder/meta",
           }),
@@ -325,6 +334,7 @@ async function createFolder(client: Lark.Client, name: string, folderToken?: str
 
 async function addComment(
   client: Lark.Client,
+  timeoutMs: number,
   params: {
     file_token: string;
     file_type: "doc" | "docx";
@@ -340,6 +350,7 @@ async function addComment(
     await withFeishuMessageDispatch(() =>
       requestDriveApi<FeishuDriveApiResponse<Record<string, unknown>>>({
         client,
+        timeoutMs,
         method: "POST",
         url: `/open-apis/drive/v1/files/${encodeURIComponent(params.file_token)}/new_comments`,
         data: {
@@ -364,6 +375,7 @@ export async function deliverCommentThreadText(
     comment_id: string;
     content: string;
     is_whole_comment?: boolean;
+    timeoutMs: number;
   },
 ): Promise<
   | ({ success: true; reply_id?: string } & Record<string, unknown> & {
@@ -373,12 +385,14 @@ export async function deliverCommentThreadText(
         delivery_mode: "add_comment";
       })
 > {
+  const { timeoutMs } = params;
   let isWholeComment = params.is_whole_comment;
   if (isWholeComment === undefined) {
     try {
       const response = assertDriveApiSuccess(
         await requestDriveApi<FeishuDriveListCommentsResponse>({
           client,
+          timeoutMs,
           method: "POST",
           url:
             `/open-apis/drive/v1/files/${encodeURIComponent(params.file_token)}/comments/batch_query` +
@@ -424,6 +438,7 @@ export async function deliverCommentThreadText(
         const response = await withFeishuMessageDispatch(() =>
           requestDriveApi<FeishuDriveApiResponse<Record<string, unknown>>>({
             client,
+            timeoutMs,
             method: "POST",
             url,
             query,
@@ -490,7 +505,7 @@ export async function deliverCommentThreadText(
   }
   return {
     delivery_mode: "add_comment",
-    ...(await addComment(client, {
+    ...(await addComment(client, timeoutMs, {
       file_token: params.file_token,
       file_type: params.file_type,
       content: params.content,
@@ -506,9 +521,10 @@ export function registerFeishuDriveTools(api: OpenClawPluginApi) {
     description:
       "Feishu cloud storage operations. Actions: list, info, create_folder, move, delete, list_comments, list_comment_replies, add_comment, reply_comment",
     parameters: FeishuDriveSchema,
-    createExecute(ctx, _cfg, createClient) {
+    createExecute(ctx, cfg, createClient) {
       return async (p) => {
         const client = createClient(p, "Drive");
+        const timeoutMs = resolveTimeoutMs("plugin.feishu.http", 30_000, cfg);
         switch (p.action) {
           case "list":
             return jsonResult(await listFolder(client, p));
@@ -556,7 +572,7 @@ export function registerFeishuDriveTools(api: OpenClawPluginApi) {
             });
           }
           case "create_folder":
-            return jsonResult(await createFolder(client, p.name, p.folder_token));
+            return jsonResult(await createFolder(client, timeoutMs, p.name, p.folder_token));
           case "move":
           case "delete": {
             const path = { file_token: p.file_token };
@@ -594,6 +610,7 @@ export function registerFeishuDriveTools(api: OpenClawPluginApi) {
                 FeishuDriveListCommentsResponse | FeishuDriveListRepliesResponse
               >({
                 client,
+                timeoutMs,
                 method: "GET",
                 url:
                   url +
@@ -619,8 +636,8 @@ export function registerFeishuDriveTools(api: OpenClawPluginApi) {
             try {
               return jsonResult(
                 await (resolved.action === "add_comment"
-                  ? addComment(client, resolved)
-                  : deliverCommentThreadText(client, resolved)),
+                  ? addComment(client, timeoutMs, resolved)
+                  : deliverCommentThreadText(client, { ...resolved, timeoutMs })),
               );
             } finally {
               void cleanupAmbientCommentTypingReaction({

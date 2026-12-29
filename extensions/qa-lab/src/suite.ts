@@ -92,6 +92,7 @@ export function resolveQaSuiteTransportReadyTimeoutMs(
   explicitTimeoutMs?: number,
   env: NodeJS.ProcessEnv = process.env,
   cfg?: QaGatewayChild["cfg"],
+  defaultMs = 120_000,
 ) {
   if (
     typeof explicitTimeoutMs === "number" &&
@@ -102,7 +103,7 @@ export function resolveQaSuiteTransportReadyTimeoutMs(
   }
   return (
     parseStrictPositiveInteger(env.OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS) ??
-    resolveTimeoutMs("plugin.qa-lab.transport-ready", 120_000, cfg)
+    resolveTimeoutMs("plugin.qa-lab.transport-ready", defaultMs, cfg)
   );
 }
 

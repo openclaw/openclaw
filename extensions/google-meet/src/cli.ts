@@ -240,8 +240,8 @@ export function registerGoogleMeetCli(params: {
   ensureRuntime: () => Promise<GoogleMeetRuntime>;
   oauthRuntime?: GoogleMeetOAuthRuntime;
 }): void {
-  const operationTimeoutMs = () =>
-    resolveGoogleMeetGatewayOperationTimeoutMs(params.config, params.fullConfig);
+  const operationTimeoutMs = (action?: "create") =>
+    resolveGoogleMeetGatewayOperationTimeoutMs(params.config, params.fullConfig, action);
   const root = params.program
     .command("googlemeet")
     .description("Google Meet participant utilities")

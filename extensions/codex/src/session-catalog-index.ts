@@ -674,12 +674,20 @@ export class CodexCatalogIndex {
 
   async list(
     params: CodexSessionCatalogPageParams,
-    deadline = performance.now() +
-      (this.options.requestTimeoutMs ??
-        resolveTimeoutMs("plugin.codex.catalog.index-request", 60_000, this.options.config)),
+    deadline?: number,
   ): Promise<CodexSessionCatalogPage> {
     return await withCodexCatalogListRequest(async (request) => {
-      const expiresAt = request.constrainDeadline(deadline);
+      const budget = Math.min(
+        this.options.requestTimeoutMs ?? Infinity,
+        resolveTimeoutMs(
+          "plugin.codex.catalog.index-request",
+          this.options.requestTimeoutMs ?? 60_000,
+          this.options.config,
+        ),
+      );
+      const expiresAt = request.constrainDeadline(
+        Math.min(deadline ?? Infinity, performance.now() + budget),
+      );
       const cursor = readCodexCatalogCursor(this.options.homeId, params);
       const query =
         cursor.kind === "resident" ? prepareCodexCatalogQuery(params, cursor) : undefined;

@@ -2578,9 +2578,12 @@ describe("google-meet plugin", () => {
     });
 
     it("creates and joins a Meet through the create tool action by default", async () => {
-      const { tools, nodesInvoke } = setupCreate(
+      const { tools, nodesInvoke, gatewayRequest } = setupCreate(
         { defaultMode: "transcribe" },
         {
+          gatewayAvailable: true,
+          toolContext: { agentId: "support", sessionKey: "agent:support:main" },
+          fullConfig: { timeouts: { "plugin.google-meet.browser.create": 90_000 } },
           nodesInvokeHandler: createBrowserProxyHandler({
             handleChromeStart: true,
             openedTargetId: (url) =>
@@ -2613,6 +2616,10 @@ describe("google-meet plugin", () => {
 
       const result = await tool.execute("id", { action: "create" });
 
+      expect(gatewayRequest).toHaveBeenCalledWith("googlemeet.create", expect.anything(), {
+        timeoutMs: 150_000,
+        scopes: ["operator.admin"],
+      });
       expect(result.details.source).toBe("browser");
       expect(result.details.joined).toBe(true);
       expect(result.details.meetingUri).toBe("https://meet.google.com/new-abcd-xyz");

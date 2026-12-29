@@ -394,6 +394,7 @@ describe("handleFeishuCommentEvent", () => {
           "openclaw pairing approve feishu TESTCODE",
           "```",
         ].join("\n"),
+        timeoutMs: 30_000,
         is_whole_comment: false,
       },
     );

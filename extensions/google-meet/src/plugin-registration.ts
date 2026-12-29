@@ -142,7 +142,11 @@ export async function callGoogleMeetGatewayFromTool(params: {
     method: googleMeetGatewayMethods[params.action],
     params: params.raw,
     gateway: params.runtime?.gateway,
-    timeoutMs: resolveGoogleMeetGatewayOperationTimeoutMs(params.config, params.fullConfig),
+    timeoutMs: resolveGoogleMeetGatewayOperationTimeoutMs(
+      params.config,
+      params.fullConfig,
+      params.action,
+    ),
     scopes: ["operator.admin"],
     loadGatewayCli: loadGoogleMeetGatewayRuntimeModule,
   });

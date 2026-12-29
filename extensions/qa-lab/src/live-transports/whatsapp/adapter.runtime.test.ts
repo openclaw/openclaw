@@ -8,6 +8,8 @@ import type {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQaBusState } from "../../bus-state.js";
 import { createQaTransportAdapter } from "../../qa-transport-registry.js";
+import { waitForTransportReady } from "../../suite-runtime-gateway.js";
+import type { QaSuiteRuntimeEnv } from "../../suite-runtime-types.js";
 import { createTempDirHarness } from "../../temp-dir.test-helper.js";
 import { whatsappQaCliRegistration } from "./cli.js";
 import { createArchive, createDriver, observedMessage, phones } from "./runtime.test-support.js";
@@ -139,6 +141,37 @@ afterEach(async () => {
 });
 
 describe("WhatsApp QA adapter cleanup through the suite", () => {
+  it.each([
+    { configured: undefined, budget: { defaultMs: 60_000 }, expected: 150_000 },
+    { configured: 35_000, budget: { defaultMs: 60_000 }, expected: 35_000 },
+    { configured: 210_000, budget: { defaultMs: 60_000 }, expected: 210_000 },
+    { configured: 210_000, budget: 45_000, expected: 45_000 },
+  ])(
+    "uses the selected WhatsApp readiness deadline on shared preparations ($expected)",
+    async ({ configured, budget, expected }) => {
+      const { adapter } = await createAdapter();
+      const start = 200_000;
+      vi.spyOn(Date, "now").mockReturnValue(start);
+      const cfg =
+        configured === undefined
+          ? {}
+          : { timeouts: { "plugin.qa-lab.whatsapp.channel-ready": configured } };
+      const call = vi.fn().mockResolvedValue({
+        channelAccounts: {
+          whatsapp: [
+            { accountId: "sut", running: true, connected: true, lastConnectedAt: start - 20_000 },
+          ],
+        },
+      });
+      const gateway = { call, cfg } as unknown as QaSuiteRuntimeEnv["gateway"];
+      await waitForTransportReady({ cfg, gateway, transport: adapter }, budget);
+      expect(call).toHaveBeenCalledWith("channels.status", expect.anything(), {
+        deadlineMs: start + expected,
+        timeoutMs: 5_000,
+      });
+    },
+  );
+
   it("reports a driver polling failure through the transport wait boundary", async () => {
     const transport = await createAdapter();
     const driver = await mocks.startDriver.mock.results[0]!.value;

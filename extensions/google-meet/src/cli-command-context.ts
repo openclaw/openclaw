@@ -45,7 +45,7 @@ export type GoogleMeetCliCommandContext = {
   config: GoogleMeetConfig;
   ensureRuntime: () => Promise<GoogleMeetRuntime>;
   fullConfig?: OpenClawConfig;
-  operationTimeoutMs: () => number;
+  operationTimeoutMs: (action?: "create") => number;
   oauthRuntime?: GoogleMeetOAuthRuntime;
 };
 

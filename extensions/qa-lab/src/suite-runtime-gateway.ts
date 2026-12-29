@@ -73,7 +73,11 @@ async function waitForTransportReady(
   const timeoutMs =
     typeof budget === "number"
       ? budget
-      : resolveTimeoutMs("plugin.qa-lab.transport-ready", budget?.defaultMs ?? 45_000, env.cfg);
+      : resolveTimeoutMs(
+          "plugin.qa-lab.transport-ready",
+          env.transport.resolveReadyTimeoutMs?.(env.cfg) ?? budget?.defaultMs ?? 45_000,
+          env.cfg,
+        );
   try {
     await env.transport.waitReady({
       gateway: env.gateway,
@@ -94,7 +98,7 @@ async function waitForTransportReady(
 async function waitForConfigRestartSettle(
   env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport"> & QaSuiteTimeoutEnv,
   restartDelayMs = 1_000,
-  budget?: number | { mutationTimeoutMs: number },
+  budget?: number | { mutationTimeoutMs: number; restartDeferred: boolean },
   settleBufferMs = 750,
 ) {
   const timeoutMs =
@@ -110,7 +114,7 @@ async function waitForConfigRestartSettle(
   const readyAfterMs = restartDelayMs + settleBufferMs;
   let lastHealthError: unknown = null;
 
-  if (typeof budget === "object" && restartDelayMs >= budget.mutationTimeoutMs) {
+  if (typeof budget === "object" && budget.restartDeferred) {
     await waitForGatewayHealthy(env, timeoutMs);
     await waitForTransportReady(env, Math.max(1, deadline - Date.now()));
     return;
@@ -204,9 +208,10 @@ async function runConfigMutation(params: {
   skipRestartDeferral?: boolean;
 }) {
   const restartDelayMs = params.restartDelayMs ?? 1_000;
+  const defaultMutationTimeoutMs = resolveQaLiveTurnTimeoutMs(params.env, 180_000);
   const timeoutMs = resolveTimeoutMs(
     "plugin.qa-lab.config-mutation",
-    resolveQaLiveTurnTimeoutMs(params.env, 180_000),
+    defaultMutationTimeoutMs,
     params.env.cfg,
   );
   const snapshot = await readConfigSnapshot(params.env);
@@ -284,10 +289,25 @@ async function runConfigMutation(params: {
       { timeoutMs },
     );
   }
+  const restart =
+    isPlainObject(result) && isPlainObject(result.restart) ? result.restart : undefined;
+  const scheduledDelayMs = typeof restart?.delayMs === "number" ? restart.delayMs : undefined;
+  const sentinel =
+    isPlainObject(result) && isPlainObject(result.sentinel) ? result.sentinel : undefined;
+  const payload = isPlainObject(sentinel?.payload) ? sentinel.payload : undefined;
+  const restartPending =
+    (isPlainObject(result) && result.restartPending === true) ||
+    (isPlainObject(payload?.stats) && payload.stats.requiresRestart === true);
+  const restartDeferred =
+    !params.skipRestartDeferral &&
+    !restart &&
+    !restartPending &&
+    params.restartDelayMs !== undefined &&
+    params.restartDelayMs >= defaultMutationTimeoutMs;
   await waitForConfigRestartSettle(
     params.env,
-    restartDelayMs,
-    { mutationTimeoutMs: timeoutMs },
+    scheduledDelayMs ?? restartDelayMs,
+    { mutationTimeoutMs: timeoutMs, restartDeferred },
     params.restartSettleBufferMs,
   );
   return result;

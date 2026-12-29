@@ -100,6 +100,7 @@ vi.mock("./suite.js", async (importOriginal) => ({
   createQaSuiteTransportAdapter: vi.fn(async () => ({
     adapter: {
       id: "qa-channel",
+      resolveReadyTimeoutMs: () => 150_000,
       state: createQaBusState(),
       captureArtifacts: mocks.captureTransportArtifacts,
       createRuntimePreloads: mocks.createRuntimePreloads,
@@ -108,7 +109,6 @@ vi.mock("./suite.js", async (importOriginal) => ({
     cleanupAfterGatewayStop: vi.fn(async () => {}),
   })),
   requireQaSuiteStartLab: vi.fn(),
-  resolveQaSuiteTransportReadyTimeoutMs: vi.fn(() => 1_000),
   runQaFlowSuiteCleanupPlan: mocks.runQaFlowSuiteCleanupPlan,
   waitForQaLabReadyOrStopOwned: vi.fn(async () => {}),
   writeQaSuiteProgress: mocks.writeQaSuiteProgress,
@@ -193,6 +193,22 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   await tempDirs.cleanup();
 });
+
+it.each([
+  { explicit: undefined, expected: 150_000 },
+  { explicit: 90_000, expected: 90_000 },
+])(
+  "honors adapter readiness defaults without replacing explicit suite budgets ($expected)",
+  async ({ explicit, expected }) => {
+    vi.stubEnv("OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS", "");
+    await runQaFlowSuiteStandard(
+      { lab: makeRetryTestLab(), transportReadyTimeoutMs: explicit },
+      makeRetryTestContext(),
+      async () => makeRetryTestResult("pass"),
+    );
+    expect(mocks.waitForTransportReady).toHaveBeenCalledWith(expect.anything(), expected);
+  },
+);
 
 describe("QA suite Control UI ownership", () => {
   it.each([

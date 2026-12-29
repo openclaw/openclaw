@@ -102,6 +102,15 @@ describe("ollama web search provider", () => {
     expect(fetchRequest().init?.body).toBe(JSON.stringify({ query: "openclaw", max_results: 5 }));
   });
 
+  it.each([100, 1_500])("preserves the %i ms operation budget", async (timeoutMs) => {
+    mockSuccessfulSearchResponse();
+    await runOllamaWebSearch({
+      ...createOllamaConfig(),
+      timeouts: { "plugin.ollama.web-search": timeoutMs },
+    });
+    expect(fetchRequest().timeoutMs).toBe(timeoutMs);
+  });
+
   it("uses tools.web.search maxResults and timeoutSeconds; an explicit count wins", async () => {
     fetchWithSsrFGuardMock
       .mockResolvedValueOnce(guardedResponse({ results: [] }))

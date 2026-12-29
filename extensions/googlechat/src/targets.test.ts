@@ -372,7 +372,26 @@ it.each([
   await vi.advanceTimersByTimeAsync(1);
   await result;
 });
-it("uses an explicit status probe budget in preference to the API setting", async () => {
+it("ends a stalled token lookup at the probe deadline without a late Chat request", async () => {
+  vi.useFakeTimers();
+  const token = Promise.withResolvers<string>();
+  mocks.getGoogleChatAccessToken.mockReturnValueOnce(token.promise);
+  const completed = vi.fn();
+  const result = probeGoogleChat(account, 700).then(completed);
+  await vi.advanceTimersByTimeAsync(699);
+  expect(completed).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  token.resolve("token");
+  await result;
+  expect(completed).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+  expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
+});
+it.each([0, 250])("includes %i ms of authentication in the status probe budget", async (spent) => {
+  using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  mocks.getGoogleChatAccessToken.mockImplementationOnce(async () => {
+    clock.mockReturnValue(spent);
+    return "token";
+  });
   stubResponse(jsonResponse({ spaces: [] }));
   await expect(
     probeGoogleChat(
@@ -380,7 +399,8 @@ it("uses an explicit status probe budget in preference to the API setting", asyn
       700,
     ),
   ).resolves.toEqual({ ok: true });
-  expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(700);
+  expect(mocks.fetchWithSsrFGuard.mock.lastCall?.[0].timeoutMs).toBe(700 - spent);
+  expect(mocks.getGoogleChatAccessToken).toHaveBeenCalledWith(expect.anything(), 700);
 });
 describe("sendGoogleChatMessage", () => {
   it("adds messageReplyOption when sending to an existing thread", async () => {

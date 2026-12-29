@@ -45,6 +45,27 @@ describe("browser client", () => {
     vi.unstubAllEnvs();
   });
 
+  it.each([
+    [undefined, undefined],
+    [180_000, 180_000],
+    [750, 750],
+  ] as const)(
+    "forwards configured open-tab budget %s without changing backend defaults",
+    async (configured, expected) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "plugin.browser.client.open-tab": configured }),
+      );
+      const calls = captureFetch({ targetId: "tab" });
+      await browserOpenTab(baseUrl, "https://example.test");
+      const body = calls[0]?.init?.body;
+      if (typeof body !== "string") {
+        throw new Error("missing tab request");
+      }
+      expect(JSON.parse(body).timeoutMs).toBe(expected);
+    },
+  );
+
   it("wraps connection failures with a sandbox hint", async () => {
     const refused = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1"), {
       code: "ECONNREFUSED",

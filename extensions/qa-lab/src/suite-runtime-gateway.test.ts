@@ -376,6 +376,30 @@ describe("qa suite gateway helpers", () => {
     expect(waitReady).not.toHaveBeenCalled();
   });
 
+  it("never accepts old health when the Gateway schedules a restart beyond the mutation RPC budget", async () => {
+    useFakePromiseTimers();
+    mockHealthyResponse();
+    env.cfg = {
+      timeouts: {
+        "plugin.qa-lab.config-mutation": 500,
+        "plugin.qa-lab.config-restart-settle": 5_000,
+      },
+    };
+    env.gateway.call = vi
+      .fn()
+      .mockImplementationOnce(mockGateway())
+      .mockResolvedValueOnce({
+        ok: true,
+        restart: { delayMs: 2_000 },
+      });
+    const patching = patchConfig({ env, patch: { gateway: { port: 43124 } } });
+    await vi.advanceTimersByTimeAsync(2_749);
+    expect(waitReady).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await patching;
+    expect(waitReady).toHaveBeenCalledOnce();
+  });
+
   it("can wait for post-restart health beyond the mutation RPC budget", async () => {
     useFakePromiseTimers();
     const started = Date.now();

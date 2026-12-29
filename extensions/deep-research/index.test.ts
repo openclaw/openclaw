@@ -135,7 +135,16 @@ it("registers lazily and scans bounded recovery state without network, invokes w
       throw new Error("Expected one tool");
     }
     vi.mocked(runtime.gateway.request).mockRejectedValue(new Error("method unavailable"));
-    const response = await tool.execute("capabilities", { action: "capabilities" });
+    const caller = new AbortController();
+    const deadline = new AbortController();
+    using timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const response = await tool.execute("capabilities", { action: "capabilities" }, caller.signal);
+    expect(timer).toHaveBeenCalledWith(10_000);
+    const signal = vi.mocked(runtime.gateway.request).mock.lastCall?.[2]?.signal;
+    expect(signal?.aborted).toBe(false);
+    deadline.abort();
+    expect(signal?.aborted).toBe(true);
+    expect(caller.signal.aborted).toBe(false);
     expect(response.details).toMatchObject({
       portable: { runtime: "isolated-agent-runtime", nativeFunctionCallingRequired: false },
       managed: { available: false },

@@ -57,13 +57,15 @@ function buildAuthKey(account: ResolvedGoogleChatAccount): string {
   return "none";
 }
 
-async function getAuthInstance(account: ResolvedGoogleChatAccount): Promise<GoogleAuthInstance> {
+async function getAuthInstance(
+  account: ResolvedGoogleChatAccount,
+  probeMs?: number,
+): Promise<GoogleAuthInstance> {
   const key = buildAuthKey(account);
   const cached = authCache.get(account.accountId);
-  const timeoutMs = resolveTimeoutMs(
-    "plugin.googlechat.auth-request",
-    30_000,
-    account.timeoutConfig,
+  const timeoutMs = Math.min(
+    probeMs ?? Infinity,
+    resolveTimeoutMs("plugin.googlechat.auth-request", 30_000, account.timeoutConfig),
   );
   if (cached && cached.key === key && cached.timeoutMs === timeoutMs) {
     return cached.auth;
@@ -86,8 +88,9 @@ async function getAuthInstance(account: ResolvedGoogleChatAccount): Promise<Goog
 
 export async function getGoogleChatAccessToken(
   account: ResolvedGoogleChatAccount,
+  probeMs?: number,
 ): Promise<string> {
-  const auth = await getAuthInstance(account);
+  const auth = await getAuthInstance(account, probeMs);
   const client = await auth.getClient();
   const access = await client.getAccessToken();
   const token = typeof access === "string" ? access : access?.token;

@@ -265,8 +265,11 @@ export async function browserOpenTab(
     requestTimeoutMs?: number;
   },
 ): Promise<BrowserOpenResult> {
+  const configured = opts?.timeoutMs ?? resolveTimeoutMs("plugin.browser.client.open-tab", 0);
   const timeoutMs =
-    opts?.timeoutMs === undefined ? undefined : resolveBrowserOpenTabTimeoutMs(opts.timeoutMs);
+    configured === 0 && opts?.timeoutMs === undefined
+      ? undefined
+      : resolveBrowserOpenTabTimeoutMs(configured);
   return await postBrowserJson(
     baseUrl,
     "/tabs/open",
@@ -279,9 +282,7 @@ export async function browserOpenTab(
     },
     Math.max(
       clampPositiveTimerTimeoutMs(opts?.requestTimeoutMs) ?? 0,
-      resolveBrowserOperationRequestTimeoutMs(
-        timeoutMs ?? resolveTimeoutMs("plugin.browser.client.open-tab", 30_000),
-      ),
+      resolveBrowserOperationRequestTimeoutMs(timeoutMs ?? 30_000),
     ),
     opts,
   );

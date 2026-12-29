@@ -224,18 +224,15 @@ export default definePluginEntry({
           mode === "edits"
             ? "Microsoft Foundry MAI image edit"
             : "Microsoft Foundry MAI image generation";
-        const deadline = createProviderOperationDeadline({
-          timeoutMs: req.timeoutMs,
-          label,
-        });
-        const timeoutMs = resolveProviderOperationTimeoutMs({
-          deadline,
-          defaultTimeoutMs: resolveTimeoutMs(
+        const budget =
+          req.timeoutMs ??
+          resolveTimeoutMs(
             "plugin.microsoft-foundry.image-generation",
             DEFAULT_TIMEOUT_MS,
             req.cfg,
-          ),
-        });
+          );
+        const deadline = createProviderOperationDeadline({ timeoutMs: budget, label });
+        const timeoutMs = resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: budget });
 
         const requestOptions = {
           url: `${baseUrl.replace(/\/+$/u, "")}/images/${mode}`,

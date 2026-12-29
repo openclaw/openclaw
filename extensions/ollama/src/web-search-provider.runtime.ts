@@ -27,7 +27,7 @@ import {
 import { coerceSecretRef } from "openclaw/plugin-sdk/secret-input";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { OLLAMA_CLOUD_BASE_URL, OLLAMA_DEFAULT_BASE_URL } from "./defaults.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
 import {
@@ -198,15 +198,16 @@ export function createOllamaWebSearchProvider(): Pick<
           requestedCount ?? searchConfig?.maxResults,
           DEFAULT_OLLAMA_WEB_SEARCH_COUNT,
         );
+        const seconds = searchConfig?.timeoutSeconds;
         const timeoutMs =
-          resolveSearchTimeoutSeconds(
-            searchConfig?.timeoutSeconds,
-            resolveTimeoutSeconds(
-              "plugin.ollama.web-search",
-              DEFAULT_OLLAMA_WEB_SEARCH_TIMEOUT_SECONDS,
-              config,
-            ),
-          ) * 1_000;
+          typeof seconds === "number" && Number.isFinite(seconds)
+            ? resolveSearchTimeoutSeconds(seconds, DEFAULT_OLLAMA_WEB_SEARCH_TIMEOUT_SECONDS) *
+              1_000
+            : resolveTimeoutMs(
+                "plugin.ollama.web-search",
+                DEFAULT_OLLAMA_WEB_SEARCH_TIMEOUT_SECONDS * 1_000,
+                config,
+              );
         const startedAt = Date.now();
         const body = JSON.stringify({ query, max_results: count });
         const hosted = isOllamaCloudBaseUrl(baseUrl);

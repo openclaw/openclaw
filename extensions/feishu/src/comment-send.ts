@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ClawdbotConfig } from "../runtime-api.js";
 import { resolveFeishuAccount } from "./accounts.js";
 import { createFeishuClient } from "./client.js";
@@ -25,6 +26,7 @@ export async function sendCommentThreadReply(params: {
       file_type: target.fileType,
       comment_id: target.commentId,
       content: params.text,
+      timeoutMs: resolveTimeoutMs("plugin.feishu.http", 30_000, params.cfg),
     });
     return {
       messageId:

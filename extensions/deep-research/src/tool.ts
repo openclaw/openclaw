@@ -33,12 +33,12 @@ export function createResearchTool(
           reason: "Google research is not activated for this conversation.",
         };
         try {
+          const deadline = AbortSignal.timeout(
+            resolveTimeoutMs("plugin.deep-research.capabilities", 10_000, api.config),
+          );
           const descriptor = await managedClient(api, context)(
             { version: 1, action: "describe" },
-            signal ??
-              AbortSignal.timeout(
-                resolveTimeoutMs("plugin.deep-research.capabilities", 10_000, api.config),
-              ),
+            signal ? AbortSignal.any([signal, deadline]) : deadline,
           );
           managed = descriptor.ok ? descriptor : { available: false, reason: descriptor.reason };
         } catch {

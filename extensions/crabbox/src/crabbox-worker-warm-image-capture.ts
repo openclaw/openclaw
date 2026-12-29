@@ -323,6 +323,7 @@ export function createCrabboxWarmImageCapture(dependencies: {
           await clearCrabboxWarmImageCapture(openStore(), key, captureId);
           return;
         }
+        const captureDeadline = performance.now() + captureMs;
         const { captureEstablished, ...created } = parseCreatedCheckpoint(
           await checkpointCommand(
             context,
@@ -349,7 +350,7 @@ export function createCrabboxWarmImageCapture(dependencies: {
         );
         const sourceRunning = nonBlocking && captureEstablished;
         if (!sourceRunning && created.state === "pending") {
-          const deadline = performance.now() + nativeWaitMs;
+          const deadline = Math.min(captureDeadline, performance.now() + nativeWaitMs);
           while (created.state === "pending") {
             assertCurrent(context);
             const remainingMs = deadline - performance.now();
@@ -358,12 +359,14 @@ export function createCrabboxWarmImageCapture(dependencies: {
             }
             const state = await verifyImage(context, created.checkpointId, remainingMs);
             assertCurrent(context);
+            const afterVerifyMs = deadline - performance.now();
+            if (afterVerifyMs <= 0 || (!nonBlocking && state !== "available")) {
+              throw new Error("Crabbox waited checkpoint is not available");
+            }
             if (state === "available") {
               created.state = "available";
-            } else if (!nonBlocking) {
-              throw new Error("Crabbox waited checkpoint is not available");
             } else {
-              await sleepWithAbort(Math.min(5_000, deadline - performance.now()), context.signal);
+              await sleepWithAbort(Math.min(5_000, afterVerifyMs), context.signal);
             }
           }
         }

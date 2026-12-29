@@ -1,5 +1,6 @@
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import {
   MediaFetchError,
@@ -9,7 +10,7 @@ import {
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
 import { shouldSuppressGoogleChatManualExecApprovalFollowupText } from "./approval-card-actions.js";
 import { getGoogleChatAccessToken } from "./auth.js";
@@ -64,6 +65,7 @@ async function withGoogleChatResponse<T>(
     init?: Pick<RequestInit, "method" | "body"> & { headers?: Record<string, string> };
     auditContext: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
     defaultIdleMs?: number;
     handleResponse: (response: Response, chunkTimeoutMs: number) => Promise<T>;
   },
@@ -78,14 +80,25 @@ async function withGoogleChatResponse<T>(
     onPlatformSendDispatch,
   } = params;
   assertDirectAdapterHandoff?.();
-  const token = await getGoogleChatAccessToken(account);
+  const deadline =
+    params.signal && params.timeoutMs ? performance.now() + params.timeoutMs : undefined;
+  const token = await getGoogleChatAccessToken(
+    account,
+    deadline === undefined ? undefined : params.timeoutMs,
+  );
+  params.signal?.throwIfAborted();
   if (onPlatformSendDispatch) {
     assertDirectAdapterHandoff?.();
     await onPlatformSendDispatch();
   }
   const timeoutMs =
-    params.timeoutMs ??
-    resolveTimeoutMs("plugin.googlechat.api-request", 30_000, account.timeoutConfig);
+    deadline === undefined
+      ? (params.timeoutMs ??
+        resolveTimeoutMs("plugin.googlechat.api-request", 30_000, account.timeoutConfig))
+      : Math.ceil(deadline - performance.now());
+  if (deadline !== undefined && timeoutMs <= 0) {
+    throw new Error("Google Chat probe timed out");
+  }
   const chunkTimeoutMs = resolveTimeoutMs(
     "plugin.googlechat.response-idle",
     params.defaultIdleMs ?? timeoutMs,
@@ -102,6 +115,7 @@ async function withGoogleChatResponse<T>(
     },
     auditContext,
     timeoutMs,
+    signal: params.signal,
     beforeRequest: assertDirectAdapterHandoff,
   });
   try {
@@ -125,7 +139,7 @@ async function fetchJson<T>(
   account: ResolvedGoogleChatAccount,
   url: string,
   init: Pick<RequestInit, "method" | "body">,
-  hooks?: GoogleChatRequestHooks & { timeoutMs?: number },
+  hooks?: GoogleChatRequestHooks & { timeoutMs?: number; signal?: AbortSignal },
 ): Promise<T> {
   return await withGoogleChatResponse({
     ...hooks,
@@ -311,14 +325,19 @@ export async function probeGoogleChat(
   status?: number;
   error?: string;
 }> {
+  const deadline = buildTimeoutAbortSignal({ timeoutMs, logTimeout: false });
   try {
     const url = new URL(`${CHAT_API_BASE}/spaces`);
     url.searchParams.set("pageSize", "1");
-    await fetchJson<Record<string, unknown>>(
-      account,
-      url.toString(),
-      { method: "GET" },
-      { timeoutMs },
+    await racePromiseWithAbortSignal(
+      fetchJson<Record<string, unknown>>(
+        account,
+        url.toString(),
+        { method: "GET" },
+        { timeoutMs, signal: deadline.signal },
+      ),
+      deadline.signal,
+      (signal) => signal.reason,
     );
     return { ok: true };
   } catch (err) {
@@ -326,5 +345,7 @@ export async function probeGoogleChat(
       ok: false,
       error: formatErrorMessage(err),
     };
+  } finally {
+    deadline.cleanup();
   }
 }

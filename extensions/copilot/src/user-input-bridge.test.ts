@@ -92,16 +92,24 @@ describe("Copilot user input bridge", () => {
     await expect(response).resolves.toEqual({ answer: "Deep", wasFreeform: false });
   });
 
-  it("supports option-less free-form questions", async () => {
-    const { calls, ask, answer, prompt } = createHarness();
-    const response = ask("Which branch?");
-    expect((await prompt()).presentation).toBeUndefined();
-    expect(calls[0]?.params).toMatchObject({
-      questions: [expect.objectContaining({ options: [] })],
-    });
-    await answer("fix/harness-parity");
-    await expect(response).resolves.toEqual({ answer: "fix/harness-parity", wasFreeform: true });
-  });
+  it.each([
+    [5_000, 5_000],
+    [95_000, 75_000],
+  ] as const)(
+    "bounds free-form questions by the input setting %i and the run",
+    async (configured, expected) => {
+      const { params, calls, ask, answer, prompt } = createHarness();
+      params.config = { timeouts: { "plugin.copilot.user-input": configured } };
+      const response = ask("Which branch?");
+      expect((await prompt()).presentation).toBeUndefined();
+      await answer("fix/harness-parity");
+      await expect(response).resolves.toEqual({ answer: "fix/harness-parity", wasFreeform: true });
+      expect(calls[0]?.params).toMatchObject({
+        timeoutMs: expected,
+        questions: [expect.objectContaining({ options: [] })],
+      });
+    },
+  );
 
   it("escapes SDK-controlled prompt text before delivery", async () => {
     const { bridge, ask, prompt } = createHarness();

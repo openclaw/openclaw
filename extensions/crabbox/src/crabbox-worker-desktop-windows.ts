@@ -234,6 +234,7 @@ $source = $source.Replace('__CRABBOX_VNC_IDENTITY__', (ConvertTo-Json -InputObje
 
 function browserLauncher(leaseId: string): string {
   const readyMs = resolveTimeoutMs("plugin.crabbox.desktop-browser-ready", 20_000);
+  const probeMs = resolveTimeoutMs("plugin.crabbox.desktop-browser-cdp-probe", 1_000);
   return `$ErrorActionPreference = 'Stop'
 if ($args.Count) { throw 'OpenClaw worker browser does not accept arguments' }
 $profile = ${quote(`${desktopDirectory(leaseId)}\\browser-profile`)}
@@ -267,13 +268,23 @@ try {
   if (-not (Get-OwnedBrowserListener)) {
     Start-Process -FilePath $browser -ArgumentList @('--no-first-run', '--no-default-browser-check', '--disable-default-apps', '--hide-crash-restore-bubble', ('--user-data-dir="' + $profile + '"'), '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=${WINDOWS_CDP_PORT}', 'about:blank') | Out-Null
   }
-  $deadline = [DateTime]::UtcNow.AddMilliseconds(${readyMs})
-  while ([DateTime]::UtcNow -lt $deadline) {
-    if (Get-OwnedBrowserListener) {
-      try { Invoke-RestMethod -Uri $endpoint -TimeoutSec ${resolveTimeoutSeconds("plugin.crabbox.desktop-browser-cdp-probe", 1)} | Out-Null; $ready = $true } catch { $ready = $false }
-      if ($ready -and (Get-OwnedBrowserListener)) { exit 0 }
+  $clock = New-Object Diagnostics.Stopwatch
+  $clock.Start()
+  while ($clock.ElapsedMilliseconds -lt ${readyMs}) {
+    if ((Get-OwnedBrowserListener) -and $clock.ElapsedMilliseconds -lt ${readyMs}) {
+      $probeDeadline = [Math]::Min([long]${readyMs}, $clock.ElapsedMilliseconds + ${probeMs})
+      $client = New-Object Net.WebClient
+      try {
+        $response = $client.DownloadDataTaskAsync([Uri]$endpoint)
+        $waitMs = [int][Math]::Max([long]0, $probeDeadline - $clock.ElapsedMilliseconds)
+        $ready = $response.Wait($waitMs)
+        if (-not $ready) { $client.CancelAsync() }
+      } catch { $ready = $false } finally { $client.Dispose() }
+      if ($ready -and $clock.ElapsedMilliseconds -lt ${readyMs} -and (Get-OwnedBrowserListener) -and $clock.ElapsedMilliseconds -lt ${readyMs}) { exit 0 }
     }
-    Start-Sleep -Milliseconds 200
+    $remainingMs = ${readyMs} - $clock.ElapsedMilliseconds
+    if ($remainingMs -le 0) { break }
+    Start-Sleep -Milliseconds ([int][Math]::Min([long]200, $remainingMs))
   }
   throw 'Browser CDP did not become ready on 127.0.0.1:${WINDOWS_CDP_PORT} within ${readyMs / 1000} seconds'
 } finally { $lock.Dispose() }`;

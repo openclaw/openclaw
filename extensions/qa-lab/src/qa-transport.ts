@@ -255,6 +255,7 @@ export type QaTransportAdapter = Omit<
   "assertTransportHealthy" | "resetTransport"
 > &
   ReturnType<typeof createQaTransportStateMethods> & {
+    resolveReadyTimeoutMs?: (cfg?: OpenClawConfig) => number;
     configureScenarioGateway?: (cfg: OpenClawConfig, primaryModel: string) => OpenClawConfig;
     waitForCompletedReply?: (input: {
       inbound: QaBusMessage;

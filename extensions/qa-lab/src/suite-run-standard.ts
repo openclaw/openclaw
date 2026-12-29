@@ -167,13 +167,18 @@ export async function runQaFlowSuiteStandard(
     env = activeEnv;
 
     if (!gatewayRuntimeOptions?.allowUnhealthyStartup) {
-      const transportReadyTimeoutMs = resolveQaSuiteTransportReadyTimeoutMs(
-        params?.transportReadyTimeoutMs,
-        process.env,
-        activeEnv.cfg,
+      const readinessBudget = (defaultMs?: number) =>
+        resolveQaSuiteTransportReadyTimeoutMs(
+          params?.transportReadyTimeoutMs,
+          process.env,
+          activeEnv.cfg,
+          defaultMs,
+        );
+      const transportReadyTimeoutMs = readinessBudget(
+        transport.resolveReadyTimeoutMs?.(activeEnv.cfg),
       );
       await waitForTransportReady(activeEnv, transportReadyTimeoutMs).catch(async () => {
-        await waitForGatewayHealthy(activeEnv, transportReadyTimeoutMs);
+        await waitForGatewayHealthy(activeEnv, readinessBudget());
         await waitForTransportReady(activeEnv, transportReadyTimeoutMs);
       });
     }

@@ -15,11 +15,13 @@ vi.mock("./comment-reaction.js", () => ({
 
 let registerFeishuDriveTools: typeof import("./drive.js").registerFeishuDriveTools;
 
-function driveHarness() {
+function driveHarness(timeoutMs?: number) {
   const harness = createToolFactoryHarness({
+    timeouts: timeoutMs === undefined ? undefined : { "plugin.feishu.http": timeoutMs },
     channels: {
       feishu: {
         enabled: true,
+        httpTimeoutMs: 1_000,
         appId: "app_id",
         appSecret: "app_secret", // pragma: allowlist secret
         tools: { drive: true },
@@ -155,25 +157,35 @@ describe("registerFeishuDriveTools", () => {
     });
   });
 
-  it("anchors a new comment to a document block", async () => {
-    requestMock.mockResolvedValueOnce(driveResponse({ comment_id: "c2" }));
-    const addCommentResult = await buildDriveTool().execute("call-3", {
-      action: "add_comment",
-      file_token: "doc_1",
-      file_type: "docx",
-      block_id: "blk_1",
-      content: "please update this section",
-    });
-    expect(requestMock.mock.calls[0]?.[0]).toMatchObject({
-      url: "/open-apis/drive/v1/files/doc_1/new_comments",
-      data: {
-        file_type: "docx",
-        reply_elements: [{ type: "text", text: "please update this section" }],
-        anchor: { block_id: "blk_1" },
-      },
-    });
-    expect(addCommentResult.details).toMatchObject({ success: true, comment_id: "c2" });
-  });
+  it.each([
+    [undefined, 30_000],
+    [12_000, 12_000],
+    [50_000, 50_000],
+  ] as const)(
+    "anchors a new comment with Drive request budget %s",
+    async (configured, expected) => {
+      requestMock.mockResolvedValueOnce(driveResponse({ comment_id: "c2" }));
+      const addCommentResult = await driveHarness(configured)
+        .resolveTool("feishu_drive", { agentAccountId: undefined })
+        .execute("call-3", {
+          action: "add_comment",
+          file_token: "doc_1",
+          file_type: "docx",
+          block_id: "blk_1",
+          content: "please update this section",
+        });
+      expect(requestMock.mock.calls[0]?.[0]).toMatchObject({
+        url: "/open-apis/drive/v1/files/doc_1/new_comments",
+        timeout: expected,
+        data: {
+          file_type: "docx",
+          reply_elements: [{ type: "text", text: "please update this section" }],
+          anchor: { block_id: "blk_1" },
+        },
+      });
+      expect(addCommentResult.details).toMatchObject({ success: true, comment_id: "c2" });
+    },
+  );
 
   it("lists a folder continuation page when page_token is provided", async () => {
     const listedFile = { ...file, url: "https://example.test/doc" };

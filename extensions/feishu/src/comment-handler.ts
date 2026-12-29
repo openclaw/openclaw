@@ -9,6 +9,7 @@ import type { OpenClawConfig as ClawdbotConfig } from "openclaw/plugin-sdk/confi
 import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtime";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveFeishuRuntimeAccount } from "./accounts.js";
 import { createFeishuClient } from "./client.js";
 import { createCommentTypingReactionLifecycle } from "./comment-reaction.js";
@@ -122,6 +123,7 @@ export async function handleFeishuCommentEvent(
             file_type: turn.fileType,
             comment_id: turn.commentId,
             content: text,
+            timeoutMs: resolveTimeoutMs("plugin.feishu.http", 30_000, authorization.cfg),
             is_whole_comment: turn.isWholeComment,
           });
         },
@@ -310,6 +312,7 @@ export async function handleFeishuCommentEvent(
             file_type: turn.fileType,
             comment_id: turn.commentId,
             content: chunk,
+            timeoutMs: resolveTimeoutMs("plugin.feishu.http", 30_000, effectiveCfg),
             is_whole_comment: turn.isWholeComment,
           });
           results.push({

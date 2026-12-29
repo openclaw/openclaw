@@ -117,6 +117,21 @@ describe("microsoft foundry image generation provider", () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    [undefined, 1_000],
+    [10_000, 10_000],
+    [500, 500],
+  ] as const)(
+    "honors an explicit image deadline %s before the configured default",
+    async (timeoutMs, expected) => {
+      await generateImage({
+        cfg: { ...buildConfig(), timeouts: { "plugin.microsoft-foundry.image-generation": 1_000 } },
+        timeoutMs,
+      });
+      expect(requireRequest().timeoutMs).toBe(expected);
+    },
+  );
+
   it("exposes MAI image provider metadata and capabilities", async () => {
     const provider = registerImageProvider();
     const cfg = buildConfig();

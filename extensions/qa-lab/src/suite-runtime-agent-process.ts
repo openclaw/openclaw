@@ -323,10 +323,7 @@ async function forceMemoryIndex(params: {
     params.env,
     resolveTimeoutMs("plugin.qa-lab.gateway-ready", 60_000, params.env.cfg),
   );
-  await waitForTransportReady(
-    params.env,
-    resolveTimeoutMs("plugin.qa-lab.transport-ready", 60_000, params.env.cfg),
-  );
+  await waitForTransportReady(params.env, { defaultMs: 60_000 });
   return await waitForMemorySearchMatch({
     expectedNeedle: params.expectedNeedle,
     timeoutMs: resolveTimeoutMs(

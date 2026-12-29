@@ -20,7 +20,7 @@ export async function probeZalouser(
   return await runChannelProbe(
     probeMs,
     async () => {
-      const user = await getZaloUserInfo(profile, { cfg, timeoutMs: probeMs });
+      const user = await getZaloUserInfo(profile, { cfg });
       return user ? { ok: true, user } : { ok: false, error: "Not authenticated" };
     },
     (error) => ({ ok: false, error: formatErrorMessage(error) }),

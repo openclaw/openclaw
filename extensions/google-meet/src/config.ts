@@ -39,14 +39,18 @@ export type GoogleMeetConfig = DeepOptionalUndefined<ReturnType<typeof resolveGo
 export function resolveGoogleMeetGatewayOperationTimeoutMs(
   config: GoogleMeetConfig,
   cfg?: OpenClawConfig,
+  action?: string,
 ): number {
+  const operationMs = Math.max(
+    60_000,
+    addTimerTimeoutGraceMs(config.chrome.joinTimeoutMs, 30_000) ?? 1,
+    addTimerTimeoutGraceMs(config.voiceCall.requestTimeoutMs, 10_000) ?? 1,
+  );
+  const createMs =
+    action === "create" ? resolveTimeoutMs("plugin.google-meet.browser.create", 0, cfg) : 0;
   return resolveTimeoutMs(
     "plugin.google-meet.gateway.operation",
-    Math.max(
-      60_000,
-      addTimerTimeoutGraceMs(config.chrome.joinTimeoutMs, 30_000) ?? 1,
-      addTimerTimeoutGraceMs(config.voiceCall.requestTimeoutMs, 10_000) ?? 1,
-    ),
+    addTimerTimeoutGraceMs(operationMs, createMs) ?? operationMs,
     cfg,
   );
 }

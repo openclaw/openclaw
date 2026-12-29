@@ -271,7 +271,7 @@ export async function runVydraGeneration(
   const requestTimeoutMs =
     params.timeoutMs ??
     (resolveTimeoutMs("plugin.vydra.generation-request", 0, params.cfg) || undefined);
-  const defaultRequestMs = params.deadlineTimeoutMs ?? requestTimeoutMs ?? 120_000;
+  const defaultRequestMs = requestTimeoutMs ?? params.deadlineTimeoutMs ?? 120_000;
   const operationLabel = `Vydra ${params.kind} generation`;
   const deadline =
     params.deadlineTimeoutMs === undefined

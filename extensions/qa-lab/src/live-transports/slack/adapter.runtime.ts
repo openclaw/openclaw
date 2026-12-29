@@ -400,6 +400,14 @@ export async function createSlackQaTransportAdapter(
           driverClient,
           sutClient,
           sutWriteClient,
+          createReplyReadClient: (signal) => {
+            const replyOptions = resolveSlackWebClientOptions(nativeOptions);
+            replyOptions.fetch = withSlackLifecycleSignal(
+              replyOptions.fetch ?? globalThis.fetch,
+              signal,
+            );
+            return createSlackWebClient(runtimeEnv.sutBotToken, replyOptions, assertNativeActive);
+          },
           assertActive: assertNativeActive,
           cleanupDriverClient: createSlackWriteClient(
             runtimeEnv.driverBotToken,
