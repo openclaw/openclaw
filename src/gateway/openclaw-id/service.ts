@@ -72,6 +72,7 @@ export type OpenClawIdEffects = {
   countUnknownCommands?: () => number | null;
   onCommandsChanged?: (listener: () => void) => () => void;
   cancelProfileWork?: (profileId: string) => Promise<void>;
+  deletePushSubscriptions?: (peerKeys: readonly string[]) => Promise<void>;
   stopRemovedMember?: (profileId: string, activeGrantIds: ReadonlySet<string>) => Promise<void>;
   closeConnections: (
     connectionIds: readonly string[],
@@ -462,24 +463,49 @@ export function createOpenClawIdService(params: {
           const removed = [...gone, ...removedNodes];
           if (removed.length) {
             const effects = browserEffects;
-            const ids = effects?.captureConnections(removed) ?? [];
-            effects?.closeConnections(ids);
+            const ended = previous.subjects
+              .filter(
+                (s) =>
+                  !trust.subjects.some((n) => n.registration.grantId === s.registration.grantId),
+              )
+              .flatMap((s) => s.devices.map((d) => d.peerKey))
+              .concat(removedNodes);
+            const endedRuns = (ended.length && effects?.captureConnections(ended)) || [];
+            effects?.closeConnections(effects.captureConnections(removed));
             if (admittedBrowser && admittedBrowser.isCurrent()) {
               admittedBrowser.admitted = admittedBrowser.admitted.filter(
                 (peer) => !removed.includes(peer),
               );
               runtime?.pushMembership(trust.revision, admittedBrowser.admitted);
             }
+            const replaced = previous.subjects.flatMap((s) =>
+              s.devices
+                .filter(
+                  (d) =>
+                    !trust.subjects.some(
+                      (n) =>
+                        n.registration.grantId === s.registration.grantId &&
+                        n.devices.some(
+                          (peer) =>
+                            peer.peerKey === d.peerKey && peer.keys.ed25519 === d.keys.ed25519,
+                        ),
+                    ),
+                )
+                .map((d) => d.peerKey),
+            );
             void (async () => {
               const sink = effects ?? (await getEffects());
+              if (replaced.length) {
+                await sink?.deletePushSubscriptions?.(replaced);
+              }
               if (!effects && sink) {
                 sink.closeConnections(sink.captureConnections(removed));
               }
               if (removedNodes.length) {
                 await sink?.removeNodePairings?.(removedNodes);
               }
-              if (ids.length) {
-                await sink?.cancelRuns?.(ids);
+              if (endedRuns.length) {
+                await sink?.cancelRuns?.(endedRuns);
               }
             })().catch(() => params.log.warn("openclaw-id: access removal cleanup unconfirmed"));
           }
@@ -1221,7 +1247,7 @@ export function createOpenClawIdService(params: {
     authority: getAuthority,
     current: () => authority,
     enabled: remoteEnabled,
-    scheduledOwner(peerKey, recorded) {
+    scheduledOwner(recorded, access) {
       const current = admittedBrowser;
       if (!enabled()) {
         return undefined;
@@ -1235,7 +1261,10 @@ export function createOpenClawIdService(params: {
       if (!current?.isCurrent()) {
         return null;
       }
-      const principal = current.principal(peerKey);
+      if (access === "person") {
+        return current.person(recorded);
+      }
+      const principal = current.principal(recorded.peerKey);
       if (
         !principal ||
         principal.kind === "node" ||

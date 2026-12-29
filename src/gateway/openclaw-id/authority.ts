@@ -343,6 +343,23 @@ export function createOpenClawIdAuthority(
         }
       : { kind: "owner", peerKey, authority: lineage(grantId) };
   }
+  function currentV2Person(recorded: OpenClawIdTunnelPrincipal) {
+    const trust = record?.client_trust;
+    const saved = recorded.authority;
+    if (!trust || trust.pendingReset || !saved || !("v" in saved) || recorded.kind === "node") {
+      return undefined;
+    }
+    const subject = trust.subjects.find((s) => s.registration.grantId === saved.grantId);
+    if (
+      !subject ||
+      (recorded.kind === "member") !== Boolean(subject.member) ||
+      (recorded.kind === "member" && subject.registration.accountId !== recorded.accountId)
+    ) {
+      return undefined;
+    }
+    const { clawId, generation } = trust.binding;
+    return { v: 2 as const, clawId, generation, grantId: saved.grantId };
+  }
   const currentPeer = (peerKey: string): OpenClawIdTunnelPrincipal | undefined => {
     if (remotePaused(record) || detached || !isIrohEndpointKey(peerKey)) {
       return undefined;
@@ -546,6 +563,7 @@ export function createOpenClawIdAuthority(
     },
 
     currentV2Peer,
+    currentV2Person,
     memberProfiles: profiles.read,
     memberBrowserRequest: createBrowserRequestHandler({ serialize, load, commit }),
     inviteProfiles: profiles.inviteProfiles,

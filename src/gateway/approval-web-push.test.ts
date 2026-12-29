@@ -506,13 +506,24 @@ it("drains terminal recovery beyond the first 1,024 approvals", async () => {
 
 it.each([
   { restart: true, authority: "current" },
+  { restart: true, authority: "current", reviewer: "another-device" },
   { restart: true, authority: "revoked-device" },
   { restart: false, authority: "revoked-device" },
   { restart: false, authority: "tightened-policy" },
 ] as const)(
   "checks $authority before terminal delivery (restart=$restart)",
-  async ({ restart, authority }) => {
+  async ({ restart, authority, ...addressed }) => {
     const record = createRecord("exec:terminal-authority", { command: "sensitive command" });
+    if ("reviewer" in addressed) {
+      mocks.approval.mockReturnValue({
+        outcome: "found",
+        record: {
+          requester: {},
+          reviewerDeviceIds: [addressed.reviewer],
+          source: { agentId: null, sessionKey: null },
+        },
+      });
+    }
     const delivered = bindDevice("terminal");
     mocks.send.mockResolvedValueOnce([success(delivered)]);
     if (authority === "current") {

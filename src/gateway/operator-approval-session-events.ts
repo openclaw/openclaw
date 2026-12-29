@@ -31,6 +31,8 @@ import {
   canAccessOperatorApproval,
   canReviewOperatorApproval,
 } from "./operator-approval-authorization.js";
+import { listRemoteApprovalsOf } from "./operator-approval-requester-access.js";
+import { hasRemoteApprovalRequester } from "./operator-approval-requester.js";
 import {
   matchesOperatorApprovalReviewerBinding,
   type OperatorApprovalExecSelection,
@@ -141,7 +143,11 @@ export function createOperatorApprovalSessionEventRuntime(params: {
                 client,
                 projection: params.getSessionRowProjection?.(),
               }),
-            }) && canAccessOperatorApproval({ client, binding: record })),
+            }) &&
+            canAccessOperatorApproval({
+              client,
+              binding: record,
+            })),
       );
   };
 
@@ -202,6 +208,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
         (scope.execApprovalSelection?.include.includes(event.record.id) ||
           scope.execApprovalSelection?.exclude.includes(event.record.id) ||
           scope.reviewerDeviceId === undefined ||
+          hasRemoteApprovalRequester(event.record.id) ||
           matchesOperatorApprovalReviewerBinding(event.record, scope.reviewerDeviceId))
       ) {
         scope.revision += 1;
@@ -381,7 +388,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
       const deviceId = client?.connect.device?.id;
       const reviewerDeviceId = admin ? undefined : deviceId?.trim();
       const ordinaryReviewer = canReviewOperatorApproval(client);
-      const include: string[] = [];
+      const include = admin || !ordinaryReviewer ? [] : listRemoteApprovalsOf(client).toSorted();
       const exclude: string[] = [];
       for (const id of [...(participationApprovals.get(sessionKey) ?? [])].toSorted()) {
         const record =
