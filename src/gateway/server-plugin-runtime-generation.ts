@@ -76,7 +76,7 @@ export function createGatewayPluginRuntimeGeneration(params: {
           ? "Waiting for active work or cleanup to finish"
           : update.status === "manual"
             ? "Automatic reload is off. Reload the plugin after active work finishes"
-            : update.runningVersion === update.installedVersion
+            : retirement === "failed" || update.runningVersion === update.installedVersion
               ? retirement === "pending"
                 ? "New version published. Wait for previous cleanup to finish"
                 : retirement === "failed"
