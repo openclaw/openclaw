@@ -58,6 +58,7 @@ import {
 import { captureAgentToolInputScope } from "./tool-execution-context.js";
 import {
   TOOL_REPEAT_LIMIT_CODE,
+  addToolRepeatRecoveryGuidance,
   createToolRepeatState,
   createToolRepeatStopResult,
   formatToolRepeatStopMessage,
@@ -388,6 +389,13 @@ async function runLoop(
       if (providerFailed) {
         await emit({ type: "agent_end", messages: newMessages });
         return newMessages;
+      }
+
+      if (executedToolBatch?.repeatRecoveryAttempt) {
+        addToolRepeatRecoveryGuidance(
+          state.context.messages,
+          executedToolBatch.repeatRecoveryAttempt,
+        );
       }
 
       const nextTurnSnapshot = await config.prepareNextTurn?.({

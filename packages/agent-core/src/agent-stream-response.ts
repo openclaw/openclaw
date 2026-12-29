@@ -57,6 +57,7 @@ export type ExecutedToolCallBatch = {
   steeringMessages: AgentMessage[];
   terminate: boolean;
   repeatStop?: ToolRepeatVerdict;
+  repeatRecoveryAttempt?: number;
   fatal?: { error: unknown };
 };
 

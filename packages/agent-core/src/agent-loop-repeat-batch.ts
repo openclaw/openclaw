@@ -80,13 +80,13 @@ export async function guardToolRepeatBatch(
   if (blocks.size === 0) {
     return undefined;
   }
+  const limit = batch.config.toolRepeatRecoveryAttempts;
+  if (limit === 1 || limit === 2) {
+    state.recovery ??= { attempts: 0, blocked: stops, limit };
+  }
   if (blocks.size === calls.length) {
-    const limit = batch.config.toolRepeatRecoveryAttempts;
-    if ((limit === 1 || limit === 2) && !batch.signal?.aborted) {
-      const recovery = (state.recovery ??= { attempts: 0, blocked: stops });
-      if (recovery.attempts < limit) {
-        batch.toolPlan.repeatRecoveryAttempt ??= ++recovery.attempts;
-      }
+    if (!state.recovery) {
+      batch.onTerminalLoop?.();
     }
     return completeToolRepeatStopBatch(batch, blocks);
   }
@@ -98,10 +98,6 @@ async function completeToolRepeatStopBatch(
   batch: ToolBatchContext,
   blocks: ReadonlyMap<AgentToolCall, ToolRepeatVerdict>,
 ): Promise<ExecutedToolCallBatch> {
-  const attempt = batch.toolPlan.repeatRecoveryAttempt;
-  if (!attempt) {
-    batch.onTerminalLoop?.();
-  }
   await batch.waitForPrevious?.();
   const messages: ToolResultMessage[] = [];
   for (const [toolCall, verdict] of blocks) {
@@ -111,7 +107,7 @@ async function completeToolRepeatStopBatch(
       batch,
       {
         toolCall,
-        result: createToolRepeatStopResult(verdict, attempt),
+        result: createToolRepeatStopResult(verdict),
         isError: true,
         executionStarted: false,
         ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
@@ -124,8 +120,8 @@ async function completeToolRepeatStopBatch(
   return {
     messages,
     steeringMessages: [],
-    terminalToolCallIds: attempt ? [] : Array.from(blocks.keys(), (call) => call.id),
-    terminate: !attempt,
-    repeatStop: attempt ? undefined : blocks.values().next().value,
+    terminalToolCallIds: Array.from(blocks.keys(), (call) => call.id),
+    terminate: true,
+    repeatStop: blocks.values().next().value,
   };
 }

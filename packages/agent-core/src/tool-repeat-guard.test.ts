@@ -354,41 +354,59 @@ describe("agent loop repeat guard", () => {
     },
   );
 
-  it("shares one recovery attempt across all streamed batches in a response", async () => {
+  it("charges only wholly blocked streamed responses, not mixed fragments", async () => {
     const executed: string[] = [];
-    let requests = 0;
-    const { agent } = captureAgent([makeTool("read", executed)], {
-      streamFn: () => {
-        if (++requests > 3) {
-          throw new Error("unexpected request");
-        }
-        if (requests === 3) {
-          return reply(makeAssistantMessage(answer));
-        }
-        const calls: AgentToolCall[] = Array.from({ length: requests === 1 ? 22 : 2 }, (_, i) => ({
-          ...makeCall("read", `request-${requests}-call-${i}`),
-          async: true,
-        }));
-        return reply(makeAssistantMessage(calls), [
-          { type: "start", partial: makeAssistantMessage([]) },
-          ...calls.map((toolCall, contentIndex) => ({
-            type: "toolcall_end" as const,
-            contentIndex,
-            toolCall,
-            partial: makeAssistantMessage(calls.slice(0, contentIndex + 1)),
-          })),
-        ]);
+    const batches = [
+      Array<string>(19).fill("read"),
+      ["read", "read"],
+      ["read", "other"],
+      ["read", "read"],
+    ];
+    let request = 0;
+    const { agent, requests } = captureAgent(
+      [makeTool("read", executed), makeTool("other", executed)],
+      {
+        streamFn: () => {
+          const names = batches[request++];
+          if (!names) {
+            return reply(makeAssistantMessage(answer));
+          }
+          const calls: AgentToolCall[] = names.map((name, i) =>
+            Object.assign(makeCall(name, `request-${request}-call-${i}`), { async: true as const }),
+          );
+          return reply(makeAssistantMessage(calls), [
+            { type: "start", partial: makeAssistantMessage([]) },
+            ...calls.map((toolCall, contentIndex) => ({
+              type: "toolcall_end" as const,
+              contentIndex,
+              toolCall,
+              partial: makeAssistantMessage(calls.slice(0, contentIndex + 1)),
+            })),
+          ]);
+        },
       },
-    });
+    );
     setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 2 });
 
     await agent.prompt("start");
 
-    expect(executed).toHaveLength(19);
-    expect(requests).toBe(3);
+    expect(executed).toEqual([...Array<string>(19).fill("read"), "other"]);
+    expect(requests).toHaveLength(5);
+    const result = (step: number, id: string) =>
+      requests[step]?.find((message) => message.role === "toolResult" && message.toolCallId === id);
+    expect(result(2, "request-2-call-1")).toMatchObject({
+      content: [{ text: expect.stringContaining("different approach") }],
+    });
+    expect(result(3, "request-3-call-0")).toMatchObject({
+      content: [{ text: expect.not.stringContaining("without calling tools") }],
+    });
+    expect(result(4, "request-4-call-1")).toMatchObject({
+      content: [{ text: expect.stringContaining("without calling tools") }],
+    });
+    expect(JSON.stringify(agent.state.messages)).not.toContain("without calling tools");
     expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
     expect(agent.state.messages.filter((message) => message.role === "toolResult")).toHaveLength(
-      24,
+      25,
     );
   });
 

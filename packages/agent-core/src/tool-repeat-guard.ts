@@ -1,7 +1,13 @@
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { prepareDispatchArguments, readDispatchCall } from "./dispatch-call.js";
 import { copyInternalToolResultState, getInternalToolRepeatArguments } from "./internal-hooks.js";
-import type { AgentTool, AgentToolCall, AgentToolResult, ToolRepeatable } from "./types.js";
+import type {
+  AgentMessage,
+  AgentTool,
+  AgentToolCall,
+  AgentToolResult,
+  ToolRepeatable,
+} from "./types.js";
 
 export const TOOL_REPEAT_LIMIT_CODE = "tool_repeat_limit";
 export const TOOL_REPEAT_NOTE_AT = 3;
@@ -13,7 +19,7 @@ export type ToolRepeatState = {
   count: number;
   exactKey?: string;
   exactCount: number;
-  recovery?: { attempts: number; blocked: Map<string, ToolRepeatVerdict> };
+  recovery?: { attempts: number; blocked: Map<string, ToolRepeatVerdict>; limit: number };
 };
 
 export type ToolRepeatVerdict = {
@@ -126,25 +132,36 @@ export function appendToolRepeatNote<T extends AgentToolResult<unknown>>(
   });
 }
 
-export function createToolRepeatStopResult(
-  verdict: ToolRepeatVerdict,
-  recoveryAttempt?: number,
-): AgentToolResult<unknown> {
-  const redirect =
-    recoveryAttempt === 1
-      ? " The repeated call stays blocked. Check what already completed. Use a different approach or answer with what you have."
-      : recoveryAttempt === 2
-        ? " Finish now without calling tools. Answer from the results you have or explain what is missing."
-        : "";
+export function addToolRepeatRecoveryGuidance(messages: AgentMessage[], attempt: number): void {
+  const index = messages.findLastIndex((message) => message.role === "toolResult");
+  const result = messages[index];
+  if (result?.role !== "toolResult") {
+    return;
+  }
+  const text =
+    attempt === 1
+      ? "The repeated call stays blocked. Check what already completed. Use a different approach or answer with what you have."
+      : "Finish now without calling tools. Answer from the results you have or explain what is missing.";
+  const content = result.content.slice();
+  const last = content.at(-1);
+  if (last?.type === "text") {
+    content[content.length - 1] = { ...last, text: last.text + " " + text };
+  } else {
+    content.push({ type: "text", text });
+  }
+  messages[index] = copyInternalToolResultState(result, { ...result, content });
+}
+
+export function createToolRepeatStopResult(verdict: ToolRepeatVerdict): AgentToolResult<unknown> {
   return {
     content: [
       {
         type: "text",
-        text: `Not executed: ${toolLabel(verdict.toolName)} was called with the same arguments ${verdict.count} times in a row.${redirect}`,
+        text: `Not executed: ${toolLabel(verdict.toolName)} was called with the same arguments ${verdict.count} times in a row.`,
       },
     ],
     details: { status: "blocked", deniedReason: TOOL_REPEAT_LIMIT_CODE, count: verdict.count },
-    terminate: recoveryAttempt === undefined,
+    terminate: true,
   };
 }
 

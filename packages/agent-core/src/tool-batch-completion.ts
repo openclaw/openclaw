@@ -86,7 +86,7 @@ export function resolveToolBatchTermination(finalizedCalls: FinalizedToolCallOut
 }
 
 export function combineExecutedToolBatches(
-  config: Pick<AgentLoopConfig, "completesToolTurn">,
+  config: Pick<AgentLoopConfig, "completesToolTurn" | "toolRepeatState">,
   message: AssistantMessage,
   batches: readonly ExecutedToolCallBatch[],
 ): ExecutedToolCallBatch {
@@ -111,14 +111,26 @@ export function combineExecutedToolBatches(
   } catch (error) {
     throw mergeToolExecutionFailure(fatal, error).error;
   }
-  const terminate = batches.every((batch) => batch.terminate) || completesToolTurn;
-  const repeatStop = batches.find((batch) => batch.repeatStop)?.repeatStop;
+  const recovery = config.toolRepeatState?.recovery;
+  let repeatStop = batches.find((batch) => batch.repeatStop)?.repeatStop;
+  let repeatRecoveryAttempt: number | undefined;
+  if (repeatStop && recovery) {
+    if (!batches.every((batch) => batch.repeatStop)) {
+      repeatStop = undefined;
+    } else if (!completesToolTurn && recovery.attempts < recovery.limit) {
+      repeatRecoveryAttempt = ++recovery.attempts;
+      repeatStop = undefined;
+    }
+  }
+  const terminate =
+    !repeatRecoveryAttempt && (batches.every((batch) => batch.terminate) || completesToolTurn);
   return {
     messages,
     terminalToolCallIds,
     steeringMessages: [...new Set(batches.flatMap((batch) => batch.steeringMessages))],
     terminate,
     ...(repeatStop ? { repeatStop } : {}),
+    ...(repeatRecoveryAttempt ? { repeatRecoveryAttempt } : {}),
     fatal,
   };
 }
