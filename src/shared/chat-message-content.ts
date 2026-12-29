@@ -1,3 +1,4 @@
+import { isPendingSplitAnswer } from "@openclaw/llm-core/types";
 import {
   asOptionalObjectRecord,
   asOptionalRecord,
@@ -219,11 +220,12 @@ function isAssistantTextBlock(value: unknown): value is AssistantTextBlock {
 
 function inferredAnswerBlocks(message: unknown) {
   const entry = asOptionalRecord(message);
-  if (
-    entry?.openclawSplitAnswer !== true ||
-    !Array.isArray(entry.content) ||
-    !inferSplitAnswerPhase(entry)
-  ) {
+  if (entry?.openclawSplitAnswer !== true || !Array.isArray(entry.content)) {
+    return undefined;
+  }
+  const pending = isPendingSplitAnswer(entry);
+  const inferFinal = inferSplitAnswerPhase(entry);
+  if (!pending && !inferFinal) {
     return undefined;
   }
   const blocks: Record<AssistantPhase, AssistantTextBlock[]> = { commentary: [], final_answer: [] };
@@ -231,9 +233,9 @@ function inferredAnswerBlocks(message: unknown) {
     if (!isAssistantTextBlock(block)) {
       continue;
     }
-    const phase = assistantBlockPhase(true, block);
+    const phase = assistantBlockPhase(inferFinal, block);
     if (phase) {
-      blocks[phase].push(block);
+      blocks[pending ? "commentary" : phase].push(block);
     }
   }
   return blocks;
@@ -244,7 +246,11 @@ export function resolveAssistantMessagePhase(message: unknown): AssistantPhase |
   if (!blocks) {
     return resolveProjectedAssistantMessagePhase(message);
   }
-  const direct = normalizeAssistantPhase(asOptionalRecord(message)?.phase);
+  const entry = asOptionalRecord(message);
+  if (entry && isPendingSplitAnswer(entry)) {
+    return "commentary";
+  }
+  const direct = normalizeAssistantPhase(entry?.phase);
   if (direct || Boolean(blocks.commentary.length) === Boolean(blocks.final_answer.length)) {
     return direct;
   }

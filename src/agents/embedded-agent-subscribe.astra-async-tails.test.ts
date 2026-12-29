@@ -295,6 +295,77 @@ it.each(
   },
 );
 
+it.each(
+  (["text_end", "message_end"] as const).flatMap((blockReplyBreak) =>
+    (["lead-only", "followup", "terminal", "silent"] as const).map((outcome) => ({
+      blockReplyBreak,
+      outcome,
+    })),
+  ),
+)(
+  "keeps an unmarked lead before a fresh synchronous call out of $blockReplyBreak replies ($outcome)",
+  async ({ blockReplyBreak, outcome }) => {
+    const lead = "I’ll check.";
+    const sent: string[] = [];
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "fresh-lead-" + outcome,
+      blockReplyBreak,
+      onBlockReply: async ({ text }) => {
+        if (text) {
+          sent.push(text);
+        }
+      },
+    });
+    onTestFinished(() => subscription.unsubscribe());
+    const beforeRead: string[][] = [];
+    const terminal = outcome === "terminal";
+    const tool = {
+      ...makeTool("read"),
+      execute: async () => {
+        beforeRead.push([...sent]);
+        return { content: [], details: {}, terminate: terminal };
+      },
+    };
+    const partial = makeAssistantMessage([{ type: "text", text: lead }]);
+    const first = makeAssistantMessage([
+      ...partial.content,
+      { type: "toolCall", id: "fresh", name: "read", arguments: {} },
+      ...(outcome === "lead-only"
+        ? []
+        : [{ type: "text" as const, text: terminal ? answer : "Not finished yet." }]),
+    ]);
+    const { agent, requests } = captureAgent([tool], {
+      streamFn: () =>
+        requests.length === 1
+          ? completedResponse(first, [
+              { type: "start", partial },
+              { type: "text_delta", contentIndex: 0, delta: lead, partial },
+              { type: "text_end", contentIndex: 0, content: lead, partial },
+            ])
+          : completedResponse(
+              makeAssistantMessage([
+                { type: "text", text: outcome === "silent" ? "NO_REPLY" : answer },
+              ]),
+            ),
+    });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    agent.subscribe(async (event) => {
+      emit(event);
+      await subscription.waitForPendingEvents();
+    });
+    await agent.prompt("Check the counter.");
+    expect(beforeRead).toEqual([[]]);
+    expect(requests).toHaveLength(terminal ? 1 : 2);
+    expect(sent).toEqual(outcome === "silent" ? [] : [answer]);
+    expect(agent.state.messages).toContainEqual(
+      expect.objectContaining({
+        role: "assistant",
+        content: expect.arrayContaining([expect.objectContaining({ text: lead })]),
+      }),
+    );
+  },
+);
+
 const deliveryPaths = [
   { mode: "sync", asyncCall: false, deferred: false },
   { mode: "async", asyncCall: true, deferred: false },

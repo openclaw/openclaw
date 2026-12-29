@@ -421,6 +421,18 @@ export interface AssistantMessage {
   timestamp: number;
 }
 
+export function isPendingSplitAnswer(message: {
+  openclawSplitAnswer?: unknown;
+  stopReason?: unknown;
+  endTurn?: unknown;
+}): boolean {
+  return (
+    message.openclawSplitAnswer === true &&
+    message.stopReason === "stop" &&
+    message.endTurn === false
+  );
+}
+
 export interface ToolResultMessage<TDetails = unknown> {
   role: "toolResult";
   toolCallId: string;

@@ -9,6 +9,7 @@ import { createEmptyTransportUsage } from "@openclaw/ai/transports";
 import {
   appendTextDeltaToAssistantMessage,
   DEGENERATE_OUTPUT_ERROR_CODE,
+  isPendingSplitAnswer,
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
   REPETITIVE_OUTPUT_ERROR_CODE,
 } from "@openclaw/llm-core";
@@ -303,6 +304,18 @@ export async function streamAgentResponse(
     Boolean(config.toolRepeatRecoveryAttempts) && config.toolRepeatGuard !== false;
   const canRecoverToolCalls =
     recoveryEnabled && Boolean(llmContext.tools?.length || config.resolveDeferredTool);
+  const hasUnmarkedLead = (content: AssistantMessage["content"]) => {
+    if (!canRecoverToolCalls) {
+      return false;
+    }
+    const lastCall = content.findLastIndex((block) => block.type === "toolCall");
+    for (let i = 0; i < lastCall; i++) {
+      if (isUnphasedText(content[i])) {
+        return true;
+      }
+    }
+    return false;
+  };
   let classifiedContentCount = 0;
   let responseHasDenial = false;
   let pendingHold: boolean | undefined =
@@ -486,7 +499,7 @@ export async function streamAgentResponse(
               (signal?.aborted ||
                 message.stopReason === "aborted" ||
                 message.stopReason === "error")) ||
-            (message.openclawSplitAnswer && message.endTurn === false)
+            isPendingSplitAnswer(message)
               ? { holdForToolSettlement: true as const }
               : {}),
           });
@@ -622,7 +635,9 @@ export async function streamAgentResponse(
                   (event.type === "text_start" ||
                     event.type === "text_delta" ||
                     event.type === "text_end") &&
-                  ((pendingHold ??= shouldHoldForSettlement(message.content, unfinishedCalls)) ||
+                  ((pendingHold ??=
+                    shouldHoldForSettlement(message.content, unfinishedCalls) ||
+                    hasUnmarkedLead(fragment.content)) ||
                     (canRecoverToolCalls && isUnphasedText(message.content[event.contentIndex])));
                 if (holdForToolSettlement) {
                   lastHeldIndex = Math.max(lastHeldIndex, event.contentIndex);
@@ -729,7 +744,8 @@ export async function streamAgentResponse(
             ),
           );
           let commitAnswer: ((answer: AssistantMessage) => Promise<AssistantMessage>) | undefined;
-          const hold = shouldHoldForSettlement(result.content);
+          const heldLead = hasUnmarkedLead(finalMessage.content);
+          const hold = heldLead || shouldHoldForSettlement(result.content);
           const canFinish = hold && hasFinalAnswerAfterToolCalls(finalMessage);
           const pendingTools =
             recoveryEnabled &&
@@ -746,10 +762,10 @@ export async function streamAgentResponse(
               if (executionFailure) {
                 return;
               }
-              if (!hasDenial && partialIndex === undefined && !signal?.aborted) {
+              if (!hasDenial && !heldLead && partialIndex === undefined && !signal?.aborted) {
                 await startFragment(original);
               }
-              if (!hasDenial && !signal?.aborted) {
+              if (!hasDenial && !heldLead && !signal?.aborted) {
                 commitAnswer = undefined;
                 finalMessage = await commitFragment(original);
                 return;

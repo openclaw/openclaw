@@ -2,6 +2,11 @@ import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { ChatEventSchema } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { extractText } from "../../ui/src/lib/chat/message-extract.ts";
+import {
+  assistantMessageCanOwnTurnActions,
+  isCompletedAssistantReply,
+  resolveAssistantReplyPhase,
+} from "../../ui/src/pages/chat/chat-assistant-reply.ts";
 import { handleChatGatewayEvent } from "../../ui/src/pages/chat/chat-gateway.ts";
 import {
   activeHistory,
@@ -15,6 +20,7 @@ import { handleAgentEvent } from "../../ui/src/pages/chat/tool-stream.ts";
 import { createSubscribedSessionHarness } from "../agents/embedded-agent-subscribe.e2e-harness.js";
 import { emitAgentEvent, type AgentEventPayload } from "../infra/agent-events.js";
 import { resolveTerminalAssistantTranscriptRunId } from "../sessions/transcript-events.js";
+import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { projectInFlightRunSnapshot } from "./chat-inflight-snapshot.js";
 import {
   createAgentEventTestHarness,
@@ -22,6 +28,54 @@ import {
 } from "./server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "./server-chat.agent-events.test-helpers.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
+
+it.each(["marked", "unmarked", "unsigned"])(
+  "reopens a pending %s split answer as progress, not a completed reply",
+  (kind) => {
+    const provisional = {
+      type: "text",
+      text: "Checking the other result.",
+      ...(kind === "unsigned"
+        ? {}
+        : {
+            textSignature: JSON.stringify({
+              v: 1,
+              id: "msg_pending",
+              phase: kind === "marked" ? "final_answer" : undefined,
+            }),
+          }),
+    };
+    const pending = {
+      role: "assistant",
+      stopReason: "stop",
+      openclawSplitAnswer: true,
+      endTurn: false,
+      content: [provisional],
+      __openclaw: { id: "pending", runId: "current" },
+    };
+    const saved = structuredClone(pending);
+    const complete = {
+      role: "assistant",
+      stopReason: "stop",
+      content: [{ type: "text", text: "Use counter B." }],
+      __openclaw: { id: "final", runId: "current" },
+    };
+    const options = { includeCommentaryFallbacks: true };
+    const [progress] = projectChatDisplayMessages([pending], options);
+    expect(extractText(progress)).toBe(provisional.text);
+    expect(resolveAssistantReplyPhase(progress)).toBe("commentary");
+    expect(assistantMessageCanOwnTurnActions(progress)).toBe(false);
+    expect(isCompletedAssistantReply(progress, "current")).toBe(false);
+    expect(projectChatDisplayMessages([pending])).toEqual([]);
+    const history = projectChatDisplayMessages([pending, complete], options);
+    expect(
+      history
+        .filter((row) => isCompletedAssistantReply(row, "current"))
+        .map((row) => extractText(row)),
+    ).toEqual(["Use counter B."]);
+    expect(pending).toEqual(saved);
+  },
+);
 
 function renderedItems(state: TestState, showActivity = true) {
   return buildChatItems({

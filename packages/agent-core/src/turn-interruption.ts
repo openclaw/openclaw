@@ -3,16 +3,6 @@ import { coerceErrorMessage, extractErrorCode } from "@openclaw/normalization-co
 import { temporaryAuthorizationFailureKind } from "./errors.js";
 import type { AgentEvent, AgentMessage } from "./types.js";
 
-export function isPendingSplitAnswer(
-  message: Pick<AssistantMessage, "openclawSplitAnswer" | "stopReason" | "endTurn">,
-): boolean {
-  return (
-    message.openclawSplitAnswer === true &&
-    message.stopReason === "stop" &&
-    message.endTurn === false
-  );
-}
-
 export function createFailureMessage(
   model: Model,
   error: unknown,

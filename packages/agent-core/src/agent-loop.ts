@@ -1,4 +1,5 @@
 import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
+import { isPendingSplitAnswer } from "@openclaw/llm-core/types";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { completeToolRepeatStopBatch, guardToolRepeatBatch } from "./agent-loop-repeat-batch.js";
 import {
@@ -71,7 +72,6 @@ import {
 import {
   appendInterruptedTurnMessage,
   createFailureMessage,
-  isPendingSplitAnswer,
   isTurnHandoffAbort,
 } from "./turn-interruption.js";
 import { createLoopTurnTaint } from "./turn-taint.js";

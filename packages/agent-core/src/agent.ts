@@ -9,6 +9,7 @@ import type {
   ThinkingBudgets,
   Transport,
 } from "@openclaw/llm-core";
+import { isPendingSplitAnswer } from "@openclaw/llm-core/types";
 import { runAgentLoop } from "./agent-loop.js";
 import { TranscriptNotContinuableError } from "./errors.js";
 import {
@@ -27,7 +28,6 @@ import { createToolRepeatState, type ToolRepeatState } from "./tool-repeat-guard
 import {
   appendInterruptedTurnMessage,
   createFailureMessage,
-  isPendingSplitAnswer,
   isTurnHandoffAbort,
 } from "./turn-interruption.js";
 import type {

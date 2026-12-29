@@ -1,3 +1,4 @@
+import { isPendingSplitAnswer } from "@openclaw/llm-core/types";
 import {
   asOptionalObjectRecord as readObjectRecord,
   asOptionalRecord as readRecord,
@@ -134,7 +135,7 @@ export function projectAssistantCommentaryFallbacks(
   const fallbacks = groups.flatMap(
     ({ itemId, providerKeyed, content, text, sourceBlocks, startLine, endLine }) => {
       const hasMedia = content.some((block) => block.type !== "text");
-      if (content.length === 0 || (!providerKeyed && !hasMedia)) {
+      if (content.length === 0 || (!providerKeyed && !hasMedia && !isPendingSplitAnswer(entry))) {
         return [];
       }
       for (const block of sourceBlocks) {
