@@ -135,7 +135,7 @@ it.each([
     });
     const defaultModel = "anthropic/claude-opus-4-6";
     const seen: string[] = [];
-    for (const _turn of outcomes) {
+    while (seen.length < outcomes.length) {
       const followupRun = createTestFollowupRun({ sessionId: "session", sessionKey, workspaceDir });
       const result = await runMemoryFlushIfNeeded({
         cfg: withTestModelContextTokens({
