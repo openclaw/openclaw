@@ -160,6 +160,7 @@ import {
   resolveMockSubagentTurn,
   splitMockConversationContext,
   isMockSubagentSettledWake,
+  isResponsesToolCallOutput,
   hasReceiptError,
   hasToolOutput,
   extractToolOutput,
@@ -1856,21 +1857,16 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     );
     const activeTask = resolveActiveScenarioTask(input, findPlan, completion.taskOrigin);
     const taskPrompt = activeTask.prompt ?? "";
-    const failedRead =
-      requestKind === "compaction-summary"
-        ? undefined
-        : buildFailedReadScenarioEvents(
-            input,
-            taskPrompt,
-            toolDeclarationBody,
-            activeTask.projectedReadError,
-            findPlan,
-          );
-    const fixtureText = failedRead ? taskPrompt : allInputText;
     const scenarioState: MockScenarioState = previousState ?? {
       anthropicThinkingErrorScenarioKeys: new Set<string>(),
       compactionOverflowInjected: false,
-      task: { started: false, compactionRetryActive: false, yields: [], waits: [] },
+      task: {
+        started: false,
+        issued: new WeakSet(),
+        compactionRetryActive: false,
+        yields: [],
+        waits: [],
+      },
       subagentFanoutCompletedWorkers: new Set<"alpha" | "beta">(),
       subagentFanoutPhase: 0,
       subagentHandoffSpawned: false,
@@ -1889,15 +1885,18 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       : undefined;
     const prior = scenarioState.task;
     const rootCallId = completion.completedToolCallId;
+    // A redelivered pending receipt can date a later prompt, but cannot
+    // prove that an earlier prompt issued the call missing from the replay.
     const replacesUnanchoredCall =
-      !completion.taskOrigin &&
+      (!completion.taskOrigin || isResponsesToolCallOutput(completion.taskOrigin)) &&
       rootCallId !== undefined &&
       activeTask.userItem !== undefined &&
       (prior.write?.plannedToolCallId === rootCallId
         ? !compactionTask
         : prior.promptDigest !== undefined &&
           prior.promptDigest !== promptDigest &&
-          prior.yields.some((plan) => plan.plannedToolCallId === rootCallId));
+          (completion.codeModeControlJson?.status === "waiting" ||
+            prior.yields.some((plan) => plan.plannedToolCallId === rootCallId)));
     const startsTask =
       (requestKind === "agent-initial" || requestKind === "tool-continuation") &&
       currentPrompt &&
@@ -1909,12 +1908,32 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     if (startsTask) {
       scenarioState.task = {
         started: true,
+        issued: new WeakSet(),
         promptDigest,
         compactionRetryActive: compactionTask,
         yields: [],
         waits: [],
       };
     }
+    // An authored replacement owns its response even when the old poll
+    // reports a conflicting run. Never repeat a write on ambiguous evidence.
+    const replacement =
+      startsTask &&
+      requestKind === "tool-continuation" &&
+      !(compactionTask && isCompactionRetryWrite(completion))
+        ? activeTask.userItem
+        : undefined;
+    const failedRead =
+      requestKind === "compaction-summary"
+        ? undefined
+        : buildFailedReadScenarioEvents(
+            replacement ? [replacement] : input,
+            taskPrompt,
+            toolDeclarationBody,
+            activeTask.projectedReadError,
+            findPlan,
+          );
+    const fixtureText = failedRead ? taskPrompt : allInputText;
     const { task } = scenarioState;
     scenarioStates.set(sessionId ?? "", scenarioState);
     const compactionSummaryFaultMode = resolveCompactionSummaryFaultMode({
@@ -2022,7 +2041,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     let events: StreamEvent[];
     let injectedFailure: QaMockProviderDispatchResult["failure"];
     try {
-      if (completion.conflictingEcho) {
+      if (completion.conflictingEcho && !replacement) {
         events = buildAssistantEvents("");
       } else if (failedRead) {
         events = failedRead;
@@ -2055,15 +2074,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       } else if (uxStream) {
         events = uxStream.events;
       } else {
-        // Retain the original receipt for validation and logging only. A late
-        // wait must neither start another poll nor swallow the new task.
-        // Even an out-of-order write receipt still prevents a duplicate write.
-        const replacement =
-          startsTask &&
-          requestKind === "tool-continuation" &&
-          !(compactionTask && isCompactionRetryWrite(completion))
-            ? activeTask.userItem
-            : undefined;
+        // Keep the receipt on the original request snapshot, never on the new prompt.
         const responseBody = replacement ? { ...toolDeclarationBody, input: [replacement] } : body;
         events = await buildResponsesPayload(responseBody, scenarioState, {
           requestsImage: activeTask.requestsImage,
@@ -2144,6 +2155,10 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       ...(toolOutputStructuredError ? { toolOutputStructuredError } : {}),
     });
     if (recorded.outcome === "success") {
+      // Weak membership lets bounded request-log eviction release ordinary calls.
+      if (plan.plannedToolCallId) {
+        task.issued.add(recorded);
+      }
       if (plan.plannedToolName === "sessions_yield") {
         task.started = true;
         task.promptDigest ??= promptDigest;

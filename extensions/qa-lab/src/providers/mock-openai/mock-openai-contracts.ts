@@ -197,7 +197,13 @@ export function matchesMockCall(id: string, callId: unknown, itemId: unknown) {
 
 export type FindMockToolPlan = (
   callId: string,
-) => (MockToolPlan & { matchedWait?: MockToolPlan; waits?: readonly MockToolPlan[] }) | undefined;
+) =>
+  | (MockToolPlan & {
+      matchedWait?: MockToolPlan;
+      waits?: readonly MockToolPlan[];
+      retired?: boolean;
+    })
+  | undefined;
 
 export type MockOpenAiRequestSnapshotInput = Omit<MockOpenAiRequestSnapshot, "cursor">;
 
@@ -406,6 +412,7 @@ export type MockScenarioState = {
   task: {
     started: boolean;
     promptDigest?: string;
+    issued: WeakSet<MockToolPlan>;
     compactionRetryActive: boolean;
     write?: MockToolPlan;
     yields: MockToolPlan[];

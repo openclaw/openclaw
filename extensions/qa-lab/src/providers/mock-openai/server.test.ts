@@ -1383,13 +1383,18 @@ describe("qa mock openai server", () => {
         expect(outputText(reply)).toBe("FERRY-OK");
         expect(await openAiReply(server, [result], late)).not.toBe(marker);
       }
-      for (const [index, partialReplay] of [running, [exec], [pending]].entries()) {
+      for (const [index, partialReplay] of [
+        [...running, ferryPrompt],
+        [exec, ferryPrompt],
+        [pending, ferryPrompt],
+        [ferryPrompt, pending],
+      ].entries()) {
         const late = options("late-wait-" + index);
         const lateWait = findToolCall(await respondOpenAi(server, running, late), "wait");
         const lateResult = toolResult(callIdOf(lateWait, "wait"), result.output);
         const reply = await respondOpenAi(
           server,
-          userInputs(...partialReplay, ferryPrompt, lateWait, lateResult),
+          userInputs(...partialReplay, lateWait, lateResult),
           late,
         );
         expectNoTool(reply);
@@ -1970,18 +1975,36 @@ describe("qa mock openai server", () => {
     expect(outputText(reply)).toBe("FERRY-OK");
     expectNoTool(await respondOpenAi(server, [pending], options));
   });
-  it("does not poll an earlier read after an authored follow-up", async () => {
-    const server = await startMockServer();
-    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "late-read" } };
-    const exec = findToolCall(await respondOpenAi(server, emptyRecoveryPrompt, options), "exec");
-    const pending = toolResult(
-      callIdOf(exec, "exec"),
-      JSON.stringify({ status: "waiting", runId: "read" }),
-    );
-    const reply = await respondOpenAi(server, userInputs(exec, ferryPrompt, pending), options);
-    expectNoTool(reply);
-    expect(outputText(reply)).toBe("FERRY-OK");
-  });
+  it.each(["echo", "omitted", "conflict"])(
+    "retires ordinary read waits on a replacement (%s)",
+    async (order) => {
+      const server = await startMockServer();
+      const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "late-read" } };
+      const exec = findToolCall(await respondOpenAi(server, emptyRecoveryPrompt, options), "exec");
+      const receipt = (id: string, runId: string) =>
+        toolResult(id, JSON.stringify({ status: "waiting", runId }));
+      const pending = receipt(callIdOf(exec, "exec"), "read");
+      const running = userInputs(emptyRecoveryPrompt, exec, pending);
+      const wait = findToolCall(await respondOpenAi(server, running, options), "wait");
+      const pollId = callIdOf(wait, "wait");
+      const wrong = receipt(pollId, "different");
+      expectNoTool(await respondOpenAi(server, [wrong], options));
+      const active = receipt(pollId, "read");
+      findToolCall(await respondOpenAi(server, [active], options), "wait");
+      const input =
+        order === "omitted"
+          ? userInputs(ferryPrompt, pending)
+          : order === "conflict"
+            ? userInputs(...running, ferryPrompt, wait, wrong)
+            : userInputs(exec, ferryPrompt, pending);
+      const reply = await respondOpenAi(server, input, options);
+      expectNoTool(reply);
+      expect(outputText(reply)).toBe("FERRY-OK");
+      for (const stale of [[pending], [active], running]) {
+        expectNoTool(await respondOpenAi(server, stale, options));
+      }
+    },
+  );
 
   it.each(["isError", "is_error"])(
     "rejects a different run on an earlier %s yield poll without settling it",

@@ -664,6 +664,7 @@ export function readScenarioToolCompletion(
     echoedWaits: recovered?.waits ?? [],
     completedToolCallId: plan?.plannedToolCallId,
     conflictingEcho: Boolean(
+      (plan?.retired && wait !== undefined) ||
       conflictsWithWaitTarget(wait, chain?.args) ||
       recovered === null ||
       (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||

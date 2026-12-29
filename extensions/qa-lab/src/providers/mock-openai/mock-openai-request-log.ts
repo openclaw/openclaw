@@ -75,7 +75,14 @@ export function createMockOpenAiRequestLog() {
           continue;
         }
         if (request.plannedToolName !== "wait" || !request.toolOutputCallId) {
-          return waits.length ? { ...request, matchedWait: waits[0], waits } : request;
+          // Only the original snapshot carries the issuing task's identity.
+          // A late receipt can still be inspected, but must not restart its poll.
+          return {
+            ...request,
+            matchedWait: waits[0],
+            waits,
+            retired: task && !task.issued.has(request),
+          };
         }
         waits.push(request);
         pendingCallId = request.toolOutputCallId;
