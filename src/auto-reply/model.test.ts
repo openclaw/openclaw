@@ -251,6 +251,56 @@ describe("extractModelDirective", () => {
     },
   );
 
+  it.each(["fast", "swiftalias"])("preserves a path after an interior @ for %s", (name) => {
+    const rawModel = "local/" + name + "@variant/vision";
+    const aliases = [name, name + "!"];
+    expect(extractModelDirective("/model " + rawModel + " -s", { aliases })).toMatchObject({
+      rawModel,
+      rawProfile: undefined,
+      scope: "session",
+      cleaned: "",
+    });
+    expect(
+      extractModelDirective("/model " + rawModel + '@"team / ops" -s', { aliases }),
+    ).toMatchObject({
+      rawModel,
+      rawProfile: "team / ops",
+      scope: "session",
+      cleaned: "",
+    });
+  });
+
+  it.each(["", "local/"])("matches lowercase expansion at input boundaries for %s", (provider) => {
+    const rawModel = provider + "i\u0307!";
+    for (const aliases of [
+      ["İ", "İ!"],
+      ["İ!", "İ"],
+    ]) {
+      expect(extractModelDirective("/model " + rawModel + "，continue", { aliases })).toMatchObject(
+        {
+          rawModel,
+          cleaned: "，continue",
+        },
+      );
+    }
+  });
+
+  it.each(["--runtime", "--runtime=", "runtime=", "harness="])(
+    "keeps a colon as the option boundary for %s",
+    (option) => {
+      for (const prefix of ["/think high ", "/verbose on ", ""]) {
+        expect(parseInlineSessionDirectives(prefix + "/model:" + option)).toMatchObject({
+          unexpectedModelOption: option,
+        });
+      }
+      const task = "Explain /model:" + option;
+      expect(parseInlineSessionDirectives("/think high " + task)).toMatchObject({
+        cleaned: task,
+        hasModelDirective: false,
+      });
+    },
+  );
+
   it("uses the selected provider's longest available alias before task punctuation", () => {
     const short = { alias: "math", ref: { provider: "openai", model: "short" } };
     const long = { alias: "math!", ref: { provider: "other", model: "long" } };

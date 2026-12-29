@@ -1,4 +1,7 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import {
@@ -25,13 +28,12 @@ const MODEL_REF_PATTERN = String.raw`(?:${ACCOUNT_REF_PATTERN}|(?:${QUOTED_ATOM_
 const TASK_PUNCTUATION = String.raw`[,，、;；!?！？。…]`;
 const TASK_SEPARATOR = new RegExp(`^${TASK_PUNCTUATION}`);
 const MODEL_RUNTIME_VALUE_PATTERN = String.raw`[A-Za-z0-9_.:-]+`;
-const INCOMPLETE_RUNTIME_OPTION = /^\s+(?:--runtime(?=$|\s|=)|(?:runtime|harness)=)/i;
+const RUNTIME_OPTION = /^(?:--runtime(?=$|\s|=)|(?:runtime|harness)=)/i;
 const MODEL_SCOPE_OPTION_PATTERN = String.raw`(?:--session|-s|--agent|-a|--global|-g)(?=$|\s)`;
 const MODEL_OPTION_PATTERN = String.raw`(?:(?:${MODEL_SCOPE_OPTION_PATTERN}|--runtime)(?=$|\s)|runtime=|harness=)`;
 const MODEL_RUNTIME_OPTION_PATTERN = String.raw`(?:--runtime(?=\s)|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN})(?=$|\s|${TASK_PUNCTUATION})`;
 const MODEL_DIRECTIVE_PATTERN = /(?<!\S)\/model(?=$|\s|:)(?:\s*:)?/gi;
 const EXAMPLE_ATOM = String.raw`"(?:[^"\\\r\n]|\\.)*"?`;
-// Incomplete examples still need a safe span even if they cannot be executed.
 const INCOMPLETE_EXAMPLE = new RegExp(
   String.raw`^\s*(?:[^\s"\\]*@)?(${EXAMPLE_ATOM}(?:@${EXAMPLE_ATOM})?)`,
 );
@@ -83,16 +85,15 @@ export function maskQuotedModelCommands(body: string) {
 
 const MODEL_REFERENCE = new RegExp(String.raw`^\s*(${MODEL_REF_PATTERN})`, "u");
 const ALIAS_REFERENCE = new RegExp(
-  String.raw`^\s*(([^\s"\\@\u0000-\u001f]+)(?:@(?:${QUOTED_ATOM_PATTERN}|${PROFILE_CHARS}))?)`,
+  String.raw`^\s*(([^\s"\\@\u0000-\u001f]+)(?:@(?:${QUOTED_ATOM_PATTERN}|${PROFILE_CHARS}))?)(?=$|[\s"\\\u0000-\u001f])`,
   "u",
 );
-const MODEL_OPTION_START = new RegExp(String.raw`^\s*${MODEL_OPTION_PATTERN}`, "i");
 const MODEL_OPTIONS = new RegExp(
   String.raw`^\s*(?:${MODEL_RUNTIME_OPTION_PATTERN}(\s+${MODEL_SCOPE_OPTION_PATTERN})?|(${MODEL_SCOPE_OPTION_PATTERN})(?:\s+${MODEL_RUNTIME_OPTION_PATTERN})?)`,
   "i",
 );
-const UNCONSUMED_MODEL_OPTION = new RegExp(
-  String.raw`^\s+((?:${MODEL_OPTION_PATTERN}|--runtime=)\S*)`,
+const MODEL_OPTION_TOKEN = new RegExp(
+  String.raw`^\s*((?:${MODEL_OPTION_PATTERN}|--runtime=)\S*)`,
   "iu",
 );
 
@@ -151,37 +152,38 @@ function findDirective(
   return undefined;
 }
 
-// An alias can itself contain punctuation. Only split at a task separator
-// after the longest configured name, never inside a provider, word or symbol.
 function aliasEnd(token: string, aliases: string[], index?: ModelAliasIndex) {
-  let end = 0;
-  const nameStart = token.indexOf("/") + 1;
-  for (const alias of aliases) {
-    for (const start of nameStart ? [0, nameStart] : [0]) {
-      const next = start + alias.length;
-      if (next <= end || next > token.length) {
-        continue;
-      }
-      if (next !== token.length && !TASK_SEPARATOR.test(token.charAt(next))) {
-        continue;
-      }
-      if (token.slice(start, next).toLowerCase() === alias.toLowerCase()) {
-        const candidate = token.slice(0, next);
-        if (!index || findIndexedModelAlias(index, candidate, candidate)) {
-          end = next;
-        }
-      }
+  const names = new Set(aliases.map((name) => normalizeLowercaseStringOrEmpty(name)));
+  const providerEnd = token.indexOf("/") + 1;
+  let longest = 0;
+  for (const name of names) {
+    longest = Math.max(longest, name.length);
+  }
+  for (let end = Math.min(token.length, providerEnd + longest); end > 0; end--) {
+    if (end !== token.length && !TASK_SEPARATOR.test(token.charAt(end))) {
+      continue;
+    }
+    const start = providerEnd && end > providerEnd ? providerEnd : 0;
+    const matches = (offset: number) =>
+      end - offset <= longest &&
+      names.has(normalizeLowercaseStringOrEmpty(token.slice(offset, end)));
+    if (!matches(start) && (!start || !matches(0))) {
+      continue;
+    }
+    const candidate = token.slice(0, end);
+    if (!index || findIndexedModelAlias(index, candidate, candidate)) {
+      return end;
     }
   }
-  return end;
+  return 0;
 }
 
 function matchModelReference(rest: string, aliases: string[], index?: ModelAliasIndex) {
-  if (MODEL_OPTION_START.test(rest) || INCOMPLETE_RUNTIME_OPTION.test(rest)) {
+  if (MODEL_OPTION_TOKEN.test(rest)) {
     return null;
   }
   const configured = aliases.length ? ALIAS_REFERENCE.exec(rest) : null;
-  if (configured?.[2]) {
+  if (configured?.[1] && configured[2]) {
     const token = configured[2];
     const end = aliasEnd(token, aliases, index);
     if (end === token.length) {
@@ -189,10 +191,28 @@ function matchModelReference(rest: string, aliases: string[], index?: ModelAlias
     }
     if (end) {
       const raw = token.slice(0, end);
-      return [rest.slice(0, rest.length - rest.trimStart().length + end), raw] as const;
+      return [rest.slice(0, configured[0].length - configured[1].length + end), raw] as const;
     }
   }
   return MODEL_REFERENCE.exec(rest);
+}
+
+function readModelOptions(tail: string, atArgumentStart: boolean) {
+  const boundary = atArgumentStart || /^\s/.test(tail);
+  const flags = boundary ? MODEL_OPTIONS.exec(tail) : null;
+  const consumed = flags?.[0].length ?? 0;
+  const remaining = tail.slice(consumed);
+  const rawRuntime = flags?.[1] ?? flags?.[4];
+  const unexpectedOption = (flags ? /^\s/.test(remaining) : boundary)
+    ? MODEL_OPTION_TOKEN.exec(remaining)?.[1]
+    : undefined;
+  return {
+    consumed,
+    unexpectedOption,
+    rawRuntime,
+    runtimeTaskBoundary: Boolean(rawRuntime && TASK_SEPARATOR.test(remaining)),
+    scope: MODEL_SCOPE_OPTIONS.get((flags?.[2] ?? flags?.[3])?.trim().toLowerCase() ?? ""),
+  };
 }
 
 function readModelArguments(
@@ -204,17 +224,8 @@ function readModelArguments(
   let end = match.index + match[0].length;
   const reference = match[1] ? null : matchModelReference(body.slice(end), aliases, index);
   end += reference?.[0].length ?? 0;
-  const tail = body.slice(end);
-  const flags = (!reference && !match[1]) || /^\s/.test(tail) ? MODEL_OPTIONS.exec(tail) : null;
-  end += flags?.[0].length ?? 0;
-  const rawRuntime = flags?.[1] ?? flags?.[4];
-  return {
-    end,
-    raw: match[1] ?? reference?.[1],
-    rawRuntime,
-    runtimeTaskBoundary: Boolean(rawRuntime && TASK_SEPARATOR.test(body.charAt(end))),
-    scope: MODEL_SCOPE_OPTIONS.get((flags?.[2] ?? flags?.[3])?.trim().toLowerCase() ?? ""),
-  };
+  const { consumed, ...options } = readModelOptions(body.slice(end), !reference && !match[1]);
+  return { end: end + consumed, raw: match[1] ?? reference?.[1], ...options };
 }
 
 export function scanModelDirective(body: string, aliases: string[] = [], index?: ModelAliasIndex) {
@@ -292,15 +303,14 @@ export function extractModelDirective(
     (quotedModel && tail.startsWith("@")) ||
     (profileSelection &&
       ((!scanned.args?.runtimeTaskBoundary && /^\S/.test(tail)) ||
-        INCOMPLETE_RUNTIME_OPTION.test(tail)));
+        RUNTIME_OPTION.test(scanned.args?.unexpectedOption ?? "")));
   const match = modelMatch ?? (aliasPattern && findDirective(body, aliasPattern));
   if (!match) {
     return { cleaned: body, scopeConflict: false, hasDirective: false };
   }
-  const { raw, rawRuntime, scope, end } =
+  const { raw, rawRuntime, scope, end, unexpectedOption } =
     scanned.args ?? readModelArguments(body, match, aliases, options?.modelAliasIndex);
   const remaining = body.slice(end);
-  const unexpectedOption = UNCONSUMED_MODEL_OPTION.exec(remaining)?.[1];
   if (
     (invalidQuotedProfile || invalidReference || unexpectedOption) &&
     body.slice(0, match.index).trim()
@@ -330,7 +340,7 @@ export function extractModelDirective(
             other.rawRuntime ||
             other.scope ||
             /^\/model\s*:/i.test(candidate[0]) ||
-            INCOMPLETE_RUNTIME_OPTION.test(body.slice(candidate.index + "/model".length))
+            RUNTIME_OPTION.test(other.unexpectedOption ?? "")
           ) {
             return true;
           }
@@ -393,7 +403,7 @@ export function extractModelDirective(
     !rawRuntime &&
     !scope &&
     !scopeConflict &&
-    !INCOMPLETE_RUNTIME_OPTION.test(remaining) &&
+    !RUNTIME_OPTION.test(unexpectedOption ?? "") &&
     !/[/@]/.test(rawModel) &&
     !/^\d+$/.test(rawModel) &&
     options?.isKnownInlineModel &&
