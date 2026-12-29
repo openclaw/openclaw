@@ -193,8 +193,12 @@ export async function createClaudeCliTransport({
       return Promise.reject(new Error("Claude CLI control channel is closed."));
     }
     return new Promise((resolve, reject) => {
+      const unwritable = child.stdin?.writable === false;
       child.stdin!.write(`${JSON.stringify(message)}\n`, (error) => {
         if (error) {
+          if (unwritable) {
+            onSkipped?.();
+          }
           const settling = settleInputError(error);
           if (settling) {
             void settling.then(reject, reject);

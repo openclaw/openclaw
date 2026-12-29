@@ -176,7 +176,11 @@ export class MessageInjectionClosedError extends MessageInjectionTargetUnavailab
 }
 
 export class MessageInjectionWithdrawnError extends MessageInjectionTargetUnavailableError {
-  constructor(message: string, runtimeReason?: MessageInjectionRuntimeReason) {
+  constructor(
+    message: string,
+    runtimeReason?: MessageInjectionRuntimeReason,
+    readonly retainedForRetry = false,
+  ) {
     super(message, runtimeReason);
     this.name = "MessageInjectionWithdrawnError";
   }

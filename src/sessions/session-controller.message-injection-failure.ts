@@ -124,11 +124,13 @@ export function resolveReplyMessageInjectionFailure(
   if (unconfirmed) {
     return { status: "indeterminate", errorMessage: unconfirmed.message };
   }
-  if (
-    accepted &&
-    candidates.some((candidate) => candidate instanceof MessageInjectionWithdrawnError)
-  ) {
-    params.onWithdrawn?.();
+  const withdrawal = candidates.findLast(
+    (candidate) => candidate instanceof MessageInjectionWithdrawnError,
+  );
+  if (accepted && withdrawal) {
+    if (!withdrawal.retainedForRetry) {
+      params.onWithdrawn?.();
+    }
   } else if (accepted) {
     const sourceRefusal = candidates.findLast(
       (candidate) => candidate instanceof MessageInjectionAuthorityError,

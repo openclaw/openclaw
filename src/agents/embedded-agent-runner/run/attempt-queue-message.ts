@@ -211,7 +211,7 @@ async function steerWithTranscriptLifecycle(
           reportRejection();
           finish(
             removed
-              ? new MessageInjectionWithdrawnError(message, runtimeReason)
+              ? new MessageInjectionWithdrawnError(message, runtimeReason, Boolean(mail))
               : new MessageInjectionTargetUnavailableError(message, runtimeReason),
           );
         },

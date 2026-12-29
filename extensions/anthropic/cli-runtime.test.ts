@@ -943,10 +943,15 @@ describe("Claude native stdio boundary", () => {
     const { injection } = await startInjection("steer-refused");
     expectDefined(child?.stdin, "Claude CLI input pipe").destroy?.();
     const onInputWritten = vi.fn();
+    const onInputRejected = vi.fn();
     await expect(
-      injection.queueMessage("lost input", async (submit) => submit(), { onInputWritten }),
+      injection.queueMessage("lost input", async (submit) => submit(), {
+        onInputWritten,
+        onInputRejected,
+      }),
     ).rejects.toThrow("stdin is not writable");
     expect(onInputWritten).not.toHaveBeenCalled();
+    expect(onInputRejected).toHaveBeenCalledOnce();
   });
 
   it("rejects injected input when authority fails at the write", async () => {
