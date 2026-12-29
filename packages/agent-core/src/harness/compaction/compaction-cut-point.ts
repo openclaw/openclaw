@@ -164,6 +164,7 @@ export type CompactionCutEntryFact = {
   isCutPoint: boolean;
   isTurnStart: boolean;
   isBackgroundResultPlacement: boolean;
+  hasImageResult: boolean;
   pairing?: ToolPairingMessageFact;
 };
 
@@ -179,6 +180,8 @@ export function collectCompactionCutEntryFact(
     isTurnStart: message ? isTurnStartMessage(message) : false,
     isBackgroundResultPlacement:
       entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+    hasImageResult:
+      message?.role === "toolResult" && message.content.some((block) => block.type === "image"),
     pairing: message ? collectToolPairingMessageFact(message) : undefined,
   };
 }
@@ -403,15 +406,14 @@ export function findCutPointFromFacts(
     let retainedBytes = 0;
     let retainedEvents = 0;
     let fittingCut = endIndex;
-    // The model has not read a trailing tool batch yet, so it stays whatever its size.
-    let newestMessage = endIndex - 1;
-    while (newestMessage > cutIndex && !entries[newestMessage]?.hasMessage) {
-      newestMessage--;
+    // A summary cannot carry images, so a tool batch with images the model has not seen stays.
+    let unreadStart = endIndex;
+    for (let i = endIndex - 1; i >= cutIndex && entries[i]?.pairing?.role !== "assistant"; i--) {
+      if (entries[i]?.hasImageResult) {
+        unreadStart = resolveCutPoint(i);
+        break;
+      }
     }
-    const unreadStart =
-      entries[newestMessage]?.pairing?.role === "toolResult"
-        ? resolveCutPoint(newestMessage)
-        : endIndex;
     for (let i = endIndex - 1; i >= cutIndex; i--) {
       const entry = entries[i];
       retainedBytes += entry ? (stored.entryBytes.get(entry.id) ?? 0) : 0;

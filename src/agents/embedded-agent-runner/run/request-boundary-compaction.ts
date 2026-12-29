@@ -235,7 +235,7 @@ export function createRequestBoundaryCompaction(params: {
       ...storedPressure,
       shouldCompact:
         storedPressure.shouldCompact &&
-        !params.session.sessionManager.isHistoryGuardFilledByUnreadResults(historyLimits),
+        !params.session.sessionManager.isHistoryGuardFilledByUnreadImages(historyLimits),
     };
     liveHistoryDropped ||= historyGuard.historyDropped;
     const assertActive = () => {

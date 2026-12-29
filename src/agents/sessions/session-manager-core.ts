@@ -757,32 +757,41 @@ export class SessionManagerCore extends SessionManagerNavigation {
   }
 
   /**
-   * Whether the stored size is over its limit mostly through tool results that the model has not
-   * read. Compacting would free little, and the next request reads them.
+   * Whether the stored size is over its limit mostly through a tool batch with images that the
+   * model has not seen. Compacting would free little, and a summary cannot carry the images.
    */
-  isHistoryGuardFilledByUnreadResults(defaultLimits: { maxBytes: number; maxEvents: number }) {
+  isHistoryGuardFilledByUnreadImages(defaultLimits: { maxBytes: number; maxEvents: number }) {
     const { shouldCompact, historyDropped } = this.getHistoryGuardPressure(defaultLimits);
     const { maxBytes, maxEvents } = this.getHistoryGuardLimits(defaultLimits);
     const stored = this.historyGuardSnapshot;
     if (!shouldCompact || historyDropped || !stored || stored.events >= maxEvents * 0.8) {
       return false;
     }
-    const branch = this[sessionManagerReadTranscriptBranch]();
-    let read = stored.bytes;
-    for (let index = branch.length - 1; index >= 0; index--) {
-      const entry = branch[index]!;
+    let unreadBytes = 0;
+    let hasImages = false;
+    let firstKeptId: string | undefined;
+    for (const entry of this[sessionManagerReadTranscriptBranch]().toReversed()) {
       if (
-        entry.type === "compaction" ||
         entry.type === "reset" ||
         (entry.type === "message" && entry.message.role === "assistant")
       ) {
         break;
       }
-      if (entry.type === "message" && entry.message.role === "toolResult") {
-        read -= Buffer.byteLength(JSON.stringify(this.byId.get(entry.id)), "utf8") + 1;
+      if (entry.type === "compaction") {
+        if (firstKeptId || entry.firstKeptEntryId === entry.id) {
+          break;
+        }
+        // The kept messages come before their checkpoint.
+        firstKeptId = entry.firstKeptEntryId;
+      } else if (entry.type === "message" && entry.message.role === "toolResult") {
+        unreadBytes += Buffer.byteLength(JSON.stringify(this.byId.get(entry.id)), "utf8") + 1;
+        hasImages ||= entry.message.content.some((block) => block.type === "image");
+      }
+      if (entry.id === firstKeptId) {
+        break;
       }
     }
-    return read < maxBytes * 0.4;
+    return hasImages && stored.bytes - unreadBytes < maxBytes * 0.4;
   }
 
   getHeader(): SessionHeader | null {
