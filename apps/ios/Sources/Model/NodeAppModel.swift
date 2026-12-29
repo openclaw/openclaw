@@ -8563,7 +8563,11 @@ extension NodeAppModel {
             if self.pendingCompletion == nil { return .unavailable }
         case let .opening(key):
             guard self.chatSessionKey == key else { return .unavailable }
-            if self.chatPresentation.viewModel?.sessionKey == key { return .ready }
+            if let chat = self.chatPresentation.viewModel, chat.sessionKey == key,
+               chat.hasAppliedLiveHistory || !chat.isLoading
+            {
+                return .ready
+            }
         }
         switch GatewayStatusBuilder.buildChat(appModel: self) {
         case .connected, .connecting: return nil
