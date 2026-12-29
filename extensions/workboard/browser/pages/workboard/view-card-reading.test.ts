@@ -105,6 +105,24 @@ it("saves the last tab chosen offline, including a return to the saved one", () 
   expect(storage.tab()).toBe("overview");
 });
 
+it("keeps the saved tab when a card opened offline is only painted, then saves a real change", () => {
+  const storage = recoveryStorage();
+  const workboard = {};
+  storage.open(workboard).update(storage.body, undefined, "activity", "todo");
+  expect(storage.tab()).toBe("activity");
+
+  storage.disconnect();
+  const offline = storage.open(workboard);
+  offline.update(storage.body, undefined, "overview", "todo");
+  storage.connect();
+  settleWorkboardBookmark(workboard, storage.getStorage());
+  offline.update(storage.body, undefined, "overview", "todo");
+  expect(storage.tab()).toBe("activity");
+
+  offline.update(storage.body, undefined, "details", "todo");
+  expect(storage.tab()).toBe("details");
+});
+
 it("clears a reading position dismissed while offline before the next card opens", () => {
   const storage = recoveryStorage();
   const workboard = {};
@@ -135,6 +153,7 @@ it("settles an offline dismissal on reconnect and lets a newer position win over
   first.update(storage.body, undefined, "activity", "todo");
   storage.disconnect();
   const reopened = storage.open(workboard);
+  reopened.update(storage.body, undefined, "overview", "todo");
   first.clear();
   storage.connect();
   reopened.update(storage.body, undefined, "details", "todo");

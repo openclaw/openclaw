@@ -64,6 +64,8 @@ export function cardReadingPosition(
   ) {
     state.detailTab = savedTab;
   }
+  let openedOffline = !storage;
+  let offlineDefault: string | undefined;
   let top = typeof saved?.top === "number" ? saved.top : undefined;
   let clamped: number | undefined;
   let writeFailed = false;
@@ -110,6 +112,13 @@ export function cardReadingPosition(
         column: column?.scrollTop,
         left: board?.scrollLeft,
       });
+      if (openedOffline) {
+        offlineDefault ??= next;
+        if (next === offlineDefault) {
+          return;
+        }
+        openedOffline = false;
+      }
       const current = bookmark.pending === undefined ? bookmark.saved : bookmark.pending;
       if (writeFailed || next === current) {
         return;
