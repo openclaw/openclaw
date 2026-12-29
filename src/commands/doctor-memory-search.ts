@@ -11,7 +11,7 @@ import {
   hasAuthProfileStoreSourceForProvider,
   isConfiguredAwsSdkAuthProfileForProvider,
 } from "../agents/auth-profiles.js";
-import { resolveMemorySearchConfig } from "../agents/memory-search.js";
+import { isMemorySearchEnabled, resolveMemorySearchConfig } from "../agents/memory-search.js";
 import {
   resolveApiKeyForProviderCore,
   resolveEnvApiKey,
@@ -28,25 +28,30 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { resolveRememberAcrossConversations } from "../memory-host-sdk/host/config-utils.js";
 import { hasConfiguredMemorySecretInput } from "../memory-host-sdk/secret.js";
 import { getMissingLocalMemoryEmbeddingProviderMessage } from "../plugin-sdk/memory-core-bundled-runtime.js";
+import { normalizePluginsConfigWithResolverCore } from "../plugins/config-normalization-shared.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import {
   OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
   OPENAI_COMPATIBLE_MODEL_APIS,
 } from "../plugins/embedding-provider-config.js";
 import { isInstalledPluginEnabled } from "../plugins/installed-plugin-index.js";
-import { resolveManifestOwnerBasePolicyBlock } from "../plugins/manifest-owner-policy.js";
+import {
+  isActivatedManifestOwner,
+  resolveManifestOwnerBasePolicyBlock,
+} from "../plugins/manifest-owner-policy.js";
 import {
   getActiveMemoryProviderCore,
   resolveActiveMemoryBackendConfig,
 } from "../plugins/memory-runtime.js";
 import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
+import { createPluginManifestIdNormalizer } from "../plugins/plugin-manifest-id-normalizer.js";
 import { loadPluginRegistrySnapshot } from "../plugins/plugin-registry-snapshot.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../plugins/plugin-registry.js";
 import {
   listProviderPolicyOwners,
   loadProviderPolicyArtifactsAsync,
 } from "../plugins/provider-public-artifacts.js";
-import { defaultSlotIdForKey } from "../plugins/slots.js";
+import { defaultSlotIdForKey, hasKind } from "../plugins/slots.js";
 import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
 import { resolveUserPath } from "../utils.js";
 import type { probeGatewayMemoryStatus } from "./doctor-gateway-health.js";
@@ -120,6 +125,37 @@ function hasActiveAlternateMemoryPluginSlot(cfg: OpenClawConfig): boolean {
     return false;
   }
   return entry.enabled === true || entry.config !== undefined;
+}
+
+export function usesWorkspaceMemorySystem(
+  cfg: OpenClawConfig,
+  agentId: string,
+  workspaceDir: string,
+  env?: NodeJS.ProcessEnv,
+): boolean {
+  const plugins = normalizePluginsConfig(cfg.plugins);
+  const memorySlot = plugins.slots.memory;
+  if (memorySlot === null || !isMemorySearchEnabled(cfg, agentId)) {
+    return false;
+  }
+  if (!memorySlot || memorySlot === defaultSlotIdForKey("memory")) {
+    return true;
+  }
+  const registry = loadPluginManifestRegistryForPluginRegistry({
+    config: cfg,
+    workspaceDir,
+    env,
+    includeDisabled: true,
+  });
+  const plugin = registry.plugins.find((entry) => entry.id === memorySlot);
+  if (!plugin || !hasKind(plugin.kind, "memory")) {
+    return true;
+  }
+  const normalizedConfig = normalizePluginsConfigWithResolverCore(
+    cfg.plugins,
+    createPluginManifestIdNormalizer(registry),
+  );
+  return !isActivatedManifestOwner({ plugin, normalizedConfig, rootConfig: cfg });
 }
 
 function resolveActiveMemoryConversationRecallSupport(

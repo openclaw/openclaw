@@ -436,6 +436,58 @@ describe("planned migration managed profile isolation", () => {
     });
   });
 
+  it("formats the service config refusal with the service profile when the caller profile differs", async () => {
+    await withTempHome(async (home) => {
+      await withEnvAsync(
+        { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1", OPENCLAW_PROFILE: "ops" },
+        async () => {
+          const callerPath = await writeOpenClawConfig(home, {
+            gateway: { mode: "local", bind: "loopback" },
+          });
+          const servicePath = path.join(home, ".openclaw-work", "openclaw.json");
+          fs.mkdirSync(path.dirname(servicePath), { recursive: true });
+          writeFixtureJsonSync(servicePath, {
+            gateway: { mode: "local", bind: "loopback", port: "invalid" },
+          });
+          const serviceEnv = {
+            ...process.env,
+            OPENCLAW_PROFILE: "work",
+            OPENCLAW_CONFIG_PATH: servicePath,
+          };
+          const originalEnv = { ...process.env };
+          const inspected = captureOwnedManagedUpdatePreflightContext({
+            processEnv: {
+              ...process.env,
+              OPENCLAW_PROFILE: "ops",
+              OPENCLAW_CONFIG_PATH: callerPath,
+            },
+            stopState: {
+              stopped: false,
+              inspected: true,
+              runtimeInspected: true,
+              running: true,
+              serviceEnv,
+              serviceDefinitionEnv: serviceEnv,
+              serviceUpdateVerdict: {
+                kind: "owned",
+                root: "/synthetic/openclaw",
+                fingerprint: "owned",
+                refreshDefinition: false,
+              },
+            },
+          });
+          await expect(inspected).rejects.toMatchObject({
+            reason: "invalid-config",
+            message: expect.stringContaining(servicePath),
+            nextAction: expect.stringContaining("`openclaw --profile work doctor --fix`"),
+          });
+          await expect(inspected).rejects.not.toThrow("--profile ops");
+          expect({ ...process.env }).toEqual(originalEnv);
+        },
+      );
+    });
+  });
+
   it.each([
     "same source",
     "other valid source",

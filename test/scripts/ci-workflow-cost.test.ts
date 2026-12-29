@@ -816,6 +816,40 @@ describe("node runtime event scope", () => {
 });
 
 describe("workflow cost admission", () => {
+  it("checks dispatcher retention only for affected PRs after the dist is verified", () => {
+    const workflowPath = ".github/workflows/ci-build-artifacts-testbox.yml";
+    const workflow = readWorkflow(workflowPath);
+    const steps = workflow.jobs["build-artifacts"].steps;
+    const names = steps.map((step: { name: string }) => step.name);
+    const index = names.indexOf("Check built Gateway dispatcher retention");
+    const verifyIndex = names.indexOf("Verify build artifacts");
+    expect(verifyIndex).toBeGreaterThanOrEqual(0);
+    expect(index).toBeGreaterThan(verifyIndex);
+    expect(index).toBeLessThan(names.indexOf("Hydrate Testbox provider env helper"));
+    const step = steps[index];
+    expect(step.if).toBe("github.event_name == 'pull_request'");
+    expect(step.run).toContain("--prefer-first-parent");
+    expect(step.run).toContain(
+      'git diff --name-only "$base" HEAD -- "$PROBE_WORKFLOW" "${inputs[@]}"',
+    );
+    const runtimeInputs = step.env.PROBE_INPUTS.trim().split("\n");
+    expect(runtimeInputs).not.toContain(workflowPath);
+    const inputs = [step.env.PROBE_WORKFLOW, ...runtimeInputs];
+    const unrelated = "scripts/build-all.mts";
+    expect(acceptsWorkflowPaths(inputs, [unrelated])).toBe(false);
+    for (const file of [
+      workflowPath,
+      "scripts/perf/dispatcher-retention-gateway.mjs",
+      "scripts/perf/dispatcher-retention-measure.mjs",
+      "scripts/e2e/lib/stop-process-group.mjs",
+      "scripts/lib/loopback-listen.ts",
+    ]) {
+      expect(acceptsWorkflowPaths(workflow.on.pull_request.paths, [file])).toBe(true);
+      expect(acceptsWorkflowPaths(inputs, [file])).toBe(true);
+      expect(acceptsWorkflowPaths(inputs, [unrelated, file])).toBe(true);
+    }
+  });
+
   it.each([
     {
       label: "synthetic iOS gateway",
