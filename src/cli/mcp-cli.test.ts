@@ -1427,6 +1427,7 @@ it("reports directories and continues past them on PATH", async () => {
 
 it("emits one JSON success object for mcp set --json", async () => {
   await mcp("set", "browse", '{"command":"node","args":["server.mjs"]}', "--json");
+  expect(mockLog).toHaveBeenCalledTimes(1);
   expect(JSON.parse(lastLogLine())).toMatchObject({
     ok: true,
     name: "browse",
