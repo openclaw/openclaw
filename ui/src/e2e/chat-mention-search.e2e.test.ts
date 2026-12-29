@@ -81,8 +81,8 @@ suite.define(() => {
       route + " dismisses a mention on %s and ignores stale results",
       async (mode) => {
         const deferred = mode === "prose";
-        await withMentions({ route, deferred }, async ({ page, input, rawValue, menu, gateway }) => {
-          await waitForControlUiGatewayReady(page);
+        await withMentions({ route, deferred }, async ({ input, rawValue, menu, gateway }) => {
+          await waitForControlUiGatewayReady(input.page());
           await input.waitFor();
           const prefix = "Please review ";
           const suffix = "the project plan";
