@@ -1,5 +1,6 @@
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
@@ -14,14 +15,15 @@ import { normalizeUpdateFailureFacts, type UpdateFailureFact } from "./update-fa
 
 type NoticeSource = { notices?: readonly string[] } | undefined;
 
-const STARTUP_MIGRATION_FOLLOW_UP =
-  'Run "openclaw doctor --fix" against the same state/config, then restart the gateway.';
+function startupMigrationFollowUp(): string {
+  return `Run "${formatRecoveryCommand("openclaw doctor --fix")}" against the same state/config, then restart the gateway.`;
+}
 
 export function formatStartupMigrationFailure(errors: readonly string[]): string {
   return [
     "OpenClaw startup migrations did not complete cleanly; refusing to report the gateway ready.",
     ...errors.map((error) => `- ${error}`),
-    STARTUP_MIGRATION_FOLLOW_UP,
+    startupMigrationFollowUp(),
   ].join("\n");
 }
 
@@ -52,7 +54,7 @@ export function recordStartupMigrationWarnings(warnings: readonly string[]): voi
   if (startupMigrationDetails !== summary) {
     startupMigrationDetails = summary;
     createSubsystemLogger("state-migrations").warn(
-      `Startup migration warnings; continuing with degraded state.\n${details}\n${STARTUP_MIGRATION_FOLLOW_UP}`,
+      `Startup migration warnings; continuing with degraded state.\n${details}\n${startupMigrationFollowUp()}`,
     );
   }
 }
@@ -68,8 +70,8 @@ export function readStartupMigrationWarning(includeSensitive = true): string | u
     return undefined;
   }
   return includeSensitive
-    ? `${boundStartupMigrationDetails(details)}\n${STARTUP_MIGRATION_FOLLOW_UP}`
-    : `Startup migrations need attention. ${STARTUP_MIGRATION_FOLLOW_UP}`;
+    ? `${boundStartupMigrationDetails(details)}\n${startupMigrationFollowUp()}`
+    : `Startup migrations need attention. ${startupMigrationFollowUp()}`;
 }
 
 export function mergeNotices(sources: NoticeSource[]): string[] {

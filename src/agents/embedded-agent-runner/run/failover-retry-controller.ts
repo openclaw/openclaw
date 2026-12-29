@@ -21,7 +21,7 @@ import {
   hasLongWindowRateLimitEvidence,
   hasOrganizationTpmRateLimitEvidence,
 } from "../../failover/retry-evidence.js";
-import type { FailoverReason } from "../../failover/signal.js";
+import { isTemporaryProviderFailure, type FailoverReason } from "../../failover/signal.js";
 import {
   renderRateLimitRecoveryStopped,
   renderRateLimitRetryExhaustion,
@@ -407,10 +407,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       if (
         connectionFailureFallback ||
         (params.retryTransientErrors === false &&
-          (reason === "rate_limit" ||
-            reason === "overloaded" ||
-            reason === "server_error" ||
-            reason === "timeout"))
+          (reason === "rate_limit" || isTemporaryProviderFailure(reason)))
       ) {
         return Promise.resolve(false);
       }
@@ -463,7 +460,6 @@ export function createEmbeddedRunFailoverRetryController(input: {
       idleTimedOut?: boolean;
       providerAnswered?: boolean;
       failoverEligible?: boolean;
-      fallbackAfterRetry?: boolean;
       connectionFailureReplaySafe?: boolean;
       onRetry?: (status: {
         attempt: number;
@@ -511,9 +507,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       const noFallbackAvailable = !hasFallback || retry.failoverEligible === false;
       const connectionFailed = !retry.providerAnswered && retry.reason === "timeout";
       if (
-        (!hasFallback ||
-          (retry.failoverEligible === false && !retry.fallbackAfterRetry) ||
-          modelWorkState.waitsForNetwork) &&
+        (!hasFallback || retry.failoverEligible === false || modelWorkState.waitsForNetwork) &&
         connectionFailed &&
         (await isOffline())
       ) {
@@ -532,10 +526,8 @@ export function createEmbeddedRunFailoverRetryController(input: {
       };
       if (
         retry.reason !== "rate_limit" &&
-        retry.reason !== "overloaded" &&
-        retry.reason !== "server_error" &&
-        retry.reason !== "timeout" &&
-        retry.reason !== "output_limit"
+        retry.reason !== "output_limit" &&
+        !isTemporaryProviderFailure(retry.reason)
       ) {
         checkNetworkDuringFallback();
         recordDecision("rejected", "non_transient");

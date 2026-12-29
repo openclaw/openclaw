@@ -51,6 +51,40 @@ describe("sanitizeOpenAICodexResponsesParams", () => {
   });
 });
 
+it.each([
+  { reasoning: true, role: "developer" },
+  { reasoning: false, role: "instructions" },
+  { reasoning: true, supportsDeveloperRole: false, role: "instructions" },
+])(
+  "places the managed ChatGPT prompt in $role with %o",
+  ({ reasoning, supportsDeveloperRole, role }) => {
+    const params = buildOpenAIResponsesParams(
+      {
+        ...reasoningModel,
+        api: "openclaw-openai-chatgpt-responses-transport",
+        baseUrl: "https://chatgpt.com/backend-api/codex",
+        reasoning,
+        compat: { cachesInstructions: false, supportsDeveloperRole },
+      },
+      {
+        systemPrompt: "Use the project guide.",
+        messages: [{ role: "user", content: "hello", timestamp: 1 }],
+      },
+      undefined,
+    );
+    if (role === "developer") {
+      expect(params).not.toHaveProperty("instructions");
+      expect(params.input).toMatchObject([
+        { role, content: [{ text: "Use the project guide." }] },
+        { role: "user" },
+      ]);
+    } else {
+      expect(params.instructions).toBe("Use the project guide.");
+      expect(params.input).toMatchObject([{ role: "user" }]);
+    }
+  },
+);
+
 describe("buildOpenAIResponsesParams reasoning summary", () => {
   it.each([
     [null, null],

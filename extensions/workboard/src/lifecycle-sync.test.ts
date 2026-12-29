@@ -337,6 +337,50 @@ describe("Workboard gateway lifecycle sync", () => {
     ]);
   });
 
+  it("keeps a worker running between turns through the heartbeat grace period", async () => {
+    const sessionKey = "agent:worker:multi-turn";
+    const { card, read, sweep } = await runningCard(sessionKey);
+    const { card: claimed } = await store.claim(card.id, { ownerId: "worker", ttlSeconds: 30 });
+    const ts = claimed.updatedAt + 1;
+    const service = managedService(async () => lifecycleSnapshot());
+    await service.start(serviceContext());
+    await service.onRunSettled({
+      stream: "lifecycle",
+      runId: "run-agent",
+      sessionKey,
+      seq: 1,
+      ts,
+      data: { phase: "end", executionSettled: true },
+    });
+    await syncWorkboardSubagentEnded({
+      store,
+      requesterSessionKey: sessionKey,
+      event: { targetSessionKey: sessionKey, runId: "run-agent", endedAt: ts, outcome: "ok" },
+    });
+    const sessions = [lifecycleSession(sessionKey, "done", ts)];
+    await sweep(sessions, { now: ts + 60_000 });
+    expect(await read()).toMatchObject({
+      status: "running",
+      execution: { status: "running" },
+      metadata: { attempts: [{ status: "running" }] },
+    });
+    await sweep(sessions, { now: ts + 6 * 60_000 });
+    const reviewed = await read();
+    expect(reviewed?.status).toBe("review");
+    expect(reviewed?.metadata?.claim).toBeUndefined();
+  });
+
+  it("still hands off a finished session when the saved claim has no expiry", async () => {
+    const sessionKey = "agent:worker:legacy";
+    const { card, read, sweep } = await runningCard(sessionKey);
+    const saved = await store.update(card.id, {
+      metadata: { claim: { ownerId: "worker", token: "legacy" } },
+    });
+    expect(saved.metadata?.claim?.ownerId).toBe("worker");
+    await sweep([lifecycleSession(sessionKey, "done", saved.updatedAt + 1)]);
+    expect((await read())?.status).toBe("review");
+  });
+
   it("settles a running execution without reopening a manually completed card", async () => {
     const sessionKey = "agent:main:done";
     const { card, read, sweep } = await linked({
@@ -532,9 +576,24 @@ describe("Workboard gateway lifecycle sync", () => {
         ],
       });
 
-      expect((await store.get(card.id))?.status).toBe(ambiguous ? "running" : "review");
+      const recovered = await store.get(card.id);
+      expect(recovered?.status).toBe("running");
+      expect(recovered?.sessionKey).toBe(
+        ambiguous ? undefined : `agent:alpha:${acceptedSessionKey}`,
+      );
     },
   );
+
+  it("counts one timeout when first linking a finished worker", async () => {
+    const card = await store.create({ title: "Worker", status: "ready", maxRuntimeSeconds: 30 });
+    const { card: claimed } = await store.claim(card.id, { ownerId: "worker", ttlSeconds: 30 });
+    const key = `agent:worker:${workboardSessionKeyForCard(card)}`;
+    await runSessionSweep({
+      sessions: [lifecycleSession(key, "done", claimed.updatedAt + 1)],
+      now: claimed.updatedAt + 6 * 60_000,
+    });
+    expect((await store.get(card.id))?.metadata?.failureCount).toBe(1);
+  });
 
   it("recovers an exact legacy link from a full page with an unrelated title match", async () => {
     const sessionKey = "legacy-card";
@@ -556,8 +615,9 @@ describe("Workboard gateway lifecycle sync", () => {
 
 function managedService(
   readSessions: Parameters<typeof createWorkboardLifecycleService>[0]["readSessions"],
+  onMatched?: Parameters<typeof createWorkboardLifecycleService>[0]["onMatched"],
 ) {
-  const service = createWorkboardLifecycleService({ store, readSessions });
+  const service = createWorkboardLifecycleService({ store, readSessions, onMatched });
   cleanup.push(() => service.onGatewayStop());
   return service;
 }
@@ -867,21 +927,77 @@ describe("Workboard prepared launch restart recovery", () => {
     expect((await read())?.status).toBe("review");
   });
 
-  it("accepts a prepared launch from an explicit terminal session snapshot", async () => {
-    const launch = (await read())?.metadata?.automation?.launch;
-    if (launch?.phase !== "prepared") {
+  it("accepts a prepared launch without settling a claimed worker between turns", async () => {
+    const card = await read();
+    if (card?.metadata?.automation?.launch?.phase !== "prepared") {
       throw new Error("expected prepared launch");
     }
-    await sweep([lifecycleSession(canonicalSessionKey, "done", launch.preparedAt + 1)]);
+    const sessions = [lifecycleSession(canonicalSessionKey, "done", card.updatedAt)];
+    await sweep(sessions);
     await expect(read()).resolves.toMatchObject({
-      status: "review",
+      status: "running",
       sessionKey: canonicalSessionKey,
       metadata: {
         automation: { launch: { phase: "accepted", acceptedSessionKey: canonicalSessionKey } },
-        attempts: [{ status: "succeeded" }],
+        attempts: [{ status: "running" }],
       },
     });
+    await store.releaseClaim(card.id, { ownerId: "workboard-dispatcher", status: "review" });
+    await sweep(sessions);
+    expect((await read())?.metadata?.attempts).toMatchObject([{ status: "succeeded" }]);
+    expect((await store.countActiveByOwner(Date.now())).size).toBe(0);
   });
+
+  it("honors the runtime limit when a sweep recovers a prepared launch", async () => {
+    const card = await read();
+    const expiresAt = card?.metadata?.claim?.expiresAt;
+    if (!card || !expiresAt) {
+      throw new Error("expected a timed claim");
+    }
+    await store.update(card.id, { maxRuntimeSeconds: 30 });
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(expiresAt + 5 * 60_000 + 1);
+    await sweep([lifecycleSession(canonicalSessionKey, "done", card.updatedAt + 1)]);
+    expect((await read())?.status).toBe("blocked");
+    await sweep([]);
+    const blocked = await read();
+    expect(blocked?.metadata).toMatchObject({
+      automation: { launch: { phase: "accepted" } },
+      attempts: [{ status: "blocked", sessionKey: canonicalSessionKey }],
+      failureCount: 1,
+    });
+    expect(blocked?.metadata?.claim).toBeUndefined();
+  });
+
+  it.each(["done", "failed", "ambiguous"] as const)(
+    "settles the expired claim when dispatch sees expiry first (%s)",
+    async (outcome) => {
+      const expiresAt = (await read())?.metadata?.claim?.expiresAt;
+      if (!expiresAt) {
+        throw new Error("expected a timed claim");
+      }
+      const ambiguous = outcome === "ambiguous";
+      const keys = [canonicalSessionKey];
+      if (ambiguous) {
+        keys.push(`agent:other:${prepared.sessionKey}`);
+      }
+      const status = outcome === "failed" ? "failed" : "done";
+      const sessions = keys.map((key) => lifecycleSession(key, status, expiresAt - 1));
+      const onMatched = vi.fn();
+      const service = managedService(async () => lifecycleSnapshot(...sessions), onMatched);
+      await service.start(serviceContext());
+      await store.dispatch(expiresAt + 5 * 60_000 + 1);
+      const settled = await read();
+      expect(settled?.status).toBe(outcome === "done" ? "review" : "blocked");
+      expect(settled?.metadata?.claim).toBeUndefined();
+      expect(settled?.metadata?.attempts).toMatchObject([
+        { status: outcome === "done" ? "succeeded" : "blocked" },
+      ]);
+      expect(settled?.metadata?.automation?.launch?.phase).toBe(ambiguous ? "failed" : "accepted");
+      expect(settled?.sessionKey).toBe(ambiguous ? prepared.sessionKey : canonicalSessionKey);
+      expect(onMatched).toHaveBeenCalledTimes(ambiguous ? 0 : 1);
+    },
+  );
 
   it.each(["incomplete", "ambiguous"] as const)(
     "keeps a prepared launch running when the post-restart snapshot is %s",

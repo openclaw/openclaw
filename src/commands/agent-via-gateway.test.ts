@@ -1341,6 +1341,7 @@ it.each([
     'Agent id "ops" does not match session key agent "main".',
   ],
   ["partial timeout", { to: "+1555", timeout: "10s" }, "Invalid --timeout"],
+  ["negative local timeout", { agent: "main", local: true, timeout: "-5" }, "Invalid --timeout"],
   [
     "inline and file messages together",
     { messageFile: "task.md", sessionKey: "agent:main:incident-42" },

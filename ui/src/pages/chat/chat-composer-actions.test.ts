@@ -162,6 +162,7 @@ describe("renderChatComposer controls", () => {
     { draft: "", sending: true },
     { draft: "Keep this draft", sending: false },
   ])("keeps Stop separate while a photo loads ($draft, $sending)", async ({ draft, sending }) => {
+    await import("./components/chat-attachment-preview-strip.tsx");
     vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(() => {});
     const limits = { maxBytes: 1024, maxImageBytes: 1024, maxBatchBytes: 1024 };
     const photo = createAttachmentDraft(limits);
@@ -577,6 +578,23 @@ describe("renderChatComposer controls", () => {
       const held = pressComposerEnter(container, { ctrlKey: true, repeat: true });
       expect(held.defaultPrevented).toBe(true);
       expect(onSend).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ["steer", "queue"],
+    ["queue", "steer"],
+  ] as const)(
+    "offers %s and %s while the agent waits for a result without a run to stop",
+    (followUpMode, alternateMode) => {
+      const { container, onSend } = renderComposer({
+        draft: "Next task",
+        followUpMode,
+        sendShortcut: "enter",
+        onQueueSteer: vi.fn(),
+      });
+      const action = pressComposerEnter(container, { ctrlKey: true });
+      expect(onSend).toHaveBeenCalledExactlyOnceWith(alternateMode, action);
     },
   );
 

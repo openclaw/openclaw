@@ -239,6 +239,36 @@ function installPairingMonitorRuntime(
 }
 
 describe("IRC automatic reply outcomes", () => {
+  it("keeps the caption and later link when replying with a local file", async ({ signal }) => {
+    await withIngressQueue(async (_queue, resources) => {
+      const core = createPluginRuntimeMock();
+      vi.mocked(core.channel.reply.dispatchReplyWithBufferedBlockDispatcher).mockImplementation(
+        async ({ dispatcherOptions }) => {
+          await dispatcherOptions.deliver(
+            { text: "Bird", mediaUrls: ["/work/bird.png", "https://example.org/bird"] },
+            { kind: "final" },
+          );
+          return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+        },
+      );
+      setIrcRuntime(core);
+      const server = await resources.server(startMonitorServer());
+      await resources.monitor({
+        config: monitorConfig(server.port, "bot", { dmPolicy: "open", allowFrom: ["*"] }),
+        runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      });
+      server.sendInbound("bot");
+      await withinTest(
+        vi.waitFor(() =>
+          expect(server.lines.filter((line) => line.startsWith("PRIVMSG "))).toEqual([
+            "PRIVMSG alice :Bird  Attachment: (file not sent because this chat only supports links) Attachment: https://example.org/bird",
+          ]),
+        ),
+        signal,
+      );
+    });
+  });
+
   it("reports sanitized-empty replies without recording outbound delivery", async ({ signal }) => {
     await withIngressQueue(async (ingressQueue, resources) => {
       const completed = observeIngressCompletion(ingressQueue);
