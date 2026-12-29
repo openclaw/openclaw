@@ -437,7 +437,7 @@ describe("memory maintenance reindex backoff", () => {
     },
   );
 
-  async function reopenOldSessionsIndex(provider: string, model?: string) {
+  async function reopenOldSessionsIndex(provider: string, model?: string, newLine?: string) {
     const config = {
       provider,
       sources: ["sessions" as const],
@@ -455,10 +455,90 @@ describe("memory maintenance reindex backoff", () => {
     memoryIndexFixtureWriter(original).exec(oldChunking);
     await original.close();
     await memory.closeAllMemorySearchManagers();
+    if (newLine) {
+      await fixture.seedSessionTranscript({
+        sessionId: "reopened",
+        sessionKey: "agent:main:chat:reopened",
+        messages: [
+          { role: "user", timestamp: 1, content: "Amethyst upgrade marker." },
+          { role: "user", timestamp: 2, content: newLine },
+        ],
+      });
+    }
     return await fixture.getFreshManager(
       fixture.createConfig({ ...config, ...(model ? { model } : {}) }),
     );
   }
+
+  it.each(["no search", "a search after the pause", "a search during the pause"] as const)(
+    "resumes an upgrade paused by an agent turn only for a search: %s",
+    async (trigger) => {
+      const manager = await reopenOldSessionsIndex("openai", undefined, "Amethyst newer line.");
+      const fields = manager as unknown as {
+        formatUpgradeRequested: boolean;
+        sessionAgentBusy: boolean;
+        sessionBackgroundIndexing: boolean;
+        sessionPendingSince?: number;
+        sessionLastActivity: number;
+        reindexProgress?: { yielded: boolean };
+        scheduleSessionIndexPass(): void;
+        executeSourceSync(params: unknown): Promise<void>;
+      };
+      const indexVersion = () =>
+        memoryIndexFixtureWriter(manager)
+          .prepare(
+            "SELECT json_extract(value, '$.chunkingVersion') AS version FROM memory_index_meta WHERE key = 'memory_index_meta_v1'",
+          )
+          .get();
+      const runPass = () => {
+        fields.sessionPendingSince = 0;
+        fields.sessionLastActivity = -60_000;
+        fields.scheduleSessionIndexPass();
+      };
+      const search = async () =>
+        expect(await manager.search("amethyst")).toEqual([
+          expect.objectContaining({ source: "sessions" }),
+        ]);
+      await vi.waitFor(() => expect(fields.sessionPendingSince).toBeDefined(), {
+        timeout: 10_000,
+      });
+      fixture.provider.beforeEmbedBatch = async () => {
+        fields.sessionAgentBusy = true;
+        fixture.provider.beforeEmbedBatch = null;
+      };
+      const paused = createDeferred<boolean | undefined>();
+      const executeSourceSync = fields.executeSourceSync.bind(manager);
+      vi.spyOn(fields, "executeSourceSync").mockImplementationOnce(async (params) => {
+        await executeSourceSync(params);
+        paused.resolve(fields.reindexProgress?.yielded);
+        if (trigger === "a search during the pause") {
+          await search();
+        }
+      });
+      runPass();
+      expect(await paused.promise).toBe(true);
+      if (trigger === "no search") {
+        await vi.waitFor(() => expect(fields.sessionBackgroundIndexing).toBe(false));
+        runPass();
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 500);
+        });
+        expect(indexVersion()).toMatchObject({ version: 0 });
+        fields.sessionAgentBusy = false;
+        runPass();
+      } else if (trigger === "a search after the pause") {
+        await vi.waitFor(() => expect(fields.sessionBackgroundIndexing).toBe(false));
+        expect(indexVersion()).toMatchObject({ version: 0 });
+        await search();
+      }
+      await vi.waitFor(
+        () => expect(indexVersion()).toMatchObject({ version: MEMORY_CHUNKING_VERSION }),
+        { timeout: 10_000, interval: 50 },
+      );
+      expect(fields.sessionAgentBusy).toBe(trigger !== "no search");
+      await vi.waitFor(() => expect(fields.formatUpgradeRequested).toBe(false));
+    },
+  );
 
   it.each([undefined, "changed-model"])(
     "leaves an older sessions-only index for the next search (model=%s)",

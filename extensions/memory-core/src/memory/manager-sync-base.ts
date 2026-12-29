@@ -228,6 +228,7 @@ export abstract class MemoryManagerSyncBase {
   protected sessionPendingFiles = new Set<string>();
   protected sessionPendingTargets = new Map<string, MemorySessionSyncTarget>();
   protected sessionAgentBusy = false;
+  protected formatUpgradeRequested = false;
   protected sessionBackgroundIndexing = false;
   protected syncIsBackground = false;
   protected backgroundEmbeddingController?: AbortController;
@@ -271,11 +272,13 @@ export abstract class MemoryManagerSyncBase {
 
   protected shouldYieldSessionIndexing(): boolean {
     this.cliSignal?.throwIfAborted();
+    const rebuilding = this.database !== this.publishedDatabase;
+    const yieldToAgent = this.sessionAgentBusy && !(rebuilding && this.formatUpgradeRequested);
     const interrupted =
       this.syncIsBackground &&
       (this.closed ||
-        (this.closing ? this.backgroundEmbeddingController !== undefined : this.sessionAgentBusy));
-    if (interrupted && this.database !== this.publishedDatabase) {
+        (this.closing ? this.backgroundEmbeddingController !== undefined : yieldToAgent));
+    if (interrupted && rebuilding) {
       if (!this.database.supportsReindexSuspension) {
         throw new MemoryBackgroundRebuildInterruptedError();
       }

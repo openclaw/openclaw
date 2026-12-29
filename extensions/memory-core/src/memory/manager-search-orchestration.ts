@@ -396,14 +396,15 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         indexState.meta.providerKey &&
         indexState.meta.providerKey !== this.providerKey &&
         searchSyncEnabled;
+      const deferFormatUpgrade = this.canDeferFormatUpgrade(indexIdentity, indexState.meta);
       const repairInBackground =
-        this.canDeferFormatUpgrade(indexIdentity, indexState.meta) ||
+        deferFormatUpgrade ||
         (this.purpose === "default" &&
           this.sources.has("memory") &&
           isScopeOnlyMismatch(indexIdentity));
       if (repairInBackground) {
         this.recordAutomaticRebuild();
-        this.requestIndexRecovery();
+        this.requestIndexRecovery(deferFormatUpgrade);
       } else if (shouldRepairIdentity || shouldUpgradeProviderKey) {
         await releaseReadGeneration();
         if (shouldRepairIdentity) {

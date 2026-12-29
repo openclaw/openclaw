@@ -285,6 +285,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       await this.pruneEmbeddingCacheIfNeeded(true);
       state.progress.cachePrunePending = false;
       this.clearFullReindexRetryBackoff();
+      this.formatUpgradeRequested = false;
     } catch (err) {
       this.adoptReindexRetryState(originalRetryState);
       weightsChanged?.throwIfAborted();

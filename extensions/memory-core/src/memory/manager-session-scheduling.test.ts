@@ -222,7 +222,7 @@ describe("session index scheduling", () => {
     await advanceSessionTime(900_000);
     expect(harness.syncCalls).toEqual([]);
 
-    harness["requestIndexRecovery"]();
+    harness["requestIndexRecovery"](true);
     await advanceSessionTime(1);
     expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
     harness["sessionsDirty"] = false;
@@ -290,7 +290,7 @@ describe("session index scheduling", () => {
         await vi.advanceTimersByTimeAsync(30_000);
       }
       expect(entered).toHaveBeenCalledOnce();
-      harness["requestIndexRecovery"]();
+      harness["requestIndexRecovery"](true);
       expect(harness["isIndexRebuildActive"]()).toBe(true);
       gate.resolve();
       await advanceSessionTime(1);
