@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { resolveAgentSessionDirs } from "../../agents/session-dirs.js";
+import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
 import { repairLegacySessionEntryStates } from "../../commands/doctor-session-delivery-state.js";
 import { listOrphanAgentDirs } from "../../commands/doctor-state-integrity.orphan-dirs.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
@@ -249,19 +249,20 @@ it("leaves the folder alone while a process has its database open", async () => 
   expect(fs.existsSync(path.join(agentsDir, "former"))).toBe(true);
 });
 
-async function listFolders(stateDir: string) {
-  return (await resolveAgentSessionDirs(stateDir)).map((dir) => path.basename(path.dirname(dir)));
+function listFolders(stateDir: string) {
+  const dirs = resolveAgentSessionDirsFromAgentsDirSync(path.join(stateDir, "agents"));
+  return dirs.map((dir) => path.basename(path.dirname(dir)));
 }
 
 it("does not list an unused folder that belongs to an agent with its own database", async () => {
   const { env, stateDir, agentsDir } = await createDatabases({ ext: "ext", formerext: "ext" });
-  expect(await listFolders(stateDir)).toEqual(["ext"]);
+  expect(listFolders(stateDir)).toEqual(["ext"]);
   const cfg: OpenClawConfig = { agents: { entries: { main: {}, ext: {} } } };
   await runSessionStartupMigration({ cfg, env, log: { info: vi.fn(), warn: vi.fn() } });
   await repairLegacySessionEntryStates({ apply: true, cfg, env });
   expect(note).not.toHaveBeenCalled();
   fs.rmSync(path.join(agentsDir, "ext"), { recursive: true });
-  expect(await listFolders(stateDir)).toEqual(["formerext"]);
+  expect(listFolders(stateDir)).toEqual(["formerext"]);
 });
 
 it("keeps listing the folder when it holds a chat", async () => {
@@ -274,7 +275,7 @@ it("keeps listing the folder when it holds a chat", async () => {
   fs.renameSync(path.join(agentsDir, "ext"), path.join(agentsDir, "formerext"));
   openOpenClawAgentDatabase({ agentId: "ext", env });
   await closeOpenClawAgentDatabasesAsync(stateDir);
-  expect(await listFolders(stateDir)).toEqual(["ext", "formerext"]);
+  expect(listFolders(stateDir)).toEqual(["ext", "formerext"]);
 });
 
 it.each([
@@ -283,14 +284,14 @@ it.each([
 ])("keeps listing the folder when it holds %s", async (_what, sql) => {
   const { stateDir, database } = await createDatabases({ formerext: "ext", ext: "ext" });
   addRow(database, sql);
-  expect(await listFolders(stateDir)).toEqual(["ext", "formerext"]);
+  expect(listFolders(stateDir)).toEqual(["ext", "formerext"]);
 });
 
 it("keeps listing the folder when it holds old session files", async () => {
   const { stateDir, agentsDir } = await createDatabases({ formerext: "ext", ext: "ext" });
   fs.mkdirSync(path.join(agentsDir, "formerext", "sessions"));
   fs.writeFileSync(path.join(agentsDir, "formerext", "sessions", "old.jsonl"), "{}\n");
-  expect(await listFolders(stateDir)).toEqual(["ext", "formerext"]);
+  expect(listFolders(stateDir)).toEqual(["ext", "formerext"]);
 });
 
 it("skips the folder although it holds logins and model settings", async () => {
@@ -300,7 +301,7 @@ it("skips the folder although it holds logins and model settings", async () => {
   });
   addRow(database, "INSERT INTO auth_profile_store VALUES ('primary', '{}', 1)");
   fs.writeFileSync(path.join(agentsDir, "formerext", "agent", "models.json"), "{}");
-  expect(await listFolders(stateDir)).toEqual(["ext"]);
+  expect(listFolders(stateDir)).toEqual(["ext"]);
   const cfg: OpenClawConfig = { agents: { entries: { main: {}, ext: {} } } };
   vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
   expect(listOrphanAgentDirs(cfg, stateDir)).toEqual([]);

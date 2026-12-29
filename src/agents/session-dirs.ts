@@ -60,7 +60,6 @@ function mapAgentSessionDirs(
   return (
     entries
       .filter((entry) => entry.isDirectory() && (includeDirName?.(entry.name) ?? true))
-      .filter((entry) => !isLeftoverFolder(path.join(agentsDir, entry.name)))
       .map((entry) => path.join(agentsDir, entry.name, "sessions"))
       // oxlint-disable-next-line unicorn/no-array-sort -- map creates a private array of session paths.
       .sort((a, b) => a.localeCompare(b))
@@ -78,7 +77,9 @@ export function resolveAgentSessionDirsFromAgentsDirSync(
     return ignoreMissingPath(err) ?? [];
   }
 
-  return mapAgentSessionDirs(agentsDir, entries, includeDirName);
+  return mapAgentSessionDirs(agentsDir, entries, includeDirName).filter(
+    (sessionsDir) => !isLeftoverFolder(path.dirname(sessionsDir)),
+  );
 }
 
 export async function resolveAgentSessionDirs(stateDir: string): Promise<string[]> {
