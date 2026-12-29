@@ -175,7 +175,8 @@ async function submitChat(
   const keepsDraftInput =
     !widgetPrompt &&
     rawParsedCommand != null &&
-    localSlashCommandKeepsDraftInput(rawParsedCommand.command.key);
+    (localSlashCommandKeepsDraftInput(rawParsedCommand.command.key) ||
+      (rawParsedCommand.command.key === "reset" && isChatResetCommand(rawMessage)));
   const draft = foldPastedTextAttachments(rawMessage, keepsDraftInput ? [] : attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
