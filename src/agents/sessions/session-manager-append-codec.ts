@@ -44,14 +44,12 @@ export function sessionMetadataAppendNeedsReload(
   if (!result) {
     return false;
   }
-  const adoptedMessage = "messageId" in result && result.messageId !== event.id;
-  if (!result.appended && !adoptedMessage) {
-    return false;
+  if (!result.appended) {
+    return "messageId" in result && result.messageId !== event.id;
   }
   const version = input.view.loadedVersion;
   const parent = "effectiveParentId" in result ? result.effectiveParentId : undefined;
   return (
-    adoptedMessage ||
     Boolean(
       version &&
       (committed.before.generation !== version.generation ||

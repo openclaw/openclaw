@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { syncBuiltinESMExports } from "node:module";
 import v8 from "node:v8";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -264,6 +265,63 @@ it("avoids duplicate outer actor checks and refuses authority revoked by a fresh
       true,
     );
   }));
+
+it.each([
+  ["reads nothing back when the chat is unchanged", false],
+  ["reads the chat back when another writer moved it", true],
+] as const)("promotes a queued message in a bounded chat and %s", (_name, moved) =>
+  withSessionState(`pending-bounded-${moved}`, async ({ scope: target, state }) => {
+    const writer = await SessionManager.openAsync(target, state.workspaceDir);
+    for (let index = 0; index < 6; index += 1) {
+      await writer.appendMessageAsync(user(`seed-${index}`));
+      await writer.appendMessageAsync(assistantText(`Synthetic answer ${index}`));
+    }
+    const limits = { maxBytes: 1024 * 1024, maxEvents: 5 };
+    const manager = await SessionManager.openAsync(target, state.workspaceDir, limits);
+    const receipt = expectDefined(
+      await stageSessionPendingInput(target, {
+        runId: "queued",
+        message: user("queued"),
+        assertCurrent: () => {},
+      }),
+      "Expected pending input custody",
+    );
+    if (moved) {
+      await writer.appendMessageAsync(user("elsewhere"));
+    }
+    try {
+      await withSelectedTranscriptReader(
+        target,
+        async (selected) => {
+          const append = vi.spyOn(
+            expectDefined(selected, "Expected durable actor"),
+            "appendTranscriptEvent",
+          );
+          const committed = await receipt.run(() =>
+            manager.appendMessageWithTranscriptAnchorAsync(receipt.message),
+          );
+          expect(committed).toMatchObject({ entryId: receipt.inputId, appended: true });
+          const outcome = await append.mock.results.at(-1)?.value;
+          assert(outcome?.kind === "committed", "Expected a committed append");
+          const value = outcome.receipt.transcript.append?.value;
+          assert(value && "snapshot" in value, "Expected a committed snapshot");
+          expect("reload" in value && value.reload !== undefined).toBe(moved);
+          await manager.appendMessageAsync(assistantText("Synthetic reply"));
+        },
+        true,
+      );
+    } finally {
+      receipt.finish("interrupted", "failed");
+    }
+    const reopened = await SessionManager.openAsync(target, state.workspaceDir);
+    const stored = reopened.getBranch();
+    const loaded = manager.getBranch();
+    expect(loaded.at(-2)?.id).toBe(receipt.inputId);
+    expect(loaded.length).toBeGreaterThan(2);
+    expect(loaded.slice(1)).toEqual(stored.slice(1 - loaded.length));
+    expect(manager.getLeafId()).toBe(reopened.getLeafId());
+  }),
+);
 
 it("refuses pending-input custody revoked during the write at commit without a partial row", () =>
   withSessionState("pending-custody-commit", async ({ scope: target, state }) => {

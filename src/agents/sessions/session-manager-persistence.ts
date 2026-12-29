@@ -223,7 +223,9 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
       if (
         requireReload &&
         !this.hasNewerPublishedTranscriptView(committed.after) &&
-        (adoptedMessage || reloadAfterAppend || effectiveParentId !== entry.parentId) &&
+        ((adoptedMessage && !receipt.appended) ||
+          reloadAfterAppend ||
+          effectiveParentId !== entry.parentId) &&
         !reload
       ) {
         throw new Error("Session actor omitted the committed transcript reload");

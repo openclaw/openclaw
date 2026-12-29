@@ -99,20 +99,14 @@ export function adoptPersistedMessage(
     throw new Error(`Session transcript message was not persisted: ${entry.id}`);
   }
   const effectiveParentId = adoptCommittedMessagePayload(entry, result, idempotencyLookup);
-  if (result.messageId !== entry.id) {
-    if (!result.anchor) {
-      throw new Error(`Session transcript anchor was not returned: ${result.messageId}`);
-    }
-    return {
-      adoptedMessageId: result.messageId,
-      anchor: result.anchor,
-      appended: result.appended,
-      effectiveParentId,
-    };
+  const adoptedMessageId = result.messageId === entry.id ? undefined : result.messageId;
+  if (adoptedMessageId && !result.anchor) {
+    throw new Error(`Session transcript anchor was not returned: ${adoptedMessageId}`);
   }
   const reloadAfterAppend =
     result.appended && transcriptAppendNeedsReload(snapshot.before, loadedVersion);
   return {
+    ...(adoptedMessageId ? { adoptedMessageId } : {}),
     ...(result.anchor ? { anchor: result.anchor } : {}),
     lifecycleRevision: snapshot.lifecycleRevision,
     appended: result.appended,
