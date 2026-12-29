@@ -222,72 +222,113 @@ it("replays matching custom bodies and skips unrelated entries on the selected b
     expect(replay).toThrow();
   }));
 
-it("streams consecutive Code Mode bodies and folds each before decoding the next", () =>
-  withSessionState("maintenance-code-mode-body-runs", async ({ scope }) => {
-    const body = "durable Code Mode value ".repeat(512);
-    const entry = (id: string, parentId: string | null, type: string = customType) => ({
-      type: "custom",
-      id,
-      parentId,
-      timestamp: "2026-01-01T00:00:00.000Z",
-      customType: type,
-      data: storeWrite(body + id),
-    });
-    const first = entry("first", null);
-    const second = entry("second", first.id);
-    const unrelated = entry("unrelated", second.id, "other");
-    const isolated = entry("isolated", unrelated.id);
+it.each(["consecutive", "sparse"])(
+  "streams %s Code Mode bodies and folds each before decoding the next",
+  (layout) =>
+    withSessionState("maintenance-code-mode-body-runs", async ({ scope }) => {
+      const body = "durable Code Mode value ".repeat(512);
+      const entry = (id: string, parentId: string | null, type: string = customType) => ({
+        type: "custom",
+        id,
+        parentId,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        customType: type,
+        data: storeWrite(body + id),
+      });
+      const first = entry("first", null);
+      const gap = layout === "sparse" ? entry("gap", first.id, "other") : undefined;
+      const second = entry("second", gap?.id ?? first.id);
+      const secondSeq = gap ? 3 : 2;
+      const unrelated = entry("unrelated", second.id, "other");
+      const isolated = entry("isolated", unrelated.id);
+      await replaceTranscriptEvents(scope, [
+        { type: "session", id: scope.sessionId, version: 3 },
+        first,
+        ...(gap ? [gap] : []),
+        second,
+        unrelated,
+        isolated,
+      ]);
+      const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+      const update = createTranscriptPayloadUpdater(database.db, scope.sessionId);
+      const prepare = (event: unknown) => {
+        const payload = prepareTranscriptPayload(database.db, JSON.stringify(event));
+        expect(payload.event_json).toBeNull();
+        return payload;
+      };
+      const corrupt = Buffer.from([1, 2, 3]);
+      update({ ...prepare(unrelated), event_zstd: corrupt, seq: secondSeq + 1 });
+      const replay = () =>
+        readSessionTranscriptMaintenance(database, scope, {
+          operation: "code-mode-store",
+          leafEntryId: isolated.id,
+        }).store;
+      const reads = trackSqliteStatementExecutions(
+        requireNativeSqliteDatabase(database.db),
+        ["bodies"],
+        (sql) => (sql.includes("openclaw_transcript_payload_decode") ? "bodies" : null),
+      );
+      try {
+        expect(replay()).toEqual({
+          writes: new Map([
+            [null, new Map([["key", { value: body + isolated.id, networkContent: true }]])],
+          ]),
+          incremental: false,
+        });
+        expect(reads.counts.bodies).toBe(gap ? 1 : 2);
+        expect(reads.rowCounts.bodies).toBe(3);
+
+        update({ ...prepare(second), event_zstd: corrupt, seq: secondSeq });
+        update({
+          ...prepare({ ...first, data: { ...first.data, networkContent: { key: "invalid" } } }),
+          seq: 1,
+        });
+        reads.counts.bodies = 0;
+        reads.rowCounts.bodies = 0;
+        expect(replay).toThrow("invalid content provenance");
+        expect(reads.counts.bodies).toBe(1);
+        expect(reads.rowCounts.bodies).toBe(1);
+
+        // Node 24 can replay a failed SQLite decoder's error on the next statement reset.
+        // Exercise that failure last, with the same corrupt second row and a valid first row.
+        update({ ...prepare(first), seq: 1 });
+        expect(replay).toThrow("Corrupt transcript body");
+      } finally {
+        reads.restore();
+      }
+    }),
+);
+
+it("bounds sparse body statements while preserving the requested order and repeats", () =>
+  withSessionState("maintenance-sparse-body-batches", async ({ scope }) => {
+    const sequences = Array.from({ length: 515 }, (_, i) => i * 2 + 1);
     await replaceTranscriptEvents(scope, [
       { type: "session", id: scope.sessionId, version: 3 },
-      first,
-      second,
-      unrelated,
-      isolated,
+      ...Array.from({ length: 1029 }, (_, i) => ({
+        type: "custom",
+        id: `e${i + 1}`,
+        parentId: i ? `e${i}` : null,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        customType,
+        data: storeWrite(i),
+      })),
     ]);
     const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
-    const update = createTranscriptPayloadUpdater(database.db, scope.sessionId);
-    const prepare = (event: unknown) => {
-      const payload = prepareTranscriptPayload(database.db, JSON.stringify(event));
-      expect(payload.event_json).toBeNull();
-      return payload;
-    };
-    const corrupt = Buffer.from([1, 2, 3]);
-    update({ ...prepare(unrelated), event_zstd: corrupt, seq: 3 });
-    const replay = () =>
-      readSessionTranscriptMaintenance(database, scope, {
-        operation: "code-mode-store",
-        leafEntryId: isolated.id,
-      }).store;
     const reads = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
       ["bodies"],
       (sql) => (sql.includes("openclaw_transcript_payload_decode") ? "bodies" : null),
     );
+    const read = (seqs: number[]) =>
+      Array.from(
+        reportReader.readTranscriptReportEvents(database, scope.sessionId, seqs),
+        (event) => event.id,
+      );
     try {
-      expect(replay()).toEqual({
-        writes: new Map([
-          [null, new Map([["key", { value: body + isolated.id, networkContent: true }]])],
-        ]),
-        incremental: false,
-      });
-      expect(reads.counts.bodies).toBe(2);
-      expect(reads.rowCounts.bodies).toBe(3);
-
-      update({ ...prepare(second), event_zstd: corrupt, seq: 2 });
-      update({
-        ...prepare({ ...first, data: { ...first.data, networkContent: { key: "invalid" } } }),
-        seq: 1,
-      });
-      reads.counts.bodies = 0;
-      reads.rowCounts.bodies = 0;
-      expect(replay).toThrow("invalid content provenance");
-      expect(reads.counts.bodies).toBe(1);
-      expect(reads.rowCounts.bodies).toBe(1);
-
-      // Node 24 can replay a failed SQLite decoder's error on the next statement reset.
-      // Exercise that failure last, with the same corrupt second row and a valid first row.
-      update({ ...prepare(first), seq: 1 });
-      expect(replay).toThrow("Corrupt transcript body");
+      expect(read(sequences)).toEqual(sequences.map((seq) => `e${seq}`));
+      expect(reads.rowCounts.bodies).toBe(sequences.length);
+      expect(reads.counts.bodies).toBe(3);
+      expect(read([5, 7, 7, 2, 3, 7, 5])).toEqual(["e5", "e7", "e7", "e2", "e3", "e7", "e5"]);
     } finally {
       reads.restore();
     }

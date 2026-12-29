@@ -7,6 +7,7 @@ import {
   iterateSqliteQuerySync,
   prepareSqliteQueryIterator,
   prepareSqliteQueryTakeFirstSync,
+  sqliteNumberSet,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -664,6 +665,8 @@ export function readTranscriptReportEvent(
   return asOptionalRecord(event);
 }
 
+const SPARSE_BODY_BATCH_SIZE = 256;
+
 export function* readTranscriptReportEvents(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -672,13 +675,54 @@ export function* readTranscriptReportEvents(
   type SequenceRange = { firstSeq: number; lastSeq: number };
   let readRange: ((range: SequenceRange) => Iterable<{ event_json: string }>) | undefined;
 
-  function* readRun({ firstSeq, lastSeq }: SequenceRange) {
-    if (firstSeq === lastSeq) {
-      const event = readTranscriptReportEvent(database, sessionId, firstSeq);
+  function* decode(rows: Iterable<{ event_json: string }>) {
+    for (const row of rows) {
+      const event = asOptionalRecord(JSON.parse(row.event_json));
       if (event) {
         yield event;
       }
+    }
+  }
+
+  // Buffer only sequence numbers. Decode each body as the consumer requests it.
+  const sparse: number[] = [];
+  function* flushSparse() {
+    const first = sparse[0];
+    if (first === undefined) {
       return;
+    }
+    if (sparse.length === 1) {
+      const event = readTranscriptReportEvent(database, sessionId, first);
+      if (event) {
+        yield event;
+      }
+    } else {
+      const query = getSessionKysely(database.db)
+        .selectFrom("transcript_events")
+        .select(transcriptEventJsonSql(database.db).as("event_json"))
+        .where("session_id", "=", sessionId)
+        .where("seq", "in", sqliteNumberSet(sparse))
+        .orderBy("seq", "asc");
+      yield* decode(iterateSqliteQuerySync(database.db, query));
+    }
+    sparse.length = 0;
+  }
+
+  function* readRun({ firstSeq, lastSeq }: SequenceRange) {
+    if (firstSeq === lastSeq) {
+      const previous = sparse.at(-1);
+      // IN returns each row once, so split before a repeat or a change of direction.
+      if (
+        sparse.length === SPARSE_BODY_BATCH_SIZE ||
+        (previous !== undefined && firstSeq <= previous)
+      ) {
+        yield* flushSparse();
+      }
+      sparse.push(firstSeq);
+      return;
+    }
+    if (sparse.length) {
+      yield* flushSparse();
     }
     readRange ??= prepareSqliteQueryIterator<SequenceRange, { event_json: string }>(
       database.db,
@@ -699,12 +743,7 @@ export function* readTranscriptReportEvents(
           )
           .orderBy("seq", "asc"),
     );
-    for (const row of readRange({ firstSeq, lastSeq })) {
-      const event = asOptionalRecord(JSON.parse(row.event_json));
-      if (event) {
-        yield event;
-      }
-    }
+    yield* decode(readRange({ firstSeq, lastSeq }));
   }
 
   let run: SequenceRange | undefined;
@@ -721,4 +760,5 @@ export function* readTranscriptReportEvents(
   if (run) {
     yield* readRun(run);
   }
+  yield* flushSparse();
 }
