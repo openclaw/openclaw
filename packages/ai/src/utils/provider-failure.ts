@@ -387,13 +387,16 @@ function independentAttemptList(envelope: unknown) {
 // let a superseded failure turn a rejection into a retry.
 export function extractProviderFailureDetails(
   values: unknown[],
-  scope: "signal",
+  scope: "signal" | "hook",
 ): string[] | undefined;
 export function extractProviderFailureDetails(
   values: unknown[],
   scope: "proxy",
 ): (string | ProxyDiagnostic)[] | undefined;
-export function extractProviderFailureDetails(values: unknown[], scope: "signal" | "proxy") {
+export function extractProviderFailureDetails(
+  values: unknown[],
+  scope: "signal" | "hook" | "proxy",
+) {
   const proxy = scope === "proxy";
   const diagnostics = ["detail", "body", "details"];
   const fields = proxy
@@ -425,7 +428,10 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
       // A display preview can include the JSON. Do not save an envelope
       // containing earlier attempts as independent evidence for a retry.
       if (!proxy || !nested) {
-        const detail = boundedDetail(text, proxy || text.length > MAX_DETAIL_CHARS, param);
+        const detail =
+          scope === "hook"
+            ? truncateUtf16Safe(text, MAX_DETAIL_CHARS)
+            : boundedDetail(text, proxy || text.length > MAX_DETAIL_CHARS, param);
         if (detail) {
           candidates.add(detail);
         }

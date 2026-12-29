@@ -72,11 +72,12 @@ import {
 } from "./message-patterns.js";
 import type { classifyProviderPluginError } from "./provider-patterns.js";
 import { classificationSignal } from "./signal-details.js";
-import type {
-  FailoverClassification,
-  FailoverReason,
-  FailoverSignal,
-  ProviderFailoverReason,
+import {
+  isTemporaryProviderFailure,
+  type FailoverClassification,
+  type FailoverReason,
+  type FailoverSignal,
+  type ProviderFailoverReason,
 } from "./signal.js";
 type ProviderErrorClassifier = (
   context: Omit<Parameters<typeof classifyProviderPluginError>[0], "providerPlugin">,
@@ -525,7 +526,7 @@ export function classifyFailoverSignalCore(
     hasProviderHookSignal &&
     (hasStructuredDescriptor || hasContextCandidate || !messageClassification);
   const context = {
-    errorMessage: signal.message ?? "",
+    errorMessage: input.message ?? "",
     provider: signal.provider,
     status: providerHookStatus,
     code: signal.code,
@@ -538,13 +539,32 @@ export function classifyFailoverSignalCore(
   if (!providerPluginReason && shouldConsultProviderPlugin) {
     providerPluginReason = classifyProviderError?.(context) ?? null;
     if (!providerPluginReason) {
-      for (const detail of signal.details ?? []) {
+      for (const detail of input.details ?? []) {
         providerPluginReason =
           classifyProviderError?.({ ...context, errorMessage: detail }) ?? null;
         if (providerPluginReason) {
           break;
         }
       }
+    }
+  }
+  if (rejectedInput && providerPluginReason) {
+    const reason =
+      typeof providerPluginReason === "string" ? providerPluginReason : providerPluginReason.reason;
+    if (
+      reason === "rate_limit" ||
+      reason === "context_overflow" ||
+      isTemporaryProviderFailure(reason)
+    ) {
+      // Hooks retain the original diagnostic. Corroborate recovery with
+      // filtered evidence, and take pacing from the selected retry signal.
+      const corroborated =
+        failoverReasonFromClassification(messageOrDetailClassification) === reason ||
+        hasIndependentTransientMessage(signal.message, reason, signal.provider) ||
+        signal.details?.some((detail) =>
+          hasIndependentTransientMessage(detail, reason, signal.provider),
+        );
+      providerPluginReason = corroborated ? reason : null;
     }
   }
   if (

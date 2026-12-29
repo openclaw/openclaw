@@ -35,6 +35,7 @@ import {
   getApiErrorPayloadFingerprint,
   isRawApiErrorPayload,
 } from "./failover/user-copy.js";
+import { createProviderHttpError } from "./provider-http-errors.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { withPreparedFailoverProviders } from "./test-helpers/provider-failover-generation.js";
 
@@ -622,15 +623,20 @@ describe("formatAssistantErrorText", () => {
       },
     }),
     JSON.stringify({ message: "Invalid value for mode: 'can\\'t, too many requests'" }),
-  ])("keeps the rejected input out of provider classification for %s", (message) => {
-    const classify = ({ errorMessage }: { errorMessage: string }) =>
-      errorMessage.includes("too many requests") ? ("rate_limit" as const) : null;
+  ])("preserves hook text and keeps rejected input out of internal retries for %s", (message) => {
+    const seen: string[] = [];
+    const classify = ({ errorMessage }: { errorMessage: string }) => {
+      seen.push(errorMessage);
+      return errorMessage.includes("too many requests") ? ("rate_limit" as const) : null;
+    };
     const assistant = makeAssistantMessageFixture({ stopReason: "error", errorMessage: message });
     expect(isRateLimitAssistantError(assistant)).toBe(false);
     for (const input of [{ message }, { message: "Invalid request.", details: [message] }]) {
       const signal = { status: 400, errorType: "invalid_request_error", ...input };
       const original = structuredClone(signal);
+      seen.length = 0;
       expect(classifyFailoverSignalCore(signal, classify)).toMatchObject({ reason: "format" });
+      expect(seen).toContain(message);
       expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(false);
       expect(signal).toEqual(original);
       expect(
@@ -642,7 +648,7 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
-  it("keeps complete rejections out of bounded details seen by the registered provider", async () => {
+  it("preserves shipped detail bounds for the registered hook and filters retry evidence", async () => {
     const { api, providers } = createCapturedPluginRegistration({ registrationMode: "discovery" });
     const provider = "amazon-bedrock-mantle";
     (await loadBundledProviderPlugin(provider)).register(api);
@@ -671,15 +677,53 @@ describe("formatAssistantErrorText", () => {
           },
         });
         expect(reason).toBe(suffix ? "rate_limit" : "format");
-        expect(
-          seen.some((text) => text.includes("Invalid value for mode: (omitted)" + suffix)),
-        ).toBe(true);
-        expect(seen.every((text) => !text.includes("too many concurrent requests"))).toBe(true);
+        expect(seen[0]).toBe(errorMessage);
+        if (errorMessage === "400 Invalid request.") {
+          expect(seen[1]).toBe(JSON.stringify({ error: { message } }).slice(0, 1_000));
+        }
+        expect(seen.some((text) => text.includes("too many concurrent requests"))).toBe(true);
         if (!suffix) {
           expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(false);
         }
       }
     }
+  });
+
+  it("passes the redacted provider diagnostic to the hook and keeps the selected delay", async () => {
+    const credential = "fixture-header-credential-321987";
+    const quoted = "Retry after 75s";
+    const response = Response.json(
+      {
+        error: {
+          message: `Invalid value for mode: "${quoted}". Too many requests. Header=${credential}`,
+          param: "mode",
+          code: "rate_limit_exceeded",
+        },
+      },
+      { status: 429, headers: { "retry-after": "2" } },
+    );
+    const error = await createProviderHttpError(response, "Provider", {
+      includeRetryFloor: true,
+      requestHeaders: { "X-Proxy-Auth": credential },
+    });
+    const projected = projectProviderError(error, undefined, error.retryAfterMs ?? null);
+    const signal = buildAssistantFailoverSignal(makeAssistantMessageFixture(projected));
+    const seen: string[] = [];
+    const result = classifyFailoverSignalCore(signal, ({ errorMessage }) => {
+      seen.push(errorMessage);
+      return { reason: "rate_limit", retryDelaysMs: [75_000] };
+    });
+    expect(seen).toEqual([projected.errorMessage]);
+    expect(seen[0]).toContain(quoted);
+    expect(seen[0]).not.toContain(credential);
+    expect(signal.retryAfterMs).toBe(2000);
+    expect(result).toEqual({ kind: "reason", reason: "rate_limit" });
+    expect(
+      classifyFailoverSignalCore(
+        { status: 429, message: "Provider-defined quota response." },
+        () => ({ reason: "rate_limit", retryDelaysMs: [15_000] }),
+      ),
+    ).toEqual({ kind: "reason", reason: "rate_limit", retryDelaysMs: [15_000] });
   });
 
   it("matches a clipped preview to the selected proxy detail under a generic headline", () => {
@@ -702,7 +746,8 @@ describe("formatAssistantErrorText", () => {
       seen.push(errorMessage);
       return errorMessage.includes("too many concurrent requests") ? "rate_limit" : null;
     });
-    expect(seen.some((text) => text.includes("too many concurrent requests"))).toBe(false);
+    expect(seen).toContain(projected.errorBody);
+    expect(seen.some((text) => text.includes("too many concurrent requests"))).toBe(true);
     expect(classification).toMatchObject({ reason: "format" });
     expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(false);
     expect(

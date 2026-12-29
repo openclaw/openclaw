@@ -17,7 +17,10 @@ import {
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { serviceFailures } from "../failover/service-failures.generated.js";
-import { extractFailoverSignalDetails, classificationMessage } from "../failover/signal-details.js";
+import {
+  extractFailoverClassificationDetails,
+  classificationMessage,
+} from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
 function retryMessage(msg: AssistantHistoryMessage) {
   return classificationMessage(msg, msg.errorMessage, msg.errorBody).message;
@@ -44,7 +47,7 @@ export function buildAssistantFailoverSignal(
     errorType: msg.errorType,
     message: msg.errorMessage?.trim() || undefined,
     provider: opts?.provider ?? msg.provider,
-    details: extractFailoverSignalDetails(msg.errorBody),
+    ...extractFailoverClassificationDetails(msg.errorBody),
   };
   copyProviderFailure(signal, msg);
   return signal;

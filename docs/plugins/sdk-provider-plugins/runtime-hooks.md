@@ -252,11 +252,8 @@ Hook contracts:
 
 - `resolveSyntheticAuth` must be synchronous and bounded. Put external login checks in `prepareSyntheticAuth`, which
   receives config, environment, and a cancellation signal. A cancelled preparation must reject, not report a missing login.
-- `classifyFailoverReason` receives a normalized `errorMessage`. It can be the main message or a separate error detail.
-  OpenClaw can replace a confirmed rejected value with `(omitted)`. For example, `Invalid value for mode: "too many requests"`
-  becomes `Invalid value for mode: (omitted)`. The HTTP status and error code stay intact. Match those fields and independent error details.
-  Return a reason or `{ reason, retryDelaysMs? }`. Each entry sets the wait in milliseconds before the next same-model
-  retry. The array length caps the retries. Do not add your own retry loop.
+- `classifyFailoverReason` returns a reason, or `{ reason, retryDelaysMs? }`. Each array entry is the exact wait in
+  milliseconds before the next same-model retry; its length caps the retries. Do not add your own retry loop.
 - `prepareRuntimeAuthV2` and `prepareRuntimeAuth` can return `fallbackPricing` when prices depend on the credential:
   `{ provider, modelId, baseUrl, rates }`. `rates` takes `input`, `output`, `cacheRead`, and `cacheWrite` in USD per million
   tokens. The host fills only prices the model lists in `cost.unpriced`, so a set price, including `0`, wins. The provider,

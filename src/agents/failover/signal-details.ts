@@ -69,7 +69,8 @@ export function promptRetryMessage(raw: string, error: unknown) {
 }
 
 export function classificationSignal(input: FailoverSignal) {
-  const previews: string[] | undefined = input.details?.some((text) =>
+  const sourceDetails = input.retryDetails ?? input.details;
+  const previews: string[] | undefined = sourceDetails?.some((text) =>
     text.endsWith(PROVIDER_TRUNCATION_SUFFIX),
   )
     ? []
@@ -77,18 +78,28 @@ export function classificationSignal(input: FailoverSignal) {
   const { message, selected } = classificationMessage(
     input,
     input.message,
-    input.details?.[0],
+    sourceDetails?.[0],
     previews,
   );
-  const details = input.details?.map((text) =>
+  const details = sourceDetails?.map((text) =>
     text === selected?.message && selected.param
       ? withoutRejectedInput(text, { param: selected.param })
       : cleanDetail(text, previews),
   );
   const rejectedInput =
     message !== input.message ||
+    details?.length !== input.details?.length ||
     Boolean(details?.some((text, index) => text !== input.details?.[index]));
   return { signal: rejectedInput ? { ...input, message, details } : input, rejectedInput };
+}
+
+export function extractFailoverClassificationDetails(
+  ...values: unknown[]
+): Pick<FailoverSignal, "details" | "retryDetails"> {
+  return {
+    details: extractProviderFailureDetails(values, "hook"),
+    retryDetails: extractFailoverSignalDetails(...values),
+  };
 }
 
 export function extractFailoverSignalDetails(...values: unknown[]): string[] | undefined {

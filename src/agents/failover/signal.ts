@@ -50,6 +50,8 @@ export type FailoverSignal = {
   message?: string;
   provider?: string;
   details?: readonly string[];
+  /** Bounded details with rejected values removed for internal decisions. */
+  retryDetails?: readonly string[];
 };
 export type FailoverClassification =
   | {
