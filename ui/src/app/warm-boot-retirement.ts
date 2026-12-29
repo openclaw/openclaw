@@ -18,5 +18,6 @@ export function clearWarmBootState(gatewayScope: string, owner: BootRecordOwner)
 
 export function evictWarmBootSnapshots(gatewayScope: string, recoveryScope: string): Promise<void> {
   retirePendingBootRecord(gatewayScope, { recoveryScope });
+  clearOutboxMirrors(gatewayScope, recoveryScope);
   return clearStoredChatSnapshots(snapshotPrefix(gatewayScope, recoveryScope), "cache-eviction");
 }

@@ -88,6 +88,8 @@ async function adoptMirror(
   notifyStoredChatOutboxChanges();
   if (await outboxMirrorSaved(target.key)) {
     local.removeItem(mirror.key);
+  } else {
+    local.setItem(mirror.key, raw.replaceAll(mirror.tabId, tabId));
   }
   await removeOutboxPayloads([...unused.values()]);
 }

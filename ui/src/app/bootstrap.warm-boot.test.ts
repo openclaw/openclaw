@@ -347,11 +347,17 @@ describe("warm boot profile validation", () => {
       });
       for (const [index, next] of ["account-b", "account-c"].entries()) {
         const previous = account;
+        const queues = [previous, next].map(
+          (scope) =>
+            `openclaw.control.chatOutbox.v1:tab:openclaw.control.chatComposer.v4:${encodeURIComponent(loadSettings().gatewayUrl)}:account:${scope}`,
+        );
+        queues.forEach((queue) => localStorage.setItem(queue, "{}"));
         publish("reconnecting");
         account = next;
         profile = undefined;
         publish("connected");
         expect(runtime.warmBoot).toBe(false);
+        expect(queues.map((queue) => localStorage.getItem(queue))).toEqual([null, "{}"]);
         expect(localStorage.getItem(BOOT_RECORD_PREFIX + peer.scope)).toBe(JSON.stringify(peer));
         expect(clear).toHaveBeenNthCalledWith(
           index + 1,
