@@ -14,24 +14,45 @@ import {
   reserveChatPanel,
 } from "./right-dock-width.ts";
 
+function chatLayout(width: number): SidebarLayout {
+  return {
+    columns: [
+      {
+        id: "side-panel-column",
+        side: "right",
+        panels: [
+          { id: "conversation", slot: "conversation" },
+          { id: "workspace", slot: "workspace" },
+        ],
+        activePanelId: "workspace",
+        width,
+        height: 360,
+      },
+    ],
+    mainPanelId: "conversation",
+    open: true,
+  };
+}
+
+function mainConversationProjection(layout: SidebarLayout) {
+  return (paneWidth: number) => {
+    const column = fitSidebarLayout(layout, paneWidth)?.columns[0];
+    return column ? Math.min(paneWidth, column.width + SIDEBAR_DIVIDER_WIDTH_PX) : paneWidth;
+  };
+}
+
 describe("chat panel navigation fit", () => {
   it("projects the affected split column instead of the total chat page width", () => {
-    const split = document.createElement("div");
-    split.className = "chat-split-view";
-    const column = document.createElement("div");
-    column.className = "sidebar-region";
     const chat = document.createElement("div");
-    column.append(chat);
-    split.append(column);
-    Object.defineProperty(split, "clientWidth", { value: 1520 });
-    Object.defineProperty(column, "clientWidth", { value: 760 });
+    const layout = chatLayout(430);
+    const project = mainConversationProjection(layout);
 
     try {
-      reserveChatPanel(chat, { width: 430 });
+      reserveChatPanel(chat, { width: 430, fraction: 0.5, project, key: layout });
       expect(chatPanelWidth()).toBe(430);
       expect(hasSessionRightDock()).toBe(true);
-      expect(chatPanelAvailableWidth(1520)).toBe(330);
-      expect(chatPanelAvailableWidth(1780)).toBe(460);
+      expect(chatPanelAvailableWidth(1520)).toBe(318);
+      expect(chatPanelAvailableWidth(1780)).toBe(448);
     } finally {
       reserveChatPanel(chat, null);
     }
@@ -40,21 +61,32 @@ describe("chat panel navigation fit", () => {
 
   it("recalculates a saved wide dock at the width Sessions would leave", () => {
     const chat = document.createElement("div");
-    const layout = {
-      dock: "right",
-      columns: [{ id: "column", width: 900, panels: [], activePanelId: "panel" }],
-    } as unknown as SidebarLayout;
-    const project = (paneWidth: number) => {
+    const layout = chatLayout(900);
+    const project = mainConversationProjection(layout);
+
+    try {
+      reserveChatPanel(chat, { width: 839, fraction: 1, project: () => 839, key: "measured" });
+      expect(chatPanelAvailableWidth(1120)).toBeLessThan(400);
+
+      reserveChatPanel(chat, { width: 839, fraction: 1, project, key: layout });
+      expect(chatPanelAvailableWidth(1120)).toBe(436);
+    } finally {
+      reserveChatPanel(chat, null);
+    }
+  });
+
+  it("projects a clamped side conversation track from its layout", () => {
+    const chat = document.createElement("div");
+    const layout = chatLayout(430);
+    const sideProjection = (paneWidth: number) => {
       const column = fitSidebarLayout(layout, paneWidth)?.columns[0];
-      return column ? Math.min(paneWidth, column.width + SIDEBAR_DIVIDER_WIDTH_PX) : paneWidth;
+      return column ? paneWidth - Math.min(paneWidth, column.width) : paneWidth;
     };
 
     try {
-      reserveChatPanel(chat, { width: 839 });
-      expect(chatPanelAvailableWidth(1120)).toBeLessThan(400);
-
-      reserveChatPanel(chat, { width: 839, project, key: layout });
-      expect(chatPanelAvailableWidth(1120)).toBe(436);
+      reserveChatPanel(chat, { width: 324, fraction: 1, project: sideProjection, key: layout });
+      expect(chatPanelAvailableWidth(690)).toBe(366);
+      expect(chatPanelAvailableWidth(948)).toBe(430);
     } finally {
       reserveChatPanel(chat, null);
     }
@@ -66,11 +98,11 @@ describe("chat panel navigation fit", () => {
     let updates = 0;
     const unsubscribe = onChatPanelResize(() => updates++);
     try {
-      reserveChatPanel(first, { width: 430 });
-      reserveChatPanel(second, { width: 200 });
+      reserveChatPanel(first, { width: 430, fraction: 1, project: () => 430, key: "first" });
+      reserveChatPanel(second, { width: 200, fraction: 1, project: () => 200, key: "second" });
       expect(chatPanelWidth()).toBe(430);
       expect(updates).toBe(2);
-      reserveChatPanel(second, { width: 240 });
+      reserveChatPanel(second, { width: 240, fraction: 1, project: () => 240, key: "second" });
       expect(updates).toBe(3);
       expect(chatPanelAvailableWidth(900)).toBe(470);
     } finally {

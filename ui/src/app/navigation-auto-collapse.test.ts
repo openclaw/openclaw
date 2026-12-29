@@ -8,7 +8,20 @@ import {
 
 const MIN = 600;
 const REOPEN = 632;
-const collapsed: NavigationAutoCollapse = { collapsed: true, userOpened: false };
+const CHAT_MIN = 400;
+const CHAT_REOPEN = 432;
+const homeCollapsed: NavigationAutoCollapse = {
+  collapsed: true,
+  userOpened: false,
+  homeCollapsed: true,
+  chatCollapsed: false,
+};
+const chatCollapsed: NavigationAutoCollapse = {
+  collapsed: true,
+  userOpened: false,
+  homeCollapsed: false,
+  chatCollapsed: true,
+};
 
 function sweep(widths: number[], start = NAVIGATION_AUTO_COLLAPSE_IDLE) {
   let state = start;
@@ -53,13 +66,15 @@ describe("nextNavigationAutoCollapse", () => {
     ]);
   });
 
-  it("keeps both the shell and chat requirements when a panel is open", () => {
-    expect(nextNavigationAutoCollapse(collapsed, 570, false, 540)).toEqual(collapsed);
-    expect(nextNavigationAutoCollapse(NAVIGATION_AUTO_COLLAPSE_IDLE, 600, false, 399).collapsed).toBe(
-      true,
+  it("keeps separate Home and chat hysteresis bands when a panel is open", () => {
+    expect(nextNavigationAutoCollapse(homeCollapsed, 570, false, 540)).toEqual(homeCollapsed);
+    expect(nextNavigationAutoCollapse(NAVIGATION_AUTO_COLLAPSE_IDLE, 600, false, 399)).toEqual(
+      chatCollapsed,
     );
-    expect(nextNavigationAutoCollapse(collapsed, 632, false, 431)).toEqual(collapsed);
-    expect(nextNavigationAutoCollapse(collapsed, 632, false, 432)).toEqual(
+    expect(nextNavigationAutoCollapse(chatCollapsed, REOPEN, false, CHAT_REOPEN - 1)).toEqual(
+      chatCollapsed,
+    );
+    expect(nextNavigationAutoCollapse(chatCollapsed, REOPEN, false, CHAT_REOPEN)).toEqual(
       NAVIGATION_AUTO_COLLAPSE_IDLE,
     );
     expect(nextNavigationAutoCollapse(NAVIGATION_OPENED_BY_USER, 700, false, 100)).toEqual(
@@ -67,9 +82,31 @@ describe("nextNavigationAutoCollapse", () => {
     );
   });
 
+  it("restores the Home-only state when a chat panel is the only collapse cause", () => {
+    const homeOpen = nextNavigationAutoCollapse(NAVIGATION_AUTO_COLLAPSE_IDLE, 610, false);
+    expect(homeOpen).toEqual(NAVIGATION_AUTO_COLLAPSE_IDLE);
+    const chatOnly = nextNavigationAutoCollapse(homeOpen, 610, false, CHAT_MIN - 50);
+    expect(chatOnly).toEqual(chatCollapsed);
+    expect(nextNavigationAutoCollapse(chatOnly, 610, false)).toEqual(NAVIGATION_AUTO_COLLAPSE_IDLE);
+  });
+
+  it("keeps Home's own collapse latched after a chat panel closes", () => {
+    const home = nextNavigationAutoCollapse(NAVIGATION_AUTO_COLLAPSE_IDLE, MIN - 10, false);
+    expect(home).toEqual(homeCollapsed);
+    const both = nextNavigationAutoCollapse(home, 610, false, CHAT_MIN - 50);
+    expect(both).toEqual({ ...homeCollapsed, chatCollapsed: true });
+    expect(nextNavigationAutoCollapse(both, 610, false)).toEqual(homeCollapsed);
+    expect(nextNavigationAutoCollapse(homeCollapsed, REOPEN - 1, false)).toEqual(homeCollapsed);
+    expect(nextNavigationAutoCollapse(homeCollapsed, REOPEN, false)).toEqual(
+      NAVIGATION_AUTO_COLLAPSE_IDLE,
+    );
+  });
+
   it("leaves a saved collapse and unmeasured layouts to their own owners", () => {
-    expect(nextNavigationAutoCollapse(collapsed, 200, true)).toEqual(NAVIGATION_AUTO_COLLAPSE_IDLE);
-    expect(nextNavigationAutoCollapse(collapsed, null, false)).toEqual(
+    expect(nextNavigationAutoCollapse(homeCollapsed, 200, true)).toEqual(
+      NAVIGATION_AUTO_COLLAPSE_IDLE,
+    );
+    expect(nextNavigationAutoCollapse(homeCollapsed, null, false)).toEqual(
       NAVIGATION_AUTO_COLLAPSE_IDLE,
     );
     expect(nextNavigationAutoCollapse(NAVIGATION_OPENED_BY_USER, null, false)).toEqual(

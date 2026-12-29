@@ -399,9 +399,20 @@ export class ShellChromeOwner {
   private nextAutoCollapse(state: NavigationAutoCollapse, preferenceCollapsed: boolean) {
     const panelWidth = chatPanelWidth();
     const centerWidth = this.centerColumnWidth(panelWidth);
+    const navWidth = this.host.context?.navigation.snapshot.navWidth ?? 0;
     const chatWidth =
       centerWidth !== null && panelWidth > 0 ? chatPanelAvailableWidth(centerWidth) : null;
-    return nextNavigationAutoCollapse(state, centerWidth, preferenceCollapsed, chatWidth);
+    const foldedChatWidth =
+      centerWidth !== null && panelWidth > 0
+        ? chatPanelAvailableWidth(centerWidth + navWidth)
+        : null;
+    const foldHelps = chatWidth !== null && foldedChatWidth !== null && foldedChatWidth > chatWidth;
+    return nextNavigationAutoCollapse(
+      state,
+      centerWidth,
+      preferenceCollapsed,
+      foldHelps ? chatWidth : null,
+    );
   }
 
   private centerColumnWidth(panelWidth = 0): number | null {

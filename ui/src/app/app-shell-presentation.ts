@@ -67,7 +67,12 @@ export abstract class ShellPresentation {
   }
   set navigationAutoCollapse(value: NavigationAutoCollapse) {
     const current = this.currentNavigationAutoCollapse;
-    if (current.collapsed === value.collapsed && current.userOpened === value.userOpened) {
+    if (
+      current.collapsed === value.collapsed &&
+      current.userOpened === value.userOpened &&
+      current.homeCollapsed === value.homeCollapsed &&
+      current.chatCollapsed === value.chatCollapsed
+    ) {
       return;
     }
     this.currentNavigationAutoCollapse = value;

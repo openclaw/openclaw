@@ -292,6 +292,29 @@ suite.define(() => {
     );
   });
 
+  it("restores Sessions after Panels closes beside Home inside its hysteresis band", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1600, height: HEIGHT } },
+      async ({ page }) => {
+        await openChatBesideHome(page);
+        await resize(page, HYSTERESIS);
+        await expectSidebar(page, "open");
+        const closedWidth = await composerWidth(page);
+
+        await page.locator(".chat-pane__panels-toggle").first().click();
+        await page.locator(".sidebar-region--side-visible").waitFor();
+        await waitForPanelGeometry(page);
+        await expectSidebar(page, "collapsed");
+
+        await page.locator(".chat-pane__panels-toggle").first().click();
+        await page.locator(".sidebar-region--side-visible").waitFor({ state: "hidden" });
+        await waitForPanelGeometry(page);
+        await expectSidebar(page, "open");
+        await expect.poll(() => composerWidth(page)).toBe(closedWidth);
+      },
+    );
+  });
+
   it("keeps Home's sidebar decision stable while Panels opens", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: HEIGHT } },
@@ -375,7 +398,7 @@ suite.define(() => {
     );
   });
 
-  it("keeps Sessions when Swap leaves the conversation in the side track", async () => {
+  it("keeps Sessions when a fixed swapped side track cannot gain width", async () => {
     const layout: SidebarLayout = {
       columns: [
         {
@@ -386,7 +409,7 @@ suite.define(() => {
             { id: "conversation", slot: "conversation" },
           ],
           activePanelId: "conversation",
-          width: 430,
+          width: 390,
           height: 360,
         },
       ],
@@ -403,6 +426,72 @@ suite.define(() => {
         await waitForPanelGeometry(page);
         await page.locator(".sidebar-region--side-visible").waitFor();
         await expectSidebar(page, "open");
+        await expect.poll(() => conversationWidth(page)).toBe(390);
+
+        await page.setViewportSize({ width: 1600, height: HEIGHT });
+        await twoFrames(page);
+        await expectSidebar(page, "open");
+        await expect.poll(() => conversationWidth(page)).toBe(390);
+      },
+    );
+  });
+
+  it("collapses Sessions when folding widens a clamped swapped conversation track", async () => {
+    const layout: SidebarLayout = {
+      columns: [
+        {
+          id: "side-panel-column",
+          side: "right",
+          panels: [
+            { id: "conversation", slot: "conversation" },
+            { id: "dashboard", slot: "dashboard" },
+          ],
+          activePanelId: "dashboard",
+          width: 430,
+          height: 360,
+        },
+      ],
+      mainPanelId: "conversation",
+      open: true,
+    };
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1400, height: HEIGHT } },
+      async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, {
+          sidebarSessionLayouts: { [SESSION_KEY]: layout },
+        });
+        await installMockGateway(page, {
+          sessionKey: SESSION_KEY,
+          sessions: [
+            { key: SESSION_KEY, label: "Release notes", kind: "direct", updatedAt: Date.now() },
+          ],
+          featureMethods: [
+            "chat.metadata",
+            "chat.startup",
+            "chat.history",
+            "chat.send",
+            "board.get",
+          ],
+          methodResponses: {
+            "board.get": { sessionKey: SESSION_KEY, tabs: [], widgets: [], revision: 1 },
+          },
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, SESSION_KEY));
+        await page.locator(".agent-chat__composer-shell").first().waitFor();
+        await waitForPanelGeometry(page);
+        await page.locator(".sidebar-region--side-visible").waitFor();
+        await expectSidebar(page, "open");
+
+        await selectChatLayoutAction(page, /^Swap /);
+        await page.locator('.sidebar-region__primary[data-region="side"]').waitFor();
+        await waitForPanelGeometry(page);
+        await expectSidebar(page, "open");
+        await expect.poll(() => conversationWidth(page)).toBe(430);
+
+        await page.setViewportSize({ width: 1000, height: HEIGHT });
+        await twoFrames(page);
+        await expectSidebar(page, "collapsed");
+        await expect.poll(() => conversationWidth(page)).toBe(430);
       },
     );
   });

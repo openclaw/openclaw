@@ -9,16 +9,22 @@ export const CHAT_BESIDE_PANEL_MIN_WIDTH = 400;
 export type NavigationAutoCollapse = {
   readonly collapsed: boolean;
   readonly userOpened: boolean;
+  readonly homeCollapsed: boolean;
+  readonly chatCollapsed: boolean;
 };
 
 export const NAVIGATION_AUTO_COLLAPSE_IDLE: NavigationAutoCollapse = {
   collapsed: false,
   userOpened: false,
+  homeCollapsed: false,
+  chatCollapsed: false,
 };
 
 export const NAVIGATION_OPENED_BY_USER: NavigationAutoCollapse = {
   collapsed: false,
   userOpened: true,
+  homeCollapsed: false,
+  chatCollapsed: false,
 };
 
 export function nextNavigationAutoCollapse(
@@ -30,19 +36,26 @@ export function nextNavigationAutoCollapse(
   if (centerWidth === null || preferenceCollapsed) {
     return NAVIGATION_AUTO_COLLAPSE_IDLE;
   }
-  const besideChat = typeof chatWidth === "number";
-  if (
-    centerWidth >= CENTER_COLUMN_MIN_WIDTH + REOPEN_MARGIN &&
-    (!besideChat || chatWidth >= CHAT_BESIDE_PANEL_MIN_WIDTH + REOPEN_MARGIN)
-  ) {
+  const chat = typeof chatWidth === "number" ? chatWidth : null;
+  if (state.userOpened) {
+    if (
+      centerWidth >= CENTER_COLUMN_MIN_WIDTH + REOPEN_MARGIN &&
+      (chat === null || chat >= CHAT_BESIDE_PANEL_MIN_WIDTH + REOPEN_MARGIN)
+    ) {
+      return NAVIGATION_AUTO_COLLAPSE_IDLE;
+    }
+    return state;
+  }
+  const homeCollapsed = state.homeCollapsed
+    ? centerWidth < CENTER_COLUMN_MIN_WIDTH + REOPEN_MARGIN
+    : centerWidth < CENTER_COLUMN_MIN_WIDTH;
+  const chatCollapsed =
+    chat !== null &&
+    (state.chatCollapsed
+      ? chat < CHAT_BESIDE_PANEL_MIN_WIDTH + REOPEN_MARGIN
+      : chat < CHAT_BESIDE_PANEL_MIN_WIDTH);
+  if (!homeCollapsed && !chatCollapsed) {
     return NAVIGATION_AUTO_COLLAPSE_IDLE;
   }
-  if (
-    !state.userOpened &&
-    (centerWidth < CENTER_COLUMN_MIN_WIDTH ||
-      (besideChat && chatWidth < CHAT_BESIDE_PANEL_MIN_WIDTH))
-  ) {
-    return { collapsed: true, userOpened: false };
-  }
-  return state;
+  return { collapsed: true, userOpened: false, homeCollapsed, chatCollapsed };
 }
