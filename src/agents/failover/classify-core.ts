@@ -455,9 +455,6 @@ export function classifyFailoverSignalCore(
 ): FailoverClassification | null {
   const { signal, rejectedInput } = classificationSignal(input);
   const prepared = input.message && readProviderFailure(input, input.message);
-  if (prepared && prepared.retryTimingResolved && signal.code === "unknown_parameter") {
-    return { kind: "reason", reason: "format", sameModelRetry: false };
-  }
   if (signal.code === LOCAL_SERVICE_ERROR_CODE) {
     return { kind: "reason", reason: "route_unavailable", sameModelRetry: false };
   }
@@ -490,6 +487,16 @@ export function classifyFailoverSignalCore(
     messageClassification,
     detailClassification,
   );
+  // A coded overflow can also name its input field. Keep the existing
+  // overflow classification unless the selected response explicitly rejects a parameter.
+  if (
+    prepared &&
+    prepared.parameterRejected &&
+    (normalizeLowercaseStringOrEmpty(signal.code) === "unknown_parameter" ||
+      messageOrDetailClassification?.kind !== "context_overflow")
+  ) {
+    return { kind: "reason", reason: "format", sameModelRetry: false };
+  }
   const errorTypeReason = classifyCoreFailoverReasonFromErrorType(
     signal.errorType,
     requestBodyTooLarge,

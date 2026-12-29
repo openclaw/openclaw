@@ -2,6 +2,7 @@ import { asOptionalRecord, stableStringify } from "@openclaw/normalization-core"
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { ownDataValue } from "../internal/provider-attempt.js";
 import { providerErrorBody, resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
 import {
   isRedactedDiagnosticJson,
@@ -11,6 +12,7 @@ import {
 import {
   apiErrorInfo,
   captureApiRejection,
+  httpParameterRejected,
   PROVIDER_TRUNCATION_SUFFIX,
   rejectionStatus,
   replayedProviderFailure,
@@ -378,6 +380,9 @@ export function projectProviderError(
     }
     if (hasRetryTiming) {
       failure.retryTimingResolved = true;
+      if (ownDataValue(error, httpParameterRejected) === true) {
+        failure.parameterRejected = true;
+      }
       if (retryAfterMsOverride === null) {
         delete projection.retryAfterMs;
       } else {

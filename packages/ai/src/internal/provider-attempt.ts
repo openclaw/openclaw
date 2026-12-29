@@ -1,4 +1,4 @@
-export function ownDataValue(value: unknown, key: string): unknown {
+export function ownDataValue(value: unknown, key: PropertyKey): unknown {
   return value && typeof value === "object"
     ? Object.getOwnPropertyDescriptor(value, key)?.value
     : undefined;

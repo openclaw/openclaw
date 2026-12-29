@@ -719,6 +719,7 @@ export type ApiRejection = {
   errorCode?: string;
   errorType?: string;
   retryTimingResolved?: boolean;
+  parameterRejected?: boolean;
   proxy?: ProxyDiagnostic & {
     status: number;
     details?: readonly (string | ProxyDiagnostic)[];
@@ -737,6 +738,7 @@ export type ApiRejection = {
 // Transport and runner can be separate bundles. Spreads carry this symbol
 // through the current turn, while JSON transcripts only get the display fields.
 const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");
+export const httpParameterRejected = Symbol.for("openclaw.ai.httpParameterRejected");
 
 export function readProviderFailure(value: unknown, message: string): ApiRejection | undefined {
   // SAFETY: The transport only installs frozen, bounded fields under this symbol.
@@ -810,6 +812,7 @@ export function rememberProviderFailure(
   const selected = Object.freeze({
     message: target.errorMessage,
     ...(failure.retryTimingResolved && { retryTimingResolved: true }),
+    ...(failure.parameterRejected && { parameterRejected: true }),
     ...(failure.proxy && {
       proxy: Object.freeze({
         ...failure.proxy,

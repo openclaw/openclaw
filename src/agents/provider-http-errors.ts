@@ -5,6 +5,7 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { readTransportDiagnosticLabel } from "../../packages/ai/src/utils/provider-error.js";
+import { httpParameterRejected } from "../../packages/ai/src/utils/provider-failure.js";
 import { normalizeOptionalString as trimToUndefined } from "../../packages/normalization-core/src/string-coerce.js";
 import {
   readResponseTextPrefix,
@@ -251,7 +252,7 @@ type ProviderHttpErrorInfo = ProviderErrorPayloadMetadata & {
 async function extractProviderErrorInfo(
   response: Response,
   options?: ProviderHttpErrorOptions,
-): Promise<ProviderHttpErrorInfo> {
+): Promise<ProviderHttpErrorInfo & { parameterRejected?: boolean }> {
   const bodyTimeoutMs = options?.bodyTimeoutMs;
   const prefix = await readResponseTextPrefix(response, options?.maxBodyBytes ?? 16 * 1024, {
     signal: options?.signal,
@@ -300,7 +301,7 @@ async function extractProviderErrorInfo(
   const retryAfterSeconds = retryAdvice
     ? retryAdvice.floorSeconds
     : parseRetryAfterHeaderSeconds(response.headers.get("Retry-After"));
-  const rejectionCode = retryAdvice?.parameterRejected ? "unknown_parameter" : undefined;
+  const parameterRejected = retryAdvice?.parameterRejected;
   const retryAfterMs =
     retryAfterSeconds === undefined ? undefined : Math.ceil(retryAfterSeconds * 1000);
   if (!rawBody) {
@@ -324,7 +325,8 @@ async function extractProviderErrorInfo(
     const metadata = resolveProviderErrorPayloadMetadata(JSON.parse(safeBody));
     return {
       detail: (metadata.detail && redactSensitiveText(metadata.detail)) || body,
-      code: rejectionCode ?? (selected ? activeCode : metadata.code),
+      code: selected ? activeCode : metadata.code,
+      parameterRejected,
       type: selected ? activeType : metadata.type,
       retryAfterMs,
       body,
@@ -334,7 +336,8 @@ async function extractProviderErrorInfo(
     return {
       detail: body,
       body,
-      code: rejectionCode ?? activeCode,
+      code: activeCode,
+      parameterRejected,
       type: activeType,
       requestId,
       retryAfterMs,
@@ -397,8 +400,8 @@ export async function createProviderHttpError(
   label: string,
   options?: ProviderHttpErrorOptions,
 ): Promise<ProviderHttpError> {
-  const { detail, ...info } = await extractProviderErrorInfo(response, options);
-  return new ProviderHttpError(
+  const { detail, parameterRejected, ...info } = await extractProviderErrorInfo(response, options);
+  const error = new ProviderHttpError(
     formatProviderHttpErrorMessage({
       label,
       status: response.status,
@@ -411,6 +414,8 @@ export async function createProviderHttpError(
       ...info,
     },
   );
+  // Retry suppression belongs to the transport decision, separate from the provider code.
+  return parameterRejected ? Object.assign(error, { [httpParameterRejected]: true }) : error;
 }
 
 export async function assertOkOrThrowProviderError(

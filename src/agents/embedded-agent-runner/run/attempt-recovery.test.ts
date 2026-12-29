@@ -726,6 +726,36 @@ describe("recoverEmbeddedRunAttempt", () => {
   it.each([
     ["direct rejection", JSON.stringify({ error: rejectedParameter }), false],
     [
+      "coded value rejection",
+      JSON.stringify({
+        error: {
+          type: "invalid_request_error",
+          code: "invalid_value",
+          param: "mode",
+          message: 'Invalid value for mode: "Retry after 75s"',
+        },
+      }),
+      false,
+      429,
+      2000,
+      "invalid_value",
+    ],
+    [
+      "coded rejection with an echoed context error",
+      JSON.stringify({
+        error: {
+          type: "invalid_request_error",
+          code: "invalid_value",
+          param: "mode",
+          message: 'Invalid value for mode: "Your input exceeds the context window of this model"',
+        },
+      }),
+      false,
+      503,
+      2000,
+      "invalid_value",
+    ],
+    [
       "decoded final attempt message carries a wait",
       JSON.stringify({
         attempts: [{ status: 503, message: JSON.stringify({ message: "Try again in 12s" }) }],
@@ -967,7 +997,14 @@ describe("recoverEmbeddedRunAttempt", () => {
     ["ordinary overload", JSON.stringify(busy), true],
   ] as const)(
     "schedules managed Vertex recovery from the selected response for %s",
-    async (_label, body, retry, status = 503, expectedDelay: number | null = 2000) => {
+    async (
+      _label,
+      body,
+      retry,
+      status = 503,
+      expectedDelay: number | null = 2000,
+      expectedCode?: string,
+    ) => {
       const error = await createProviderHttpError(
         new Response(body, {
           status,
@@ -980,6 +1017,9 @@ describe("recoverEmbeddedRunAttempt", () => {
         projectProviderError(error, undefined, error.retryAfterMs ?? null),
       );
       const fixture = await recoverAfterTransportDrop({ assistant });
+      if (expectedCode) {
+        expect(assistant.errorCode).toBe(expectedCode);
+      }
       expect(error.retryAfterMs).toBe(expectedDelay ?? undefined);
       if (retry) {
         expect(fixture.recovery.action).toBe("retry");
@@ -997,6 +1037,31 @@ describe("recoverEmbeddedRunAttempt", () => {
       }
     },
   );
+
+  it.each([429, 503])("keeps context overflow through HTTP %s", async (status) => {
+    const contextError = {
+      code: "context_length_exceeded",
+      type: "invalid_request_error",
+      param: "messages",
+      message: "Your input exceeds the context window of this model",
+    };
+    const error = await createProviderHttpError(
+      Response.json({ error: contextError }, { status }),
+      "Google Vertex AI API error",
+      { includeRetryFloor: true },
+    );
+    const assistant = buildEmbeddedRunnerAssistant(
+      projectProviderError(error, undefined, error.retryAfterMs ?? null),
+    );
+    expect.soft(error.code).toBe(contextError.code);
+    expect.soft(assistant.errorCode).toBe(contextError.code);
+    if (status === 503) {
+      await expect(
+        recoverAfterTransportDrop({ assistant, compactionEnabled: true }),
+      ).rejects.toThrow("overflow compaction requested");
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+    }
+  });
 
   const pacingNow = Date.parse("2026-06-11T00:00:00.000Z");
   const shortWait = { "retry-after": "2" };
