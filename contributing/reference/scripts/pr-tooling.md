@@ -1070,10 +1070,14 @@ and after observation. Masked PID, `stat`, `self`, or `thread-self` inputs,
 restrictive or unknown policy, replacement, and malformed metadata refuse before
 detach. Unrelated procfs mounts such as `/proc/sys` are permitted.
 
-The operation checks every thread's cwd, descriptors and mappings through
-`/proc/<pid>/task/<tid>`. Process and thread birth identities, real and
-effective UIDs, and complete task membership must match before and after the
-observation. Root-owned procfs entries do not hide nondumpable same-user processes.
+The operation qualifies complete task membership and every thread's real and
+effective UIDs before excluding a group. Mixed owner/foreign groups refuse.
+Only wholly owner-scoped groups read cwd, descriptors and mappings through
+`/proc/<pid>/task/<tid>`. All groups retain their birth identities, UIDs and task
+membership in both snapshots, including wholly foreign groups. Every task counts
+toward the existing budgets. Foreign-group churn or inaccessible metadata can
+therefore refuse retirement without reading that group's file references.
+Root-owned procfs entries do not hide nondumpable same-user processes.
 Missing, denied, malformed or changed observations refuse with a fixed phase and
 category. Device and inode identities from cwd, descriptors and mappings are also
 checked against the selected installation and its non-followed descendants.

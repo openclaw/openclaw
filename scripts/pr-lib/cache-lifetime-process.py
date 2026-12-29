@@ -351,8 +351,6 @@ def linux_task_scan(targets):
         if not prefix.startswith(pid + " (") or len(fields) < 20 or fields[0] not in {"R", "S", "D", "Z", "T", "t", "I"}:
             raise CensusFailure(phase, "malformed")
         uids = status(path, pid, group)
-        if os.getuid() not in uids[:2]:
-            raise CensusFailure(phase, "identity-mismatch")
         count, birth = int(fields[17]), int(fields[19])
         if count < 1 or birth < 0:
             raise CensusFailure(phase, "identity-invalid-birth")
@@ -363,9 +361,6 @@ def linux_task_scan(targets):
         tasks = 0
         for pid in numbers("/proc", root=True):
             root = "/proc/" + pid
-            budget()
-            if os.getuid() not in status(root, pid, pid)[:2]:
-                continue
             leader = identity(root, pid, pid)
             tids = numbers(root + "/task")
             tasks += len(tids)
@@ -380,6 +375,8 @@ def linux_task_scan(targets):
                 raise CensusFailure(phase, "membership-changed")
             if any(item[5] for item in group.values()) and not (leader[5] and len(tids) == 1):
                 raise CensusFailure(phase, "identity-nonlive")
+            if len({os.getuid() in item[6][:2] for item in group.values()}) != 1:
+                raise CensusFailure(phase, "identity-mismatch")
             result[int(pid)] = (leader, group)
         if os.getpid() not in result:
             raise CensusFailure(phase, "incomplete")
@@ -410,9 +407,12 @@ def linux_task_scan(targets):
         if boot <= 0 or ticks <= 0:
             raise CensusFailure(phase, "identity-invalid-birth")
         before = snapshot()
+        owned = {pid: item for pid, item in before.items() if os.getuid() in item[0][6][:2]}
+        if os.getpid() not in owned:
+            raise CensusFailure(phase, "incomplete")
         phase = "files"
         references = FileReferences()
-        for pid, (leader, tasks) in before.items():
+        for pid, (leader, tasks) in owned.items():
             if leader[5]:
                 continue
             for tid in tasks:
@@ -459,7 +459,7 @@ def linux_task_scan(targets):
             raise CensusFailure(phase, "mount-changed")
         references.view = view
         return ({pid: None if item[0][5] else (boot + item[0][3] / ticks) * 1000
-                 for pid, item in before.items()}, references)
+                 for pid, item in owned.items()}, references)
     except CensusFailure:
         raise
     except OSError as error:

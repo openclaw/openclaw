@@ -397,12 +397,22 @@ class LinuxTaskCensusTests(unittest.TestCase):
             (path / "fd/0").symlink_to("pipe:[42]")
             (path / "maps").write_text("1000-2000 r--p 00000000 00:01 1 /elsewhere/file\n")
 
-    def write_identity(self, path, tid, *, count=2, birth=100, state="S", uid=None):
+    def write_identity(self, path, tid, *, count=2, birth=100, state="S", uid=None, group=None):
         fields = [state] + ["0"] * 49
         fields[17], fields[19] = str(count), str(birth)
         (path / "stat").write_text(f"{tid} (fixture) " + " ".join(fields) + "\n")
         uid = os.getuid() if uid is None else uid
-        (path / "status").write_text(f"Pid:\t{tid}\nTgid:\t{self.pid}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+        group = self.pid if group is None else group
+        (path / "status").write_text(f"Pid:\t{tid}\nTgid:\t{group}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+
+    def other_group(self, leader_uid, member_uid):
+        pid = self.pid + 10
+        root = self.proc / str(pid)
+        for path, tid, uid in ((root, pid, leader_uid), (root / "task" / str(pid), pid, leader_uid),
+                               (root / "task" / str(pid + 1), pid + 1, member_uid)):
+            path.mkdir(parents=True, exist_ok=True)
+            self.write_identity(path, tid, uid=uid, group=pid)
+        return root
 
     def scan(self, strict=True, hook=None, directory_uid=None, descriptor_guard=False, objects=None, fdinfo=None):
         native = {name: getattr(os, name) for name in ("stat", "fstat", "open", "close", "scandir", "listdir", "readlink")}
@@ -754,6 +764,81 @@ class LinuxTaskCensusTests(unittest.TestCase):
         path = self.tasks / str(self.tid)
         self.write_identity(path, self.tid, uid=os.getuid() + 1)
         with self.assertRaisesRegex(OWNER.CensusFailure, "before/identity-mismatch"):
+            self.scan()
+
+    def test_mixed_thread_scopes_refuse_in_both_leader_directions(self):
+        owner, foreign = os.getuid(), os.getuid() + 1
+        for leader, member in ((owner, foreign), (foreign, owner)):
+            root = self.other_group(leader, member)
+            statuses = []
+            def observe(operation, path):
+                if str(path).startswith("/proc/" + root.name + "/"):
+                    if operation == "open" and str(path).endswith("/status"):
+                        statuses.append(str(path))
+                    if operation == "readlink":
+                        self.fail("mixed groups must refuse before file observation")
+            with self.subTest(leader=leader, member=member), self.assertRaisesRegex(OWNER.CensusFailure, "before/identity-mismatch"):
+                self.scan(hook=observe)
+            self.assertIn(f"/proc/{root.name}/task/{int(root.name) + 1}/status", statuses)
+
+    def test_wholly_foreign_group_is_qualified_twice_without_file_reads(self):
+        root = self.other_group(os.getuid() + 1, os.getuid() + 2)
+        statuses = []
+        def observe(operation, path):
+            name = str(path)
+            if name.startswith("/proc/" + root.name + "/"):
+                if operation == "open" and name.endswith("/status"):
+                    statuses.append(name)
+                if operation == "readlink" or name.endswith(("/cwd", "/fd", "/maps")):
+                    self.fail("excluded groups must not read file references")
+        processes, references = self.scan(hook=observe)
+        self.assertEqual(set(processes), {self.pid})
+        self.assertEqual(references, set())
+        expected = [f"/proc/{root.name}/status", f"/proc/{root.name}/task/{root.name}/status",
+                    f"/proc/{root.name}/task/{int(root.name) + 1}/status"]
+        self.assertEqual(sorted(statuses), sorted(expected * 2))
+        with mock.patch.object(OWNER, "CENSUS_TASK_LIMIT", 3), self.assertRaisesRegex(OWNER.CensusFailure, "before/budget"):
+            self.scan()
+        with mock.patch.object(OWNER, "CENSUS_TASK_LIMIT", 4):
+            self.assertEqual(set(self.scan()[0]), {self.pid})
+
+    def test_excluded_group_scope_identity_and_membership_changes_refuse(self):
+        for change in ("scope", "excluded-uid", "membership"):
+            root = self.other_group(os.getuid() + 1, os.getuid() + 2)
+            member = root / "task" / str(int(root.name) + 1)
+            extra = root / "task" / str(int(root.name) + 2)
+            changed = False
+            def mutate(operation, path):
+                nonlocal changed
+                if operation == "open" and str(path).endswith("/maps") and not changed:
+                    changed = True
+                    if change == "scope":
+                        self.other_group(os.getuid(), os.getuid())
+                    elif change == "excluded-uid":
+                        self.write_identity(member, int(member.name), uid=os.getuid() + 3, group=int(root.name))
+                    else:
+                        extra.mkdir()
+            try:
+                category = "membership-changed" if change == "membership" else "incarnation-changed"
+                with self.subTest(change=change), self.assertRaisesRegex(OWNER.CensusFailure, "after/" + category):
+                    self.scan(hook=mutate)
+            finally:
+                if extra.exists():
+                    extra.rmdir()
+
+    def test_unobservable_foreign_member_refuses_before_exclusion(self):
+        root = self.other_group(os.getuid() + 1, os.getuid() + 2)
+        member = root / "task" / str(int(root.name) + 1) / "status"
+        logical = "/proc/" + member.relative_to(self.proc).as_posix()
+        for error, category in ((PermissionError(errno.EACCES, "fixture"), "denied"),
+                                (FileNotFoundError(errno.ENOENT, "fixture"), "missing")):
+            def denied(operation, path):
+                if operation == "open" and str(path) == logical:
+                    raise error
+            with self.subTest(category=category), self.assertRaisesRegex(OWNER.CensusFailure, "before/" + category):
+                self.scan(hook=denied)
+        member.write_text("malformed\n")
+        with self.assertRaisesRegex(OWNER.CensusFailure, "before/malformed"):
             self.scan()
 
     def test_changed_task_membership_and_incarnation_refuse(self):
