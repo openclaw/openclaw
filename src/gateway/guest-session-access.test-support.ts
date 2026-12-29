@@ -302,7 +302,12 @@ async function startInvitedGuestGateway(
     });
   let sender = await connectSender();
   cleanup.defer(() => disconnectGatewayClient(sender));
-  const connectMember = (email: string, device: string, onEvent?: (event: GatewayEvent) => void) =>
+  const connectMember = (
+    email: string,
+    device: string,
+    onEvent?: (event: GatewayEvent) => void,
+    caps: string[] = [GATEWAY_CLIENT_CAPS.APPROVALS],
+  ) =>
     connectGatewayClient({
       signal,
       url: `wss://127.0.0.1:${gateway.port}`,
@@ -312,7 +317,7 @@ async function startInvitedGuestGateway(
       clientName: "openclaw-control-ui",
       mode: "webchat",
       scopes: invitedScopes,
-      caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
+      caps,
       onEvent,
       deviceIdentity: loadOrCreateDeviceIdentity({
         path: state.path(device, "client", "credentials.sqlite"),
@@ -372,8 +377,17 @@ async function startInvitedGuestGateway(
       cleanup.defer(() => disconnectGatewayClient(client));
       return client;
     },
-    async connectMember(who: "carol" | "dave", device: string) {
-      const client = await connectMember(`${who}@committed-mention.example.test`, device);
+    async connectMember(
+      who: "carol" | "dave",
+      device: string,
+      member: { caps?: string[]; onEvent?: (event: GatewayEvent) => void } = {},
+    ) {
+      const client = await connectMember(
+        `${who}@committed-mention.example.test`,
+        device,
+        member.onEvent,
+        member.caps,
+      );
       cleanup.defer(() => disconnectGatewayClient(client));
       return client;
     },
