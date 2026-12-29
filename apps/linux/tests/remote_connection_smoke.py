@@ -219,7 +219,7 @@ class GatewayFixture(ThreadingHTTPServer):
                 and params.get("auth") == {launch.credential: launch.values[-1]}
             )
             if not client.accepted:
-                launch.finish_connection(False)
+                launch.finish_connection(client, False)
                 return None
             client.refresh_requested = False
             return {
@@ -238,7 +238,7 @@ class GatewayFixture(ThreadingHTTPServer):
             # The native driver processes config changes only after installing
             # the session. A startup request alone can precede a lost reply.
             if client.refresh_requested:
-                launch.finish_connection(True)
+                launch.finish_connection(client, True)
             else:
                 client.refresh_requested = True
                 client.send_json({"type": "event", "event": "config.changed", "payload": {}})
@@ -259,9 +259,9 @@ class ReconnectLaunch:
         self.original = original
         self.credential = credential
         self.values = values[:]
-        self.connected = threading.Event()
+        self.ready_client = None
         self.matched = None
-        self.lock = threading.Lock()
+        self.lock = threading.Condition()
         self.page_number = 0
         self.page = PAGE.replace("__FIXTURE_LABEL__", label).replace(
             "__CHECK_LABELS__", json.dumps(CHECK_LABELS)
@@ -275,6 +275,7 @@ class ReconnectLaunch:
         with self.lock:
             self.page_number += 1
             self.result = None
+            self.lock.notify_all()
             return self.page.replace(b"__PAGE__", str(self.page_number).encode())
 
     def verify_page(self, payload, connected):
@@ -305,16 +306,26 @@ class ReconnectLaunch:
     def config_checks(self):
         return config_checks(self.config_path, self.original, self.credential, self.values)
 
-    def finish_connection(self, matched):
+    def wait_for_connection(self, page, timeout):
+        self.lock.wait_for(lambda: self.matched is not None or page != self.page_number, timeout)
+
+    def finish_connection(self, client, matched):
         with self.lock:
             if self.matched is not False:
+                self.ready_client = client if matched else None
                 self.matched = matched
                 if not matched and not self.first_failure:
                     self.first_failure = {
                         "phase": self.phase, "passed": False, "code": "NATIVE_AUTH_MISMATCH",
                         "checks": {"credential_matches": False},
                     }
-                self.connected.set()
+                self.lock.notify_all()
+
+    def disconnect(self, client):
+        with self.lock:
+            if self.ready_client is client:
+                self.ready_client = None
+                self.matched = None
 
 
 def fixture_handler():
@@ -330,7 +341,10 @@ def fixture_handler():
             if self.launch is None:
                 self.reply(410)
             elif self.path == FIXTURE_PATH and self.headers.get("Upgrade", "").lower() == "websocket":
-                super().do_GET()
+                try:
+                    super().do_GET()
+                finally:
+                    self.launch.disconnect(self)
             elif self.path == FIXTURE_PATH:
                 self.reply(200, self.launch.next_page(), "text/html; charset=utf-8")
             elif self.path == "/favicon.ico":
@@ -351,9 +365,9 @@ def fixture_handler():
             if launch is None or payload.get("phase") != launch.phase:
                 self.reply(400)
                 return
-            launch.connected.wait(STARTUP_TIMEOUT)
             result = None
             with launch.lock:
+                launch.wait_for_connection(payload.get("page"), STARTUP_TIMEOUT)
                 if launch is self.server.launch and payload.get("page") == launch.page_number:
                     result = launch.verify_page(payload, launch.matched)
             if result is None:
@@ -392,15 +406,16 @@ def wait_heading(app, launch, Atspi, GLib, deadline):
                         if states.contains(Atspi.StateType.VISIBLE) and states.contains(Atspi.StateType.SHOWING):
                             if name == f"FAIL: fixture verification unavailable (page {page})":
                                 remaining = max(0, deadline - time.monotonic())
-                                launch.connected.wait(min(STARTUP_TIMEOUT, remaining))
                                 with launch.lock:
+                                    launch.wait_for_connection(page, min(STARTUP_TIMEOUT, remaining))
                                     if page == launch.page_number:
                                         raise SmokeFailure("Dashboard verification request failed")
-                            if (
-                                result and result["page"] == page
-                                and result is launch.result and name == result["heading"]
-                            ):
-                                return result
+                            if result and name == result["heading"]:
+                                with launch.lock:
+                                    if result is launch.result and (
+                                        not result["passed"] or launch.matched is not None
+                                    ):
+                                        return result
                     pending.extend(
                         node.get_child_at_index(child)
                         for child in range(node.get_child_count())
