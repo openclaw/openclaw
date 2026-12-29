@@ -9,6 +9,9 @@ import {
   getRpcSourceIdentity,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { SessionWatchdogError } from "../../sessions/session-controller.watchdog-error.js";
+import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
+import { chatAbortMessageKey } from "../chat-abort-message.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils.js";
 import { broadcastChatError } from "./chat-broadcast.js";
@@ -79,6 +82,7 @@ export function captureAbortedPartial(params: {
   sessionId: string;
   agentId?: string;
   text: string;
+  displayText?: string;
   abortOrigin: ChatAbortOrigin;
   session?: ChatAbortSessionSnapshot;
 }) {
@@ -108,7 +112,8 @@ export function captureAbortedPartial(params: {
         storePath,
         config: cfg,
         message: params.text,
-        idempotencyKey: `${runId}:assistant`,
+        ...(params.displayText === undefined ? {} : { displayMessage: params.displayText }),
+        idempotencyKey: chatAbortMessageKey(runId),
         abortMeta: { aborted: true, origin: abortOrigin, runId },
       },
     } as const;
@@ -146,13 +151,13 @@ export function armAbortedPartialFallback(params: {
     if (fired) {
       return;
     }
-    if (!isAgentRunDirectAbortReason(reason)) {
+    if (!isAgentRunDirectAbortReason(reason) && !(reason instanceof SessionWatchdogError)) {
       return;
     }
     fired = true;
     disarm();
     try {
-      const text = context.chatRunState.resolveBuffer(runId, { final: true }).text;
+      const { text, displayText } = context.chatRunState.resolveBuffer(runId, { final: true });
       if (!text?.trim()) {
         return;
       }
@@ -160,7 +165,7 @@ export function armAbortedPartialFallback(params: {
       const target = entry.input.target;
       const abortOrigin: ChatAbortOrigin =
         asOptionalRecord(reason)?.gatewayStopReason === "stop" ? "stop-command" : "rpc";
-      const save = context.trackExecution(async () => {
+      const savePartial = async () => {
         let warning: string | undefined;
         try {
           const session = prepareChatAbortSessionSnapshot({
@@ -188,6 +193,7 @@ export function armAbortedPartialFallback(params: {
             sessionId,
             agentId,
             text,
+            displayText,
             abortOrigin,
             session: selected,
           });
@@ -217,7 +223,8 @@ export function armAbortedPartialFallback(params: {
           }
         }
         return warning;
-      });
+      };
+      const save = context.trackExecution(() => runInDetachedAsyncContext(savePartial));
       entry.adapter.abortedPartialSave = save;
       trackSessionControllerSourceWork(entry.input, save);
       producer.onSave?.(save);

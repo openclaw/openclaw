@@ -23,6 +23,7 @@ import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { createScrollPosition } from "../../../lib/reactive/scroll-state.ts";
 import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { WorkspaceTranscriptAttachments } from "./chat-session-workspace-attachments.tsx";
+import { workspaceFolderTrail } from "./chat-session-workspace-catalog.ts";
 import { createSessionWorkspaceRead } from "./chat-session-workspace-read.ts";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
 import { hasTranscriptAttachments, representedArtifactIds } from "./chat-transcript-attachments.ts";
@@ -452,26 +453,20 @@ export function MobileWorkspaceContents(props: {
     return { groups, status };
   });
   const onBrowsePath = (next: string) => props.workspace.onBrowsePath(next);
-  const onBack = () => onBrowsePath(path().slice(0, Math.max(0, path().lastIndexOf("/"))));
+  const onBack = () => onBrowsePath(workspaceFolderTrail(path()).parent);
   const location = createMemo<SessionWorkspaceMobileLocation>(() => {
     if (!path()) {
       return { kind: "root" };
     }
-    const segments = path().split("/");
+    const { folders } = workspaceFolderTrail(path());
     return {
       kind: "folder",
       backLabel: t("chat.workspaceFiles.parentFolder"),
       onBack,
       searchLabel: t("chat.workspaceFiles.mobile.searchFolder", {
-        folder: segments.at(-1) ?? path(),
+        folder: folders.at(-1)?.label ?? path(),
       }),
-      breadcrumbs: [
-        { path: "", label: t("chat.workspaceFiles.root") },
-        ...segments.map((label, index) => ({
-          path: segments.slice(0, index + 1).join("/"),
-          label,
-        })),
-      ],
+      breadcrumbs: [{ path: "", label: t("chat.workspaceFiles.root") }, ...folders],
     };
   });
   const [scrollElement, onScrollElement] = createSignal<HTMLDivElement | null>(null);

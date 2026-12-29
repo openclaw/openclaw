@@ -30,5 +30,6 @@ export type MemoryFlushRunParams = {
   storePath?: string;
   replyOperation?: ReplyOperation;
   abortSignal?: AbortSignal;
+  attemptSignal?: AbortSignal;
   beforeFlush?: () => Promise<void>;
 };

@@ -1,6 +1,14 @@
-import { isGpt5ModelId } from "./gpt5-prompt-overlay.js";
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+
+const GPT5_MODEL_ID_PATTERN = /(?:^|[/:])gpt-5(?:[.-]|$)/i;
 
 export const GPT5_PROMPT_CLASS = "openclaw:gpt-5-prompt";
+
+/** @deprecated OpenAI/Codex provider-owned prompt overlay helper; do not use from third-party plugins. */
+export function isGpt5ModelId(modelId?: string): boolean {
+  const normalized = normalizeOptionalLowercaseString(modelId);
+  return normalized ? GPT5_MODEL_ID_PATTERN.test(normalized) : false;
+}
 
 export function resolveModelProfileClasses(
   modelId: string | undefined,

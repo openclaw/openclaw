@@ -3,6 +3,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { ProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { resolveProviderAuthScope } from "../plugins/provider-auth-scope.js";
@@ -30,6 +31,7 @@ import { OAuthRefreshFailureError } from "./auth-profiles/oauth-refresh-failure.
 import { isFailedOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
 import { resolveAuthStorePathForDisplayAsync } from "./auth-profiles/paths.js";
+import { catalogAuthProfileScope } from "./auth-profiles/runtime-scope.js";
 import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance.js";
 import { isNonSecretApiKeyMarker, resolveExplicitProviderNoAuth } from "./model-auth-markers.js";
 import { assertAuthModeAllowedForModel, isAuthModeAllowedForModel } from "./model-auth-policy.js";
@@ -199,6 +201,13 @@ export async function resolveApiKeyForProviderCore(input: {
   secretSentinels?: boolean;
 }): Promise<ResolvedProviderAuth> {
   const resolved = await resolveApiKeyForProviderCoreInner(input);
+  if (
+    resolved.apiKey &&
+    !isNonSecretApiKeyMarker(resolved.apiKey) &&
+    !looksLikeSecretSentinel(resolved.apiKey)
+  ) {
+    registerSecretValueForRedaction(resolved.apiKey);
+  }
   recordObservedProviderAuthResolution({
     provider: input.provider,
     source: resolved.source,
@@ -207,30 +216,9 @@ export async function resolveApiKeyForProviderCore(input: {
   return resolved;
 }
 
-async function resolveApiKeyForProviderCoreInner(input: {
-  provider: string;
-  cfg?: OpenClawConfig;
-  profileId?: string;
-  preferredProfile?: string;
-  store?: AuthProfileStore;
-  agentDir?: string;
-  workspaceDir?: string;
-  signal?: AbortSignal;
-  lockedProfile?: boolean;
-  forceRefresh?: boolean;
-  assertRefreshAdmission?: () => void;
-  validateOAuthCredential?: Parameters<
-    typeof resolveApiKeyForProfile
-  >[0]["validateOAuthCredential"];
-  credentialPrecedence?: ProviderCredentialPrecedence;
-  allowAuthProfileFallback?: boolean;
-  skipSetupProviderFallback?: boolean;
-  modelId?: string;
-  modelApi?: string;
-  modelBaseUrl?: string;
-  capability?: string;
-  secretSentinels?: boolean;
-}): Promise<ResolvedProviderAuth> {
+async function resolveApiKeyForProviderCoreInner(
+  input: Parameters<typeof resolveApiKeyForProviderCore>[0],
+): Promise<ResolvedProviderAuth> {
   if (resolveMergedModelProviderConfig(input.cfg, input.provider)?.auth === "native-command") {
     throw new Error(
       "Native command auth requires the Codex runtime; host credentials cannot be used.",
@@ -296,15 +284,22 @@ async function resolveApiKeyForProviderCoreInner(input: {
     ));
   const agentDir = params.agentDir?.trim() || (cfg ? resolveDefaultAgentDir(cfg) : undefined);
   await assertProviderAuthReady({ cfg, provider, agentDir });
-  let scopedStore: AuthProfileStore | undefined = params.store;
-  const getScopedStore = async (requestedProfileId?: string) =>
-    (scopedStore ??= await resolveScopedAuthProfileStoreAsync({
-      agentDir,
-      cfg,
-      provider,
-      profileId: requestedProfileId,
-      preferredProfile,
-    }));
+  let scopedStore: AuthProfileStore | undefined;
+  const getScopedStore = async (requestedProfileId?: string) => {
+    if (!scopedStore) {
+      const store =
+        params.store ??
+        (await resolveScopedAuthProfileStoreAsync({
+          agentDir,
+          cfg,
+          provider,
+          profileId: requestedProfileId,
+          preferredProfile,
+        }));
+      scopedStore = catalogAuthProfileScope.getStore()?.(store) ?? store;
+    }
+    return scopedStore;
+  };
   const projectProfileAuth = (
     resolved: NonNullable<Awaited<ReturnType<typeof resolveApiKeyForProfile>>>,
     resolvedProfileId: string,

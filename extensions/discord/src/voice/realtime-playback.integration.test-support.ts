@@ -199,6 +199,19 @@ export function createRealtimePlaybackFixture(
   return {
     voiceSdk,
     player,
+    waitForIdle(timeoutMs = 3_000) {
+      return voiceSdk.entersState(player, voiceSdk.AudioPlayerStatus.Idle, timeoutMs);
+    },
+    waitForPlaying(timeoutMs = 3_000) {
+      return voiceSdk.entersState(player, voiceSdk.AudioPlayerStatus.Playing, timeoutMs);
+    },
+    requireActiveState(message: string) {
+      const state = player.state;
+      if (state.status === voiceSdk.AudioPlayerStatus.Idle) {
+        throw new Error(message);
+      }
+      return state;
+    },
     ...firstLane,
     closeSpeaker: firstLane.close,
     createLane,

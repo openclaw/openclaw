@@ -656,7 +656,7 @@ describe("createMediaGenerationTaskLifecycle", () => {
           status: "ok",
           statusLabel: "completed successfully",
           result: "generated",
-          ...(mediaUrls ? { mediaUrls } : {}),
+          mediaUrls,
         }),
       ).resolves.toEqual({ status: outcome });
     },

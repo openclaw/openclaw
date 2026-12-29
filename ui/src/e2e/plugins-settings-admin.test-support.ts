@@ -1,9 +1,9 @@
+import { createPluginDeclaredSurface } from "../../../test/helpers/plugin-declared-surface.ts";
 import type {
   PluginCatalogItem,
   PluginListResult,
   PluginsInspectResult,
 } from "../lib/plugins/index.ts";
-import { createPluginDeclaredSurface } from "../test-helpers/plugins-e2e-fixtures.test-support.ts";
 
 export const pluginMethods = [
   "config.get",

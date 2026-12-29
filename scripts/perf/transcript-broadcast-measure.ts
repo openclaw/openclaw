@@ -37,6 +37,7 @@ import {
   publicKeyRawBase64UrlFromEd25519Pem,
   signEd25519Payload,
 } from "../../src/infra/ed25519-signature.js";
+import { writePrivateTextFileAtomicSync } from "../../src/infra/private-file-store.js";
 import { encodePngRgba } from "../../src/media/png-encode.js";
 import { GatewaySessionRowEvents } from "../../ui/src/api/gateway-session-row-events.ts";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
@@ -70,8 +71,32 @@ import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { startGitHubVolumeFixture } from "./github-volume-fixture.ts";
 import { attachGitHubVolumeUi } from "./github-volume-ui.ts";
 import { startLiveRunHeapProbe } from "./live-run-heap-probe.ts";
+import { measurementMemoryScope } from "./team-shape-heap-containment.ts";
+import {
+  controlSrePreload,
+  stopSrePreload,
+  resolveSrePreload,
+  hasPreparedHeapPressure,
+} from "./team-shape-preload.ts";
+import {
+  resolveRefusedCallStormOptions,
+  prepareSreFixturePlugins,
+  startSreFaultModes,
+  settleSreCutoff,
+  SRE_PROBE_INTERVAL_MS,
+} from "./team-shape-sre.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
-import { createTeamStressFanoutReceipts } from "./team-shape-stress-receipts.ts";
+import {
+  createTeamStressFanoutReceipts,
+  createTeamStressCommittedReceiptReader,
+  parseStressSpawnReceipt,
+} from "./team-shape-stress-receipts.ts";
+import {
+  countStressRpcAttempt,
+  gatewayErrorRetryAfterMs,
+  type StressRpcAttempts,
+  type StressRpcFailure,
+} from "./team-shape-stress-report.ts";
 import { observeTurnStartReceipt, type TurnStartSample } from "./turn-start-report.ts";
 
 const { values } = parseArgs({
@@ -111,6 +136,20 @@ const { values } = parseArgs({
     "stress-shell-words": { type: "string", default: "0" },
     "stress-tools": { type: "boolean", default: false },
     "exec-io-storm": { type: "boolean", default: false },
+    // SRE fault modes (team-shape-sre.ts); off unless named.
+    "refused-call-storm-preset": { type: "string" },
+    "refused-call-storm-connections": { type: "string" },
+    "refused-call-storm-methods": { type: "string" },
+    "refused-call-storm-interval-ms": { type: "string" },
+    "refused-call-storm-scopes": { type: "string" },
+    "refused-call-storm-multiplier": { type: "string" },
+    "usability-probes": { type: "boolean", default: false },
+    // Skips the --stress-tools cron job when a build refuses it (team-shape-stress.md).
+    "no-stress-cron": { type: "boolean", default: false },
+    // Authenticated operators (Gateway token auth) instead of auth none; see team-shape-stress.md.
+    "operator-token-auth": { type: "boolean", default: false },
+    // Skips only the per-client foreground fan-out parity check (team-shape-stress.md).
+    "skip-foreground-fanout-check": { type: "boolean", default: false },
     "worktree-tool-churn": { type: "boolean", default: false },
     "stress-tool-search": { type: "boolean", default: false },
     "oldgen-workload": { type: "boolean", default: false },
@@ -368,6 +407,8 @@ const gatewayPreload = values["gateway-preload"]
       sha256: createHash("sha256").update(readFileSync(values["gateway-preload"])).digest("hex"),
     }
   : undefined;
+const srePreload = resolveSrePreload(gatewayPreload?.path);
+const builtinSrePreload = srePreload && srePreload.mode !== "unverified";
 const postDoctorFixtureScript = values["post-doctor-fixture-script"]
   ? {
       path: realpathSync(path.resolve(values["post-doctor-fixture-script"])),
@@ -390,6 +431,17 @@ if (
 }
 const idleScenario = scenario === "session-idle-retention";
 const soakScenario = scenario === "memory-soak";
+const refusedCallStorm = resolveRefusedCallStormOptions({
+  preset: values["refused-call-storm-preset"],
+  connections: values["refused-call-storm-connections"],
+  methods: values["refused-call-storm-methods"],
+  intervalMs: values["refused-call-storm-interval-ms"],
+  scopes: values["refused-call-storm-scopes"],
+  multiplier: values["refused-call-storm-multiplier"],
+});
+if ((refusedCallStorm || values["usability-probes"]) && !soakScenario) {
+  throw new Error("SRE fault modes need --scenario memory-soak");
+}
 if (values["node-policy-churn"] && (!soakScenario || !values["mixed-rpc"] || !pluginCount)) {
   throw new Error("--node-policy-churn requires memory-soak --mixed-rpc --plugins > 0");
 }
@@ -1266,6 +1318,16 @@ const teamStressFanout = values["team-stress"]
   ? createTeamStressFanoutReceipts(
       clientCount,
       teamStressTargets.map((target) => target.sessionKey),
+      {
+        requiresBody: (index, key) =>
+          (index < exactClients && keys.includes(key)) ||
+          !clientConnectParams[index]?.caps.includes("roster-message-bodies-optional"),
+        optionalRosterClient: values["skip-foreground-fanout-check"]
+          ? (index, key) =>
+              !(index < exactClients && keys.includes(key)) &&
+              clientConnectParams[index]?.caps.includes("roster-message-bodies-optional") === true
+          : undefined,
+      },
     )
   : undefined;
 type StartupTarget = {
@@ -1515,7 +1577,6 @@ if (scenario !== "plugins.reload") {
     ...cfg.plugins,
     entries: {
       ...cfg.plugins?.entries,
-      "memory-core": { config: { dreaming: { enabled: false } } },
     },
   };
 }
@@ -1780,7 +1841,7 @@ if (values["dashboard-rpc"]) {
   }
   writeFileSync(
     dashboardPreload,
-    `import { MockAgent } from ${JSON.stringify(import.meta.resolve("undici"))};
+    `import { MockAgent, fetch as transportFetch } from ${JSON.stringify(import.meta.resolve("undici"))};
 import { setTimeout as delay } from 'node:timers/promises';
 const transport = new MockAgent();
 transport.disableNetConnect();
@@ -1829,7 +1890,7 @@ globalThis.fetch = async (input, options) => {
     let status = 0;
     try {
       if (delayMs) await delay(delayMs, undefined, { signal: options?.signal ?? undefined });
-      const response = await nativeFetch(input, { ...options, dispatcher: transport });
+      const response = await transportFetch(url.href, { ...options, dispatcher: transport });
       status = response.status;
       return response;
     } finally {
@@ -2296,7 +2357,19 @@ const toolPaths = Array.from({ length: retentionScenario ? 3 : 1 }, (_, index) =
 const configPath = values["default-state-dir"]
   ? path.join(root, `${path.basename(output)}.json`)
   : path.join(output, "openclaw.json");
-writeFileSync(configPath, JSON.stringify(cfg));
+// Current main retains a recovery snapshot for automations and spawned work only for an
+// authenticated operator; with auth none the harness operator has none ("unauthenticated").
+const operatorToken = values["operator-token-auth"] ? randomUUID() : undefined;
+if (operatorToken) {
+  if (proxyViewers || trustedProxyScenario) {
+    throw new Error("--operator-token-auth cannot be combined with trusted-proxy scenarios");
+  }
+  cfg.gateway = { ...cfg.gateway, auth: { mode: "token", token: operatorToken } };
+}
+if (refusedCallStorm || values["usability-probes"]) {
+  prepareSreFixturePlugins(cfg);
+}
+writePrivateTextFileAtomicSync(configPath, JSON.stringify(cfg), path.dirname(configPath));
 const chunk = values["answer-chunk"];
 function createTextResponse(chunks: string[], phase?: "commentary") {
   const text = chunks.join("");
@@ -2457,22 +2530,8 @@ async function stressSubagentEvents(body: unknown, input: unknown, purpose: stri
         item.type === "function_call_output" &&
         item.call_id === state.spawnCallId,
     );
-    const receipt: unknown = JSON.parse(contentText(spawnOutput?.output));
-    const accepted = isRecord(receipt) ? receipt.value : undefined;
-    if (
-      !isRecord(receipt) ||
-      receipt.status !== "completed" ||
-      !isRecord(accepted) ||
-      accepted.status !== "accepted" ||
-      accepted.context !== "isolated" ||
-      accepted.completionTarget !== "parent" ||
-      typeof accepted.runId !== "string" ||
-      typeof accepted.childSessionKey !== "string" ||
-      !accepted.childSessionKey.startsWith("agent:main:subagent:")
-    ) {
-      throw new Error("stress subagent spawn did not return an accepted native child");
-    }
-    state.accepted = { runId: accepted.runId, childSessionKey: accepted.childSessionKey };
+    const accepted = parseStressSpawnReceipt(contentText(spawnOutput?.output));
+    state.accepted = accepted;
     teamStressFanout?.trackForeground([accepted.childSessionKey], false);
     state.phase = "yield-issued";
     return functionCallEvents(
@@ -2539,6 +2598,7 @@ async function readActiveWorkCounts() {
   for (let attempt = 0; attempt < 50; attempt++) {
     const response = await fetch(`http://127.0.0.1:${port}/api/diagnostics/prometheus`, {
       signal: AbortSignal.timeout(10_000),
+      ...(operatorToken ? { headers: { authorization: `Bearer ${operatorToken}` } } : {}),
     });
     if (!response.ok) {
       throw new Error(`active-work metrics scrape failed: HTTP ${response.status}`);
@@ -3303,7 +3363,7 @@ let teamStressPrometheusScrapes = 0;
 let teamStressRpcBucket:
   | {
       minute: number;
-      methods: Map<string, { histogram: ReturnType<typeof createHistogram>; errors: number }>;
+      methods: Map<string, { histogram: ReturnType<typeof createHistogram> } & StressRpcAttempts>;
     }
   | undefined;
 const teamStressRpcMinutes: Array<{
@@ -3311,7 +3371,13 @@ const teamStressRpcMinutes: Array<{
   startedAtEpochMs: number;
   methods: Record<
     string,
-    { count: number; errors: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number }
+    StressRpcAttempts & {
+      count: number;
+      p50Ms: number;
+      p95Ms: number;
+      p99Ms: number;
+      maxMs: number;
+    }
   >;
 }> = [];
 function flushTeamStressRpcMinute() {
@@ -3322,11 +3388,11 @@ function flushTeamStressRpcMinute() {
     minute: teamStressRpcBucket.minute,
     startedAtEpochMs: teamStressStartedAt + teamStressRpcBucket.minute * 60_000,
     methods: Object.fromEntries(
-      [...teamStressRpcBucket.methods].map(([method, { histogram, errors }]) => [
+      [...teamStressRpcBucket.methods].map(([method, { histogram, ...attempts }]) => [
         method,
         {
           count: histogram.count,
-          errors,
+          ...attempts,
           p50Ms: (histogram.percentile(50) - 1) / 1000,
           p95Ms: (histogram.percentile(95) - 1) / 1000,
           p99Ms: (histogram.percentile(99) - 1) / 1000,
@@ -3339,7 +3405,7 @@ function flushTeamStressRpcMinute() {
   appendFileSync(path.join(output, "stress-rpc-minutes.jsonl"), `${JSON.stringify(minute)}\n`);
   teamStressRpcBucket = undefined;
 }
-function recordTeamStressRpc(method: string, elapsedMs: number, ok: boolean) {
+function recordTeamStressRpc(method: string, elapsedMs: number, failure?: StressRpcFailure) {
   if (!teamStressTelemetryActive || teamStressStartedAt === undefined) {
     return;
   }
@@ -3353,11 +3419,13 @@ function recordTeamStressRpc(method: string, elapsedMs: number, ok: boolean) {
     metric = {
       histogram: createHistogram({ lowest: 1, highest: 3_600_000_001, figures: 3 }),
       errors: 0,
+      retries: 0,
+      errorSamples: [],
     };
     methods.set(method, metric);
   }
   metric.histogram.record(Math.min(3_600_000_000, Math.round(elapsedMs * 1000)) + 1);
-  metric.errors += Number(!ok);
+  countStressRpcAttempt(metric, failure);
 }
 let measuringWholeSoakAllocation = false;
 let wholeSoakDeliveredSessionEvents = 0;
@@ -3439,6 +3507,7 @@ if (values["default-state-dir"] && path.basename(root) !== ".openclaw") {
 }
 const env = {
   ...createGatewayBenchEnv(path.join(root, "home"), configPath, { startupTrace: false }),
+  OPENCLAW_MANAGED_MEMORY_SCOPE: measurementMemoryScope(),
   ...(values["default-state-dir"]
     ? { OPENCLAW_HOME: path.dirname(root), OPENCLAW_STATE_DIR: undefined }
     : { OPENCLAW_STATE_DIR: root }),
@@ -4003,6 +4072,7 @@ const connectParams = {
   },
   role: "operator",
   scopes: ["operator.read", "operator.admin"],
+  ...(operatorToken ? { auth: { token: operatorToken } } : {}),
   caps: [
     "session-scoped-events",
     "chat-only-assistant-text",
@@ -4249,12 +4319,27 @@ function validateDashboardRpc(method: string, result: unknown) {
     throw new Error(`${method} did not return the expected synthetic dashboard data`);
   }
 }
+class RpcResponseError extends Error {
+  readonly error: unknown;
+
+  constructor(method: string, error: unknown) {
+    super(`${method}: ${JSON.stringify(error)}`);
+    this.error = error;
+  }
+
+  retryAfterMs(): number | undefined {
+    return gatewayErrorRetryAfterMs(this.error);
+  }
+}
+
 async function rpc(
   client: ReturnType<typeof createGatewayWsClient>,
   method: string,
   params: unknown,
   onResponse?: (id: string) => void,
-  retryStartup = false,
+  // retryUnavailable: the caller retries a retryable UNAVAILABLE, so that attempt is not a
+  // failed RPC; any other error, or giving up, still fails the run.
+  options: { retryStartup?: boolean; retryUnavailable?: boolean } = {},
 ) {
   assertGatewayAlive();
   const started = performance.now();
@@ -4264,17 +4349,28 @@ async function rpc(
       method,
       params,
       method === "agent.wait" ? Math.max(180_000, sandboxTurnTimeoutMs + 10_000) : 180_000,
-      retryStartup ? { retryStartup: true } : undefined,
+      options.retryStartup ? { retryStartup: true } : undefined,
     );
   } catch (error) {
-    recordTeamStressRpc(method, performance.now() - started, false);
+    recordTeamStressRpc(method, performance.now() - started, {
+      message: String(error),
+      retried: false,
+    });
     throw error;
   }
   const rpcDurationMs = performance.now() - started;
-  recordTeamStressRpc(method, rpcDurationMs, response.ok);
+  const failure = response.ok ? undefined : new RpcResponseError(method, response.error);
+  recordTeamStressRpc(
+    method,
+    rpcDurationMs,
+    failure && {
+      message: failure.message,
+      retried: options.retryUnavailable === true && failure.retryAfterMs() !== undefined,
+    },
+  );
   assertGatewayAlive();
-  if (!response.ok) {
-    throw new Error(`${method}: ${JSON.stringify(response.error)}`);
+  if (failure) {
+    throw failure;
   }
   if (
     method === "chat.send" &&
@@ -4563,7 +4659,23 @@ async function finishStressSubagent(
   let childCompleted = false;
   while (performance.now() - started < 180_000) {
     assertGatewayAlive();
-    const history = await rpc(client, "chat.history", { sessionKey: stressParentKey, limit: 100 });
+    let history: unknown;
+    try {
+      history = await rpc(
+        client,
+        "chat.history",
+        { sessionKey: stressParentKey, limit: 100 },
+        undefined,
+        { retryUnavailable: true },
+      );
+    } catch (error) {
+      const retryAfterMs = error instanceof RpcResponseError ? error.retryAfterMs() : undefined;
+      if (retryAfterMs === undefined) {
+        throw error;
+      }
+      await delay(retryAfterMs);
+      continue;
+    }
     if (!isRecord(history) || !Array.isArray(history.messages)) {
       throw new Error("stress subagent parent history is missing");
     }
@@ -4990,37 +5102,43 @@ async function runRound(
           runId = created.runId;
           current.turns.get(index + 1)!.runId = runId;
         } else {
-          await rpc(client, scenario === "chat.send" ? "chat.send" : "agent", {
-            sessionKey,
-            message,
-            deliver: false,
-            idempotencyKey: runId,
-            ...(chatAttachmentContent
-              ? {
-                  attachments: [
-                    {
-                      type: "file",
-                      mimeType: "text/plain",
-                      fileName: "synthetic-attachment.txt",
-                      origin: "paste",
-                      content: chatAttachmentContent,
-                    },
-                  ],
-                }
-              : {}),
-            ...(image
-              ? {
-                  attachments: [
-                    {
-                      type: "file",
-                      mimeType: "image/png",
-                      fileName: "synthetic-noise.png",
-                      content: encodePngRgba(image, 256, 128).toString("base64"),
-                    },
-                  ],
-                }
-              : {}),
-          });
+          await rpc(
+            client,
+            scenario === "chat.send" || (soakScenario && values["usability-probes"])
+              ? "chat.send"
+              : "agent",
+            {
+              sessionKey,
+              message,
+              deliver: false,
+              idempotencyKey: runId,
+              ...(chatAttachmentContent
+                ? {
+                    attachments: [
+                      {
+                        type: "file",
+                        mimeType: "text/plain",
+                        fileName: "synthetic-attachment.txt",
+                        origin: "paste",
+                        content: chatAttachmentContent,
+                      },
+                    ],
+                  }
+                : {}),
+              ...(image
+                ? {
+                    attachments: [
+                      {
+                        type: "file",
+                        mimeType: "image/png",
+                        fileName: "synthetic-noise.png",
+                        content: encodePngRgba(image, 256, 128).toString("base64"),
+                      },
+                    ],
+                  }
+                : {}),
+            },
+          );
         }
         timing.acknowledgedMs = performance.now() - turnStarted;
         if (timing.receivedRunId && timing.receivedRunId !== runId) {
@@ -5410,7 +5528,11 @@ async function connectClient(index: number) {
   const clientCounters = (perClientCounters[index] ??= new Map<string, number>());
   const recapRows = new Map<string, RecapReceipt>();
   perClientRecaps[index] = recapRows;
-  const rowEvents = new GatewaySessionRowEvents();
+  teamStressFanout?.resetClient(index);
+  const rowEvents =
+    !teamStressFanout && (values["activity-summaries"] || sessionRowChurnSeconds)
+      ? new GatewaySessionRowEvents()
+      : undefined;
   let previousSeq: number | undefined;
   let receivedFrameBytes = 0;
   const client = createGatewayWsClient({
@@ -5445,12 +5567,20 @@ async function connectClient(index: number) {
         previousSeq = event.seq;
       }
       const payload = isRecord(event.payload) ? event.payload : undefined;
-      if (
+      const outsideObservation =
         mixedAncestorVisibility &&
         measuring &&
         (event.event === "session.message" || event.event === "sessions.changed") &&
-        (typeof payload?.sessionKey !== "string" || !keys.includes(payload.sessionKey))
-      ) {
+        (typeof payload?.sessionKey !== "string" || !keys.includes(payload.sessionKey));
+      const decoded = teamStressFanout
+        ? teamStressFanout.observe(index, event.event, payload, { record: !outsideObservation })
+        : rowEvents?.project(event);
+      if (decoded?.missingBaseline) {
+        subscriberFailure ??= new Error(`client ${index} lost its session row baseline`);
+      }
+      const decodedPayload =
+        decoded && isRecord(decoded.event.payload) ? decoded.event.payload : payload;
+      if (outsideObservation) {
         if (payload?.sessionKey === parentKey && !viewerIsAdmin(index)) {
           subscriberFailure ??= new Error(`client ${index} received a draft parent event`);
         }
@@ -5480,7 +5610,6 @@ async function connectClient(index: number) {
           observeTurnStartReceipt(turn, event, performance.now() - turn.startedAt);
         }
       }
-      teamStressFanout?.observe(index, event.event, payload);
       if (
         index === 0 &&
         event.event === "chat" &&
@@ -5510,11 +5639,7 @@ async function connectClient(index: number) {
         sessionEventRuns.get(payload.sessionKey)?.resolve(payload.runId);
       }
       if (values["activity-summaries"] || sessionRowChurnSeconds) {
-        const decoded = rowEvents.project(event);
-        if (decoded.missingBaseline) {
-          subscriberFailure ??= new Error(`client ${index} lost its session row baseline`);
-        }
-        const facts = isRecord(decoded.event.payload) ? decoded.event.payload : undefined;
+        const facts = decodedPayload;
         const row = facts && isRecord(facts.session) ? facts.session : undefined;
         const summary = row && isRecord(row.activitySummary) ? row.activitySummary : undefined;
         if (summary && typeof facts?.sessionKey === "string" && keys.includes(facts.sessionKey)) {
@@ -5663,10 +5788,30 @@ async function connectClient(index: number) {
   }
   return client;
 }
+const sreOwner = new AbortController();
+let sreFaults: Awaited<ReturnType<typeof startSreFaultModes>> | undefined;
+let sreCutoffSaved: Promise<void> | undefined;
+function persistSreCutoff(end: number, complete: boolean) {
+  if (!sreFaults || sreCutoffSaved) {
+    return;
+  }
+  const recorder = sreFaults;
+  sreCutoffSaved = recorder.stop(end, { complete }).then(() => {
+    writePrivateTextFileAtomicSync(
+      path.join(output, "sre-faults.json"),
+      JSON.stringify(recorder.snapshot(), null, 2),
+      root,
+    );
+  });
+  void sreCutoffSaved.catch(() => undefined);
+}
 let cleanupPromise: Promise<void> | undefined;
 function cleanup() {
   return (cleanupPromise ??= (async () => {
     closing = true;
+    persistSreCutoff(Date.now(), false);
+    sreOwner.abort();
+    await sreFaults?.dispose();
     for (const bridge of githubVolumeUi.values()) {
       bridge.stop();
     }
@@ -5706,6 +5851,7 @@ function cleanup() {
     for (const target of diffTargets) {
       writeFileSync(path.join(target.worktree, "README.md"), target.original);
     }
+    await sreCutoffSaved;
   })());
 }
 for (const [signal, exitCode] of [
@@ -5815,7 +5961,7 @@ try {
         ? ["--import", "./scripts/perf/github-options-measure-preload.ts"]
         : []),
     ],
-    proxyViewers || trustedProxyScenario ? "trusted-proxy" : "none",
+    proxyViewers || trustedProxyScenario ? "trusted-proxy" : operatorToken ? "token" : "none",
   );
   const gitTraceDirectory = path.join(output, "git-trace");
   if (values["git-trace"]) {
@@ -5827,6 +5973,9 @@ try {
     "gateway",
     {
       ...(values["git-trace"] ? { GIT_TRACE2_EVENT: gitTraceDirectory } : {}),
+      ...(builtinSrePreload
+        ? { OPENCLAW_SRE_EVIDENCE_PATH: path.join(output, "sre-preload.json") }
+        : {}),
       ...(process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {}),
       ...(values["transport-counts"]
         ? { OPENCLAW_BENCH_TRANSPORT_COUNTS_PATH: path.join(output, "transport-counts.json") }
@@ -5873,7 +6022,7 @@ try {
           displayName: "Synthetic broadcast root",
         },
         undefined,
-        true,
+        { retryStartup: true },
       );
       if (!historyTurns) {
         const created = await rpc(client, "sessions.create", {
@@ -6215,7 +6364,13 @@ try {
         "openai",
         ...(values["turn-start-rich-context"] ? ["memory-core"] : []),
       ]);
-      const invalid = [...new Set([...teamStressPlugins, ...requiredActive])].filter(
+      const invalid = [
+        ...new Set([
+          ...teamStressPlugins,
+          ...requiredActive,
+          ...(refusedCallStorm || values["usability-probes"] ? ["workboard"] : []),
+        ]),
+      ].filter(
         (id) =>
           !plugins.some(
             (plugin: unknown) =>
@@ -6257,7 +6412,7 @@ try {
     );
   }
   capturingColdSetup = false;
-  if (soakScenario && values["stress-tools"]) {
+  if (soakScenario && values["stress-tools"] && !values["no-stress-cron"]) {
     const job = await rpc(sender, "cron.add", {
       name: "Synthetic allocation stress cron",
       agentId: "main",
@@ -6708,6 +6863,7 @@ try {
       ),
     );
   }
+  teamStressFanout?.endRound();
   const listWarmup: Array<{ phase: string; client: number; durationMs: number }> = [];
   if (sessionRowChurnSeconds && listIntervalMs) {
     for (const phase of ["first", "repeated"]) {
@@ -6728,15 +6884,21 @@ try {
     }
   }
   const initialMemoryCollected = reasoningScenario && (!soakScenario || !values.allocations);
-  const initialRetainedResources = reasoningScenario
-    ? await readGatewayResources(gateway, {
-        includeWorkers: true,
-        collectGarbage: initialMemoryCollected,
-        sessionCensus: values["session-census"],
-        ...(idleScenario && values["heap-snapshot"]
-          ? { snapshotPath: path.join(output, "initial.heapsnapshot") }
-          : {}),
-      })
+  const initialRetainedOptions = {
+    includeWorkers: true,
+    collectGarbage: initialMemoryCollected,
+    sessionCensus: values["session-census"],
+    ...(idleScenario && values["heap-snapshot"]
+      ? { snapshotPath: path.join(output, "initial.heapsnapshot") }
+      : {}),
+  };
+  let initialRetainedResources = reasoningScenario
+    ? await readGatewayResources(
+        gateway,
+        srePreload?.mode === "heap-limit"
+          ? { includeWorkers: true, collectGarbage: initialMemoryCollected }
+          : initialRetainedOptions,
+      )
     : undefined;
   if (values["worker-retained-heap"]) {
     const resources = await readGatewayResources(gateway, { includeWorkers: true });
@@ -6797,6 +6959,28 @@ try {
     }
   }
   console.log("PHASE warmed");
+  sreFaults =
+    refusedCallStorm || values["usability-probes"]
+      ? await startSreFaultModes({
+          signal: sreOwner.signal,
+          createClient: () => createGatewayWsClient(clientConnection),
+          connectParams,
+          storm: refusedCallStorm,
+          probes: values["usability-probes"]
+            ? { intervalMs: SRE_PROBE_INTERVAL_MS, stopSessionKey: parentKey }
+            : undefined,
+          paramsFor: (method) =>
+            method === "workboard.cards.list" ? { sessionKey: parentKey } : {},
+        })
+      : undefined;
+  if (sreFaults?.setupInvalid) {
+    await sreFaults.stop();
+    writeFileSync(
+      path.join(output, "sre-faults.json"),
+      JSON.stringify(await sreFaults.summarize(0), null, 2),
+    );
+    throw new Error(`INVALID FAULT during setup: ${sreFaults.setupInvalid}`);
+  }
   if (values["start-file"]) {
     while (!existsSync(values["start-file"])) {
       assertGatewayAlive();
@@ -6811,6 +6995,15 @@ try {
     await delay(startAt - Date.now());
   }
   const warmStartReleasedAtEpochMs = Date.now();
+  if (srePreload?.mode === "heap-limit") {
+    const preparation = await controlSrePreload(gateway, "prepare");
+    initialRetainedResources = await readGatewayResources(gateway, initialRetainedOptions);
+    if (!hasPreparedHeapPressure(preparation, initialRetainedResources.memory.heapUsed)) {
+      throw new Error(
+        "Heap preload pressure fell below target during prepared baseline collection",
+      );
+    }
+  }
   if (values["team-stress"]) {
     await controlTeamStressTelemetry(gateway, "start");
     teamStressStartedAt = Date.now();
@@ -6840,6 +7033,10 @@ try {
       ? await readGatewayResources(gateway, { includeWorkers: true })
       : undefined;
   const measurementStartedAt = Date.now();
+  if (builtinSrePreload) {
+    await controlSrePreload(gateway, "start", { start: measurementStartedAt });
+  }
+  sreFaults?.beginMeasurementWindow(measurementStartedAt);
   const wholeSoakCpuBefore = soakScenario ? await readGatewayCpuUsage(gateway) : undefined;
   const measuredGateway = gateway;
   const wholeChatDiagnosticsEnabled =
@@ -6954,6 +7151,7 @@ try {
   let idleDiagnostics: ReturnType<ReturnType<typeof startGatewayBenchDiagnostics>> | undefined;
   const retainedProfilePath = path.join(output, "retained.heapprofile");
   let retainedProfileStartedAt: number | undefined;
+  let retainedProfileStoppedAt: number | undefined;
   if (soakScenario) {
     await sampleMemory(values["oldgen-workload"] && values["team-stress-retention-sampling"]);
   }
@@ -7232,7 +7430,9 @@ try {
                 signal: AbortSignal.timeout(10_000),
                 ...(trustedProxyScenario
                   ? { headers: { ...clientConnection.headers, origin: authorityOrigin } }
-                  : {}),
+                  : operatorToken
+                    ? { headers: { authorization: `Bearer ${operatorToken}` } }
+                    : {}),
               });
               if (!response.ok) {
                 throw new Error(`Team stress Prometheus scrape failed: HTTP ${response.status}`);
@@ -7728,7 +7928,7 @@ try {
         `Deep history reached only ${historicalReplayRequests}/${sessionCount} foreground turns`,
       );
     }
-    teamStressFanout?.assertComplete();
+    teamStressFanout?.endRound();
     for (const event of turnScenario && !teamStressFanout && !values["turn-start-phases"]
       ? ["session.message", "sessions.changed"]
       : []) {
@@ -8101,11 +8301,62 @@ try {
   if (soakScenario && soakRounds !== undefined) {
     await delay(Math.max(0, durationMs - (Date.now() - measurementStartedAt)));
   }
-  const wholeSoakResourcesAfter =
+  const workloadCutoffAt = Date.now();
+  const execIoAfter = values["exec-io-storm"] ? readExecIoProgress() : [];
+  teamStressFanout?.seal();
+  persistSreCutoff(workloadCutoffAt, true);
+  if (values["team-stress"]) {
+    teamStressTelemetryActive = false;
+    flushTeamStressRpcMinute();
+  }
+  const pendingCpu = wholeSoakCpuBefore ? readGatewayCpuUsage(gateway) : undefined;
+  const pendingDiagnostics = finishWholeWorkloadDiagnostics?.();
+  const pendingResources =
     soakScenario || values["turn-start-phases"]
-      ? await readGatewayResources(gateway, { includeWorkers: true })
+      ? readGatewayResources(gateway, { includeWorkers: true })
       : undefined;
-  const wholeWorkloadDiagnostics = await finishWholeWorkloadDiagnostics?.();
+  const pendingTelemetry = values["team-stress"]
+    ? controlTeamStressTelemetry(gateway, "stop")
+    : undefined;
+  const pendingCron = stressCronJobId
+    ? rpc(sender, "cron.update", { id: stressCronJobId, patch: { enabled: false } }).then((job) => {
+        if (!isRecord(job) || job.enabled !== false) {
+          throw new Error("stress cron did not acknowledge disabled scheduling at cutoff");
+        }
+      })
+    : undefined;
+  const pendingAllocation = soakAllocationPath
+    ? controlGatewayProfile(gateway, "heap", "stop", soakAllocationPath).then(() => {
+        measuringWholeSoakAllocation = false;
+      })
+    : undefined;
+  const pendingRetained =
+    retainedProfileStartedAt !== undefined
+      ? controlGatewayProfile(gateway, "heap", "stop", retainedProfilePath).then(() => {
+          retainedProfileStoppedAt = Date.now();
+        })
+      : undefined;
+  const pendingPreload = builtinSrePreload
+    ? stopSrePreload(gateway, { start: measurementStartedAt, end: workloadCutoffAt }, output)
+    : true;
+  await settleSreCutoff({
+    cpu: pendingCpu,
+    diagnostics: pendingDiagnostics,
+    resources: pendingResources,
+    telemetry: pendingTelemetry,
+    preload: pendingPreload,
+    recorder: sreCutoffSaved,
+    cron: pendingCron,
+    allocation: pendingAllocation,
+    retained: pendingRetained,
+  });
+  const wholeSoakCpuAfter = await pendingCpu;
+  const wholeWorkloadDiagnostics = await pendingDiagnostics;
+  const wholeSoakResourcesAfter = await pendingResources;
+  const preloadStopped = await pendingPreload;
+  if (!preloadStopped) {
+    console.warn("SRE preload stop was not acknowledged; comparison withheld");
+  }
   if (values["turn-start-phases"]) {
     const child = gateway;
     await new Promise<void>((resolve, reject) => {
@@ -8155,16 +8406,27 @@ try {
       ),
     );
   }
-  const wholeSoakCpu = wholeSoakCpuBefore
-    ? measureGatewayCpuUsage(wholeSoakCpuBefore, await readGatewayCpuUsage(gateway))
-    : undefined;
-  const measurementEndedAt = Date.now();
-  if (values["team-stress"]) {
-    teamStressTelemetryActive = false;
-    flushTeamStressRpcMinute();
-    await controlTeamStressTelemetry(gateway, "stop");
+  const wholeSoakCpu =
+    wholeSoakCpuBefore && wholeSoakCpuAfter
+      ? measureGatewayCpuUsage(wholeSoakCpuBefore, wholeSoakCpuAfter)
+      : undefined;
+  const measurementEndedAt = workloadCutoffAt;
+  await sreCutoffSaved;
+  sreFaults?.closeStormClients();
+  if (sreFaults) {
+    // After telemetry stops, so the quiet wait never dilutes the measured CPU figures.
+    writePrivateTextFileAtomicSync(
+      path.join(output, "sre-faults.json"),
+      JSON.stringify(await sreFaults.summarize(60_000), null, 2),
+      root,
+    );
   }
-  const execIoAfter = values["exec-io-storm"] ? readExecIoProgress() : [];
+  if (teamStressFanout) {
+    await teamStressFanout.verifyCommittedReceipts(
+      await createTeamStressCommittedReceiptReader(cfg, env),
+    );
+    teamStressFanout.assertComplete();
+  }
   if (
     values["exec-io-storm"] &&
     execIoAfter.some((writer, index) => writer.bytesWritten <= execIoBefore[index]!.bytesWritten)
@@ -8223,8 +8485,6 @@ try {
   }
   let wholeSoakAllocation;
   if (soakAllocationPath) {
-    await controlGatewayProfile(gateway, "heap", "stop", soakAllocationPath);
-    measuringWholeSoakAllocation = false;
     const profile = readGatewayHeapProfile(soakAllocationPath, {
       samplingIntervalBytes: soakSamplingIntervalBytes,
     });
@@ -8251,7 +8511,6 @@ try {
     await sampleMemory();
     await sampleMemory(true);
     if (retainedProfileStartedAt !== undefined) {
-      await controlGatewayProfile(gateway, "heap", "stop", retainedProfilePath);
       const { sampledAllocatedBytes, topAllocationSites, ...profile } = readGatewayHeapProfile(
         retainedProfilePath,
         { includeCollectedObjects: false },
@@ -8259,7 +8518,7 @@ try {
       retainedProfile = {
         ...profile,
         startedAtEpochMs: retainedProfileStartedAt,
-        stoppedAtEpochMs: Date.now(),
+        stoppedAtEpochMs: retainedProfileStoppedAt,
         sampledRetainedBytes: sampledAllocatedBytes,
         topRetainedSites: topAllocationSites,
       };
@@ -8297,7 +8556,6 @@ try {
   let cronRuns;
   if (stressCronJobId) {
     const history = await rpc(sender, "cron.runs", { id: stressCronJobId, limit: 200 });
-    await rpc(sender, "cron.update", { id: stressCronJobId, patch: { enabled: false } });
     if (
       !isRecord(history) ||
       !Array.isArray(history.entries) ||
@@ -8307,7 +8565,10 @@ try {
       throw new Error("stress cron history is missing or contains a failed run");
     }
     cronRuns = history.entries.filter(
-      (entry: { runAtMs?: number }) => (entry.runAtMs ?? 0) >= measurementStartedAt,
+      (entry: { runAtMs?: number }) =>
+        typeof entry.runAtMs === "number" &&
+        entry.runAtMs >= measurementStartedAt &&
+        entry.runAtMs <= workloadCutoffAt,
     );
     if (durationMs >= 60_000 && !cronRuns.length) {
       throw new Error("stress cron did not complete during the measured soak");
@@ -8803,6 +9064,7 @@ try {
     streamStartAllocations: values["stream-start-allocations"],
     activeWorkDiagnostics: values["active-work-diagnostics"],
     measurementStartedAt,
+    workloadCutoffAt,
     measurementEndedAt,
     ...(env.OPENCLAW_PERF_MEDIA_IO || env.OPENCLAW_PERF_FSYNC_DELAY_MS
       ? {

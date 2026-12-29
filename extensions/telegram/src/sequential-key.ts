@@ -1,4 +1,4 @@
-import type { Message, UserFromGetMe } from "grammy/types";
+import type { BotFullInfo, Message } from "grammy/types";
 import { parseExecApprovalCommandText } from "openclaw/plugin-sdk/approval-reply-runtime";
 import {
   listChatCommands,
@@ -17,6 +17,7 @@ import {
   resolveTelegramMessageThreadSpec,
   shouldUseTelegramDmThreadSession,
 } from "./bot/helpers.js";
+import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
 import { getPreparedTelegramPollAnswer } from "./poll-answer-context.js";
 import { hasTelegramQuestionCallbackPrefix } from "./question-callback-data.js";
 import { getPreparedTelegramWidgetQuery } from "./widgets/widget-query-context.js";
@@ -38,7 +39,7 @@ const TELEGRAM_ACTIVE_RUN_CONTROL_COMMAND_KEYS = new Set(["approve", "queue", "s
 
 type TelegramSequentialKeyContext = {
   chat?: { id?: number };
-  me?: UserFromGetMe;
+  me?: BotFullInfo;
   message?: Message;
   channelPost?: Message;
   editedMessage?: Message;
@@ -154,7 +155,11 @@ export function getTelegramSequentialKey(ctx: TelegramSequentialKeyContext): str
   const msg = getTelegramSequentialMessage(ctx) ?? ctx.update?.callback_query?.message;
   const chatId = msg?.chat?.id ?? ctx.chat?.id ?? ctx.update?.widget_query?.chat?.id;
   const chatLane = typeof chatId === "number" ? `telegram:${chatId}` : "telegram";
-  const rawText = msg?.text ?? msg?.caption;
+  const callbackData = ctx.update?.callback_query?.data;
+  if (callbackData === TELEGRAM_STOP_CALLBACK_DATA) {
+    return `${chatLane}:control`;
+  }
+  const rawText = msg?.forward_origin ? undefined : (msg?.text ?? msg?.caption);
   const botUsername = ctx.me?.username;
   if (isTelegramControlLaneText({ rawText, botUsername })) {
     return `${chatLane}:control`;
@@ -165,7 +170,6 @@ export function getTelegramSequentialKey(ctx: TelegramSequentialKeyContext): str
       ? `${chatLane}:btw:${messageId}`
       : `${chatLane}:btw`;
   }
-  const callbackData = ctx.update?.callback_query?.data;
   if (hasTelegramQuestionCallbackPrefix(callbackData)) {
     return `${chatLane}:question`;
   }

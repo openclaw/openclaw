@@ -18,7 +18,6 @@ import {
   getReplyPayloadTtsSupplement,
   resolveSendableOutboundReplyParts,
   resolveTextChunksWithFallback,
-  sendMediaWithLeadingCaption,
 } from "openclaw/plugin-sdk/reply-payload";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { stripReasoningTagsFromText } from "openclaw/plugin-sdk/text-chunking";
@@ -66,6 +65,14 @@ import { queueFeishuStreamingUpdate } from "./streaming-update.js";
 import { normalizeFeishuTarget, resolveReceiveIdType } from "./targets.js";
 import { addTypingIndicator, removeTypingIndicator, type TypingIndicatorState } from "./typing.js";
 
+function unpackDeliveryError(error: unknown) {
+  const partial = isChannelPartialDeliveryError(error) ? error.deliveryResult : undefined;
+  return {
+    partial,
+    cause: partial && error instanceof Error ? (error.cause ?? error) : error,
+  };
+}
+
 function mergeStreamingFinalText(
   previousText: string,
   nextText: string,
@@ -83,6 +90,13 @@ function mergeStreamingFinalText(
 const TYPING_INDICATOR_MAX_AGE_MS = 2 * 60_000;
 const MS_EPOCH_MIN = 1_000_000_000_000;
 const STREAMING_START_FAILURE_BACKOFF_MS = 60_000;
+const SUPPRESSED_FINAL_REASONS = new Set([
+  "cancelled_by_reply_payload_sending_hook",
+  "empty_after_reply_payload_sending_hook",
+  "cancelled_by_message_sending_hook",
+  "empty_after_message_sending_hook",
+  "channel_transform",
+]);
 const NO_VISIBLE_REPLY_FALLBACK_TEXT =
   "⚠️ This reply completed without visible content. The turn may have been interrupted; please retry or ask me to recover from recent context.";
 
@@ -172,10 +186,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       accountId,
       typing: {
         start: async () => {
-          if (!account.config.typingIndicator) {
-            return;
-          }
-          if (!typingTargetMessageId) {
+          if (!account.config.typingIndicator || !typingTargetMessageId) {
             return;
           }
           const messageCreateTimeMs = normalizeEpochMs(params.messageCreateTimeMs);
@@ -229,15 +240,14 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   });
   const chunkMode = core.channel.text.resolveChunkMode(cfg, "feishu", accountId);
   const tableMode = core.channel.text.resolveMarkdownTableMode({ cfg, channel: "feishu" });
-  const renderMode = account.config?.renderMode ?? "auto";
+  const renderMode = account.config.renderMode ?? "auto";
   const streamingEnabled =
     !requiredMentionTargets?.length &&
     resolveChannelPreviewStreamMode(account.config, "partial") !== "off" &&
     renderMode !== "raw";
   const hookRunner = getGlobalHookRunner();
   const modifyingHooksRegistered =
-    (hookRunner?.hasHooks("reply_payload_sending") ?? false) ||
-    (hookRunner?.hasHooks("message_sending") ?? false);
+    hookRunner?.hasHooks("reply_payload_sending") || hookRunner?.hasHooks("message_sending");
   const previewStreamingEnabled = streamingEnabled && !modifyingHooksRegistered;
   const coreBlockStreamingEnabled = resolveChannelStreamingBlockEnabled(account.config) === true;
   const reasoningPreviewEnabled = previewStreamingEnabled && params.allowReasoningPreview === true;
@@ -279,7 +289,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   let replyLifecycleStateInitialized = false;
   type PendingStreamingDelivery = {
     result: FeishuReplyDeliveryResult;
-    infoKind?: string;
+    infoKind: string;
     resolve: (result: FeishuReplyDeliveryResult) => void;
     reject: (error: unknown) => void;
   };
@@ -295,28 +305,23 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   };
 
   const buildCombinedStreamText = (thinking: string, answer: string): string => {
-    const content = [thinking ? formatReasoningPrefix(thinking) : "", answer]
-      .filter(Boolean)
-      .join("\n\n---\n\n");
+    const content = [formatReasoningPrefix(thinking), answer].filter(Boolean).join("\n\n---\n\n");
     return [content, modelWaitLine || statusLine].filter(Boolean).join("\n\n");
   };
 
-  const flushStreamingCardUpdate = (combined: string) => {
+  const flushStreamingCardUpdate = () => {
     partialUpdateQueue = queueFeishuStreamingUpdate({
       queue: partialUpdateQueue,
       session: streaming,
       startPromise: streamingStartPromise,
-      text: combined,
+      text: buildCombinedStreamText(reasoningText, streamText),
       accountId: account.accountId,
       runtime: params.runtime,
     });
   };
 
   const queueStreamingUpdate = (nextText: string, mode: "snapshot" | "delta") => {
-    if (!nextText) {
-      return;
-    }
-    if (mode === "snapshot" && nextText === lastPartial) {
+    if (!nextText || (mode === "snapshot" && nextText === lastPartial)) {
       return;
     }
     if (mode === "delta") {
@@ -336,9 +341,10 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       streamText = `${snapshotBaseText}${nextText}`;
     }
     lastPartial = nextText;
-    flushStreamingCardUpdate(buildCombinedStreamText(reasoningText, streamText));
+    flushStreamingCardUpdate();
   };
 
+  const currentSendTarget = normalizeFeishuTarget(sendTarget) ?? sendTarget;
   const startStreaming = () => {
     if (
       !streamingEnabled ||
@@ -369,11 +375,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       try {
         const cardHeader = resolveCardHeader(agentId, identity);
         const cardNote = resolveCardNote(agentId, identity, responsePrefixContextProvider());
-        const streamingTarget = sendTarget
-          .replace(/^(feishu|lark):/i, "")
-          .replace(/^(chat|user|group|dm|open_id):/i, "")
-          .trim();
-        await session.start(streamingTarget, resolveReceiveIdType(sendTarget), {
+        await session.start(currentSendTarget, resolveReceiveIdType(sendTarget), {
           replyToMessageId: sendReplyToMessageId,
           replyInThread: effectiveReplyInThread,
           rootId,
@@ -436,28 +438,24 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       await updateQueueToClose;
       let result = noVisibleFeishuReplyDelivery;
       let finalizationError: unknown;
-      if (streamingToClose?.isActive()) {
+      if (streamingToClose.isActive()) {
         statusLine = "";
         const text = buildCombinedStreamText(finalizedReasoningText, finalizedAnswerText);
-        let closed: FeishuReplyDeliveryResult;
         try {
           if (disposition === "discarded") {
-            closed = await streamingToClose.discard();
+            result = await streamingToClose.discard();
           } else {
             const finalNote = resolveCardNote(agentId, identity, responsePrefixContextProvider());
-            closed = await streamingToClose.closeWithResult(text, { note: finalNote });
+            result = await streamingToClose.closeWithResult(text, { note: finalNote });
           }
         } catch (error: unknown) {
           if (!isChannelPartialDeliveryError(error)) {
             throw error;
           }
-          closed = error.deliveryResult;
+          result = error.deliveryResult;
           finalizationError = error;
         }
-        result = closed;
-        if (result.visibleReplySent) {
-          visibleReplySent = true;
-        }
+        visibleReplySent ||= result.visibleReplySent === true;
         if (
           disposition === "closed" &&
           result.visibleReplySent &&
@@ -499,15 +497,10 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
 
   const deferStreamingDelivery = (
     result: FeishuReplyDeliveryResult,
-    infoKind?: string,
+    infoKind: string,
   ): FeishuReplyDeliveryResultWithFinalization => {
     const { promise: finalization, resolve, reject } = createDeferred<FeishuReplyDeliveryResult>();
-    pendingStreamingDeliveries.push({
-      result,
-      ...(infoKind ? { infoKind } : {}),
-      resolve,
-      reject,
-    });
+    pendingStreamingDeliveries.push({ result, infoKind, resolve, reject });
     if (idleRequestedForReply) {
       void queueIdleSideEffects().catch((error: unknown) =>
         params.runtime.error(
@@ -530,30 +523,36 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
 
   const updateStreamingStatusLine = (nextStatusLine: string, startIfNeeded = true) => {
     statusLine = nextStatusLine;
-    const hasStreamingSession = Boolean(streaming?.isActive() || streamingStartPromise);
+    const hasStreamingSession = streamingStartPromise || streaming?.isActive();
     if (!hasStreamingSession && (!startIfNeeded || renderMode !== "card")) {
       return false;
     }
     startStreaming();
-    flushStreamingCardUpdate(buildCombinedStreamText(reasoningText, streamText));
+    flushStreamingCardUpdate();
     return false;
   };
 
-  const sendChunkedTextReply = async (paramsLocal: {
-    text: string;
-    useCard: boolean;
-    infoKind?: string;
-    firstChunkMentions?: MentionTarget[];
-    preparedPostText?: boolean;
-  }): Promise<FeishuReplyDeliveryResult> => {
-    const header = paramsLocal.useCard ? resolveCardHeader(agentId, identity) : undefined;
-    const note = paramsLocal.useCard
+  const sendTextReply = async (
+    text: string,
+    infoKind: string,
+    {
+      useCard,
+      firstChunkMentions,
+      preparedPostText,
+    }: {
+      useCard?: boolean;
+      firstChunkMentions?: MentionTarget[];
+      preparedPostText?: boolean;
+    } = {},
+  ): Promise<FeishuReplyDeliveryResult> => {
+    const header = useCard ? resolveCardHeader(agentId, identity) : undefined;
+    const note = useCard
       ? resolveCardNote(agentId, identity, responsePrefixContextProvider())
       : undefined;
-    const chunkSource = paramsLocal.useCard
-      ? paramsLocal.text
+    const chunkSource = useCard
+      ? text
       : materializeFeishuPostMarkdownSoftBreaks(
-          core.channel.text.convertMarkdownTables(paramsLocal.text, tableMode),
+          core.channel.text.convertMarkdownTables(text, tableMode),
         );
     const initialChunks = core.channel.text.chunkMarkdownTextWithMode(
       chunkSource,
@@ -564,13 +563,13 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       text: chunkSource,
       limit: textChunkLimit,
       mode: chunkMode,
-      firstChunkMentions: paramsLocal.firstChunkMentions,
+      firstChunkMentions,
       chunkMentions: requiredMentionTargets,
       initialChunks,
     };
     const chunks = resolveTextChunksWithFallback(
       chunkSource,
-      paramsLocal.useCard
+      useCard
         ? chunkFeishuCardMarkdown({
             ...chunkOptions,
             header,
@@ -578,12 +577,13 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           })
         : chunkFeishuPostMarkdown(chunkOptions),
     );
+    const kind = useCard ? "card" : "text";
     const results: FeishuReplyDeliverySource[] = [];
     const acceptedChunks: string[] = [];
     for (const [index, chunk] of chunks.entries()) {
       const mentions = [
         ...(requiredMentionTargets ?? []),
-        ...(index === 0 ? (paramsLocal.firstChunkMentions ?? []) : []),
+        ...(index === 0 ? (firstChunkMentions ?? []) : []),
       ];
       try {
         const sendParams = {
@@ -591,19 +591,17 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           text: chunk,
           ...(mentions.length > 0 ? { mentions } : {}),
         };
-        const result = paramsLocal.useCard
+        const result = useCard
           ? await sendStructuredCardFeishu({ ...sendParams, header, note })
           : await sendMessageFeishu({
               ...sendParams,
-              ...(paramsLocal.preparedPostText ? { preparedPostText: true } : {}),
+              ...(preparedPostText ? { preparedPostText: true } : {}),
             });
         results.push(result);
         acceptedChunks.push(chunk);
         visibleReplySent = true;
       } catch (error: unknown) {
-        const acceptedChunk = isChannelPartialDeliveryError(error)
-          ? error.deliveryResult
-          : undefined;
+        const { partial: acceptedChunk } = unpackDeliveryError(error);
         if (acceptedChunk) {
           acceptedChunks.push(acceptedChunk.content ?? chunk);
           visibleReplySent = true;
@@ -614,47 +612,38 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             results,
             visibleReplySent: results.length > 0 || acceptedChunk !== undefined,
             content: acceptedChunks.join(""),
-            kind: paramsLocal.useCard ? "card" : "text",
+            kind,
           }),
         });
       }
     }
-    if (paramsLocal.infoKind === "final") {
-      deliveredFinalTexts.add(paramsLocal.text);
+    if (infoKind === "final") {
+      deliveredFinalTexts.add(text);
     }
     return createFeishuReplyDeliveryResult({
       results,
       visibleReplySent: results.length > 0,
-      content: paramsLocal.text,
-      kind: paramsLocal.useCard ? "card" : "text",
+      content: text,
+      kind,
     });
   };
 
-  const sendTextReply = (
-    text: string,
-    infoKind?: string,
-    firstChunkMentions?: MentionTarget[],
-    useCard = false,
-  ) => sendChunkedTextReply({ text, useCard, infoKind, firstChunkMentions });
-
   const sendMediaReplies = async (
-    payload: ReplyPayload,
-    options?: { fallbackText?: string },
+    mediaUrls: readonly string[],
+    audioAsVoice: boolean | undefined,
+    fallbackText?: string,
   ): Promise<FeishuReplyDeliveryResult> => {
-    const mediaUrls = resolveSendableOutboundReplyParts(payload).mediaUrls;
     let sentFallbackText = false;
-    let degradedVoiceFallbackText: string | undefined;
+    let degradedVoice = false;
     const results: FeishuReplyDeliveryResult[] = [];
     try {
-      await sendMediaWithLeadingCaption({
-        mediaUrls,
-        caption: "",
-        send: async ({ mediaUrl }) => {
+      for (const mediaUrl of mediaUrls) {
+        try {
           const result = await sendMediaFeishu({
             ...replyTarget,
             mediaUrl,
             mediaAccess: resolveOutboundMediaAccessForConfig(cfg),
-            ...(payload.audioAsVoice === true ? { audioAsVoice: true } : {}),
+            ...(audioAsVoice === true ? { audioAsVoice } : {}),
           });
           results.push(
             createFeishuReplyDeliveryResult({
@@ -664,38 +653,32 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             }),
           );
           visibleReplySent = true;
-          if (result?.voiceIntentDegradedToFile && options?.fallbackText && !sentFallbackText) {
-            degradedVoiceFallbackText = options.fallbackText;
+          degradedVoice ||= result?.voiceIntentDegradedToFile === true;
+        } catch (error: unknown) {
+          if (fallbackText === undefined) {
+            throw error;
           }
-        },
-        onError:
-          options?.fallbackText === undefined
-            ? undefined
-            : async ({ error, mediaUrl }) => {
-                if (isChannelPartialDeliveryError(error)) {
-                  visibleReplySent = true;
-                  throw toFeishuError(error);
-                }
-                const fallbackText = await buildFeishuMediaFallbackText({
-                  text: sentFallbackText ? undefined : options.fallbackText,
-                  mediaUrl,
-                });
-                sentFallbackText = true;
-                results.push(await sendTextReply(fallbackText, "final"));
-              },
-      });
-      if (degradedVoiceFallbackText && !sentFallbackText) {
-        results.push(await sendTextReply(degradedVoiceFallbackText, "final"));
+          if (isChannelPartialDeliveryError(error)) {
+            visibleReplySent = true;
+            throw toFeishuError(error);
+          }
+          const notice = await buildFeishuMediaFallbackText({
+            text: sentFallbackText ? undefined : fallbackText,
+            mediaUrl,
+          });
+          sentFallbackText = true;
+          results.push(await sendTextReply(notice, "final"));
+        }
+      }
+      if (degradedVoice && fallbackText && !sentFallbackText) {
+        results.push(await sendTextReply(fallbackText, "final"));
       }
     } catch (error: unknown) {
-      const partial = isChannelPartialDeliveryError(error) ? error.deliveryResult : undefined;
-      if (partial) {
+      if (isChannelPartialDeliveryError(error)) {
         visibleReplySent = true;
+        results.push(error.deliveryResult);
       }
-      throw createFeishuPartialReplyDeliveryError(
-        error,
-        mergeFeishuReplyDeliveryResults([...results, ...(partial ? [partial] : [])]),
-      );
+      throw createFeishuPartialReplyDeliveryError(error, mergeFeishuReplyDeliveryResults(results));
     }
     return mergeFeishuReplyDeliveryResults(results);
   };
@@ -731,39 +714,55 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     Map<string, Promise<FeishuReplyDeliveryResult>>
   >();
 
-  const ensureVisibleStreamingDelivery = async (
-    result: FeishuReplyDeliveryResult | undefined,
+  const finalizeStreamingDelivery = async (
+    { disposition, result, error }: StreamingCloseOutcome,
     content: string | undefined,
-    infoKind?: string,
-  ): Promise<FeishuReplyDeliveryResult | undefined> => {
+    infoKind: string,
+  ): Promise<{
+    result: FeishuReplyDeliveryResult;
+    fallbackFailure?: { cause: unknown; partial?: FeishuReplyDeliveryResult };
+  }> => {
     if (
-      (result?.visibleReplySent === true && result.finalTextAccepted !== false) ||
+      disposition === "discarded" ||
+      (result.visibleReplySent && result.finalTextAccepted !== false) ||
       !content?.trim()
     ) {
-      return result;
+      return { result };
     }
-    let recoveries = result && streamingRecoveries.get(result);
-    const pending = recoveries?.get(content);
-    if (pending) {
-      return pending;
+    let recoveries = streamingRecoveries.get(result);
+    if (!recoveries) {
+      recoveries = new Map();
+      streamingRecoveries.set(result, recoveries);
     }
-    const recovery = sendChunkedTextReply({
-      text: content,
-      useCard: withinCardTableLimit(content),
-      infoKind,
-      preparedPostText: true,
-    }).then((delivered) => {
-      lastStreamingSettlement = { disposition: "closed", result: delivered, content };
-      return delivered;
-    });
-    if (result) {
-      if (!recoveries) {
-        recoveries = new Map();
-        streamingRecoveries.set(result, recoveries);
-      }
+    let recovery = recoveries.get(content);
+    if (!recovery) {
+      recovery = sendTextReply(content, infoKind, {
+        useCard: withinCardTableLimit(content),
+        preparedPostText: true,
+      }).then((delivered) => {
+        lastStreamingSettlement = { disposition: "closed", result: delivered, content };
+        return delivered;
+      });
       recoveries.set(content, recovery);
     }
-    return recovery;
+    try {
+      return { result: await recovery };
+    } catch (fallbackError: unknown) {
+      const { cause, partial } = unpackDeliveryError(fallbackError);
+      return {
+        result,
+        fallbackFailure: {
+          cause:
+            error === undefined
+              ? cause
+              : new AggregateError(
+                  [error, cause],
+                  "Feishu streaming finalization and static fallback failed",
+                ),
+          partial,
+        },
+      };
+    }
   };
 
   function queueIdleSideEffects(): Promise<void> {
@@ -782,73 +781,30 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
                 ? lastStreamingSettlement
                 : { disposition: "closed", result: noVisibleFeishuReplyDelivery };
           for (const completion of completions) {
-            const deliveryError = closeOutcome.error;
-            if (closeOutcome.disposition === "discarded") {
-              const retained = mergeFeishuReplyDeliveryResults(
-                [closeOutcome.result, completion.result],
-                closeOutcome.result.content ?? "",
-              );
-              if (deliveryError !== undefined) {
-                completion.reject(createFeishuPartialReplyDeliveryError(deliveryError, retained));
-              } else {
-                completion.resolve(retained);
-              }
-              continue;
-            }
-            let providerFinalized: FeishuReplyDeliveryResult | undefined = closeOutcome.result;
-            try {
-              providerFinalized = await ensureVisibleStreamingDelivery(
-                providerFinalized,
-                completion.result.content,
-                completion.infoKind,
-              );
-            } catch (fallbackError: unknown) {
-              const fallbackPartial = isChannelPartialDeliveryError(fallbackError)
-                ? fallbackError.deliveryResult
-                : undefined;
-              const fallbackCause =
-                fallbackPartial && fallbackError instanceof Error
-                  ? (fallbackError.cause ?? fallbackError)
-                  : fallbackError;
-              completion.reject(
-                createFeishuPartialReplyDeliveryError(
-                  deliveryError === undefined
-                    ? fallbackCause
-                    : new AggregateError(
-                        [deliveryError, fallbackCause],
-                        "Feishu streaming finalization and static fallback failed",
-                      ),
-                  mergeFeishuReplyDeliveryResults(
-                    [
-                      ...(providerFinalized ? [providerFinalized] : []),
-                      ...(fallbackPartial ? [fallbackPartial] : []),
-                      completion.result,
-                    ],
-                    fallbackPartial?.content ??
-                      providerFinalized?.content ??
-                      completion.result.content,
-                  ),
-                ),
-              );
-              continue;
-            }
-            const settledResult = mergeFeishuReplyDeliveryResults(
-              [...(providerFinalized ? [providerFinalized] : []), completion.result],
-              deliveryError === undefined
-                ? (completion.result.content ?? providerFinalized?.content)
-                : (providerFinalized?.content ?? completion.result.content),
+            const { result, fallbackFailure } = await finalizeStreamingDelivery(
+              closeOutcome,
+              completion.result.content,
+              completion.infoKind,
             );
-            if (deliveryError !== undefined) {
-              completion.reject(
-                createFeishuPartialReplyDeliveryError(
-                  isChannelPartialDeliveryError(deliveryError) && deliveryError instanceof Error
-                    ? (deliveryError.cause ?? deliveryError)
-                    : deliveryError,
-                  settledResult,
-                ),
-              );
+            const discarded = closeOutcome.disposition === "discarded";
+            const partial = fallbackFailure?.partial;
+            const retained = mergeFeishuReplyDeliveryResults(
+              [result, ...(partial ? [partial] : []), completion.result],
+              discarded
+                ? (result.content ?? "")
+                : fallbackFailure || closeOutcome.error !== undefined
+                  ? (partial?.content ?? result.content ?? completion.result.content)
+                  : (completion.result.content ?? result.content),
+            );
+            if (fallbackFailure || closeOutcome.error !== undefined) {
+              const cause = fallbackFailure
+                ? fallbackFailure.cause
+                : discarded
+                  ? closeOutcome.error
+                  : unpackDeliveryError(closeOutcome.error).cause;
+              completion.reject(createFeishuPartialReplyDeliveryError(cause, retained));
             } else {
-              completion.resolve(settledResult);
+              completion.resolve(retained);
             }
           }
           if (closeOutcome.error !== undefined) {
@@ -880,49 +836,24 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   const throwStreamingDeliveryFailure = async (paramsLocal: {
     error: unknown;
     content: string;
-    infoKind?: string;
+    infoKind: string;
   }): Promise<never> => {
-    let finalized = noVisibleFeishuReplyDelivery;
-    let finalizationError: unknown;
-    let fallbackPartial: FeishuReplyDeliveryResult | undefined;
     const settlement = await closeStreaming();
-    finalized = settlement?.result ?? finalized;
-    finalizationError = settlement?.error;
-    const discarded = settlement?.disposition === "discarded";
-    try {
-      if (!discarded) {
-        finalized =
-          (await ensureVisibleStreamingDelivery(
-            finalized,
-            paramsLocal.content,
-            paramsLocal.infoKind,
-          )) ?? finalized;
-      }
-    } catch (fallbackError: unknown) {
-      fallbackPartial = isChannelPartialDeliveryError(fallbackError)
-        ? fallbackError.deliveryResult
-        : undefined;
-      const fallbackCause =
-        fallbackPartial && fallbackError instanceof Error
-          ? (fallbackError.cause ?? fallbackError)
-          : fallbackError;
-      finalizationError = finalizationError
-        ? new AggregateError(
-            [finalizationError, fallbackCause],
-            "Feishu streaming finalization and static fallback failed",
-          )
-        : fallbackCause;
-    }
-    const mediaPartial = isChannelPartialDeliveryError(paramsLocal.error)
-      ? paramsLocal.error.deliveryResult
-      : undefined;
+    const { result: finalized, fallbackFailure } = await finalizeStreamingDelivery(
+      settlement,
+      paramsLocal.content,
+      paramsLocal.infoKind,
+    );
+    const fallbackPartial = fallbackFailure?.partial;
+    const finalizationError = fallbackFailure ? fallbackFailure.cause : settlement.error;
+    const { cause: mediaCause, partial: mediaPartial } = unpackDeliveryError(paramsLocal.error);
     const accepted = mergeFeishuReplyDeliveryResults(
       [
         finalized,
         ...(fallbackPartial ? [fallbackPartial] : []),
         ...(mediaPartial ? [mediaPartial] : []),
       ],
-      discarded
+      settlement.disposition === "discarded"
         ? (finalized.content ?? "")
         : fallbackPartial?.visibleReplySent === true
           ? fallbackPartial.content
@@ -930,10 +861,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             ? finalized.content
             : paramsLocal.content,
     );
-    const mediaCause =
-      mediaPartial && paramsLocal.error instanceof Error
-        ? (paramsLocal.error.cause ?? paramsLocal.error)
-        : paramsLocal.error;
     const cause = finalizationError
       ? new AggregateError(
           [
@@ -953,12 +880,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     responsePrefix,
     responsePrefixContextProvider,
     humanDelay: resolveHumanDelayConfig(cfg, agentId),
-    silentReplyContext: {
-      cfg,
-      sessionKey: params.sessionKey,
-      surface: "feishu",
-      conversationType: chatId.startsWith("oc_") ? "group" : "direct",
-    },
     onSkip: (_payload, info) => {
       if (
         replyOutcome?.kind !== "failed" &&
@@ -1034,11 +955,8 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       if (
         info.kind === "final" &&
         replyOutcome?.kind !== "failed" &&
-        (reason === "cancelled_by_reply_payload_sending_hook" ||
-          reason === "empty_after_reply_payload_sending_hook" ||
-          reason === "cancelled_by_message_sending_hook" ||
-          reason === "empty_after_message_sending_hook" ||
-          reason === "channel_transform")
+        reason &&
+        SUPPRESSED_FINAL_REASONS.has(reason)
       ) {
         replyOutcome = { kind: "suppressed", reason };
       }
@@ -1049,75 +967,50 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         identity,
         mentions: requiredMentionTargets,
       });
-      const rendered = consumeFeishuPresentationFallbackMarker(prepared.payload);
-      const payload = rendered.payload;
+      const { payload, presentationFallback } = consumeFeishuPresentationFallbackMarker(
+        prepared.payload,
+      );
       const presentationCard = prepared.card;
-      const hasPresentationFallback = rendered.presentationFallback?.hasVisibleContent === true;
+      const hasPresentationFallback = presentationFallback?.hasVisibleContent === true;
       const hasIndependentPresentation = presentationCard !== undefined || hasPresentationFallback;
-      const resolvedText = payload.text;
-      const payloadText =
-        payload.isReasoning && resolvedText ? formatReasoningMessage(resolvedText) : resolvedText;
-      const reply = resolveSendableOutboundReplyParts({ ...payload, text: payloadText });
+      const { kind, assistantMessageIndex } = info;
+      const isFinal = kind === "final";
+      const isBlock = kind === "block";
+      const { text: resolvedText, audioAsVoice } = payload;
+      const {
+        text: replyText,
+        hasText,
+        mediaUrls,
+        hasMedia,
+      } = resolveSendableOutboundReplyParts(payload, {
+        text:
+          payload.isReasoning && resolvedText ? formatReasoningMessage(resolvedText) : resolvedText,
+      });
       const prefixLength =
-        info.assistantMessageIndex === undefined
+        assistantMessageIndex === undefined
           ? undefined
-          : snapshotPrefixLengths.get(info.assistantMessageIndex);
+          : snapshotPrefixLengths.get(assistantMessageIndex);
       const text =
-        info?.kind === "final" && !hasIndependentPresentation
+        isFinal && !hasIndependentPresentation
           ? mergeStreamingFinalText(
               streamText,
               payload.isError
-                ? reply.text
-                : `${snapshotBaseText.slice(0, prefixLength)}${reply.text}`,
+                ? replyText
+                : `${snapshotBaseText.slice(0, prefixLength)}${replyText}`,
               payload.isError === true && hasStreamingFinalText,
             )
-          : reply.text;
-      const hasText = reply.hasText;
-      const hasMedia = reply.hasMedia;
+          : replyText;
       const ttsSupplement = getReplyPayloadTtsSupplement(payload);
       const ttsTextAlreadyVisible = ttsSupplement?.visibleTextAlreadyDelivered === true;
-      const hasVoiceMedia =
-        hasMedia &&
-        reply.mediaUrls.some((mediaUrl) =>
-          shouldSuppressFeishuTextForVoiceMedia({
-            mediaUrl,
-            ...(payload.audioAsVoice === true ? { audioAsVoice: true } : {}),
-            ttsSupplement,
-          }),
-        );
-      const finalTextExceedsStreamingLimit =
-        info?.kind === "final" && hasText && text.length > textChunkLimit;
-      const cardRenderingRequested =
-        renderMode === "card" ||
-        (info?.kind === "block" && coreBlockStreamingEnabled && renderMode !== "raw") ||
-        (renderMode === "auto" && shouldUseFeishuCard(text));
-      const useStaticCard = hasText && cardRenderingRequested && withinCardTableLimit(text);
-      const useStreamingCard =
-        hasText &&
-        streamingEnabled &&
-        !finalTextExceedsStreamingLimit &&
-        (info?.kind === "final" || cardRenderingRequested);
-      const skipTextForDuplicateFinal =
-        !hasIndependentPresentation &&
-        info?.kind === "final" &&
-        hasText &&
-        deliveredFinalTexts.has(text);
+      const hasVoiceMedia = mediaUrls.some((mediaUrl) =>
+        shouldSuppressFeishuTextForVoiceMedia({ mediaUrl, audioAsVoice, ttsSupplement }),
+      );
+      const duplicateFinal =
+        isFinal && !hasIndependentPresentation && hasText && deliveredFinalTexts.has(text);
       const shouldDeliverText =
-        hasText && (!hasVoiceMedia || hasPresentationFallback) && !skipTextForDuplicateFinal;
-      const shouldDiscardStreamingPreview =
-        info?.kind === "final" &&
-        !(hasIndependentPresentation && payload.isError === true && hasStreamingFinalText) &&
-        (hasIndependentPresentation ||
-          finalTextExceedsStreamingLimit ||
-          (hasMedia &&
-            ((hasVoiceMedia && !shouldDeliverText && !ttsTextAlreadyVisible) ||
-              skipTextForDuplicateFinal)));
-
+        hasText && (!hasVoiceMedia || hasPresentationFallback) && !duplicateFinal;
       const priorClosedStreamingSettlement =
-        info?.kind === "final" &&
-        hasText &&
-        skipTextForDuplicateFinal &&
-        lastStreamingSettlement?.content === text
+        duplicateFinal && lastStreamingSettlement?.content === text
           ? lastStreamingSettlement
           : undefined;
       if (!shouldDeliverText && !hasMedia && !presentationCard) {
@@ -1137,25 +1030,31 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         try {
           deliveredResults.push(await pending);
         } catch (error: unknown) {
-          const partial = isChannelPartialDeliveryError(error) ? error.deliveryResult : undefined;
+          const { cause, partial } = unpackDeliveryError(error);
           const accumulated = mergeFeishuReplyDeliveryResults([
             ...deliveredResults,
             ...(partial ? [{ ...partial, content: partial.content ?? acceptedContent }] : []),
           ]);
-          throw createFeishuPartialReplyDeliveryError(
-            partial && error instanceof Error ? (error.cause ?? error) : error,
-            { ...accumulated, content: accumulated.content ?? "" },
-          );
+          throw createFeishuPartialReplyDeliveryError(cause, {
+            ...accumulated,
+            content: accumulated.content ?? "",
+          });
         }
       };
 
+      const oversizedFinal = isFinal && hasText && text.length > textChunkLimit;
+      const shouldDiscardStreamingPreview =
+        isFinal &&
+        (hasIndependentPresentation
+          ? !(payload.isError === true && hasStreamingFinalText)
+          : oversizedFinal || duplicateFinal || (hasVoiceMedia && !ttsTextAlreadyVisible));
       if (shouldDiscardStreamingPreview) {
         await discardStreamingPreview();
       }
 
       if (presentationCard) {
         if (hasMedia) {
-          await collectDelivery(sendMediaReplies(payload));
+          await collectDelivery(sendMediaReplies(mediaUrls, audioAsVoice));
         }
         await collectDelivery(
           sendCardFeishu({
@@ -1176,86 +1075,81 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       }
 
       if (shouldDeliverText) {
-        if (hasPresentationFallback || (info?.kind === "block" && !useStreamingCard)) {
+        const cardRequested =
+          renderMode === "card" ||
+          (isBlock && coreBlockStreamingEnabled && renderMode !== "raw") ||
+          (renderMode === "auto" && shouldUseFeishuCard(text));
+        const useStreamingCard =
+          streamingEnabled && !oversizedFinal && (isFinal || (isBlock && cardRequested));
+        if (hasPresentationFallback || (isBlock && !useStreamingCard)) {
           if (hasPresentationFallback || coreBlockStreamingEnabled || hasMedia) {
-            const firstChunkMentions =
-              info?.kind === "final" || (info?.kind === "block" && !sentIndependentBlockText)
-                ? mentionTargets
-                : undefined;
-            const useCard = !hasPresentationFallback && renderMode === "card" && useStaticCard;
-            await collectDelivery(sendTextReply(text, info?.kind, firstChunkMentions, useCard));
-            if (info?.kind === "block") {
+            await collectDelivery(
+              sendTextReply(text, kind, {
+                firstChunkMentions:
+                  isFinal || (isBlock && !sentIndependentBlockText) ? mentionTargets : undefined,
+                useCard:
+                  !hasPresentationFallback && renderMode === "card" && withinCardTableLimit(text),
+              }),
+            );
+            if (isBlock) {
               sentIndependentBlockText = true;
             }
             if (hasMedia) {
-              await collectDelivery(sendMediaReplies(payload));
+              await collectDelivery(sendMediaReplies(mediaUrls, audioAsVoice));
             }
           }
           return mergeFeishuReplyDeliveryResults(deliveredResults, text);
         }
+
         const matchingClosingStream =
           inFlightStreamingClose !== undefined && closingStreamingText === text;
-        if (
-          !matchingClosingStream &&
-          (info?.kind === "block" || (info?.kind === "final" && useStreamingCard))
-        ) {
+        if (useStreamingCard && !matchingClosingStream) {
           startStreaming();
           if (streamingStartPromise) {
             await streamingStartPromise;
           }
         }
-
-        const shouldStreamText = info?.kind === "block" || info?.kind === "final";
-        if (shouldStreamText && (streaming?.isActive() || matchingClosingStream)) {
+        if ((isBlock || isFinal) && (streaming?.isActive() || matchingClosingStream)) {
           if (!matchingClosingStream) {
-            if (info?.kind === "block") {
+            if (isBlock) {
               queueStreamingUpdate(text, "delta");
-            }
-            if (info?.kind === "final") {
+            } else {
               streamText = text;
               hasStreamingFinalText = true;
-              flushStreamingCardUpdate(buildCombinedStreamText(reasoningText, streamText));
+              flushStreamingCardUpdate();
             }
           }
           if (hasMedia) {
             try {
-              await collectDelivery(sendMediaReplies(payload));
+              await collectDelivery(sendMediaReplies(mediaUrls, audioAsVoice));
             } catch (error: unknown) {
-              await throwStreamingDeliveryFailure({
-                error,
-                content: text,
-                infoKind: info?.kind,
-              });
+              await throwStreamingDeliveryFailure({ error, content: text, infoKind: kind });
             }
           }
           return deferStreamingDelivery(
             mergeFeishuReplyDeliveryResults(deliveredResults, text),
-            info?.kind,
+            kind,
           );
         }
 
-        const useFallbackCard =
-          useStaticCard ||
-          (useStreamingCard &&
-            !isStreamingStartBackedOff(account.accountId) &&
-            withinCardTableLimit(text));
-        if (useFallbackCard) {
-          deliveredResults.push(
-            await sendChunkedTextReply({ text, useCard: true, infoKind: info?.kind }),
-          );
-        } else {
-          const firstChunkMentions =
-            info?.kind === "final" && mentionTargets?.length ? mentionTargets : undefined;
-          deliveredResults.push(await sendTextReply(text, info?.kind, firstChunkMentions));
-        }
+        const useCard =
+          (cardRequested || (useStreamingCard && !isStreamingStartBackedOff(account.accountId))) &&
+          withinCardTableLimit(text);
+        deliveredResults.push(
+          await sendTextReply(text, kind, {
+            useCard,
+            firstChunkMentions: !useCard && isFinal ? mentionTargets : undefined,
+          }),
+        );
       }
 
       if (hasMedia) {
         await collectDelivery(
           sendMediaReplies(
-            payload,
+            mediaUrls,
+            audioAsVoice,
             !shouldDeliverText && !ttsTextAlreadyVisible && hasVoiceMedia && hasText
-              ? { fallbackText: text }
+              ? text
               : undefined,
           ),
         );
@@ -1264,10 +1158,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
       const result = mergeFeishuReplyDeliveryResults(deliveredResults, deliveredContent);
       if (priorClosedStreamingSettlement?.error !== undefined) {
         throw createFeishuPartialReplyDeliveryError(
-          isChannelPartialDeliveryError(priorClosedStreamingSettlement.error) &&
-            priorClosedStreamingSettlement.error instanceof Error
-            ? (priorClosedStreamingSettlement.error.cause ?? priorClosedStreamingSettlement.error)
-            : priorClosedStreamingSettlement.error,
+          unpackDeliveryError(priorClosedStreamingSettlement.error).cause,
           result,
         );
       }
@@ -1279,7 +1170,6 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   const activeReplyKey = params.sessionKey
     ? JSON.stringify([account.accountId, params.sessionKey])
     : undefined;
-  const currentSendTarget = normalizeFeishuTarget(sendTarget) ?? sendTarget;
   const sourceTarget = normalizeFeishuTarget(params.sourceTarget ?? sendTarget);
   const sendMessageToolReply: FeishuActiveReplySender = async (send) => {
     const target = normalizeFeishuTarget(send.to);
@@ -1363,7 +1253,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
             const nextThinking = formatReasoningMessage(payload.text);
             if (nextThinking) {
               reasoningText = nextThinking;
-              flushStreamingCardUpdate(buildCombinedStreamText(reasoningText, streamText));
+              flushStreamingCardUpdate();
             }
             return false;
           }

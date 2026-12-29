@@ -350,14 +350,15 @@ function resolveCommandAuthorizationState(
         : channelCommandOwners,
   );
 
-  const senderCandidates = resolveSenderCandidates({
+  const senderFacts = {
     ...providerContext,
     senderId: ctx.SenderId,
     senderE164: ctx.SenderE164,
     commandSenderId: getCommandSenderAuthority(ctx)?.(),
     from,
     chatType: ctx.ChatType,
-  });
+  };
+  const senderCandidates = resolveSenderCandidates(senderFacts);
   const matchedCommandOwner = senderCandidates.find((candidate) =>
     commandOwnerCandidates.has(candidate),
   );
@@ -366,8 +367,22 @@ function resolveCommandAuthorizationState(
   const enforceOwner = Boolean(plugin?.commands?.enforceOwnerForCommands);
   const turnGrant = isInternalMessageChannel(ctx.Provider) ? ctx.TurnGrant : undefined;
   const ownerAllowlistConfigured = explicitOwners.length > 0;
-  const senderIsOwner = readCommandSenderAdmission(ctx, explicitOwners, senderCandidates).grant
-    .owner;
+  const compareOwnerAliases =
+    ownerAllowlistConfigured && Boolean(plugin?.commands?.resolveOwnerComparisonKey);
+  const ownerCandidates = compareOwnerAliases
+    ? resolveConfiguredCommandOwners(
+        cfg,
+        { channel: providerId, accountId: ctx.AccountId },
+        { ownerComparison: true },
+      )
+    : explicitOwners;
+  const senderIsOwner = readCommandSenderAdmission(
+    ctx,
+    ownerCandidates,
+    compareOwnerAliases
+      ? resolveSenderCandidates({ ...senderFacts, ownerComparison: true })
+      : senderCandidates,
+  ).grant.owner;
   const requireOwner = enforceOwner || ownerAllowlistConfigured;
   const isOwnerForCommands = !requireOwner
     ? true

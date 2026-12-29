@@ -12,6 +12,7 @@ export async function realpathOrResolve(candidate: string): Promise<string> {
   }
 }
 
+/** Resolve an absolute path through a readable ancestor; this is not a containment check. */
 export function realpathExistingAncestorSync(candidate: string): string | undefined {
   const suffix: string[] = [];
   let current = candidate;

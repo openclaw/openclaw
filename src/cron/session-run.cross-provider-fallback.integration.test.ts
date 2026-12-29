@@ -305,11 +305,13 @@ it("keeps a job with no usable account on its schedule and alerts once without a
     expect(notice?.kind === "auto-disabled" ? notice.text : "").toBe(
       [
         'Automation "test" failed',
-        "Cause: auth",
-        "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
-        "OpenClaw will check again on a later scheduled run.",
+        "OpenClaw didn’t have the access this automation needed.",
+        "Check automation history for details.",
+        "Check or add a provider account under Models in the OpenClaw app.",
+        "This automation is still scheduled.",
       ].join("\n"),
     );
+    expect(run.result.terminalAuthRecovery).toEqual({ kind: "no-usable-account" });
     apply();
     expect(deferredNotifications).toHaveLength(1);
     expect(run.job.enabled).toBe(true);

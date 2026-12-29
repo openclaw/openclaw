@@ -1,4 +1,21 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SandboxDockerConfig, SandboxScope } from "./types.js";
+
+export const CORE_SANDBOX_BACKEND_IDS: ReadonlySet<string> = new Set(["docker", "podman", "ssh"]);
+
+export function resolveSandboxBackendId(params: {
+  agentBackend?: string;
+  globalBackend?: string;
+}): string {
+  const configured =
+    normalizeOptionalString(params.agentBackend) ??
+    normalizeOptionalString(params.globalBackend) ??
+    "docker";
+  const lowercase = configured.toLowerCase();
+  // Custom ids are durable reservation keys (sandbox_registry_entries.backend_id) written
+  // with the configured spelling; only builtin ids normalize so plugin generations replay.
+  return CORE_SANDBOX_BACKEND_IDS.has(lowercase) ? lowercase : configured;
+}
 
 export function resolveSandboxDependencyStore(docker: SandboxDockerConfig): SandboxDockerConfig {
   const storeDir =

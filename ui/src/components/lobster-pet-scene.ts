@@ -1,7 +1,7 @@
 import { composerInputElement } from "../lib/composer-input.ts";
 import type { LobsterComposerElements } from "./lobster-pet-contract.ts";
 
-export type LobsterSceneLane = { start: number; end: number; y: number };
+type LobsterSceneLane = { start: number; end: number; y: number };
 export type LobsterSceneTravel = {
   from: { x: number; y: number };
   to: { x: number; y: number };
@@ -20,7 +20,7 @@ export type LobsterSceneMove = {
   travel: LobsterSceneTravel;
 };
 
-export type LobsterComposerScene = {
+type LobsterComposerScene = {
   top: LobsterSceneLane | null;
   floor: LobsterSceneLane | null;
   passage: readonly [number, number] | null;

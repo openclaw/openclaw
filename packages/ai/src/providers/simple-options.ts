@@ -39,6 +39,9 @@ export function buildBaseOptions(
     apiKey: apiKey || options?.apiKey,
     transport: options?.transport,
     cacheRetention: options?.cacheRetention,
+    ...(options?.cacheRetentionDefault !== undefined
+      ? { cacheRetentionDefault: options.cacheRetentionDefault }
+      : {}),
     ...(options?.cachePrewarm ? { cachePrewarm: true as const } : {}),
     promptCacheTtl: options?.promptCacheTtl,
     sessionId: options?.sessionId,

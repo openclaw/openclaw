@@ -5,12 +5,8 @@ import { action, createMemo, createOptimistic, createStore, onSettled } from "so
 import { pluginTabLocation } from "../../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGateway } from "../../../app/context.ts";
 import { hasOperatorReadAccess } from "../../../app/operator-access.ts";
-import {
-  showConfirmDialog,
-  type ConfirmDialogOptions,
-} from "../../../components/confirm-dialog.ts";
 import { t } from "../../../i18n/index.ts";
-import { registerDreamingEnglish } from "../../../i18n/locales/en-dreaming.ts";
+import { registerMemoryWikiPanelEnglish } from "../../../i18n/locales/en-memory-wiki-panel.ts";
 import { currentConfigObject } from "../../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { GatewayPageBinding, type GatewayPageChange } from "../../../lib/gateway-page-binding.ts";
@@ -19,36 +15,27 @@ import { isPluginEnabledInConfigSnapshot } from "../../../lib/plugin-activation.
 import { projectOwner, projectMutableSource } from "../../../lib/reactive/projection.ts";
 import { showToast } from "../../../lib/toast.ts";
 import {
-  canCallDreamingMethod,
-  clearSettledDreamingRead,
-  copyDreamingArchivePath,
-  createDreamingState,
-  createDreamingViewState,
-  DREAM_PHRASE_KEYS,
-  loadDreamingResource,
-  resolveConfiguredDreaming,
-  resolveDreamingNextCycle,
-  runDreamDiaryAction,
-  updateDreamingEnabled,
-  type DreamDiaryActionMethod,
-  type DreamingResourceKey,
-  type DreamingState,
-  type DreamingViewState,
+  canCallMemoryWikiPanelMethod,
+  createMemoryWikiPanelState,
+  createMemoryWikiPanelViewState,
+  loadMemoryWikiPanelResource,
+  type MemoryWikiPanelResourceKey,
+  type MemoryWikiPanelState,
+  type MemoryWikiPanelViewState,
   type WikiPagePreview,
-} from "./dreaming.ts";
-import type { DreamingToggleConfirmationProps } from "./toggle-confirmation.tsx";
+} from "./wiki-resources.ts";
 
-registerDreamingEnglish();
+registerMemoryWikiPanelEnglish();
 
 type WikiPreviewRequest = {
   page: WikiPagePreview;
   source: { read: WikiPagePreview | Promise<WikiPagePreview> };
 };
 
-type DreamingTaskScope = {
+type MemoryWikiPanelTaskScope = {
   gateway: ApplicationGateway;
   epoch: number;
-  state: DreamingState;
+  state: MemoryWikiPanelState;
 };
 
 export type AgentMemoryState = ReturnType<typeof createAgentMemory>;
@@ -65,60 +52,35 @@ export function createAgentMemory(
   const config = projectOwner(context.runtimeConfig, (source) => source.state);
   let active = false;
   let publish = () => {};
-  let dreaming = createDreamingState();
-  let toggleRequest:
-    | (ReturnType<typeof Promise.withResolvers<void>> & { pending: boolean })
-    | undefined;
-  let pendingEnabled: boolean | null = null;
+  let memoryWikiPanel = createMemoryWikiPanelState();
   let wikiPreview: WikiPreviewRequest | null = null;
   let pendingWikiRead: { request: WikiPreviewRequest } | null = null;
-  const [configOpenScope, setConfigOpenScope] = createOptimistic<DreamingState>();
+  const [configOpenScope, setConfigOpenScope] = createOptimistic<MemoryWikiPanelState>();
   const [configOpening, setConfigOpening] = createOptimistic(false);
-  const [diaryRequest, setDiaryRequest] = createOptimistic<DreamingState>();
-  const [diarySaving, setDiarySaving] = createOptimistic(false);
-  let diaryPresentationLifetime = Promise.withResolvers<void>();
-  const [viewState, setViewState] = createStore(createDreamingViewState());
-  function updateViewState(update: (draft: DreamingViewState) => void) {
-    const now = Date.now();
+  let configPresentationLifetime = Promise.withResolvers<void>();
+  const [viewState, setViewState] = createStore(createMemoryWikiPanelViewState());
+  function updateViewState(update: (draft: MemoryWikiPanelViewState) => void) {
     setViewState((draft) => {
       update(draft);
-      if (now - draft.dreamLastSwap > 6_000) {
-        draft.dreamLastSwap = now;
-        draft.dreamIndex = (draft.dreamIndex + 1) % DREAM_PHRASE_KEYS.length;
-      }
     });
   }
   function notify() {
     if (!active) {
       return;
     }
-    updateViewState(() => {});
     publish();
   }
   const gateway = new GatewayPageBinding(notify, {
     getGateway: () => context.gateway,
-    invalidateRequests: ({ identityChanged }) => {
-      retireDiaryPresentation();
-      dreaming = {
-        ...dreaming,
+    invalidateRequests: () => {
+      retireConfigPresentation();
+      memoryWikiPanel = {
+        ...memoryWikiPanel,
         resourceReads: {},
         get configSnapshot() {
           return context.runtimeConfig.state.configSnapshot;
         },
       };
-      if (
-        !identityChanged &&
-        dreaming.dreamDiaryActionLoading &&
-        !dreaming.dreamDiaryActionMessage
-      ) {
-        dreaming.dreamDiaryActionMessage = {
-          kind: "error",
-          text: t("dreaming.actions.actionInterrupted"),
-        };
-      }
-      dreaming.dreamDiaryActionLoading = false;
-      dreaming.dreamingModeSaving = false;
-      retireToggle();
     },
     onSnapshot: applyGatewaySnapshot,
     ensureInitialData: ({ snapshot }) => {
@@ -131,35 +93,33 @@ export function createAgentMemory(
     },
   });
   let selectedAgentId: string | null = null;
-  function captureTaskScope(): DreamingTaskScope | null {
+  function captureTaskScope(): MemoryWikiPanelTaskScope | null {
     const source = gateway.gateway;
     if (!source) {
       return null;
     }
-    return { gateway: source, epoch: gateway.epoch, state: dreaming };
+    return { gateway: source, epoch: gateway.epoch, state: memoryWikiPanel };
   }
 
-  function isTaskScopeCurrent(scope: DreamingTaskScope): boolean {
+  function isTaskScopeCurrent(scope: MemoryWikiPanelTaskScope): boolean {
     return (
       active &&
       gateway.gateway === scope.gateway &&
       gateway.epoch === scope.epoch &&
       context.gateway === scope.gateway &&
-      dreaming === scope.state
+      memoryWikiPanel === scope.state
     );
   }
 
   function resetTransientState() {
-    retireDiaryPresentation();
+    retireConfigPresentation();
     wikiPreview = null;
     pendingWikiRead = null;
-    retireToggle();
-    pendingEnabled = null;
   }
 
-  function retireDiaryPresentation() {
-    diaryPresentationLifetime.resolve();
-    diaryPresentationLifetime = Promise.withResolvers<void>();
+  function retireConfigPresentation() {
+    configPresentationLifetime.resolve();
+    configPresentationLifetime = Promise.withResolvers<void>();
   }
 
   const openConfig = async () => {
@@ -167,13 +127,16 @@ export function createAgentMemory(
     if (!scope || !isTaskScopeCurrent(scope)) {
       return;
     }
-    const retired = diaryPresentationLifetime.promise;
+    const retired = configPresentationLifetime.promise;
     const pending = Promise.race([context.runtimeConfig.openFile(), retired]);
     await Promise.resolve();
     await presentConfigOpen(scope, pending);
   };
 
-  const presentConfigOpen = action(function* (scope: DreamingTaskScope, pending: Promise<unknown>) {
+  const presentConfigOpen = action(function* (
+    scope: MemoryWikiPanelTaskScope,
+    pending: Promise<unknown>,
+  ) {
     try {
       if (isTaskScopeCurrent(scope)) {
         setConfigOpenScope(scope.state);
@@ -187,9 +150,9 @@ export function createAgentMemory(
     }
   });
 
-  function createGatewayState(snapshot = context.gateway.snapshot): DreamingState {
+  function createGatewayState(snapshot = context.gateway.snapshot): MemoryWikiPanelState {
     return {
-      ...createDreamingState({
+      ...createMemoryWikiPanelState({
         client: snapshot.client,
         connected: snapshot.phase === "connected",
         hello: snapshot.hello,
@@ -207,13 +170,13 @@ export function createAgentMemory(
       identityChanged ||
       (snapshot.phase === "connected" && !hasOperatorReadAccess(snapshot.hello?.auth ?? null))
     ) {
-      dreaming = createGatewayState(snapshot);
+      memoryWikiPanel = createGatewayState(snapshot);
       if (!initial) {
         resetTransientState();
       }
     } else {
-      dreaming.connected = snapshot.phase === "connected";
-      dreaming.hello = snapshot.hello;
+      memoryWikiPanel.connected = snapshot.phase === "connected";
+      memoryWikiPanel.hello = snapshot.hello;
     }
     notify();
   }
@@ -229,15 +192,15 @@ export function createAgentMemory(
     }
     gateway.invalidate();
     resetTransientState();
-    dreaming = createGatewayState();
-    if (agentId && dreaming.connected) {
+    memoryWikiPanel = createGatewayState();
+    if (agentId && memoryWikiPanel.connected) {
       void loadResources();
     }
     notify();
   }
 
-  async function runDreamingTask<T>(
-    task: (state: DreamingState) => Promise<T>,
+  async function runMemoryWikiPanelTask<T>(
+    task: (state: MemoryWikiPanelState) => Promise<T>,
     scope = captureTaskScope(),
   ): Promise<T | undefined> {
     if (!scope || !isTaskScopeCurrent(scope)) {
@@ -255,44 +218,8 @@ export function createAgentMemory(
     }
   }
 
-  async function confirmDreamingTask(
-    method: DreamDiaryActionMethod,
-    confirmation: ConfirmDialogOptions,
-  ) {
-    const scope = captureTaskScope();
-    if (!scope || !(await showConfirmDialog(confirmation)) || !isTaskScopeCurrent(scope)) {
-      return;
-    }
-    await runDiaryAction(method, scope);
-  }
-
-  async function runDiaryAction(method: DreamDiaryActionMethod, scope = captureTaskScope()) {
-    if (!scope || !isTaskScopeCurrent(scope) || scope.state.dreamDiaryActionLoading) {
-      return;
-    }
-    const retired = diaryPresentationLifetime.promise;
-    const pending = runDreamingTask(
-      (current) => runDreamDiaryAction(current, method, () => isTaskScopeCurrent(scope)),
-      scope,
-    );
-    await Promise.resolve();
-    await presentDiaryAction(scope, pending, retired);
-  }
-
-  const presentDiaryAction = action(function* (
-    scope: DreamingTaskScope,
-    pending: Promise<unknown>,
-    retired: Promise<void>,
-  ) {
-    if (isTaskScopeCurrent(scope)) {
-      setDiaryRequest(scope.state);
-      setDiarySaving(true);
-    }
-    yield Promise.race([pending, retired]);
-  });
-
   async function loadResources(
-    resource: DreamingResourceKey | "all" = "all",
+    resource: MemoryWikiPanelResourceKey | "all" = "all",
     refreshConfig = resource !== "all",
   ) {
     const scope = captureTaskScope();
@@ -309,107 +236,16 @@ export function createAgentMemory(
     }
     if (resource === "all") {
       await Promise.all(
-        (["dreamingStatus", "dreamDiary", "wikiImportInsights", "wikiOverview"] as const).map(
-          (key) => runDreamingTask((current) => loadDreamingResource(current, key), scope),
+        (["wikiImportInsights", "wikiOverview"] as const).map((key) =>
+          runMemoryWikiPanelTask((current) => loadMemoryWikiPanelResource(current, key), scope),
         ),
       );
     } else {
-      await runDreamingTask((current) => loadDreamingResource(current, resource), scope);
+      await runMemoryWikiPanelTask(
+        (current) => loadMemoryWikiPanelResource(current, resource),
+        scope,
+      );
     }
-  }
-
-  function setEnabled(enabled: boolean) {
-    if (
-      !canCallDreamingMethod(dreaming, "config.patch", "operator.admin") ||
-      dreaming.dreamingModeSaving ||
-      toggleRequest?.pending ||
-      pendingEnabled !== null
-    ) {
-      return;
-    }
-    pendingEnabled = enabled;
-    dreaming.dreamingStatusError = null;
-    clearSettledDreamingRead(dreaming, "dreamingStatus");
-    notify();
-  }
-
-  function cancelToggle() {
-    if (toggleRequest?.pending) {
-      return;
-    }
-    pendingEnabled = null;
-    retireToggle();
-    dreaming.dreamingStatusError = null;
-    clearSettledDreamingRead(dreaming, "dreamingStatus");
-    notify();
-  }
-
-  function retireToggle() {
-    toggleRequest?.resolve();
-    toggleRequest = undefined;
-  }
-
-  function confirmToggle(): Promise<void> | undefined {
-    const enabled = pendingEnabled;
-    if (
-      enabled == null ||
-      toggleRequest?.pending ||
-      !canCallDreamingMethod(dreaming, "config.patch", "operator.admin")
-    ) {
-      return undefined;
-    }
-    const scope = captureTaskScope();
-    if (!scope) {
-      return undefined;
-    }
-    const request = { ...Promise.withResolvers<void>(), pending: true };
-    toggleRequest = request;
-    dreaming.dreamingStatusError = null;
-    clearSettledDreamingRead(dreaming, "dreamingStatus");
-    void request.promise.catch(() => undefined);
-    void updateToggle(scope, enabled)
-      .then(request.resolve, request.reject)
-      .finally(() => {
-        if (toggleRequest === request) {
-          request.pending = false;
-          notify();
-        }
-      });
-    return request.promise;
-  }
-
-  async function updateToggle(scope: DreamingTaskScope, enabled: boolean) {
-    const runtimeConfig = context.runtimeConfig;
-    const canDispatch = () =>
-      isTaskScopeCurrent(scope) &&
-      context.runtimeConfig === runtimeConfig &&
-      canCallDreamingMethod(scope.state, "config.patch", "operator.admin");
-    const outcome = await runDreamingTask(
-      (dreamingState) => updateDreamingEnabled(dreamingState, runtimeConfig, enabled, canDispatch),
-      scope,
-    );
-    if (!isTaskScopeCurrent(scope) || context.runtimeConfig !== runtimeConfig) {
-      return;
-    }
-    if (outcome === "validation-rejected") {
-      showToast({
-        severity: "error",
-        message: t("dreaming.toggleConfirmation.validationRejected"),
-      });
-      return;
-    }
-    if (outcome !== "updated") {
-      throw new Error(dreaming.dreamingStatusError ?? t("dreaming.toggleConfirmation.failed"));
-    }
-    await runtimeConfig.refresh();
-    if (!isTaskScopeCurrent(scope) || context.runtimeConfig !== runtimeConfig) {
-      return;
-    }
-    await runDreamingTask((current) => loadDreamingResource(current, "dreamingStatus"), scope);
-    if (!isTaskScopeCurrent(scope)) {
-      return;
-    }
-    pendingEnabled = null;
   }
 
   async function openWikiPage(lookup: string): Promise<WikiPagePreview | null> {
@@ -432,7 +268,7 @@ export function createAgentMemory(
     const content =
       typeof payload?.content === "string" && payload.content.length > 0
         ? payload.content
-        : t("dreaming.wiki.noContent");
+        : t("memoryWikiPanel.wiki.noContent");
     const updatedAt = normalizeOptionalString(payload?.updatedAt);
     const totalLines =
       typeof payload?.totalLines === "number" && Number.isFinite(payload.totalLines)
@@ -451,53 +287,30 @@ export function createAgentMemory(
   function read() {
     const configState = context.runtimeConfig.state;
     const configObject = currentConfigObject(configState);
-    const configuredDreaming = resolveConfiguredDreaming(configObject);
-    const agentId = dreaming.selectedAgentId;
-    const dreamingStatus = configuredDreaming.engineOff ? null : dreaming.dreamingStatus;
-    const dreamingOn =
-      dreamingStatus?.enabled ?? (configObject !== null && configuredDreaming.enabled);
-    const loading =
-      (dreaming.resourceReads.dreamingStatus?.pending ?? false) || dreaming.dreamingModeSaving;
-    const canUpdateConfig = canCallDreamingMethod(dreaming, "config.patch", "operator.admin");
-    const canRunAction = (method: DreamDiaryActionMethod) =>
-      canCallDreamingMethod(dreaming, method, "operator.write");
-    const refreshLoading =
-      (dreaming.resourceReads.dreamingStatus?.pending ?? false) ||
-      (dreaming.resourceReads.dreamDiary?.pending ?? false);
-
+    const agentId = memoryWikiPanel.selectedAgentId;
     return {
-      header: { configuredDreaming, dreamingOn, loading, canUpdateConfig, refreshLoading },
-      dreaming: {
+      memoryWikiPanel: {
         access: {
-          canOpenConfig: canCallDreamingMethod(dreaming, "config.openFile", "operator.admin", {
-            requireAdvertisement: false,
-          }),
-          canBackfillDiary: canRunAction("doctor.memory.backfillDreamDiary"),
-          canDedupeDreamDiary: canRunAction("doctor.memory.dedupeDreamDiary"),
-          canResetDiary: canRunAction("doctor.memory.resetDreamDiary"),
-          canResetGroundedShortTerm: canRunAction("doctor.memory.resetGroundedShortTerm"),
-          canRepairDreamingArtifacts: canRunAction("doctor.memory.repairDreamingArtifacts"),
+          canOpenConfig: canCallMemoryWikiPanelMethod(
+            memoryWikiPanel,
+            "config.openFile",
+            "operator.admin",
+            {
+              requireAdvertisement: false,
+            },
+          ),
         },
-        active: dreamingOn,
-        selectedAgentId: dreaming.selectedAgentId ?? "",
-        statusError: dreaming.dreamingStatusError,
-        readStatus: () => readResource(resourceReads.dreamingStatus()),
-        readStatusData: () => statusDataRead(),
-        readDiary: () => readResource(resourceReads.dreamDiary()),
+        selectedAgentId: memoryWikiPanel.selectedAgentId ?? "",
         readImports: () => readResource(resourceReads.wikiImportInsights()),
         readOverview: () => readResource(resourceReads.wikiOverview()),
-        modeSaving: dreaming.dreamingModeSaving,
-        dreamDiaryLoading: dreaming.resourceReads.dreamDiary?.pending ?? false,
-        dreamDiaryActionMessage: dreaming.dreamDiaryActionMessage,
-        dreamDiaryActionArchivePath: dreaming.dreamDiaryActionArchivePath,
-        dreamDiaryContent: dreaming.dreamDiaryContent,
         memoryWikiEnabled: isPluginEnabledInConfigSnapshot(
           configState.configSnapshot,
           "memory-wiki",
           { enabledByDefault: false },
         ),
         onOpenKnowledge:
-          configuredDreaming.pluginId === "knowledge" && agentId
+          asOptionalObjectRecord(asOptionalObjectRecord(configObject?.plugins)?.slots)?.memory ===
+            "knowledge" && agentId
             ? (query?: string) => {
                 const tab = pluginTabLocation(
                   { pluginId: "knowledge", id: "overview" },
@@ -515,12 +328,11 @@ export function createAgentMemory(
                 });
               }
             : undefined,
-        wikiImportInsightsLoading: dreaming.resourceReads.wikiImportInsights?.pending ?? false,
-        wikiImportInsights: dreaming.wikiImportInsights,
-        wikiOverviewLoading: dreaming.resourceReads.wikiOverview?.pending ?? false,
-        wikiOverview: dreaming.wikiOverview,
-        onRefreshDiary: () =>
-          void runDreamingTask((current) => loadDreamingResource(current, "dreamDiary")),
+        wikiImportInsightsLoading:
+          memoryWikiPanel.resourceReads.wikiImportInsights?.pending ?? false,
+        wikiImportInsights: memoryWikiPanel.wikiImportInsights,
+        wikiOverviewLoading: memoryWikiPanel.resourceReads.wikiOverview?.pending ?? false,
+        wikiOverview: memoryWikiPanel.wikiOverview,
         onRefreshImports: () => void loadResources("wikiImportInsights"),
         onRefreshWikiOverview: () => void loadResources("wikiOverview"),
         onOpenConfig: openConfig,
@@ -538,51 +350,7 @@ export function createAgentMemory(
               readPage: wikiPage,
             }
           : null,
-        onBackfillDiary: () => void runDiaryAction("doctor.memory.backfillDreamDiary"),
-        onCopyDreamingArchivePath: () => {
-          const scope = captureTaskScope();
-          if (!scope) {
-            return;
-          }
-          void runDreamingTask(
-            (current) =>
-              copyDreamingArchivePath(
-                current,
-                () => isTaskScopeCurrent(scope),
-                () => {
-                  showToast({
-                    severity: "error",
-                    message: t("dreaming.actions.archivePathCopyFailed"),
-                  });
-                },
-              ),
-            scope,
-          );
-        },
-        onDedupeDreamDiary: () =>
-          void confirmDreamingTask("doctor.memory.dedupeDreamDiary", {
-            title: t("dreaming.scene.dedupeDiary"),
-            message: t("dreaming.actions.confirmDedupeDescription"),
-            confirmLabel: t("dreaming.scene.dedupeDiary"),
-            danger: true,
-          }),
-        onResetDiary: () => void runDiaryAction("doctor.memory.resetDreamDiary"),
-        onResetGroundedShortTerm: () => void runDiaryAction("doctor.memory.resetGroundedShortTerm"),
-        onRepairDreamingArtifacts: () =>
-          void confirmDreamingTask("doctor.memory.repairDreamingArtifacts", {
-            title: t("dreaming.scene.repairCache"),
-            message: t("dreaming.actions.confirmRepairDescription"),
-            confirmLabel: t("dreaming.scene.repairCache"),
-          }),
       },
-      toggle: {
-        open: pendingEnabled !== null,
-        enabling: pendingEnabled === true,
-        disabled: !canUpdateConfig,
-        onConfirm: confirmToggle,
-        onCancel: cancelToggle,
-        completion: toggleRequest?.pending ? undefined : toggleRequest?.promise,
-      } satisfies DreamingToggleConfirmationProps,
     };
   }
 
@@ -619,7 +387,9 @@ export function createAgentMemory(
         request.page = page;
         issued.resolve(page);
       } else {
-        issued.reject(new Error(t("dreaming.wiki.pageNotFound", { lookup: request.page.path })));
+        issued.reject(
+          new Error(t("memoryWikiPanel.wiki.pageNotFound", { lookup: request.page.path })),
+        );
       }
     } catch (error) {
       if (isCurrent()) {
@@ -633,26 +403,18 @@ export function createAgentMemory(
     }
   }
   const projection = projectMutableSource(context, read);
-  const diaryActionBusy = () => {
-    projection.revision();
-    return diaryRequest() === dreaming && diarySaving();
-  };
-  const diaryOutcome = createMemo(() => {
-    projection.revision();
-    return {
-      message: dreaming.dreamDiaryActionMessage,
-      archivePath: dreaming.dreamDiaryActionArchivePath,
-    };
-  });
-  function resourceRead<T>(key: DreamingResourceKey, readValue: (state: DreamingState) => T) {
+  function resourceRead<T>(
+    key: MemoryWikiPanelResourceKey,
+    readValue: (state: MemoryWikiPanelState) => T,
+  ) {
     const scope = createMemo(() => {
       projection.revision();
-      return dreaming.resourceReads[key] ? dreaming : null;
+      return memoryWikiPanel.resourceReads[key] ? memoryWikiPanel : null;
     });
     const scoped = createMemo(() => {
       const current = scope();
       if (!current) {
-        return () => ({ value: readValue(dreaming) });
+        return () => ({ value: readValue(memoryWikiPanel) });
       }
       const request = createMemo(() => {
         projection.revision();
@@ -681,28 +443,9 @@ export function createAgentMemory(
     return result.value;
   }
   const resourceReads = {
-    dreamingStatus: resourceRead("dreamingStatus", (state) => state.dreamingStatus),
-    dreamDiary: resourceRead("dreamDiary", (state) => state.dreamDiaryContent),
     wikiImportInsights: resourceRead("wikiImportInsights", (state) => state.wikiImportInsights),
     wikiOverview: resourceRead("wikiOverview", (state) => state.wikiOverview),
   };
-  const statusDataRead = createMemo(() => {
-    config.read();
-    const result = resolveConfiguredDreaming(currentConfigObject(context.runtimeConfig.state))
-      .engineOff
-      ? { value: null }
-      : resourceReads.dreamingStatus();
-    const status = result.value ?? readResource(result);
-    return {
-      shortTermCount: status?.shortTermCount ?? 0,
-      promotedCount: status?.promotedToday ?? 0,
-      phases: status?.phases,
-      shortTermEntries: status?.shortTermEntries ?? [],
-      promotedEntries: status?.promotedEntries ?? [],
-      nextCycle: resolveDreamingNextCycle(status),
-      timezone: status?.timezone ?? null,
-    };
-  });
   const wikiSource = createMemo(() => {
     projection.revision();
     return wikiPreview?.source ?? null;
@@ -721,26 +464,23 @@ export function createAgentMemory(
       active = false;
       publish = () => {};
       resetTransientState();
-      dreaming = createDreamingState();
+      memoryWikiPanel = createMemoryWikiPanelState();
       gateway.dispose();
     };
   });
   return {
     configOpening: () => {
       projection.revision();
-      return configOpening() && configOpenScope() === dreaming;
+      return configOpening() && configOpenScope() === memoryWikiPanel;
     },
-    diaryActionBusy,
-    diaryOutcome,
     loadResources,
-    setEnabled,
     view() {
       config.read();
       const model = projection.read();
       return {
         ...model,
-        dreaming: {
-          ...model.dreaming,
+        memoryWikiPanel: {
+          ...model.memoryWikiPanel,
           viewState,
           onViewStateChange: updateViewState,
         },

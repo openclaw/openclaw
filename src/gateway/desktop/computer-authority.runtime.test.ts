@@ -218,6 +218,9 @@ module.exports = {
       getConfig: () => config,
       getPluginRegistry: () => registry,
       hostDesktopService: {
+        assertAvailable: () => {},
+        assertComputerInputAllowed: () => {},
+        takeControl: () => {},
         reconcileRuntimePolicy: async () => {},
         observe: async () => {
           throw new Error("Unexpected desktop observer");

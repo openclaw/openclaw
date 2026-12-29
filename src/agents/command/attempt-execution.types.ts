@@ -78,6 +78,7 @@ export type AgentAttemptParams = Pick<
     onLifecycleGenerationChanged?: (lifecycleGeneration: string) => void;
     onCompactionAccounting?: RunEmbeddedAgentInternalParams["onCompactionAccounting"];
     onSuccessfulAuthProfile?: (selection: CommandMaintenanceProfiles) => void;
+    beforeRecoveryCompaction?: RunEmbeddedAgentInternalParams["beforeRecoveryCompaction"];
   };
 
 export type CommandMaintenanceProfiles = Pick<

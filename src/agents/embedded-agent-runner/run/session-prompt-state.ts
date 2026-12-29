@@ -9,12 +9,21 @@ import { getAgentRunContext, registerAgentRunContext } from "../../../infra/agen
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { adoptExecRequestSession } from "../../../infra/exec-request-context.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import type { CustomMessage } from "../../sessions/messages.js";
 import { appendSessionTranscriptNote } from "../../sessions/session-manager-write-admission.js";
-import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import {
+  persistedUserTurnKey,
+  TOOL_FAILURE_INSTRUCTION,
+  turnHoldsToolFailureInstruction,
+} from "../../tool-outcome-instructions.js";
 import type { AcceptedCompactionSuccessor } from "../compaction-successor.js";
 import { log } from "../logger.js";
-import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
+import { buildOutputLimitNoticeText } from "./incomplete-turn-recovery.js";
+import type {
+  CompactedTurnRetry,
+  RunEmbeddedAgentParamsWithSessionFile,
+} from "./internal-params.js";
 import {
   buildContextEngineCompactionSessionTarget,
   prepareInitialSessionWriter,
@@ -28,7 +37,7 @@ type ActivePrompt = {
   internal: boolean;
   replayCurrentTranscript?: EmbeddedRunAttemptParams["replayCurrentTranscript"];
   includeToolFailureInstruction?: true;
-  resumeAfterEngineCompaction?: true;
+  preserveActiveTurn?: true | CompactedTurnRetry;
   afterRepetition?: true;
 };
 
@@ -189,30 +198,41 @@ export async function createEmbeddedRunSessionPromptState(input: {
   const canReplayCurrentUserTurn = () => {
     const recorder = params.userTurnTranscriptRecorder;
     return (
-      !activePrompt.internal &&
-      activePrompt.persisted &&
-      recorder?.hasPersisted() === true &&
-      Boolean((recorder.getPersistedMessage?.() ?? recorder.message)?.idempotencyKey)
+      !activePrompt.internal && activePrompt.persisted && Boolean(persistedUserTurnKey(recorder))
     );
   };
   const continueTranscript = (options?: {
     unsettledTail?: boolean;
     includeToolFailureInstruction?: boolean;
     afterRepetition?: true;
+    transcript?: readonly AgentMessage[];
   }) => {
+    if (params.onContextEngineTurnCandidate) {
+      activePrompt.preserveActiveTurn = true;
+    }
     if (options?.includeToolFailureInstruction) {
       activePrompt.includeToolFailureInstruction = true;
     }
-    if (!options?.unsettledTail && canReplayCurrentUserTurn()) {
+    const question = params.clientConversation?.at(-1)?.entry.body;
+    const restoreClientPrompt =
+      question !== undefined &&
+      params.userTurnTranscriptRecorder?.getPersistedMessage?.()?.content === question;
+    if (!restoreClientPrompt && !options?.unsettledTail && canReplayCurrentUserTurn()) {
       activePrompt.replayCurrentTranscript = activePrompt.includeToolFailureInstruction
         ? "with_tool_failure_instruction"
         : true;
       return;
     }
-    activateInternalPrompt(
-      activePrompt.includeToolFailureInstruction
+    const instruction =
+      activePrompt.includeToolFailureInstruction &&
+      !turnHoldsToolFailureInstruction(
+        options?.transcript ?? [],
+        persistedUserTurnKey(params.userTurnTranscriptRecorder),
+      )
         ? `${TRANSCRIPT_CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
-        : TRANSCRIPT_CONTINUATION_PROMPT,
+        : TRANSCRIPT_CONTINUATION_PROMPT;
+    activateInternalPrompt(
+      restoreClientPrompt ? `${params.prompt}\n\n${instruction}` : instruction,
       options?.afterRepetition,
     );
   };
@@ -286,11 +306,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
       const note: CustomMessage = {
         role: "custom",
         customType: "incomplete-tool-call",
-        content:
-          (toolCallId
-            ? `Runtime notice: The tool call ${JSON.stringify(toolCallId.slice(0, 200))} was cut off at the provider's output limit (max_output_tokens) and was not executed. Split the remaining work into smaller tool calls with shorter arguments only if the original request allows continuing that work. `
-            : "Runtime notice: The model response reached the provider's output limit (max_output_tokens) before producing an answer. Continue with a shorter response and smaller tool calls only if the original request allows continuing that work. ") +
-          "Use recorded tool results to determine what completed, and do not repeat completed actions. Inspect state only for actions whose outcomes are unknown.",
+        content: buildOutputLimitNoticeText(toolCallId),
         display: false,
         details: { reason: "max_output_tokens", ...(toolCallId ? { toolCallId } : {}) },
         timestamp: Date.now(),
@@ -335,8 +351,11 @@ export async function createEmbeddedRunSessionPromptState(input: {
     activateInternalPrompt,
     activateCompactionContinuation,
     clearCompactionContinuation,
-    markOwnedTranscriptRetry: () => {
+    markOwnedTranscriptRetry: (retry?: CompactedTurnRetry) => {
       settleOwnedTranscriptProjection = true;
+      if (retry && activePrompt.preserveActiveTurn) {
+        activePrompt.preserveActiveTurn = retry;
+      }
     },
     settleOwnedTranscriptProjection: async (
       target: AgentRunSessionTarget | undefined,
@@ -355,6 +374,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
       includeToolFailureInstruction?: boolean;
       afterRepetition?: true;
       messages?: NonNullable<EmbeddedRunAttemptParams["continuation"]>["messages"];
+      transcript?: readonly AgentMessage[];
     }) => {
       if (params.modelRun === true || params.promptMode === "none") {
         return;

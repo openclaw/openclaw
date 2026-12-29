@@ -11,141 +11,314 @@ import {
   readlinkSync,
   realpathSync,
   statSync,
+  statfsSync,
   symlinkSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { ANCHOR_PREFIX, assertDependencyTarget } from "./cache-lifetime.mjs";
 
-// Recovery runs from the current trusted wrapper, under its actual PR lock.
-// The retained anchor is data; its own materializer still owns package selection.
-if (process.argv[2] === "--recover") {
+export function assertDependencyInstallSpace(directory) {
+  const required = 8n * 1024n ** 3n;
+  let available;
   try {
-    await recover();
-  } catch (error) {
-    console.error(`Tooling recovery refused: ${error.message}`);
-    process.exit(1);
+    const { bavail, bsize } = statfsSync(directory, { bigint: true });
+    if (typeof bavail !== "bigint" || typeof bsize !== "bigint" || bavail < 0n || bsize <= 0n) {
+      throw new Error("Invalid filesystem capacity");
+    }
+    available = bavail * bsize;
+  } catch (cause) {
+    throw Object.assign(
+      new Error(
+        `Cannot determine disk space for dependency installation at ${directory}. Check the volume before preparing dependencies.`,
+        { cause },
+      ),
+      { code: "ERR_DEPENDENCY_INSTALL_SPACE" },
+    );
   }
-  process.exit(0);
+  if (available < required) {
+    throw Object.assign(
+      new Error(
+        `Insufficient disk space for dependency installation at ${directory}: ${available} bytes available, ${required} required (4 GiB setup plus 4 GiB reserve). Free space or use a matching installed tooling root.`,
+      ),
+      { code: "ERR_DEPENDENCY_INSTALL_SPACE" },
+    );
+  }
 }
 
-const manifestPath = join(dirname(process.argv[3]), "package.json");
-const manifest = existsSync(manifestPath)
-  ? JSON.parse(readFileSync(manifestPath, "utf8"))
-  : undefined;
-const markdownManifestPath = join(dirname(manifestPath), "packages/markdown-core/package.json");
-const markdownManifest = existsSync(markdownManifestPath)
-  ? JSON.parse(readFileSync(markdownManifestPath, "utf8"))
-  : undefined;
-const markdownDependencies = markdownManifest
-  ? [
-      "mdast-util-from-markdown",
-      "mdast-util-gfm-table",
-      "micromark",
-      "micromark-extension-gfm-table",
-    ]
-  : [];
-// Anchors without a package manifest need only these tooling pins.
-const dependencies = [
-  "tsx",
-  "zod",
-  "minimatch",
-  "yaml",
-  ...(manifest
-    ? [
-        "@openclaw/fs-safe",
-        "@openclaw/proc-safe",
-        "@openclaw/proxyline",
-        "acorn",
-        "chalk",
-        "commander",
-        "croner",
-        "dotenv",
-        "entities",
-        "execa",
-        "hosted-git-info",
-        "import-meta-resolve",
-        "ipaddr.js",
-        "jiti",
-        "json5",
-        "kysely",
-        ...markdownDependencies,
-        "p-map",
-        "partial-json",
-        "semver",
-        "string-width",
-        "tsdown",
-        "tslog",
-        "typebox",
-        "typescript",
-        "undici",
-        "ws",
-      ]
-    : []),
-].map((dependency) => {
-  const link = join(process.argv[3], dependency);
-  // An older parent or the current supervisor may already have pinned this package.
-  // Preserve that installation even if canonical aliases change during the run.
-  const present = lstatSync(link, { throwIfNoEntry: false });
-  const workspace = markdownDependencies.includes(dependency)
-    ? "packages/markdown-core"
-    : undefined;
-  const installedPath = present
-    ? link
-    : join(
-        workspace ? join(dirname(process.argv[2]), workspace, "node_modules") : process.argv[2],
-        dependency,
-      );
-  const inspectInstalled = (operation) => {
-    try {
-      return operation();
-    } catch {
-      console.error(
-        `Cannot resolve installed scripts/pr dependency '${dependency}' at ${installedPath}.`,
-      );
-      console.error(
-        "The current trusted wrapper can materialize this anchor’s frozen dependencies; retry from current main or select a matching OPENCLAW_PR_TOOLING_ROOT.",
-      );
-      // Only dependency drift permits the parent to prepare a frozen installation.
-      return process.exit(78);
-    }
-  };
-  const target = inspectInstalled(() => realpathSync(installedPath));
-  // Lifetime rejection is not dependency drift. Stop before reading package
-  // contents, preserving the owner's reason instead of authorizing an install.
-  assertDependencyTarget(target, process.argv[3]);
-  return inspectInstalled(() => {
-    if (!statSync(target).isDirectory()) {
-      throw new Error("not a package directory");
-    }
-    const dependencyManifest = workspace ? markdownManifest : manifest;
-    const expectedVersion =
-      dependencyManifest?.dependencies?.[dependency] ??
-      dependencyManifest?.devDependencies?.[dependency];
-    const installedVersion = JSON.parse(readFileSync(join(target, "package.json"), "utf8")).version;
-    if (manifest && (!expectedVersion || installedVersion !== expectedVersion)) {
-      console.error(
-        `Installed scripts/pr dependency '${dependency}' has version ${installedVersion}; the trust anchor requires ${expectedVersion}.`,
-      );
-      throw new Error("dependency version mismatch");
-    }
-    return { dependency, target, present };
-  });
-});
-mkdirSync(process.argv[3], { recursive: true });
-for (const { dependency, target, present } of dependencies) {
-  if (present) {
-    continue;
+function installManifest(readBlob, oid, field) {
+  const limit = 1024 * 1024;
+  const bytes = readBlob(oid, limit);
+  if (
+    bytes.length > limit ||
+    createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") !== oid
+  ) {
+    return undefined;
   }
-  // Native junctions avoid Git Bash copying package directories on Windows.
-  const link = join(process.argv[3], dependency);
-  mkdirSync(dirname(link), { recursive: true });
-  symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+  const manifest = JSON.parse(bytes.toString("utf8"));
+  if (!bytes.equals(Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`))) {
+    return undefined;
+  }
+  if (field === "testCommands") {
+    for (const [name, command] of Object.entries(manifest.scripts)) {
+      if (/^test(?::|$)/u.test(name)) {
+        if (typeof command !== "string") {
+          return undefined;
+        }
+        manifest.scripts[name] = "";
+      }
+    }
+  } else if (field === "staticAssets") {
+    const assets = manifest.openclaw.build.staticAssets;
+    if (
+      !Array.isArray(assets) ||
+      !assets.every(
+        (entry) =>
+          typeof entry.source === "string" &&
+          typeof entry.output === "string" &&
+          Object.keys(entry).length === 2,
+      )
+    ) {
+      return undefined;
+    }
+    manifest.openclaw.build.staticAssets = [];
+  } else {
+    return undefined;
+  }
+  return JSON.stringify(manifest);
+}
+
+function matchesInstallAudit(inputs, audit, readBlob) {
+  const matches = (rows) =>
+    createHash("sha256").update(rows.join("\0")).digest("hex") === audit.auditSha256;
+  if (matches(inputs)) {
+    return true;
+  }
+  if (!audit.manifestMetadata || !readBlob) {
+    return false;
+  }
+  const changed = [];
+  const original = inputs.map((row) => {
+    const match = /^100644 blob ([a-f0-9]{40})\t((?:.*\/)?package\.json)$/u.exec(row);
+    const pin = match && audit.manifestMetadata[match[2]];
+    if (!pin || pin.blob === match[1] || !/^[a-f0-9]{40}$/u.test(pin.blob)) {
+      return row;
+    }
+    changed.push([match[1], pin]);
+    return `100644 blob ${pin.blob}\t${match[2]}`;
+  });
+  if (!changed.length || !matches(original)) {
+    return false;
+  }
+  try {
+    return changed.every(([oid, pin]) => {
+      const before = installManifest(readBlob, pin.blob, pin.field);
+      return before !== undefined && before === installManifest(readBlob, oid, pin.field);
+    });
+  } catch {
+    return false;
+  }
+}
+
+export function projectDependencyInputs(rows, audit, readBlob) {
+  const names = rows.map((row) => row.slice(row.indexOf("\t") + 1));
+  const directory = (path) => `${path.toLowerCase()}/`;
+  const files = new Set();
+  for (const path of audit.files) {
+    const name = path.toLowerCase();
+    files.add(name);
+    if (name.endsWith(".ts")) {
+      files.add(`${name.slice(0, -3)}.js`);
+    }
+  }
+  const directories = audit.directories.map(directory);
+  const isNativeInput = (relativePath) => {
+    const firstEntry = /^.*?\.(?:ts|mts|mjs|js|json)(?=\/|$)/is.exec(relativePath);
+    return firstEntry !== null && !/\.(?:test|spec)\./.test(firstEntry[0]);
+  };
+  const validators = (audit.validatorDirectories ?? []).map(directory);
+  const codeInputs = [...files, ...directories, ...validators];
+  const generated = (audit.generated ?? []).map(directory);
+  for (const prefix of generated) {
+    for (const slash of prefix.matchAll(/\//gu)) {
+      files.add(prefix.slice(0, slash.index));
+    }
+  }
+  let inputs = rows.filter((row, index) => {
+    const path = names[index];
+    const name = path.toLowerCase();
+    return (
+      files.has(name) ||
+      name === "pnpm-lock.yaml" ||
+      name.startsWith("patches/") ||
+      /(?:^|\/)node_modules(?:\/|$)/.test(name) ||
+      /(?:^|\/)(?:package\.json|\.npmrc|\.pnpmfile\.[cm]js|pnpm-workspace\.yaml)$/.test(name) ||
+      (name.endsWith("/tsconfig.json") &&
+        codeInputs.some((input) => input.startsWith(name.slice(0, -"tsconfig.json".length)))) ||
+      generated.some((prefix) => name.startsWith(prefix)) ||
+      directories.some(
+        (prefix) => name.startsWith(prefix) && isNativeInput(path.slice(prefix.length)),
+      ) ||
+      (validators.some((prefix) => name.startsWith(prefix)) &&
+        /\.[cm]?[jt]s$/.test(name) &&
+        !/\.test\.[^./]+$/.test(path))
+    );
+  });
+  let audited = false;
+  if (audit.auditSha256 && !inputs.some((row) => row.startsWith("120000 "))) {
+    const candidate = inputs.filter((row) => {
+      const path = row.slice(row.indexOf("\t") + 1);
+      if (path !== "patches/README.md" && path !== "patches/.gitkeep") {
+        return true;
+      }
+      const name = path.toLowerCase();
+      return (
+        !row.startsWith("100644 blob ") ||
+        files.has(name) ||
+        inputs.some((other) => other !== row && other.toLowerCase().endsWith("\t" + name))
+      );
+    });
+    if (matchesInstallAudit(candidate, audit, readBlob)) {
+      inputs = candidate;
+      audited = true;
+    } else if (candidate.length !== inputs.length) {
+      audited = matchesInstallAudit(inputs, audit, readBlob);
+    }
+  }
+  const present = (path) => {
+    const prefix = `${path}/`;
+    return names.some((name) => name === path || name.startsWith(prefix));
+  };
+  return {
+    inputs,
+    audited,
+    presence: audit.presence.map(present),
+    hasDist: names.some((name) => /^dist(?:\/|$)/iu.test(name)),
+  };
+}
+
+async function materializeDependencies() {
+  const { assertDependencyTarget } = await import("./cache-lifetime.mjs");
+  const manifestPath = join(dirname(process.argv[3]), "package.json");
+  const manifest = existsSync(manifestPath)
+    ? JSON.parse(readFileSync(manifestPath, "utf8"))
+    : undefined;
+  const markdownManifestPath = join(dirname(manifestPath), "packages/markdown-core/package.json");
+  const markdownManifest = existsSync(markdownManifestPath)
+    ? JSON.parse(readFileSync(markdownManifestPath, "utf8"))
+    : undefined;
+  const markdownDependencies = markdownManifest
+    ? [
+        "mdast-util-from-markdown",
+        "mdast-util-gfm-table",
+        "micromark",
+        "micromark-extension-gfm-table",
+      ]
+    : [];
+  // Anchors without a package manifest need only these tooling pins.
+  const dependencies = [
+    "tsx",
+    "zod",
+    "minimatch",
+    "yaml",
+    ...(manifest
+      ? [
+          "@openclaw/fs-safe",
+          "@openclaw/proc-safe",
+          "@openclaw/proxyline",
+          "acorn",
+          "chalk",
+          "commander",
+          "croner",
+          "dotenv",
+          "entities",
+          "execa",
+          "hosted-git-info",
+          "import-meta-resolve",
+          "ipaddr.js",
+          "jiti",
+          "json5",
+          "kysely",
+          ...markdownDependencies,
+          "p-map",
+          "partial-json",
+          "semver",
+          "string-width",
+          "tsdown",
+          "tslog",
+          "typebox",
+          "typescript",
+          "undici",
+          "ws",
+        ]
+      : []),
+  ].map((dependency) => {
+    const link = join(process.argv[3], dependency);
+    // An older parent or the current supervisor may already have pinned this package.
+    // Preserve that installation even if canonical aliases change during the run.
+    const present = lstatSync(link, { throwIfNoEntry: false });
+    const workspace = markdownDependencies.includes(dependency)
+      ? "packages/markdown-core"
+      : undefined;
+    const installedPath = present
+      ? link
+      : join(
+          workspace ? join(dirname(process.argv[2]), workspace, "node_modules") : process.argv[2],
+          dependency,
+        );
+    const inspectInstalled = (operation) => {
+      try {
+        return operation();
+      } catch {
+        console.error(
+          `Cannot resolve installed scripts/pr dependency '${dependency}' at ${installedPath}.`,
+        );
+        console.error(
+          "The current trusted wrapper can materialize this anchor’s frozen dependencies; retry from current main or select a matching OPENCLAW_PR_TOOLING_ROOT.",
+        );
+        // Only dependency drift permits the parent to prepare a frozen installation.
+        return process.exit(78);
+      }
+    };
+    const target = inspectInstalled(() => realpathSync(installedPath));
+    // Lifetime rejection is not dependency drift. Stop before reading package
+    // contents, preserving the owner's reason instead of authorizing an install.
+    assertDependencyTarget(target, process.argv[3]);
+    return inspectInstalled(() => {
+      if (!statSync(target).isDirectory()) {
+        throw new Error("not a package directory");
+      }
+      const dependencyManifest = workspace ? markdownManifest : manifest;
+      const expectedVersion =
+        dependencyManifest?.dependencies?.[dependency] ??
+        dependencyManifest?.devDependencies?.[dependency];
+      const installedVersion = JSON.parse(
+        readFileSync(join(target, "package.json"), "utf8"),
+      ).version;
+      if (manifest && (!expectedVersion || installedVersion !== expectedVersion)) {
+        console.error(
+          `Installed scripts/pr dependency '${dependency}' has version ${installedVersion}; the trust anchor requires ${expectedVersion}.`,
+        );
+        throw new Error("dependency version mismatch");
+      }
+      return { dependency, target, present };
+    });
+  });
+  mkdirSync(process.argv[3], { recursive: true });
+  for (const { dependency, target, present } of dependencies) {
+    if (present) {
+      continue;
+    }
+    // Native junctions avoid Git Bash copying package directories on Windows.
+    const link = join(process.argv[3], dependency);
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+  }
 }
 
 async function recover() {
+  const { ANCHOR_PREFIX } = await import("./cache-lifetime.mjs");
   const [pr, planPath, planSha, repo, lockRef, lockOid] = process.argv.slice(3);
   const fail = (message) => {
     throw new Error(message);
@@ -509,4 +682,19 @@ async function recover() {
     installed: replacement[""],
     packages: names.length,
   });
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Recovery runs from the current trusted wrapper, under its actual PR lock.
+  // The retained anchor is data; its own materializer still owns package selection.
+  if (process.argv[2] === "--recover") {
+    try {
+      await recover();
+    } catch (error) {
+      console.error(`Tooling recovery refused: ${error.message}`);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
+  await materializeDependencies();
 }

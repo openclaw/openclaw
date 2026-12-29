@@ -39,7 +39,6 @@ const mocks = vi.hoisted(() => ({
   isSystemdUnitActive: vi
     .fn<typeof import("../daemon/systemd-exec.js").isSystemdUnitActive>()
     .mockResolvedValue({ ok: true, value: false }),
-  uninstallLegacySystemdUnits: vi.fn().mockResolvedValue([]),
   execLaunchctl: vi.fn(),
   findSystemdGatewayInstallation: vi.fn().mockResolvedValue({ kind: "none" }),
   isSystemUnitActiveAndEnabled: vi.fn().mockResolvedValue(false),
@@ -84,9 +83,9 @@ vi.mock("../daemon/service.js", () => ({
     restart: mocks.restart,
   }),
 }));
-vi.mock("../daemon/systemd.js", () => ({
+vi.mock("../daemon/systemd.js", async (original) => ({
+  ...(await original<typeof import("../daemon/systemd.js")>()),
   isSystemdUnitActive: mocks.isSystemdUnitActive,
-  uninstallLegacySystemdUnits: mocks.uninstallLegacySystemdUnits,
   findSystemdGatewayInstallation: mocks.findSystemdGatewayInstallation,
   isSystemUnitActiveAndEnabled: mocks.isSystemUnitActiveAndEnabled,
   uninstallUserSystemdGatewayUnit: mocks.uninstallUserSystemdGatewayUnit,

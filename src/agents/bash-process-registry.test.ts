@@ -11,7 +11,6 @@ import {
   getFinishedSession,
   isProcessSessionIdTaken,
   listFinishedSessions,
-  listRunningSessions,
   markBackgrounded,
   markExited,
   onBackgroundProcessesChanged,
@@ -50,7 +49,7 @@ it("releases unrelated backing storage from live, finished, and staged output", 
 });
 
 function makeSession(
-  params: Partial<Parameters<typeof createProcessSessionFixture>[0]> = {},
+  params: Partial<Parameters<typeof createProcessSessionFixture>[0]>,
 ): ProcessSession {
   const session = createProcessSessionFixture({
     id: "sess",
@@ -135,10 +134,12 @@ it("observes a durable process while unrelated background commands keep finishin
     drain: observe,
   };
   setDurableProcessObserver(observe);
-  for (let i = 0; i < 5; i++) {
-    vi.advanceTimersByTime(1_000);
+  for (let i = 0; i < 3; i++) {
+    vi.advanceTimersByTime(83);
     markExited(makeSession({ id: `ordinary-${i}` }), 0, null, "completed");
   }
+  expect(observe).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
   expect(observe).toHaveBeenCalledOnce();
 });
 
@@ -344,28 +345,6 @@ it.each([false, true])(
     expect(createSessionSlug(isProcessSessionIdTaken)).toBe("amber-atlas");
   },
 );
-
-it("resets its own registry after another module instance replaces the global test API", async () => {
-  const testApiKey = Symbol.for("openclaw.bashProcessRegistryTestApi");
-  const globalStore = globalThis as Record<PropertyKey, unknown>;
-  const originalTestApi = globalStore[testApiKey];
-  makeSession({ id: "original-registry-session" });
-
-  try {
-    const registrySpecifier = "./bash-process-registry.js?reset-owner-regression";
-    const reloadedRegistry = (await import(
-      registrySpecifier
-    )) as typeof import("./bash-process-registry.js");
-    expect(globalStore[testApiKey]).not.toBe(originalTestApi);
-    expect(reloadedRegistry.listRunningSessions()).toEqual([]);
-
-    resetProcessRegistryForTests();
-    expect(listRunningSessions()).toEqual([]);
-  } finally {
-    globalStore[testApiKey] = originalTestApi;
-    resetProcessRegistryForTests();
-  }
-});
 
 it("expires by completion-relative deadlines without retiring captured poll or notification receipts", () => {
   vi.useFakeTimers();

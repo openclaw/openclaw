@@ -4,6 +4,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { resolveStateDir } from "../config/paths.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { isWSL } from "../infra/wsl.js";
 import { EXEC_CGROUP_CONTROLLERS } from "../process/linux-exec-cgroup-controllers.js";
 import { parseKeyValueOutput } from "./runtime-parse.js";
 import {
@@ -52,11 +53,11 @@ type UnitDirective = { section: string; key: string; value: string };
 async function missingExecControllers(
   group: string,
   required: readonly string[] = EXEC_CGROUP_CONTROLLERS,
-) {
+): Promise<string[] | undefined> {
   const file = path.join("/sys/fs/cgroup", group, "cgroup.controllers");
   const contents = await fs.readFile(file, "utf8").catch(() => undefined);
   if (contents === undefined) {
-    return [];
+    return undefined;
   }
   const available = contents.trim().split(/\s+/u);
   return required.filter((controller) => !available.includes(controller));
@@ -323,7 +324,7 @@ export async function auditSystemdUnit(
   const managerUnit = userManager && path.posix.basename(userManager);
   const missing =
     !nodeService && entries?.activestate === "active" && group
-      ? await missingExecControllers(group)
+      ? ((await missingExecControllers(group)) ?? [])
       : [];
   const needsSettings = !hasDelegation || parsed.delegateSubgroup !== "gateway";
   if (!nodeService && (needsSettings || missing.length)) {
@@ -331,8 +332,11 @@ export async function auditSystemdUnit(
       entries &&
       parsed.delegateSubgroup === undefined &&
       parseSystemdUnit(directives).delegateSubgroup === "gateway";
-    const upstream =
-      missing.length && userManager ? await missingExecControllers(userManager, missing) : [];
+    const managerControllers =
+      missing.length && userManager
+        ? await missingExecControllers(userManager, missing)
+        : undefined;
+    const upstream = managerControllers ?? [];
     const advice = [];
     if (missing.length) {
       advice.push(
@@ -341,11 +345,13 @@ export async function auditSystemdUnit(
     }
     if (upstream.length) {
       advice.push(
-        `${managerUnit} lacks ${upstream.join(", ")}. A Gateway service drop-in cannot supply them. Check host controller support and delegation to the user manager.`,
+        `${managerUnit} lacks ${upstream.join(", ")}. A Gateway service drop-in cannot supply them. Check host controller support and enclosing slice policy. On stock Ubuntu, if the packaged user manager omits io, add a system-level drop-in at /etc/systemd/system/${managerUnit}.d/override.conf with [Service] Delegate=pids memory cpu io. Run sudo systemctl daemon-reload and recheck delegation. If the controller is still absent despite host support and the new policy, reboot during planned downtime.`,
       );
     } else if (missing.length && !needsSettings) {
       advice.push(
-        "Inspect controller delegation in the service, its enclosing slices, and the user manager rather than reinstalling the Gateway.",
+        managerControllers
+          ? `${managerUnit} lists ${missing.join(", ")}, but the Gateway service does not. If you just changed delegation, run systemctl --user daemon-reexec, then restart the Gateway. Otherwise, or if the controller is still missing, inspect the Gateway unit and enclosing slices for controller restrictions such as DisableControllers=.`
+          : "Inspect controller delegation in the service, its enclosing slices, and the user manager rather than reinstalling the Gateway.",
       );
     }
     if (hostUpgrade) {
@@ -390,9 +396,12 @@ export async function auditSystemdUnit(
       hostTimeout > 0 &&
       hostTimeout < SYSTEMD_DEFAULT_STOP_TIMEOUT_MS
     ) {
+      const wslAdvice = (await isWSL())
+        ? " On WSL 2.6.2+, also set initTimeout under [boot] in /etc/wsl.conf to match TimeoutStopSec in milliseconds (default 10000). Windows may stop the VM sooner."
+        : "";
       issues.push({
         code: SYSTEMD_SERVICE_AUDIT_CODES.systemdUserManagerStopTimeout,
-        message: `Host shutdown or reboot limits the Gateway drain to ${hostTimeout / 1_000}s; set TimeoutStopSec=90 or longer in /etc/systemd/system/${managerUnit}.d/zz-openclaw-stop-timeout.conf (330 preserves the full drain). Reinstalling the Gateway cannot change this host setting.`,
+        message: `Host shutdown or reboot limits the Gateway drain to ${hostTimeout / 1_000}s; set TimeoutStopSec=90 or longer in /etc/systemd/system/${managerUnit}.d/zz-openclaw-stop-timeout.conf (330 preserves the full drain).${wslAdvice} Reinstalling the Gateway cannot change this host setting.`,
         detail: `${managerUnit}: ${hostTimeout / 1_000}s (system manager)`,
         level: "recommended",
         repair: "host",

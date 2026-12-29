@@ -351,7 +351,7 @@ export function acquireGatewayOwnerLease(params: {
       {
         env,
         path: databasePath,
-        sealOnClose: operation === "release",
+        retireOnClose: operation === "release",
         singleStatement: operation === "release" ? true : undefined,
       },
     );

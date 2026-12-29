@@ -18,6 +18,61 @@ function firstModel(row: Record<string, unknown>) {
 }
 
 describe("live discovery vendor token-limit fields", () => {
+  it("keeps the last equally ranked chat metadata and reconciles audio across duplicates", () => {
+    const id = "duplicated";
+    const rows = [
+      { id, mode: "chat", display_name: "First", input_modalities: ["text"] },
+      { id, mode: "embedding", display_name: "Embedding" },
+      { id, mode: "chat", display_name: "Last", input_modalities: ["text", "audio"] },
+      { id, display_name: "Unspecified" },
+    ];
+    const models = buildOpenAICompatibleLiveModels(rows, {
+      ...fallback,
+      api: "openai-completions",
+    });
+    expect(models).toMatchObject([
+      { id, name: "Last", inference: { chat: true, audioInput: false } },
+    ]);
+    expect(models[0]?.input).not.toContain("audio");
+  });
+
+  it.each([false, true])(
+    "selects the same eligible deployment for reversed account duplicates %s",
+    (reverse) => {
+      const id = "routed";
+      const rows = [
+        {
+          id,
+          mode: "chat",
+          max_input_tokens: 8192,
+          max_completion_tokens: 4096,
+          parameterCount: 7_000_000_000,
+        },
+        {
+          id,
+          mode: "chat",
+          max_input_tokens: 8192,
+          model_info: { max_output_tokens: 2048 },
+          parameterCount: 14_000_000_000,
+        },
+        { id, mode: "chat", max_input_tokens: 16384, model_info: { max_output_tokens: 1024 } },
+        { id, mode: "embedding", max_input_tokens: 256, max_output_tokens: 64 },
+        { id, mode: "chat", max_input_tokens: 128, max_output_tokens: 32, enabled: false },
+      ];
+      const models = buildOpenAICompatibleLiveModels(
+        reverse ? rows.toReversed() : rows,
+        fallback,
+        undefined,
+        undefined,
+        "account",
+      );
+      expect(models).toHaveLength(1);
+      expect(models[0]).toMatchObject({ id, contextWindow: 8192, maxTokens: 1024 });
+      expect(models[0]?.inference?.chat).not.toBe(false);
+      expect(models[0]).not.toHaveProperty("parameterCount");
+    },
+  );
+
   it("fills an omitted seed window from the matching live row", () => {
     const [model] = buildOpenAICompatibleLiveModels(
       [{ id: "transport-only", object: "model", context_window: 262_144 }],

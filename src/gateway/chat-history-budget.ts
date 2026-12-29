@@ -18,6 +18,8 @@ import {
 import { logLargePayload } from "../logging/diagnostic-payload.js";
 import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
 import type { InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
+import { nativeReplyPrefix } from "./chat-native-reply.js";
+import { isWakeStartEvent } from "./chat-wake-start.js";
 import { SerializedJsonArray, SerializedJsonField } from "./serialized-json.js";
 import { readChatHistoryMessageId } from "./session-history-tail.js";
 
@@ -221,7 +223,7 @@ type InFlightRunBudget = {
   messagesBytes?: number;
   maxBytes: number;
   preambleSource?: TranscriptPreambleSource;
-  onPreambleBudgetMiss?: (minimumSnapshotBytes: number, source: TranscriptPreambleSource) => void;
+  onBudgetMiss?: (minimumSnapshotBytes: number, miss: "wake" | TranscriptPreambleSource) => void;
 };
 
 export function boundInFlightRunSnapshotForChatHistory(
@@ -245,12 +247,12 @@ export function boundInFlightRunSnapshotForChatHistory(
       : bounded;
   const retainIfWithinBudget = (
     candidate: InFlightRunSnapshot,
-    source?: TranscriptPreambleSource,
+    miss?: "wake" | TranscriptPreambleSource,
   ): boolean => {
     const { bytes, json } = stringifyJsonWithUtf8Bytes(candidate);
     if (!(messagesBytes + bytes <= params.maxBytes)) {
-      if (source) {
-        params.onPreambleBudgetMiss?.(bytes, source);
+      if (miss) {
+        params.onBudgetMiss?.(bytes, miss);
       }
       return false;
     }
@@ -258,33 +260,46 @@ export function boundInFlightRunSnapshotForChatHistory(
     boundedJson = json;
     return true;
   };
-  const retried = params.preambleSource
-    ? evictedPreamble(params.snapshot, 0, params.messages, params.preambleSource)
-    : undefined;
+  const native = nativeReplyPrefix(params.snapshot, params.messages);
+  const retried =
+    native ??
+    (params.preambleSource
+      ? evictedPreamble(params.snapshot, 0, params.messages, params.preambleSource)
+      : undefined);
   const full = retried ? { ...params.snapshot, ...retried.wire } : params.snapshot;
-  if (retainIfWithinBudget(full)) {
+  // A short native reply can cost fewer bytes than its row reference.
+  if (retainIfWithinBudget(full) || (native && retainIfWithinBudget(params.snapshot))) {
     return reply();
   }
-  const minimum: InFlightRunSnapshot = {
+  let minimum: InFlightRunSnapshot = {
     runId: params.snapshot.runId,
     text: "",
     ...(params.snapshot.events ? { events: [] } : {}),
     ...(params.snapshot.plan ? { plan: { steps: [] } } : {}),
   };
   bounded = minimum;
+  const wakeStart = params.snapshot.events?.find(isWakeStartEvent);
+  if (wakeStart && retainIfWithinBudget({ ...minimum, events: [wakeStart] }, "wake")) {
+    minimum = bounded;
+  }
 
   if (params.snapshot.startedAt !== undefined) {
     retainIfWithinBudget({ ...bounded, startedAt: params.snapshot.startedAt });
   }
 
+  let retainedEvents = 0;
   if (params.snapshot.events) {
     const events = params.snapshot.events;
     let start = 0;
     let end = events.length;
     let middle = 0;
     while (start < end) {
-      if (retainIfWithinBudget({ ...bounded, events: events.slice(middle) })) {
+      const retained = events.filter(
+        (event, index) => index >= middle || minimum.events?.includes(event),
+      );
+      if (retainIfWithinBudget({ ...bounded, events: retained })) {
         end = middle;
+        retainedEvents = events.length - middle;
       } else {
         start = middle + 1;
       }
@@ -298,8 +313,7 @@ export function boundInFlightRunSnapshotForChatHistory(
 
   let completeTail = !params.snapshot.text;
   if (params.snapshot.text) {
-    const preamble =
-      retried ?? evictedPreamble(params.snapshot, bounded.events?.length ?? 0, params.messages);
+    const preamble = retried ?? evictedPreamble(params.snapshot, retainedEvents, params.messages);
     if (!preamble) {
       completeTail = retainIfWithinBudget({ ...bounded, text: params.snapshot.text });
     } else if (retainIfWithinBudget({ ...bounded, ...preamble.wire })) {
@@ -307,7 +321,9 @@ export function boundInFlightRunSnapshotForChatHistory(
     } else {
       const { text, textFromMessage } = preamble.wire;
       const receipt = { ...minimum, textFromMessage };
-      completeTail = retainIfWithinBudget({ ...receipt, text });
+      completeTail =
+        retainIfWithinBudget({ ...receipt, text }) ||
+        (native !== undefined && retainIfWithinBudget({ ...minimum, text: params.snapshot.text }));
       if (!completeTail && !retainIfWithinBudget({ ...bounded, textFromMessage })) {
         retainIfWithinBudget(receipt, preamble.source);
       }

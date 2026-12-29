@@ -1,4 +1,3 @@
-
 .sw-library,
 .sw-detail {
   --sw-tone: color-mix(in srgb, var(--text) 4.5%, transparent);

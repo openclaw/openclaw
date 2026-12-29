@@ -40,6 +40,7 @@ export function isHistoricalSessionSqliteMigrationIssue(issue: DoctorSessionSqli
     issue.code === "historical_duplicate_settled" ||
     issue.code === "retained_plugin_receipt_superseded" ||
     issue.code === "retained_empty_transcript_superseded" ||
-    issue.code === "retained_plugin_source_index_rebuilt"
+    issue.code === "retained_plugin_source_index_rebuilt" ||
+    issue.code === "transcript_filename_mismatch"
   );
 }

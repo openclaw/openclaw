@@ -23,6 +23,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { resolveBootstrapFilesForRun } from "./bootstrap-files.js";
 import { registerWorkspaceBootstrapTests } from "./workspace-bootstrap.test-utils.js";
 import * as workspaceFilesystem from "./workspace-filesystem.js";
 import { LEGACY_WORKSPACE_ATTESTATION_HEADER } from "./workspace-legacy-state.js";
@@ -239,6 +240,34 @@ it("refuses to re-seed a future-attested workspace after only generated remnants
   await replaceWorkspace({ [AGENTS]: generatedAgents });
   await expectWorkspaceVanished(ensureWorkspace());
   await expectPathMissing(workspacePath(BOOTSTRAP));
+});
+
+it.each([
+  [AGENTS, /## Memory\n[\s\S]*?(?=## Tools\n)/u],
+  [USER, /, and keep history in `memory\/`/u],
+] as const)("preserves edits to %s after moving file guidance", async (name, rule) => {
+  await ensureWorkspace();
+  const current = await readWorkspaceFile(name);
+  const stock = await fs.readFile(
+    new URL(`../../test/fixtures/workspace-v2026.12.11/stock-${name}`, import.meta.url),
+    "utf8",
+  );
+  const promptFile = async () =>
+    (await resolveBootstrapFilesForRun({ workspaceDir: tempDir })).find((f) => f.name === name);
+  await writeWorkspaceFile(name, stock);
+  await fs.unlink(workspacePath(BOOTSTRAP));
+  const hashes = new Map((await readWorkspaceStateSnapshot(tempDir)).attestation!.generatedHashes);
+  hashes.set(name, createHash("sha256").update(stock).digest("hex"));
+  await attest(hashes);
+  expect(await fileDiffersFromTemplate(tempDir, name)).toBe(false);
+  expect((await promptFile())?.content).toBe(current);
+  expect(await readWorkspaceFile(name)).toBe(stock);
+  const edited = stock.replace(rule, "");
+  await writeWorkspaceFile(name, edited);
+  await ensureWorkspace();
+  expect(await fileDiffersFromTemplate(tempDir, name)).toBe(true);
+  expect((await promptFile())?.content).toBe(edited);
+  expect(current).not.toMatch(/memory\/|MEMORY\.md/u);
 });
 
 it("accepts attested historical AGENTS.md while ignoring retired generated hashes", async () => {
@@ -779,6 +808,17 @@ describe.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
   () => {
     afterEach(async () => {
       await fs.chmod(tempDir, 0o700);
+    });
+
+    it("reports unreadable instructions when the workspace can be listed but not searched", async () => {
+      await fs.chmod(tempDir, 0o444);
+      await expect(fs.readdir(tempDir)).resolves.toEqual([]);
+      await expect(readWorkspaceFile(AGENTS)).rejects.toMatchObject({ code: "EACCES" });
+
+      const files = await loadWorkspaceBootstrapFiles(tempDir, [AGENTS, USER]);
+      expect(files).toMatchObject([
+        { name: AGENTS, missing: false, content: expect.stringContaining("[UNREADABLE:") },
+      ]);
     });
 
     it.each([

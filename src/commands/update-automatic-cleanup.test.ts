@@ -10,6 +10,8 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import { automaticallyCleanUpdateRecovery } from "../cli/update-cli/automatic-cleanup.js";
 import { prepareUpdateCommandTerminalResult } from "../cli/update-cli/update-command-terminal.js";
+import { upsertSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { finalizeRestartUpdateRun } from "../gateway/server-restart-update-run.js";
 import { cleanupGatewayUpdateRecovery } from "../gateway/update-automatic-cleanup.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
@@ -40,6 +42,8 @@ import { updateRunWarningMessages } from "../infra/update-run-step.js";
 import * as updateRunWrites from "../infra/update-run-write.async.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { defaultRuntime } from "../runtime.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import {
@@ -48,7 +52,10 @@ import {
 } from "./doctor-migration-backup-artifacts.js";
 import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
 import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.js";
-import { useDoctorSessionSqliteTestFixture } from "./doctor-session-sqlite.test-support.js";
+import {
+  runPublicSessionSqlite,
+  useDoctorSessionSqliteTestFixture,
+} from "./doctor-session-sqlite.test-support.js";
 import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
 import { cleanupCompletedUpdateRecovery } from "./update-automatic-cleanup.js";
 import {
@@ -135,18 +142,42 @@ function verifyHealthy(runId: string) {
     { env },
   );
 }
-async function recoveryFixture() {
-  const fixture = await createVerifiedRecoveryStore();
+async function recoveryFixture(beforeImport?: Parameters<typeof createVerifiedRecoveryStore>[1]) {
+  const fixture = await createVerifiedRecoveryStore(undefined, beforeImport);
   env = fixture.store.env;
   stateDir = fixture.store.stateDir;
   return fixture;
 }
-function originalBytes(fixture: Awaited<ReturnType<typeof recoveryFixture>>) {
+type RecoveryFixture = Awaited<ReturnType<typeof recoveryFixture>>;
+function acquireCurrentGateway() {
+  return acquireGatewayStateOwner({
+    databasePath: resolveOpenClawStateSqlitePath(env),
+    payload: {
+      pid: process.pid,
+      createdAt: new Date().toISOString(),
+      configPath: env.OPENCLAW_CONFIG_PATH!,
+      role: "gateway",
+      processNamespace: readGatewayLockProcessNamespace(),
+    },
+  });
+}
+function hasPendingClaim(fixture: RecoveryFixture) {
+  return fixture.target.completedMoves.some((move) => {
+    const disposal = readSessionSqliteMigrationManifest(
+      fixture.manifestPath,
+    )!.targets[0]!.completedMoves.find((current) => current.archivePath === move.archivePath)
+      ?.artifact?.disposal;
+    return disposal?.state === "pending-disposal" && fs.existsSync(disposal.claimPath);
+  });
+}
+function originalBytes(fixture: RecoveryFixture, kind?: "protected" | "retirable") {
   return new Map(
-    fixture.target.completedMoves.map((move) => [
-      move.archivePath,
-      fs.readFileSync(move.archivePath),
-    ]),
+    fixture.target.completedMoves
+      .filter((move) => {
+        const protectedMove = move.artifact?.classification === "protected";
+        return kind === undefined || protectedMove === (kind === "protected");
+      })
+      .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
   );
 }
 function expectOriginals(originals: Map<string, Buffer>) {
@@ -304,8 +335,8 @@ it("keeps a pre-reboot original when its destination was restored as a new file"
   fs.renameSync(`${source}.restored`, source);
   finishUpdateRun(start(now + 60_000), { status: "succeeded" }, { env });
   expect((await cleanUp())(backup)).toMatchObject({
-    outcome: "blocked",
-    reason: "destination-verification-failed",
+    outcome: "protected",
+    reason: "destination-replaced",
   });
   expectBytesEqual(fs.readFileSync(backup), original, backup);
   const recorded = readSessionSqliteMigrationManifest(manifestPath)!.targets[0]!.databaseIdentity!;
@@ -408,16 +439,8 @@ it("runs retirement in the owning Gateway worker while retaining pending recover
 
 it("allows its current Gateway owner to mutate a recovery destination during retirement", async () => {
   const fixture = await recoveryFixture();
-  const originals = new Map(
-    fixture.target.completedMoves
-      .filter((move) => move.artifact?.classification !== "protected")
-      .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
-  );
-  const protectedOriginals = new Map(
-    fixture.target.completedMoves
-      .filter((move) => move.artifact?.classification === "protected")
-      .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
-  );
+  const originals = originalBytes(fixture, "retirable");
+  const protectedOriginals = originalBytes(fixture, "protected");
   fs.writeFileSync(
     fixture.store.configPath,
     `${JSON.stringify({ agents: { defaults: { workspace: "/existing-workspace" } } })}\n`,
@@ -434,26 +457,11 @@ it("allows its current Gateway owner to mutate a recovery destination during ret
   }
   const { runId } = capturedRun(now, "succeeded");
   await closeOpenClawStateDatabaseAsync();
-  const owner = acquireGatewayStateOwner({
-    databasePath: resolveOpenClawStateSqlitePath(env),
-    payload: {
-      pid: process.pid,
-      createdAt: new Date().toISOString(),
-      configPath: env.OPENCLAW_CONFIG_PATH!,
-      role: "gateway",
-      processNamespace: readGatewayLockProcessNamespace(),
-    },
-  });
+  const owner = acquireCurrentGateway();
   let mutated = false;
   try {
     const result = await cleanupGatewayUpdateRecovery(runId, env, () => {
-      const claimed = fixture.target.completedMoves.some((move) => {
-        const disposal = readSessionSqliteMigrationManifest(
-          fixture.manifestPath,
-        )!.targets[0]!.completedMoves.find((current) => current.archivePath === move.archivePath)
-          ?.artifact?.disposal;
-        return disposal?.state === "pending-disposal" && fs.existsSync(disposal.claimPath);
-      });
+      const claimed = hasPendingClaim(fixture);
       if (!mutated && claimed) {
         using database = new DatabaseSync(fixture.target.sqlitePath);
         database.exec(
@@ -493,16 +501,7 @@ it("keeps retiring when its current Gateway owner writes during a destination ch
     .map((move) => move.archivePath);
   const { runId } = capturedRun(now, "succeeded");
   await closeOpenClawStateDatabaseAsync();
-  const owner = acquireGatewayStateOwner({
-    databasePath: resolveOpenClawStateSqlitePath(env),
-    payload: {
-      pid: process.pid,
-      createdAt: new Date().toISOString(),
-      configPath: env.OPENCLAW_CONFIG_PATH!,
-      role: "gateway",
-      processNamespace: readGatewayLockProcessNamespace(),
-    },
-  });
+  const owner = acquireCurrentGateway();
   const lstat = fs.lstatSync;
   let writes = 0;
   vi.spyOn(fs, "lstatSync").mockImplementation(((file: fs.PathLike, options?: fs.StatOptions) => {
@@ -527,33 +526,14 @@ it("keeps retiring when its current Gateway owner writes during a destination ch
 
 it("stops owned retirement when its recovery destination file is replaced", async () => {
   const fixture = await recoveryFixture();
-  const originals = new Map(
-    fixture.target.completedMoves
-      .filter((move) => move.artifact?.classification !== "protected")
-      .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
-  );
+  const originals = originalBytes(fixture, "retirable");
   const { runId } = capturedRun(now, "succeeded");
   await closeOpenClawStateDatabaseAsync();
-  const owner = acquireGatewayStateOwner({
-    databasePath: resolveOpenClawStateSqlitePath(env),
-    payload: {
-      pid: process.pid,
-      createdAt: new Date().toISOString(),
-      configPath: env.OPENCLAW_CONFIG_PATH!,
-      role: "gateway",
-      processNamespace: readGatewayLockProcessNamespace(),
-    },
-  });
+  const owner = acquireCurrentGateway();
   let replaced = false;
   try {
     const result = await cleanupGatewayUpdateRecovery(runId, env, () => {
-      const claimed = fixture.target.completedMoves.some((move) => {
-        const disposal = readSessionSqliteMigrationManifest(
-          fixture.manifestPath,
-        )!.targets[0]!.completedMoves.find((current) => current.archivePath === move.archivePath)
-          ?.artifact?.disposal;
-        return disposal?.state === "pending-disposal" && fs.existsSync(disposal.claimPath);
-      });
+      const claimed = hasPendingClaim(fixture);
       if (!replaced && claimed) {
         const replacement = `${fixture.target.sqlitePath}.replacement`;
         fs.copyFileSync(fixture.target.sqlitePath, replacement);
@@ -585,27 +565,12 @@ it.each(["before-first-effect", "claim-publication", "first-unlink"] as const)(
   "stops migration-original retirement when its physical owner is replaced after %s",
   async (phase) => {
     const fixture = await recoveryFixture();
-    const originals = new Map(
-      fixture.target.completedMoves
-        .filter((move) => move.artifact?.classification !== "protected")
-        .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
-    );
+    const originals = originalBytes(fixture, "retirable");
     expect(originals.size).toBe(2);
     const { runId, directory: current } = capturedRun(now, "succeeded");
     await closeOpenClawStateDatabaseAsync();
-    const acquire = () =>
-      acquireGatewayStateOwner({
-        databasePath: resolveOpenClawStateSqlitePath(env),
-        payload: {
-          pid: process.pid,
-          createdAt: new Date().toISOString(),
-          configPath: env.OPENCLAW_CONFIG_PATH!,
-          role: "gateway",
-          processNamespace: readGatewayLockProcessNamespace(),
-        },
-      });
-    const originalOwner = acquire();
-    let successor: ReturnType<typeof acquire> | undefined;
+    const originalOwner = acquireCurrentGateway();
+    let successor: ReturnType<typeof acquireCurrentGateway> | undefined;
     const moves = () =>
       readSessionSqliteMigrationManifest(fixture.manifestPath)!.targets[0]!.completedMoves.filter(
         (move) => originals.has(move.archivePath),
@@ -633,7 +598,7 @@ it.each(["before-first-effect", "claim-publication", "first-unlink"] as const)(
             : remaining().length < originals.size);
         if (!successor && reached) {
           originalOwner.release();
-          successor = acquire();
+          successor = acquireCurrentGateway();
         }
       });
       expect(successor, JSON.stringify(result)).toBeDefined();
@@ -981,3 +946,109 @@ it.each([false, true])(
     ).toBe(true);
   },
 );
+
+const openAgentDatabase = async () => {
+  openOpenClawAgentDatabase({ agentId: "main", env });
+};
+const addChat = (sessionId: string) => async (storePath: string) => {
+  await upsertSessionEntryCore(
+    { agentId: "main", sessionKey: "agent:main:main", storePath, env },
+    { sessionId, updatedAt: now },
+  );
+};
+const recreateChat = async (storePath: string) => {
+  const scope = { agentId: "main", sessionKey: "agent:main:main", storePath, env };
+  await addChat("session-1")(storePath);
+  await appendTranscriptMessage(
+    { ...scope, sessionId: "session-1" },
+    { message: { role: "user", content: "new" } },
+  );
+};
+const rolledBackDatabases = [
+  { state: "an empty database", rebuild: openAgentDatabase },
+  { state: "only a new chat", rebuild: addChat("chat-after-rollback") },
+  { state: "only some of the chats", rebuild: addChat("session-1") },
+  {
+    state: "the only chat recreated under its old ID",
+    rebuild: recreateChat,
+    beforeImport: undefined,
+  },
+];
+const cleanupCases = ["automatic", "explicit"].flatMap((mode) =>
+  rolledBackDatabases.map((database) => ({ mode, state: database.state, database })),
+);
+it.each(cleanupCases)(
+  "$mode cleanup keeps every imported original when a rollback leaves $state",
+  async ({ mode, database }) => {
+    const fixture = await recoveryFixture(
+      "beforeImport" in database ? database.beforeImport : addSecondLegacyChat,
+    );
+    const originals = originalBytes(fixture);
+    await closeOpenClawAgentDatabasesAsync();
+    for (const suffix of ["", "-wal", "-shm"]) {
+      fs.rmSync(`${fixture.target.sqlitePath}${suffix}`, { force: true });
+    }
+    await database.rebuild(fixture.target.storePath);
+    await closeOpenClawAgentDatabasesAsync();
+    expect(fs.existsSync(fixture.target.sqlitePath)).toBe(true);
+
+    if (mode === "automatic") {
+      const { runId } = capturedRun(now);
+      verifyHealthy(runId);
+      await complete(runId, now + 1);
+    } else {
+      const item = (await cleanUp())(fixture.archivePath);
+      expect(item).toMatchObject({ outcome: "protected", reason: "chats-not-in-database" });
+      expect(item?.detail).toContain("Chats you deleted are counted too.");
+    }
+
+    expectOriginals(originals);
+    await closeOpenClawStateDatabaseAsync();
+    const restored = await runPublicSessionSqlite(fixture.store, "restore");
+    expect(restored.exitCode, JSON.stringify(restored.report.targets)).toBe(0);
+    expect(fs.existsSync(fixture.store.transcriptPath)).toBe(true);
+  },
+);
+it("still removes an imported original after its chat continued", async () => {
+  const fixture = await recoveryFixture();
+  await appendTranscriptMessage(
+    {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "session-1",
+      storePath: fixture.target.storePath,
+      env,
+    },
+    { message: { role: "user", content: "continued" } },
+  );
+  await closeOpenClawAgentDatabasesAsync();
+  const { runId } = capturedRun(now);
+  verifyHealthy(runId);
+  await complete(runId, now + 1);
+  expect(fs.existsSync(fixture.archivePath)).toBe(false);
+});
+it("keeps imported originals when the agent database cannot be read", async () => {
+  const fixture = await recoveryFixture();
+  const originals = originalBytes(fixture);
+  await closeOpenClawAgentDatabasesAsync();
+  for (const suffix of ["-wal", "-shm"]) {
+    fs.rmSync(`${fixture.target.sqlitePath}${suffix}`, { force: true });
+  }
+  fs.writeFileSync(fixture.target.sqlitePath, "not a database");
+  expect((await cleanUp())(fixture.archivePath)?.outcome).not.toBe("removed");
+  expectOriginals(originals);
+});
+function addSecondLegacyChat(store: RecoveryFixture["store"]) {
+  const entries = JSON.parse(fs.readFileSync(store.storePath, "utf8"));
+  entries["agent:main:second"] = {
+    ...entries["agent:main:main"],
+    sessionId: "session-2",
+    sessionFile: "session-2.jsonl",
+  };
+  fs.writeFileSync(store.storePath, JSON.stringify(entries));
+  fs.writeFileSync(
+    path.join(path.dirname(store.storePath), "session-2.jsonl"),
+    fs.readFileSync(store.transcriptPath, "utf8").replaceAll("session-1", "session-2"),
+    { mode: 0o600 },
+  );
+}

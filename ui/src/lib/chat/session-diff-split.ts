@@ -5,7 +5,7 @@ export type SessionSplitDiffRow =
   | { kind: "pair"; left?: DiffLine; right?: DiffLine }
   | { kind: "span"; line: DiffLine };
 
-export type DiffChangeRange = { from: number; to: number };
+type DiffChangeRange = { from: number; to: number };
 
 const MAX_PAIR_CELLS = 4096;
 const PAIR_WORK_BUDGET = 262144;

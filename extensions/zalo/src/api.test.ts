@@ -82,18 +82,6 @@ function createOkFetcher() {
   return vi.fn<ZaloFetch>(async () => new Response(JSON.stringify({ ok: true, result: {} })));
 }
 
-async function expectPostJsonRequest(run: (token: string, fetcher: ZaloFetch) => Promise<unknown>) {
-  const fetcher = createOkFetcher();
-  await run("test-token", fetcher);
-  expect(fetcher).toHaveBeenCalledTimes(1);
-  const [, init] = expectDefined(fetcher.mock.calls[0], "Zalo request");
-  if (!init) {
-    throw new Error("expected Zalo request init");
-  }
-  expect(init.method).toBe("POST");
-  expect(init.headers).toEqual({ "Content-Type": "application/json" });
-}
-
 describe("Zalo API request methods", () => {
   it.each([false, true])(
     "rechecks the send caller after effect preparation (retired=%s)",
@@ -179,12 +167,16 @@ describe("Zalo API request methods", () => {
     ).rejects.toThrow(expectedError);
   });
 
-  it("uses POST for getWebhookInfo", async () => {
-    await expectPostJsonRequest(getWebhookInfo);
-  });
-
-  it("keeps POST for deleteWebhook", async () => {
-    await expectPostJsonRequest(deleteWebhook);
+  it.each([
+    ["getWebhookInfo", getWebhookInfo],
+    ["deleteWebhook", deleteWebhook],
+  ] as const)("uses POST for %s", async (_method, run) => {
+    const fetcher = createOkFetcher();
+    await run("test-token", fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const init = expectDefined(fetcher.mock.calls[0]?.[1], "Zalo request init");
+    expect(init.method).toBe("POST");
+    expect(init.headers).toEqual({ "Content-Type": "application/json" });
   });
 
   it("keeps the default request deadline active while reading a hanging send response body", async () => {
@@ -226,41 +218,31 @@ describe("Zalo API request methods", () => {
   });
 
   it("caps oversized sendChatAction timeouts before scheduling the timer", async () => {
-    const setTimeoutMock = vi.spyOn(globalThis, "setTimeout");
-    try {
-      const fetcher = vi.fn<ZaloFetch>(
-        async () => new Response(JSON.stringify({ ok: true, result: {} })),
-      );
+    using setTimeoutMock = vi.spyOn(globalThis, "setTimeout");
+    const fetcher = createOkFetcher();
 
-      await sendChatAction(
-        "test-token",
-        {
-          chat_id: "chat-123",
-          action: "typing",
-        },
-        fetcher,
-        MAX_TIMER_TIMEOUT_MS + 1_000_000,
-      );
+    await sendChatAction(
+      "test-token",
+      {
+        chat_id: "chat-123",
+        action: "typing",
+      },
+      fetcher,
+      MAX_TIMER_TIMEOUT_MS + 1_000_000,
+    );
 
-      expect(setTimeoutMock).toHaveBeenCalledWith(expect.any(Function), MAX_TIMER_TIMEOUT_MS);
-    } finally {
-      setTimeoutMock.mockRestore();
-    }
+    expect(setTimeoutMock).toHaveBeenCalledWith(expect.any(Function), MAX_TIMER_TIMEOUT_MS);
   });
 
   it("keeps getUpdates on the long-poll request timeout", async () => {
-    const setTimeoutMock = vi.spyOn(globalThis, "setTimeout");
-    try {
-      const fetcher = createOkFetcher();
+    using setTimeoutMock = vi.spyOn(globalThis, "setTimeout");
+    const fetcher = createOkFetcher();
 
-      await getUpdates("test-token", { timeout: 45 }, fetcher);
+    await getUpdates("test-token", { timeout: 45 }, fetcher);
 
-      expect(setTimeoutMock).toHaveBeenCalledWith(expect.any(Function), 50_000);
-      const [, init] = expectDefined(fetcher.mock.calls[0], "Zalo getUpdates request");
-      expect(init?.body).toBe(JSON.stringify({ timeout: "45" }));
-    } finally {
-      setTimeoutMock.mockRestore();
-    }
+    expect(setTimeoutMock).toHaveBeenCalledWith(expect.any(Function), 50_000);
+    const [, init] = expectDefined(fetcher.mock.calls[0], "Zalo getUpdates request");
+    expect(init?.body).toBe(JSON.stringify({ timeout: "45" }));
   });
 
   it("keeps URL-only photo sends past the default and bounds the media window", async () => {

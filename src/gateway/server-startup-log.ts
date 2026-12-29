@@ -11,6 +11,7 @@ import {
 } from "../agents/model-thinking-default-core.js";
 import { resolveThinkingDefault } from "../agents/model-thinking-default.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatGatewayNodePrefixStartupWarning } from "../daemon/node-version-prefix.js";
 import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
@@ -20,6 +21,7 @@ import {
 } from "../infra/bun-sqlite-library.js";
 import { resolveExecutableFromPathEnv } from "../infra/executable-path.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../infra/worker-cpu.js";
 import { getWorkerComputeCapacity } from "../infra/worker-task-capacity.js";
@@ -51,7 +53,7 @@ export async function logGatewayStartup(params: {
     });
   } else {
     params.log.info(
-      "agent model: not configured (choose one in Settings → Models or run `openclaw models set <provider/model>`)",
+      `agent model: not configured (choose one in Settings → Models or run \`${formatRecoveryCommand("openclaw models set <provider/model>", params.env)}\`)`,
     );
   }
   const startupDurationMs =
@@ -73,9 +75,10 @@ export async function logGatewayStartup(params: {
       { useCache: false },
     );
     if (cliPath) {
+      const cliEntry = await realpathOrResolve(cliPath);
       const [gatewayRoot, cli] = await Promise.all([
         resolveOpenClawPackageRoot({ moduleUrl: import.meta.url }),
-        summarizeGatewayServiceLayout({ programArguments: [cliPath, "gateway"] }),
+        summarizeGatewayServiceLayout({ programArguments: [cliEntry, "gateway"] }),
       ]);
       if (
         gatewayRoot &&

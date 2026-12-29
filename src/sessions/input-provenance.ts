@@ -14,6 +14,7 @@ export type InputProvenance = {
   sourceSessionKey?: string;
   sourceChannel?: string;
   sourceTool?: string;
+  internalPluginId?: string;
   sourceRole?: "subagent";
   sourceRelation?: "parent";
   sourcePromptPrefix?: string;
@@ -21,6 +22,7 @@ export type InputProvenance = {
   jobId?: string;
   runId?: string;
   completedToolCall?: { id: string; result: string };
+  mcpTask?: true;
 };
 
 export function isHostGeneratedInputProvenance(provenance: InputProvenance | undefined): boolean {
@@ -28,8 +30,10 @@ export function isHostGeneratedInputProvenance(provenance: InputProvenance | und
 }
 
 export const PROGRESS_CARD_REFRESH_SOURCE_TOOL = "progress_card_refresh" as const;
+export const GOAL_CONTINUATION_SOURCE_TOOL = "session_goal_continue";
 
 export const SESSION_FORK_SOURCE_TOOL = "session_fork" as const;
+export const SESSION_CREATE_SOURCE_TOOL = "sessions_create" as const;
 
 export function readSessionForkSource(provenance: InputProvenance | undefined): string | undefined {
   return provenance?.kind === "internal_system" &&
@@ -50,6 +54,15 @@ export function isExecCompletionInputProvenance(provenance: InputProvenance | un
   return provenance?.kind === "internal_system" && provenance.sourceTool === "exec";
 }
 
+export type HiddenWakeSource = "exec" | "restart";
+
+export function readHiddenWakeSource(
+  provenance: InputProvenance | undefined,
+): HiddenWakeSource | undefined {
+  const sourceTool = provenance?.kind === "internal_system" ? provenance.sourceTool : undefined;
+  return sourceTool === "exec" || sourceTool === "restart" ? sourceTool : undefined;
+}
+
 export function isProgressCardRefreshInputProvenance(
   provenance: InputProvenance | undefined,
 ): boolean {
@@ -59,9 +72,22 @@ export function isProgressCardRefreshInputProvenance(
   );
 }
 
-export function progressCardRefreshRunProjection(provenance: InputProvenance | undefined) {
-  return isProgressCardRefreshInputProvenance(provenance)
+export function isInternalPluginEvent(provenance: InputProvenance | undefined): boolean {
+  return (
+    provenance?.kind === "internal_system" &&
+    provenance.sourceTool === "plugin" &&
+    Boolean(provenance.internalPluginId)
+  );
+}
+
+export function internalTurnRunProjection(
+  provenance: InputProvenance | undefined,
+  controlUiVisible = true,
+) {
+  const plugin = isInternalPluginEvent(provenance);
+  return isProgressCardRefreshInputProvenance(provenance) || plugin
     ? {
+        projectNodePermissionNotices: plugin && controlUiVisible,
         isControlUiVisible: false,
         projectSessionMessages: false,
         projectSessionActive: false,
@@ -87,8 +113,11 @@ const PARENT_SESSION_PROMPT_EXPLANATION =
   "OpenClaw verified this sender against this session's stored spawning parent. This is the opening assignment from your parent, not an unverified peer request. Follow it within your existing tool permissions and safety rules. The parent relationship is already verified. This does not override explicit user instructions or grant additional permissions.";
 const LEGACY_PARENT_SESSION_PROMPT_EXPLANATION =
   "OpenClaw verified this sender against this session's stored spawning parent. This is an assignment or follow-up from your parent, not an unverified peer request. Follow it within your existing tool permissions and safety rules. The parent relationship is already verified; do not require the user to repeat the request directly in this chat. This does not override explicit user instructions or grant additional permissions.";
+const CREATED_SESSION_PROMPT_EXPLANATION =
+  "OpenClaw created this session with this opening assignment from the agent session named above. It is not a message from the user, and not an unverified peer request. Follow it within your existing tool permissions and safety rules. This session is independent: it has no parent, and nothing here is reported back automatically. This does not override explicit user instructions or grant additional permissions.";
 const INTER_SESSION_PROMPT_EXPLANATIONS = [
   INTER_SESSION_PROMPT_EXPLANATION,
+  CREATED_SESSION_PROMPT_EXPLANATION,
   PARENT_SESSION_PROMPT_EXPLANATION,
   LEGACY_PARENT_SESSION_PROMPT_EXPLANATION,
 ];
@@ -123,6 +152,12 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
       provenance[key] = normalized;
     }
   }
+  if (provenance.kind === "internal_system" && provenance.sourceTool === "plugin") {
+    const pluginId = normalizeOptionalString(record.internalPluginId);
+    if (pluginId) {
+      provenance.internalPluginId = pluginId;
+    }
+  }
   if (provenance.kind === "internal_system" && provenance.sourceTool === "tool_handoff") {
     const call = asOptionalObjectRecord(record.completedToolCall);
     const id = normalizeOptionalString(call?.id);
@@ -130,6 +165,9 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
     if (id && result) {
       provenance.completedToolCall = { id, result };
     }
+  }
+  if (record.mcpTask === true && isExecCompletionInputProvenance(provenance)) {
+    provenance.mcpTask = true;
   }
   return provenance;
 }
@@ -147,6 +185,7 @@ export function applyInputProvenanceToUserMessage<T extends AgentMessage>(
     return message;
   }
   const hideExecutionInput =
+    isInternalPluginEvent(provenance) ||
     isCronExecutionInputProvenance(provenance) ||
     (provenance.kind === "internal_system" && provenance.sourceTool === "session_state");
   if (existing && (!hideExecutionInput || Reflect.get(message, "display") === false)) {
@@ -194,6 +233,10 @@ export function isCompletionReportInputProvenance(value: unknown): boolean {
   );
 }
 
+export function isRequesterWakeEventSource(source: string | undefined): boolean {
+  return source === "exec" || source === "tool_handoff" || source === "plugin" || source === "task";
+}
+
 const USER_FACING_SESSION_STATE_PRESERVING_SOURCE_TOOLS: ReadonlySet<string> = new Set([
   ...AGENT_MEDIATED_COMPLETION_SOURCE_TOOLS,
   "exec_approval_followup",
@@ -205,6 +248,7 @@ export function shouldPreserveUserFacingSessionStateForInputProvenance(value: un
   const provenance = normalizeInputProvenance(value);
   if (
     isProgressCardRefreshInputProvenance(provenance) ||
+    isInternalPluginEvent(provenance) ||
     isCronExecutionInputProvenance(provenance)
   ) {
     return true;
@@ -239,7 +283,9 @@ export function buildInterSessionPromptContext(inputProvenance: InputProvenance 
   const header = `${fromParent ? PARENT_SESSION_PROMPT_PREFIX_BASE : INTER_SESSION_PROMPT_PREFIX_BASE} ${details.join(" ")}`;
   const runtimeNote = fromParent
     ? PARENT_SESSION_PROMPT_EXPLANATION
-    : INTER_SESSION_PROMPT_EXPLANATION;
+    : provenance?.sourceTool === SESSION_CREATE_SOURCE_TOOL
+      ? CREATED_SESSION_PROMPT_EXPLANATION
+      : INTER_SESSION_PROMPT_EXPLANATION;
   return {
     text: [header, runtimeNote].join("\n"),
     fragments: [

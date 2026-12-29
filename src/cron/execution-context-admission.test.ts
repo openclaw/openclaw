@@ -1,6 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
+import { isConversationToolAllowed } from "../agents/conversation-tool-policy-pipeline.js";
 import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
@@ -31,7 +33,9 @@ vi.mock("../config/sessions/session-delivery-generation.js", async (importOrigin
   prepareLeaseFacts: (input: unknown) => prepareSessionGenerationFacts(input),
 }));
 
-const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
+const { admitScheduledOccurrence, resolveCronJobToolPolicyContext } =
+  await import("./execution-context-admission.js");
+const { markCronJobActive, resetCronActiveJobs } = await import("./active-jobs.js");
 const { prepareCronRunAdmission } = await import("./run-admission.js");
 const { readScheduledMemoryParent, readScheduledToolTargets, resolveScheduledRunMemoryReceipt } =
   await import("./execution-context-registry.js");
@@ -87,6 +91,8 @@ beforeEach(() => {
   generationRelease.mockReset();
   generationAssert.mockReset();
 });
+
+afterEach(resetCronActiveJobs);
 
 const LINKED_JOB = {
   owner: { agentId: "main", sessionKey: PARENT_KEY, accountId: "default" },
@@ -242,6 +248,9 @@ describe("admitScheduledOccurrence", () => {
       const profile = ensureProfileForEmail("scheduled-requester@example.test");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const stored = job({ ...LINKED_JOB, ownerProfileId: profile.id });
+      // An admin role is the owner on every entry its agents allow; a role that does not allow the
+      // job's agent refuses the occurrence; a member role and an untiered install keep the answer
+      // they had before admission decided it.
       for (const [assigned, roles, expected] of [
         [
           "admin",
@@ -253,11 +262,12 @@ describe("admitScheduledOccurrence", () => {
         [
           "member",
           {},
-          { status: "fail", error: expect.stringContaining("original Gateway access") },
+          { status: "ready", facts: { authority: { owner: true, basis: "profile-role" } } },
         ],
       ] as const) {
         setUserProfileRole(profile.id, assigned);
         setRuntimeConfigSnapshot(roles);
+        const marker = markCronJobActive(stored.id);
         const occurrence = await admitScheduledOccurrence({
           cfg: roles,
           job: stored,
@@ -265,7 +275,132 @@ describe("admitScheduledOccurrence", () => {
           trigger: "cron",
         });
         try {
+          const admitted = occurrence.admitRequester({ agentId: "main" });
+          if (expected.status === "fail") {
+            await expect(admitted).rejects.toThrow('agent "main"');
+          } else {
+            await expect(admitted).resolves.toBeUndefined();
+            expect(marker?.operatorProfileId).toBe(profile.id);
+          }
           expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject(expected);
+        } finally {
+          occurrence.release();
+        }
+      }
+    }));
+
+  it("limits a run to the tools of the owner it is admitted as", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      readSessionEntryInWorker.mockResolvedValue({
+        sessionId: "parent-session",
+        lifecycleRevision: "rev-1",
+      });
+      const [alice, bob] = ["alice", "bob"].map(
+        (name) => ensureProfileForEmail(`${name}@example.test`).id,
+      ) as [string, string];
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const role = (scopes: GatewayOperatorRoleDefinition["scopes"]) => ({
+        scopes,
+        agents: "*" as const,
+        sessions: { others: "none" as const },
+      });
+      const limits = {
+        tools: {
+          toolsBySender: { [`id:${bob}`]: { deny: ["exec"] }, "*": { deny: ["exec"] } },
+        },
+      } satisfies OpenClawConfig;
+      const withRoles = {
+        ...limits,
+        gateway: {
+          roles: {
+            default: "member",
+            definitions: {
+              admin: role(["operator.admin"]),
+              member: role(["operator.read", "operator.write"]),
+            },
+          },
+        },
+      } satisfies OpenClawConfig;
+      const madeBy = (id: string) => ({
+        ownerProfileId: id,
+        createdActor: { type: "human", source: "profile", id } as const,
+      });
+      const signedInAsAdmin = (profileId: string) => {
+        const operatorSource = createTestCronOperatorSource(PARENT_KEY);
+        Object.assign(operatorSource.source.snapshot, { profileId, scopes: ["operator.admin"] });
+        return { operatorSource };
+      };
+      const restored = (owner: boolean) => ({
+        ...RESTORED_OPERATOR,
+        profileId: alice,
+        grant: decideTurnGrant(owner ? ["operator.admin"] : ["operator.write"]),
+      });
+      const cases: [
+        string,
+        OpenClawConfig,
+        "admin" | "member",
+        Partial<CronStoredJob>,
+        AdmittedRunOperatorAuthority | undefined,
+        boolean,
+      ][] = [
+        ["named member", withRoles, "member", madeBy(bob), undefined, false],
+        ["member under the wildcard", withRoles, "member", madeBy(alice), undefined, false],
+        ["administrator", withRoles, "admin", madeBy(alice), undefined, true],
+        [
+          "sign-in saved as an administrator, now a member",
+          withRoles,
+          "member",
+          { ...madeBy(alice), ...signedInAsAdmin(alice) },
+          restored(false),
+          false,
+        ],
+        [
+          "sign-in restored as an administrator",
+          withRoles,
+          "admin",
+          { ...madeBy(alice), ...signedInAsAdmin(alice) },
+          restored(true),
+          true,
+        ],
+        ["Gateway without roles", limits, "member", madeBy(bob), undefined, true],
+        ["no limits", {}, "member", madeBy(bob), undefined, true],
+      ];
+      for (const [name, cfg, assigned, recorded, operatorAuthority, allowed] of cases) {
+        setUserProfileRole(alice, assigned);
+        setRuntimeConfigSnapshot(cfg);
+        const stored = job({
+          scheduledToolPolicy: { version: 1, mode: "trusted" },
+          ...recorded,
+          payload: { kind: "agentTurn", message: "work", toolsAllow: ["exec", "read"] },
+        });
+        const occurrence = await admitScheduledOccurrence({
+          cfg,
+          job: stored,
+          agentId: "main",
+          trigger: "cron",
+        });
+        try {
+          const minted = await occurrence.mint({
+            ...RUN,
+            cfg,
+            toolsAllow: ["exec", "read"],
+            operatorAuthority,
+          });
+          expect(minted.result.status, name).toBe("ready");
+          const profile = resolveConversationCapabilityProfile({
+            config: cfg,
+            agentId: "main",
+            sessionKey: RUN.runSessionKey,
+            scheduledToolPolicy: resolveCronJobToolPolicyContext(
+              stored,
+              ["exec", "read"],
+              occurrence.ownerSender?.(),
+            ),
+          });
+          const permitted = ["exec", "read"].filter((tool) =>
+            isConversationToolAllowed(profile, tool),
+          );
+          expect(permitted, name).toEqual(allowed ? ["exec", "read"] : ["read"]);
         } finally {
           occurrence.release();
         }
@@ -328,6 +463,7 @@ describe("admitScheduledOccurrence", () => {
       machineOwned.occurrence.release();
       for (const [cfg, toolsAllow, expected] of cases) {
         setRuntimeConfigSnapshot(cfg);
+        const marker = markCronJobActive(stored.id);
         const occurrence = await admitScheduledOccurrence({
           cfg,
           job: stored,
@@ -335,9 +471,11 @@ describe("admitScheduledOccurrence", () => {
           trigger: "cron",
         });
         try {
-          expect((await occurrence.mint({ ...RUN, cfg, toolsAllow })).result).toMatchObject(
-            expected,
-          );
+          const minted = await occurrence.mint({ ...RUN, cfg, toolsAllow });
+          expect(minted.result).toMatchObject(expected);
+          if (toolsAllow[0] === "sessions_history") {
+            expect(marker?.operatorProfileId).toBe(profile.id);
+          }
         } finally {
           occurrence.release();
         }
@@ -456,7 +594,7 @@ describe("admitScheduledOccurrence", () => {
         scheduledExecution: minted,
       }),
     ).toThrow(
-      "I did not run this automation. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
+      "This automation did not run. Its conversation is unavailable. Recreate the automation from a chat that still has access.",
     );
     expect(prepareSessionGenerationFacts).not.toHaveBeenCalled();
   });
@@ -607,7 +745,7 @@ describe("occurrence pause", () => {
     expect(prepareSessionGenerationFacts).not.toHaveBeenCalled();
   });
 
-  it("pauses when the parent's bound worktree is gone", async () => {
+  it("binds a run to its parent when the worktree needs restoring", async () => {
     readSessionEntryInWorker.mockResolvedValue({
       sessionId: "parent-session",
       lifecycleRevision: "rev-1",
@@ -615,10 +753,10 @@ describe("occurrence pause", () => {
       spawnedCwd: "/nonexistent/openclaw-test-worktree",
     });
     const occurrence = await admit(linked);
-    expect(occurrence.pause).toEqual({
-      reason: "worktree-missing",
-      parentSessionKey: PARENT_KEY,
-      worktreePath: "/nonexistent/openclaw-test-worktree",
+    expect(occurrence.pause).toBeUndefined();
+    expect(occurrence.childParent?.binding).toMatchObject({
+      sessionKey: PARENT_KEY,
+      entry: { spawnedCwd: "/nonexistent/openclaw-test-worktree" },
     });
     occurrence.release();
   });

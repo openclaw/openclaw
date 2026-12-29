@@ -65,7 +65,11 @@ function formatProcess({ pid, command }: ReleasedProcess): string {
   return command ? `pid ${pid} (${command})` : `pid ${pid}`;
 }
 
-function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
+function adoptSurvivor(
+  parent: ProcessSession,
+  survivor: ReleasedProcess,
+  releaseEgress: () => void,
+) {
   const requestOwners = readExecRequestOwners(parent);
   const owners = parent.accessLossOwners ?? requestOwners;
   const session = createProcessSession({
@@ -74,6 +78,9 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     command: survivor.command ?? `pid ${survivor.pid}`,
     scopeKey: parent.scopeKey,
     sessionKey: parent.sessionKey,
+    startedByTaskRunId: parent.startedByTaskRunId,
+    taskOwnershipChecked: parent.taskOwnershipChecked,
+    pendingSubagentTask: parent.pendingSubagentTask,
     agentId: parent.agentId,
     cleanupMs: parent.cleanupMs,
     notifyOnExit: false,
@@ -106,6 +113,7 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
   };
   const adopted = adoptReleasedProcess(parent.scopeKey ?? "", survivor, () => {
     signal?.removeEventListener("abort", cancel);
+    releaseEgress();
     session.cleanupUncertain = false;
     markExited(
       session,
@@ -116,12 +124,14 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
     );
   });
   if (!adopted) {
+    releaseEgress();
     return undefined;
   }
   let stopping: ReturnType<typeof adopted.stop> | undefined;
   session.adopted = {
     stop: () =>
       (stopping ??= (async () => {
+        releaseEgress();
         const outcome = await adopted.stop();
         if (outcome.status === "uncertain") {
           session.cleanupUncertain = true;
@@ -147,9 +157,15 @@ function adoptSurvivor(parent: ProcessSession, survivor: ReleasedProcess) {
 export function adoptExecSurvivors(
   parent: ProcessSession,
   survivors: readonly ReleasedProcess[],
+  revokeEgress?: () => void,
 ): string[] {
+  const egressHolders = new Set(survivors);
   const adopted = survivors.flatMap((survivor) => {
-    const session = adoptSurvivor(parent, survivor);
+    const session = adoptSurvivor(parent, survivor, () => {
+      if (egressHolders.delete(survivor) && egressHolders.size === 0) {
+        revokeEgress?.();
+      }
+    });
     return session ? [`${formatProcess(survivor)} as session ${session.id}`] : [];
   });
   return adopted.length > 0

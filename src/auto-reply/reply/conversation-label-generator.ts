@@ -5,6 +5,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
+import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { resolveCompatibleAgentRuntimeForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
@@ -49,6 +50,7 @@ export type ConversationLabelParams = {
 };
 
 type ConversationLabelFallbackParams = ConversationLabelParams & {
+  streamParamsMode?: "preferred";
   utilityModelRef?: string;
   regularModelRef: string;
   preferredProfile?: string;
@@ -126,6 +128,7 @@ async function runLabelAttempts(
     agentId: string;
     attempts: readonly ConversationLabelAttempt[];
     skipAttempts?: readonly ConversationLabelAttempt[];
+    streamParamsMode?: "preferred";
     normalizeLabel?: (label: string) => string | null;
   },
 ): Promise<string | null> {
@@ -200,6 +203,7 @@ async function runLabelAttempts(
         thinkLevel: "off",
         answerTokenBudget: 4_096,
         streamParams: { temperature: 0.2 },
+        streamParamsMode: params.streamParamsMode,
       });
       assertCurrent();
       const partitioner = createReasoningTagTextPartitioner();
@@ -214,8 +218,11 @@ async function runLabelAttempts(
       if (label) {
         return label;
       }
-    } catch {
+    } catch (error) {
       assertCurrent();
+      if (error instanceof AgentHarnessModelRequestPolicyError) {
+        throw error;
+      }
       failures.push(attempt.phase);
       if (!failureWarnings.peek(modelRef)) {
         failureWarnings.check(modelRef);
@@ -251,7 +258,7 @@ export async function generateConversationLabel(
         ...(roleRefusesUtility ? [] : [{ useUtilityModel: true, phase: "utility" as const }]),
         { useUtilityModel: false, phase: "primary fallback" },
       ];
-  return await runLabelAttempts({ ...params, agentId, attempts });
+  return await runLabelAttempts({ ...params, agentId, attempts, streamParamsMode: undefined });
 }
 
 export async function generateConversationLabelWithFallback(

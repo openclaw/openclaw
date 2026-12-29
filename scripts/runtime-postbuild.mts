@@ -98,6 +98,8 @@ const PLUGIN_INSTALL_RUNTIME_ALIAS = {
   ],
 };
 const LEGACY_CLI_EXIT_COMPAT_CHUNKS = [
+  // v2026.8.2 and the exact d413210 and 0229a108 builds load these after replacing dist/.
+  // Remove only after the source artifacts fall outside the supported upgrade window.
   {
     dest: "dist/shared-Y6bNiw2w.js",
     contents: LEGACY_UPDATE_NODE_RUNNER_COMPAT_CHUNK,

@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -23,6 +24,10 @@ import {
 import "./command-palette.tsx";
 
 registerCommandPaletteTestHooks({ mockScroll: false });
+
+function isArchive(params: unknown) {
+  return isRecord(params) && isRecord(params.scope) && params.scope.archived === true;
+}
 
 describe("CommandPalette pending searches", () => {
   it.each([false, true])(
@@ -120,7 +125,7 @@ describe("CommandPalette pending searches", () => {
     },
   );
 
-  it("announces session search until an empty result settles", async () => {
+  it("keeps session search quiet until an empty result settles", async () => {
     const deferred = createDeferred<SessionsListResult | null>();
     const list = vi.fn(() => deferred.promise);
     const { palette, query, queryAll } = await mountSearch({}, list);
@@ -129,9 +134,8 @@ describe("CommandPalette pending searches", () => {
     expect(results.getAttribute("aria-busy")).toBe("true");
     expect(palette.textContent).not.toMatch(/Searching sessions|No results/);
     await settlePalette(palette);
-    expect(query('.cmd-palette__search [role="status"]')?.textContent).toContain(
-      "Searching sessions",
-    );
+    expect(query('.cmd-palette__search [role="status"]')).toBeNull();
+    expect(palette.textContent).not.toMatch(/Searching|No results/);
     expect(results.getAttribute("aria-busy")).toBe("true");
     expect(queryAll('[role="option"]')).toHaveLength(0);
     deferred.resolve({ ...createSessionResult("agent:main:fixture", "Unused"), sessions: [] });
@@ -164,8 +168,7 @@ describe("CommandPalette pending searches", () => {
       expect(findPaletteOption(palette, "Plugins")).toBeDefined();
       expect(query('[aria-busy="true"]')).toBeNull();
       await searchPalette(palette, "zzcatalog");
-      expect(palette.textContent.includes("Searching commands")).toBe(source === "plugins");
-      expect(palette.textContent).not.toMatch(/Searching sessions|No results/);
+      expect(palette.textContent).not.toMatch(/Searching|No results/);
       setInputValue(paletteInput(palette), "z");
       await palette.updateComplete;
       expect(query('.cmd-palette__results[role="listbox"]')?.getAttribute("aria-busy")).toBe(
@@ -182,7 +185,7 @@ describe("CommandPalette pending searches", () => {
       expect(paletteInput(palette).value).toBe("plugins");
       expect(findPaletteOption(palette, "Plugins")).toBeDefined();
       expect(findPaletteOption(palette, "New session", true)).toBeUndefined();
-      expect(palette.textContent.includes("Searching commands")).toBe(source === "plugins");
+      expect(palette.textContent).not.toContain("Searching commands");
       expect(query('.cmd-palette__results[role="listbox"]')?.getAttribute("aria-busy")).toBe(
         source === "plugins" ? "true" : "false",
       );
@@ -209,33 +212,58 @@ describe("CommandPalette pending searches", () => {
   }
 
   it.each([
-    [
-      "partial",
-      {},
-      "OpenClaw couldn’t search messages. You can still search session titles and details.",
-    ],
-    ["model failure", {}, "OpenClaw couldn’t load the model list. Edit your search to try again."],
-    ["indexing", { indexing: true }, "Results may be incomplete. Search again shortly."],
-  ] as const)(
-    "does not announce empty success for %s transcript results",
-    async (name, result, notice) => {
-      const { palette, query } = await emptyTranscriptSearch((method) => {
-        if (method !== "sessions.search") {
-          if (name === "model failure") {
-            throw new Error("Model source unavailable");
-          }
-          return { models: [] };
+    ["partial", "OpenClaw couldn’t search all messages. Edit your search to try again."],
+    ["model failure", "OpenClaw couldn’t load the model list. Edit your search to try again."],
+  ] as const)("does not announce empty success for %s transcript results", async (name, notice) => {
+    const { palette, query } = await emptyTranscriptSearch((method) => {
+      if (method !== "sessions.search") {
+        if (name === "model failure") {
+          throw new Error("Model source unavailable");
         }
-        if (name === "partial") {
-          throw new Error("Transcript source unavailable");
-        }
-        return { results: [], ...result };
-      });
+        return { models: [] };
+      }
+      if (name === "partial") {
+        throw new Error("Transcript source unavailable");
+      }
+      return { results: [] };
+    });
+    await searchPalette(palette, "zzfixtureunique");
+    expect(palette.textContent).toContain(notice);
+    expect(query(".cmd-palette__no-results")).toBeNull();
+  });
+
+  it.each([false, true])(
+    "keeps indexing quiet without declaring the search empty (archived %s)",
+    async (archived) => {
+      const { palette, query } = await emptyTranscriptSearch((method, params) =>
+        method === "sessions.search"
+          ? {
+              results: [],
+              indexing: isArchive(params) === archived,
+            }
+          : { models: [] },
+      );
       await searchPalette(palette, "zzfixtureunique");
-      expect(palette.textContent).toContain(notice);
-      expect(query(".cmd-palette__no-results")).toBeNull();
+      expect(query('[role="listbox"]')?.getAttribute("aria-busy")).toBe("false");
+      expect(query('.cmd-palette__search [role="status"]')).toBeNull();
+      expect(palette.textContent).not.toMatch(/Searching|may be incomplete|No results/);
+      palette.querySelector<HTMLButtonElement>(".cmd-palette__filter:nth-child(2)")!.click();
+      await settlePalette(palette, 0);
+      expect(palette.textContent).toContain("No results match your search.");
     },
   );
+
+  it("says when a capped message search found no recent matches", async () => {
+    const { palette, query } = await emptyTranscriptSearch((method, params) =>
+      method === "sessions.search" ? { results: [], truncated: isArchive(params) } : { models: [] },
+    );
+    await searchPalette(palette, "zzfixtureunique");
+    expect(palette.textContent).toContain(
+      "No matching messages in recent history. Add a distinctive word to search older messages.",
+    );
+    expect(palette.textContent).not.toContain("More matches may exist");
+    expect(query(".cmd-palette__no-results")).toBeNull();
+  });
 
   it("shows the empty state when cold-stored transcripts were skipped", async () => {
     const { palette, query } = await emptyTranscriptSearch((method) =>
@@ -453,23 +481,126 @@ describe("CommandPalette pending searches", () => {
 });
 
 describe("CommandPalette session search", () => {
-  it("waits for transcripts after metadata settles and merges both sources", async () => {
+  it("keeps the selected message when an edit is undone before debounce", async () => {
+    const live = createSessionResult("agent:main:title", "Needle");
+    const message = transcriptResult(createSessionResult("agent:main:body", "Notes"), "needle");
+    const refresh = createDeferred<SessionsSearchResult>();
+    const search = vi.fn(() => refresh.promise).mockResolvedValueOnce(message);
+    const { palette, query } = await mountSearch(
+      {
+        methods: ["sessions.search"],
+        request: (method, params) => {
+          if (method !== "sessions.search") {
+            return { models: [] };
+          }
+          return isArchive(params) ? { results: [] } : search();
+        },
+      },
+      async () => live,
+    );
+    await searchPalette(palette, "needle");
+    const input = paletteInput(palette);
+    pressKey(input, "ArrowDown");
+    await palette.updateComplete;
+    const row = findPaletteOption(palette, "Notes")!;
+    expect(query('[role="option"][aria-selected="true"]')).toBe(row);
+
+    setInputValue(input, "needlex");
+    await settlePalette(palette, 50);
+    setInputValue(input, "needle");
+    await settlePalette(palette);
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(query('[role="option"][aria-selected="true"]')).toBe(row);
+    expect(input.getAttribute("aria-activedescendant")).toBe(row.id);
+
+    refresh.resolve({ sessions: [], results: [] });
+    await settlePalette(palette, 0);
+    expect(findPaletteOption(palette, "Notes")).toBeUndefined();
+  });
+
+  it.each(["click", "Enter", "merge", "full"])(
+    "opens the chosen title once across message search: %s",
+    async (action) => {
+      const live = createSessionResult("agent:main:first", "Needle one");
+      const sessions = Array.from({ length: action === "full" ? 10 : 2 }, (_, index) => ({
+        ...live.sessions[0]!,
+        key: `agent:main:chat-${index}`,
+        displayName: `Needle chat ${index}`,
+      }));
+      const transcript = createDeferred<SessionsSearchResult>();
+      const { palette, query } = await mountSearch(
+        {
+          methods: ["sessions.search"],
+          request: (method) => (method === "sessions.search" ? transcript.promise : { models: [] }),
+        },
+        async () => ({ ...live, count: sessions.length, sessions }),
+      );
+      await searchPalette(palette, "needle");
+      const input = paletteInput(palette);
+      const last = sessions.at(-1)!;
+      const row = findPaletteOption(palette, last.displayName)!;
+      expect(row.getAttribute("href")).toBeTruthy();
+      expect(query('[role="listbox"]')?.getAttribute("aria-busy")).toBe("true");
+      expect(palette.textContent).not.toContain("Searching sessions");
+      const finish = async () => {
+        transcript.resolve(
+          transcriptResult(createSessionResult("agent:main:exact", "Needle"), "needle"),
+        );
+        await settlePalette(palette, 0);
+      };
+      if (action === "click") {
+        row.click();
+      } else {
+        for (let i = 1; i < sessions.length; i++) {
+          pressKey(input, "ArrowDown");
+          await palette.updateComplete;
+        }
+        if (action !== "Enter") {
+          expect(query('[role="option"][aria-selected="true"]')).toBe(row);
+          await finish();
+          const options = palette.querySelectorAll('[role="option"]');
+          expect(options).toHaveLength(action === "full" ? 10 : 3);
+          expect(options[0]?.getAttribute("href")).toContain("exact");
+          expect(options[options.length - 1]).toBe(row);
+        }
+        expect(query('[role="option"][aria-selected="true"]')).toBe(row);
+        expect(input.getAttribute("aria-activedescendant")).toBe(row.id);
+        pressKey(input, "Enter");
+      }
+      expect(palette.isOpen).toBe(false);
+      if (action === "click" || action === "Enter") {
+        await finish();
+      }
+      expect(palette.onSelectSession).toHaveBeenCalledExactlyOnceWith(last.key);
+    },
+  );
+
+  it("offers titles while searching messages and merges without rescoring commands", async () => {
     const metadata = createSessionResult("agent:main:metadata", "needle");
     const contextOnly = createSessionResult("agent:main:context", "Unrelated title");
-    const roster = {
-      ...metadata,
-      count: 2,
-      totalCount: 2,
-      sessions: [...metadata.sessions, ...contextOnly.sessions],
-    };
-    const list = vi.fn(async () => roster);
+    const live = createDeferred<SessionsListResult>();
+    const list = vi.fn(() => live.promise);
     const transcript = createDeferred<SessionsSearchResult>();
+    const normalize = vi.spyOn(String.prototype, "normalize");
     const request = vi.fn((method: string) =>
-      method === "models.list" ? { models: [] } : transcript.promise,
+      method === "models.list"
+        ? { models: [{ id: "unused", provider: "fixture", name: "Unmatched fixture" }] }
+        : transcript.promise,
     );
     const { palette } = await mountSearch({ methods: ["sessions.search"], request }, list);
     await searchPalette(palette, "needle");
     expect(list).toHaveBeenCalledOnce();
+    expect(normalize.mock.contexts).toContain("unmatched fixture");
+    normalize.mockClear();
+    live.resolve({
+      ...metadata,
+      count: 2,
+      totalCount: 2,
+      sessions: [...metadata.sessions, ...contextOnly.sessions],
+    });
+    await settlePalette(palette, 0);
+    expect(findPaletteOption(palette, "needle")).toBeDefined();
+    expect(findPaletteOption(palette, "Unrelated title")).toBeUndefined();
     expect(
       palette.querySelector('.cmd-palette__results[role="listbox"]')?.getAttribute("aria-busy"),
     ).toBe("true");
@@ -485,11 +616,13 @@ describe("CommandPalette session search", () => {
     expect(items).toHaveLength(2);
     expect(items[0]?.textContent).toContain("needle");
     expect(items[1]?.textContent).toContain("Unrelated title");
+    expect(items[1]?.getAttribute("href")).toContain("?message=message&transcript=context");
     expect(items[1]?.textContent).toContain("needle appears only in the conversation body");
     expect(palette.textContent).not.toMatch(
       /Search notices|may be incomplete|OpenClaw couldn’t finish the search/,
     );
+    expect(normalize.mock.contexts).not.toContain("unmatched fixture");
     findPaletteOption(palette, "needle")!.click();
-    expect(palette.onSelectSession).toHaveBeenCalledWith("agent:main:metadata");
+    expect(palette.onSelectSession).toHaveBeenCalledExactlyOnceWith("agent:main:metadata");
   });
 });

@@ -99,6 +99,7 @@ const qaFlowScenarioExecutionSchema = z
       .optional(),
     expectedUpdateOutcome: z.enum(["activation", "preparation", "rollback"]).optional(),
     suiteIsolation: z.literal("isolated").optional(),
+    parallelSafe: z.boolean().optional(),
     isolationReason: z.string().trim().min(1).optional(),
     transportPolicy: qaScenarioTransportPolicySchema.optional(),
     config: qaScenarioConfigSchema.optional(),
@@ -125,6 +126,7 @@ const qaTestFileScenarioExecutionSchema = z.discriminatedUnion("kind", [
   }),
   qaTestFileScenarioExecutionBaseSchema.extend({
     kind: z.literal("script"),
+    explicitOnly: z.union([z.boolean(), z.literal("live-frontier")]).optional(),
     allowBlockedEvidence: z.boolean().optional(),
     args: z.array(z.string()).optional(),
     dockerLane: z.string().trim().min(1).optional(),

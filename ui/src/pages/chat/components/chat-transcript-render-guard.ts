@@ -30,6 +30,9 @@ function groupDependencies(group: MessageGroup): readonly unknown[] {
     group.senderSession?.sessionKey,
     group.senderSession?.agentId,
     group.senderSession?.label,
+    group.recipientSession?.sessionKey,
+    group.recipientSession?.agentId,
+    group.recipientSession?.label,
     JSON.stringify(group.sender),
     messageClientSourcesKey(group.sourceClients ?? []),
     JSON.stringify(group.replyToSender),
@@ -68,7 +71,6 @@ function itemDependencies(item: TranscriptDependencyItem): readonly unknown[] {
     return [
       item.key,
       item.runId,
-      item.boundaryId,
       item.replyToSender,
       item.replyToMessage?.key,
       item.replyToMessage?.message,
@@ -111,10 +113,19 @@ export function transcriptContextDependencies(
   loadedSources: ReadonlyMap<string, LoadedReplySource>,
   props: Pick<
     ChatThreadProps,
+    | "runActive"
     | "onRetryRun"
     | "retryTimer"
+    | "onChooseRunFailureModel"
+    | "providerFailureContinue"
     | "onStartNewSession"
+    | "runFailureModelsAction"
+    | "onRefreshRunFailure"
+    | "readUsageLimitDetails"
+    | "onRefresh"
+    | "connected"
     | "failureActionsRunId"
+    | "failureRetirement"
     | "modelCatalog"
     | "displayFacts"
     | "replyMessageAccess"
@@ -130,9 +141,19 @@ export function transcriptContextDependencies(
         ? [presented, props.sessionKey, props.currentAgentId, props.fullMessageAgentId]
         : []),
       props.onRetryRun,
-      props.retryTimer,
+      item.runError?.cause?.rateLimitResetAt !== undefined ? props.retryTimer : undefined,
+      item.runError || item.fallbackRunError ? props.onChooseRunFailureModel : undefined,
+      item.runError ? props.providerFailureContinue : undefined,
       props.onStartNewSession,
+      item.runError || item.fallbackRunError ? props.runFailureModelsAction : undefined,
+      item.runError ? props.onRefreshRunFailure : undefined,
+      item.runError || item.fallbackRunError ? props.readUsageLimitDetails : undefined,
+      ...(item.fallbackRunError ? [props.onRefresh, props.connected, props.runActive] : []),
+      ...(item.runError && item.runError.runId === props.failureActionsRunId
+        ? [props.runActive, props.sessionKey]
+        : []),
       props.failureActionsRunId,
+      item.runError && props.failureRetirement?.(item.runError.runId),
       item.modelChange || item.runError?.cause ? props.modelCatalog : undefined,
     ];
   }

@@ -5,6 +5,7 @@ import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.j
 import type { AnthropicContextManagementOptions, AnthropicOptions } from "../provider-options.js";
 import {
   isDirectAnthropicModel,
+  resolveAnthropicRequestCache,
   supportsAnthropicServerSideFallback,
 } from "../transports/anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "../transports/anthropic-stream-lifecycle.js";
@@ -27,7 +28,6 @@ import {
   prepareClaudeNoPrefillRequestContext,
   supportsClaudeAdaptiveThinking,
 } from "./anthropic-model-contract.js";
-import { resolveCacheRetention } from "./cache-retention.js";
 import { resolveCloudflareBaseUrl } from "./cloudflare.js";
 import { buildCopilotDynamicHeaders } from "./github-copilot-headers.js";
 import { buildBaseOptions, clampMaxTokensToModel } from "./simple-options.js";
@@ -101,7 +101,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
   options,
 ) => {
   const stream = new AssistantMessageEventStream();
-  const requestContext = prepareClaudeNoPrefillRequestContext(model, context);
+  const requestContext = prepareClaudeNoPrefillRequestContext(model, context, options);
   let requestOptions = options;
   if (options?.thinkingEnabled === true && !supportsClaudeAdaptiveThinking(model)) {
     const budgetTokens = options.thinkingBudgetTokens ?? ANTHROPIC_MIN_THINKING_BUDGET_TOKENS;
@@ -122,14 +122,22 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
       let serverSideFallback = false;
       let directApiKeyBetaHeader: string | undefined;
       let claudeCodeVersion: string | undefined;
+      if (!client && requestOptions?.createClient) {
+        const modelFetch = getAiTransportHost().buildModelFetch(model);
+        client = await requestOptions.createClient({
+          baseURL: model.baseUrl,
+          fetch: modelFetch ? withModelRequestBodyBytes(requestOptions, modelFetch) : undefined,
+          maxRetries: 0,
+        });
+        // Payload policy reads the built client (for example the Vertex region for cache TTLs).
+        requestOptions = { ...requestOptions, client };
+      }
       if (!client) {
         const apiKey = requestOptions?.apiKey ?? getEnvApiKey(model.provider) ?? "";
         const dynamicHeaders =
           model.provider === "github-copilot"
             ? buildCopilotDynamicHeaders(requestContext.messages)
             : undefined;
-        const cacheRetention = requestOptions?.cacheRetention ?? resolveCacheRetention();
-        const sessionId = cacheRetention === "none" ? undefined : requestOptions?.sessionId;
         const thinkingEnabled = requestOptions?.thinkingEnabled === true;
         const interleavedThinking = requestOptions?.interleavedThinking ?? true;
         const useFineGrainedToolStreamingBeta =
@@ -206,8 +214,10 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
           defaultHeaders = Object.assign(
             {},
             baseHeaders,
-            sessionId && getAnthropicCompat(model).sendSessionAffinityHeaders
-              ? { "x-session-affinity": sessionId }
+            requestOptions?.sessionId &&
+              getAnthropicCompat(model).sendSessionAffinityHeaders &&
+              resolveAnthropicRequestCache(model, requestOptions, "provider").cacheControl
+              ? { "x-session-affinity": requestOptions.sessionId }
               : {},
             model.headers,
             optionsHeaders,

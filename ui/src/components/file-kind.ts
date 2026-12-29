@@ -1,4 +1,6 @@
-export type FileKind =
+import { shortestSuffixLabels } from "../lib/shortest-suffix-labels.ts";
+
+type FileKind =
   | "skill"
   | "markdown"
   | "component"
@@ -78,40 +80,11 @@ export function fileKindForPath(path: string): FileKind {
   return FILE_KIND_BY_EXTENSION.get(extension) ?? "file";
 }
 
-type SuffixTrieNode = {
-  pathCount: number;
-  children: Map<string, SuffixTrieNode>;
-};
-
 export function shortestFileLabels(paths: readonly string[]): Map<string, string> {
   const unique = [...new Set(paths)];
   const segmentsByPath = new Map(unique.map((path) => [path, path.split(PATH_SEPARATOR_RE)]));
-  const suffixTrie: SuffixTrieNode = { pathCount: 0, children: new Map() };
-  for (const segments of segmentsByPath.values()) {
-    let node = suffixTrie;
-    for (let i = segments.length - 1; i >= 0; i--) {
-      const segment = segments[i]!;
-      let child = node.children.get(segment);
-      if (!child) {
-        child = { pathCount: 0, children: new Map() };
-        node.children.set(segment, child);
-      }
-      node = child;
-      node.pathCount += 1;
-    }
-  }
-  const labels = new Map<string, string>();
-  for (const [path, segments] of segmentsByPath) {
-    let node = suffixTrie;
-    let depth = segments.length;
-    for (let candidate = 1; candidate <= segments.length; candidate++) {
-      node = node.children.get(segments[segments.length - candidate]!) ?? node;
-      if (node.pathCount === 1 || candidate === segments.length) {
-        depth = candidate;
-        break;
-      }
-    }
-    labels.set(path, segments.slice(-depth).join(path.includes("\\") ? "\\" : "/"));
-  }
-  return labels;
+  return shortestSuffixLabels(segmentsByPath, (path, segments, depth) => {
+    const suffix = depth === undefined ? segments : segments.slice(-depth);
+    return suffix.join(path.includes("\\") ? "\\" : "/");
+  });
 }

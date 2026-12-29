@@ -14,6 +14,7 @@ import {
   normalizeOptionalString,
   parseFiniteNumber as readFiniteNumber,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MISTRAL_REALTIME_TRANSCRIPTION_DEFAULTS } from "./model-profiles/realtime-transcription.generated.js";
 
 type MistralRealtimeTranscriptionEncoding =
   | "pcm_s16le"
@@ -34,8 +35,6 @@ type MistralRealtimeTranscriptionEvent = {
 
 const MISTRAL_REALTIME_DEFAULT_BASE_URL = "wss://api.mistral.ai";
 const MISTRAL_REALTIME_DEFAULT_MODEL = "voxtral-mini-transcribe-realtime-2602";
-const MISTRAL_REALTIME_DEFAULT_SAMPLE_RATE = 8000;
-const MISTRAL_REALTIME_DEFAULT_ENCODING: MistralRealtimeTranscriptionEncoding = "pcm_mulaw";
 const MISTRAL_REALTIME_DEFAULT_DELAY_MS = 800;
 const MISTRAL_REALTIME_SPEECH_CONTENT = /[\p{L}\p{N}]/u;
 const MISTRAL_REALTIME_MAX_PARTIAL_TRANSCRIPT_BYTES = 256 * 1024;
@@ -92,12 +91,15 @@ function normalizeMistralRealtimeBaseUrl(value?: string): string {
   return url.toString().replace(/\/+$/, "");
 }
 
-function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
+function normalizeProviderConfig(
+  config: RealtimeTranscriptionProviderConfig,
+  requestedModel?: string,
+) {
   const raw = readNestedMistralConfig(config);
   return {
     apiKey: normalizeMistralApiKey(raw.apiKey),
     baseUrl: normalizeOptionalString(raw.baseUrl),
-    model: normalizeOptionalString(raw.model ?? raw.sttModel),
+    model: requestedModel ?? normalizeOptionalString(raw.model ?? raw.sttModel),
     sampleRate: readFiniteNumber(raw.sampleRate ?? raw.sample_rate),
     encoding: normalizeMistralEncoding(raw.encoding),
     targetStreamingDelayMs: readFiniteNumber(
@@ -147,11 +149,17 @@ export function buildMistralRealtimeTranscriptionProvider({
     );
   return {
     id: "mistral",
+    get local() {
+      return normalizeOptionalString(process.env.MISTRAL_REALTIME_BASE_URL) ? undefined : false;
+    },
+    apiKeyRequired: true,
     label: "Mistral Realtime Transcription",
     aliases: ["mistral-realtime", "voxtral-realtime"],
     defaultModel: MISTRAL_REALTIME_DEFAULT_MODEL,
+    models: [MISTRAL_REALTIME_DEFAULT_MODEL, "voxtral-mini-transcribe-realtime-3-0"],
     autoSelectOrder: 45,
-    resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
+    resolveConfig: ({ rawConfig, requestedModel }) =>
+      normalizeProviderConfig(rawConfig, requestedModel),
     isConfigured,
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||
@@ -238,14 +246,15 @@ export function buildMistralRealtimeTranscriptionProvider({
             return;
           }
           if (event.type === "session.created") {
+            const { inputAudio } = MISTRAL_REALTIME_TRANSCRIPTION_DEFAULTS;
             clearPartial();
             hasFinalSegment = false;
             transport.sendJson({
               type: "session.update",
               session: {
                 audio_format: {
-                  encoding: config.encoding ?? MISTRAL_REALTIME_DEFAULT_ENCODING,
-                  sample_rate: config.sampleRate ?? MISTRAL_REALTIME_DEFAULT_SAMPLE_RATE,
+                  encoding: config.encoding ?? normalizeMistralEncoding(inputAudio.encoding),
+                  sample_rate: config.sampleRate ?? inputAudio.sampleRateHz,
                 },
               },
             });

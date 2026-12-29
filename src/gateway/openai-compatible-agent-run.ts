@@ -5,14 +5,19 @@ import type { ImageContent } from "../agents/command/types.js";
 import { isClientToolNameConflictError } from "../agents/embedded-agent-runner/tool-name-allowlist.js";
 import { isFailoverError, isSignalTimeoutReason } from "../agents/failover/error.js";
 import { ToolAuthorizationError } from "../agents/tool-input-error.js";
-import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
+import {
+  readAgentRunTerminalError,
+  readAgentRunTerminalOutcome,
+} from "../channels/turn/agent-run-terminal-outcome.js";
 import { createDefaultDeps } from "../cli/deps.js";
 import { agentCommandFromGatewayIngress } from "../commands/agent.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { isAbortError } from "../infra/abort-signal.js";
+import { redactToolPayloadText } from "../logging/redact.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { defaultRuntime } from "../runtime.js";
 import { resolveAssistantResultText } from "./agent-event-assistant-text.js";
+import type { ConversationEntry } from "./agent-prompt.js";
 import { usesSharedSecretGatewayMethod } from "./http-auth-user-profile.js";
 import type { AuthorizedGatewayHttpRequest } from "./http-auth-utils.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
@@ -64,6 +69,7 @@ export function resolveOpenAiCompatibleAgentError(
 
 export function readOpenAiHttpRunTerminal(result: unknown): {
   runFailed: boolean;
+  terminalError?: OpenAiCompatError["error"];
   incompleteTurnText?: string;
   stopReason: string | undefined;
   pendingToolCalls: OpenAiCompatiblePendingToolCall[] | undefined;
@@ -72,6 +78,8 @@ export function readOpenAiHttpRunTerminal(result: unknown): {
   const stopReasonRaw = meta?.stopReason;
   const stopReason = typeof stopReasonRaw === "string" ? stopReasonRaw : undefined;
   const runFailed = readAgentRunTerminalOutcome(result) === "failed";
+  const terminalMessage = normalizeOptionalString(readAgentRunTerminalError(result));
+  const terminalCode = normalizeOptionalString(asOptionalRecord(meta?.error)?.code);
   const incompleteTurnText =
     runFailed &&
     stopReason === "length" &&
@@ -96,6 +104,15 @@ export function readOpenAiHttpRunTerminal(result: unknown): {
     : undefined;
   return {
     runFailed,
+    ...(terminalMessage
+      ? {
+          terminalError: {
+            message: redactToolPayloadText(terminalMessage),
+            type: "api_error",
+            ...(terminalCode ? { code: redactToolPayloadText(terminalCode) } : {}),
+          },
+        }
+      : {}),
     ...(incompleteTurnText ? { incompleteTurnText } : {}),
     stopReason,
     pendingToolCalls,
@@ -104,11 +121,13 @@ export function readOpenAiHttpRunTerminal(result: unknown): {
 
 export async function runOpenAiCompatibleAgentCommand(params: {
   message: string;
+  clientConversation?: ConversationEntry[];
   images?: ImageContent[];
   clientTools?: ClientToolDefinition[];
   extraSystemPrompt?: string;
   modelOverride?: string;
   streamParams?: AgentStreamParams;
+  agentId: string;
   sessionKey: string;
   runId: string;
   messageChannel: string;
@@ -173,11 +192,14 @@ export async function runOpenAiCompatibleAgentCommand(params: {
     const result = await agentCommandFromGatewayIngress(
       {
         message: params.message,
+        clientConversation: params.clientConversation,
         images: params.images?.length ? params.images : undefined,
         clientTools: params.clientTools?.length ? params.clientTools : undefined,
         extraSystemPrompt: params.extraSystemPrompt || undefined,
         model: params.modelOverride,
         streamParams: params.streamParams,
+        // Global keys still need the selected agent when several agents exist.
+        agentId: params.agentId,
         sessionKey: params.sessionKey,
         runId: params.runId,
         deliver: false,

@@ -18,8 +18,8 @@ export const REQUESTY_MODELS_PATH = "models/managed";
 export const REQUESTY_MODELS_URL = `${REQUESTY_BASE_URL}${REQUESTY_MODELS_PATH}`;
 export const REQUESTY_DEFAULT_MODEL_ID = REQUESTY_DEFAULT_MODEL.id;
 export const REQUESTY_DEFAULT_MODEL_REF = `${REQUESTY_PROVIDER_ID}/${REQUESTY_DEFAULT_MODEL_ID}`;
-export const REQUESTY_DEFAULT_CONTEXT_WINDOW = REQUESTY_DEFAULT_MODEL.contextWindow;
-export const REQUESTY_DEFAULT_MAX_TOKENS = REQUESTY_DEFAULT_MODEL.maxTokens;
+export const REQUESTY_DEFAULT_CONTEXT_WINDOW = 1_000_000;
+export const REQUESTY_DEFAULT_MAX_TOKENS = 128_000;
 
 export function isRequestyAnthropicModel(modelId: string): boolean {
   return /(?:^|\/)claude-/i.test(modelId);

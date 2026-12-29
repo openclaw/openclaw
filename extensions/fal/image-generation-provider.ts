@@ -5,9 +5,11 @@ import type {
 } from "openclaw/plugin-sdk/image-generation";
 import {
   imageFileExtensionForMimeType,
+  sniffImageMimeType,
   toImageDataUrl,
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
+import { normalizeMimeType } from "openclaw/plugin-sdk/media-mime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   assertOkOrThrowHttpError,
@@ -147,6 +149,23 @@ function parseFalImageGenerationResponse(payload: unknown) {
     throw new Error(FAL_IMAGE_MALFORMED_RESPONSE);
   }
   return { images, prompt: normalizeOptionalString(payload.prompt) };
+}
+
+function resolveFalImageMimeType(
+  buffer: Buffer,
+  header: string | null,
+  contentType: unknown,
+): string {
+  const type = normalizeMimeType(header);
+  if (header && type && type !== "application/octet-stream" && type !== "binary/octet-stream") {
+    return header.trim();
+  }
+  // The CDN can omit the type, and the requested format need not match the returned image.
+  const hint = normalizeMimeType(normalizeOptionalString(contentType));
+  return sniffImageMimeType(
+    buffer,
+    hint === "image/jpeg" || hint === "image/webp" ? hint : "image/png",
+  ).mimeType;
 }
 
 function ensureFalModelPath(
@@ -468,7 +487,11 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       },
       output: {
         formats: [...FAL_OUTPUT_FORMATS],
-        formatsByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_OUTPUT_FORMATS]),
+        formatsByModel: {
+          ...mapGptImage25Models(() => [...GPT_IMAGE_25_OUTPUT_FORMATS]),
+          [FAL_KREA_2_MEDIUM_MODEL]: [],
+          [FAL_KREA_2_LARGE_MODEL]: [],
+        },
         qualitiesByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_QUALITIES]),
         backgroundsByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_BACKGROUNDS]),
       },
@@ -658,7 +681,6 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           });
           try {
             await assertOkOrThrowProviderError(download, "fal image download failed");
-            const mimeType = download.headers.get("content-type")?.trim() || "image/png";
             const buffer = await readProviderBinaryResponse(
               download,
               "fal generated image download",
@@ -669,6 +691,11 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
                 onOverflow: ({ maxBytes }) =>
                   new Error(`fal generated image download exceeds ${maxBytes} bytes`),
               },
+            );
+            const mimeType = resolveFalImageMimeType(
+              buffer,
+              download.headers.get("content-type"),
+              entry.content_type,
             );
             images.push({
               buffer,

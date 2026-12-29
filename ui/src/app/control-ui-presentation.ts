@@ -78,7 +78,7 @@ const systemChromeRevisions = new WeakMap<
   }
 >();
 
-export type ControlUiShellChrome = {
+type ControlUiShellChrome = {
   contentCanvas: boolean;
   navScrim: boolean;
 };

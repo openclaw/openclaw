@@ -539,7 +539,7 @@ export function createSlashCommandHttpHandler(params: SlashHttpHandlerParams) {
         const delivered = await sendMessageMattermost(
           `channel:${channelId}`,
           [data.refreshWarning, view.text].filter(Boolean).join("\n\n"),
-          { cfg, accountId, buttons: view.buttons, replyToId: replyRootId },
+          { cfg, accountId, buttons: view.buttons, replyToId: replyRootId, singlePost: true },
         );
         await recordModelPickerExchange(
           [

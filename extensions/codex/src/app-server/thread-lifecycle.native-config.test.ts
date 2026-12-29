@@ -7,6 +7,7 @@ import {
 import { resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
 import { patchSessionEntry, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { buildCodexThreadModelReport } from "./attempt-context.js";
 import {
   ensureCodexAppServerClientRuntime,
   hasCodexAppServerLiveThread,
@@ -41,6 +42,7 @@ import {
   startOrResumeThread,
 } from "./thread-lifecycle.test-fixtures.js";
 import { CodexIncognitoPolicyChangeError } from "./thread-policy.js";
+import { CODEX_APP_SERVER_VERSION } from "./version.js";
 setupRunAttemptTestHooks();
 
 describe("Codex native configuration lifecycle", () => {
@@ -139,7 +141,7 @@ describe("Codex native configuration lifecycle", () => {
     setLoggerOverride({ level: "warn", file: path.join(tempDir, "recovery.log") });
     try {
       const next = startOrResumeThread(lifecycleParams(fixture.client));
-      if (state === "unused") {
+      if (state !== "loaded unowned") {
         await expect(next).resolves.toMatchObject({ threadId: "replacement-thread" });
         await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
           threadId: "replacement-thread",
@@ -148,20 +150,79 @@ describe("Codex native configuration lifecycle", () => {
         await waitForDiagnosticEventsDrained();
         expect(recoveryRpcMethod).toBe("thread/read");
       } else {
-        await expect(next).rejects.toThrow(
-          state.startsWith("recorded history") ? "thread not loaded" : "no owned inference route",
-        );
+        await expect(next).rejects.toThrow("no owned inference route");
         await expect(readCodexAppServerBinding(sessionFile)).resolves.toEqual(before);
       }
       expect(
         fixture.request.mock.calls.filter(([method]) => method === "thread/start"),
-      ).toHaveLength(state === "unused" ? 1 : 0);
+      ).toHaveLength(state === "loaded unowned" ? 0 : 1);
     } finally {
       unsubscribe();
       setLoggerOverride(null);
       resetLogger();
       fixture.client.close();
     }
+  });
+
+  it.each([
+    {
+      reply: "no rollout found for thread id saved-thread",
+      expected: { threadId: "replacement-thread" },
+    },
+    {
+      reply:
+        "session saved-thread is archived. Run `codex unarchive saved-thread` to unarchive it first.",
+      expected: { userMessage: expect.stringContaining("codex unarchive saved-thread") },
+    },
+    {
+      reply:
+        "failed to resolve rollout path `/codex/rollout-2026-saved-thread.jsonl`: file does not exist",
+      expected: { threadId: "replacement-thread" },
+    },
+    {
+      reply:
+        "failed to resolve rollout path `/codex/rollout-2026-saved-thread.jsonl`: permission denied",
+    },
+    { reply: "no rollout found for thread id other-thread" },
+    { reply: "no rollout found for thread id saved-thread", serverVersion: "0.179.0" },
+  ])("handles a refused resume of recorded history: $reply $serverVersion", async (testCase) => {
+    const { reply, expected, serverVersion = CODEX_APP_SERVER_VERSION } = testCase;
+    registerCodexTestSessionIdentity(sessionFile, "session-1", "agent:main:session-1");
+    const fixture = await createAgentLifecycleHarness({
+      persistedThreads: [threadStartResult("saved-thread")],
+      respond: async (method) => {
+        if (method === "account/read") {
+          return { account: { type: "apiKey" } };
+        }
+        if (method === "thread/resume") {
+          throw new CodexAppServerRpcError({ code: -32_600, message: reply }, method);
+        }
+        return method === "thread/start"
+          ? threadStartResult("replacement-thread")
+          : readNativeConfig(method);
+      },
+    });
+    ownCodexInferenceClient(fixture.client);
+    vi.spyOn(fixture.client, "getServerVersion").mockReturnValue(serverVersion);
+    await writeCodexAppServerBinding(sessionFile, {
+      threadId: "saved-thread",
+      cwd: workspaceDir,
+      modelProvider: "openai",
+      dynamicToolsFingerprint: "[]",
+      webSearchThreadConfigFingerprint: JSON.stringify({
+        "features.standalone_web_search": false,
+        web_search: "disabled",
+      }),
+      historyCoveredThrough: "2026-10-01T00:00:00.000Z",
+    });
+    const outcome = await startOrResumeThread(lifecycleParams(fixture.client)).catch(
+      (error: unknown) => error,
+    );
+    expect(outcome).toMatchObject(expected ?? { message: reply });
+    expect((await readCodexAppServerBinding(sessionFile))?.threadId).toBe(
+      expected?.threadId ?? "saved-thread",
+    );
+    fixture.client.close();
   });
 
   it.each([undefined, false, true])(
@@ -733,8 +794,11 @@ describe("Codex native configuration lifecycle", () => {
       const { client, request } = fixture;
       params.disableTools = false;
       params.config = undefined;
+      const onDeveloperInstructions =
+        vi.fn<NonNullable<Parameters<typeof startOrResumeThread>[0]["onDeveloperInstructions"]>>();
       const common = {
         ...lifecycleParams(client),
+        onDeveloperInstructions,
         appServer: {
           ...createAppServerOptions(),
           connectionClass: "local-loopback" as const,
@@ -744,6 +808,14 @@ describe("Codex native configuration lifecycle", () => {
       const resumed = await startOrResumeThread(common);
 
       expect(resumed.clientId).toBe(client.getInstanceId());
+      expect(
+        buildCodexThreadModelReport(resumed, onDeveloperInstructions.mock.calls.at(-1)?.[1]),
+      ).toMatchObject({
+        provider: "openai",
+        model: threadStartResult().model,
+        modelProfile: { status: "resolved" },
+      });
+      onDeveloperInstructions.mockClear();
       await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
         threadId: "thread-reused",
         clientId: client.getInstanceId(),
@@ -764,6 +836,13 @@ describe("Codex native configuration lifecycle", () => {
       const warm = await startOrResumeThread(common);
       if (changeModel) {
         expect(warm.model).toBe("changed-native-model");
+        const candidate = onDeveloperInstructions.mock.calls.at(-1)?.[1];
+        expect(candidate?.resolved.context.canonicalModelId).toBe(threadStartResult().model);
+        expect(buildCodexThreadModelReport(warm, candidate)).toEqual({
+          provider: "openai",
+          model: "changed-native-model",
+          modelProfile: { status: "native-deferred" },
+        });
         await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
           model: "changed-native-model",
         });

@@ -35,19 +35,15 @@ function admitted(generation: string) {
 
 function attestClosure(generation: string) {
   const path = directory + "/" + writerClosureName(generation);
+  const fd = openSync(path, "wx", 0o600);
   try {
-    const fd = openSync(path, "wx", 0o600);
-    try {
-      fsyncSync(fd);
-      fsyncSync(rootFd);
-    } catch (error) {
-      unlinkSync(path);
-      throw error;
-    } finally {
-      closeSync(fd);
-    }
+    fsyncSync(fd);
+    fsyncSync(rootFd);
   } catch (error) {
-    console.error("[crabbox] staging settlement receipt failed: " + (error as Error).message);
+    unlinkSync(path);
+    throw error;
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -63,20 +59,37 @@ async function ownWriter() {
     await import("../src/process/supervisor/linux-child-subreaper.ts");
   const tree = acquireLinuxChildSubreaper();
   const graceMs = Number(graceArg);
+  const stop = new AbortController();
+  let stopSignal: NodeJS.Signals | undefined;
   let cancelDeadline: number | undefined;
   let child: ReturnType<typeof spawn> | undefined;
   let group: Promise<string | void> | undefined;
+  let signaledGroup: number | undefined;
   const finalizeGroup = (root: ReturnType<typeof spawn>, signal?: NodeJS.Signals) =>
     (group ??= finalizeManagedChild(root, signal, {
       platform: "linux",
       runTaskkill: spawnSync,
       forceKillDelayMs: graceMs,
       drainTimeoutMs: graceMs,
+      onProcessGroupSignal: (deliveredSignal) => {
+        if (deliveredSignal !== "SIGKILL") {
+          signaledGroup = root.pid;
+        }
+      },
+      stopControl: {
+        signal: stop.signal,
+        getRequest: () =>
+          stopSignal
+            ? { signal: stopSignal, forceKillDelayMs: graceMs, forceKillOnLeaderExit: false }
+            : undefined,
+      },
     }).catch((error: unknown) => (error instanceof Error ? error.message : String(error))));
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     process.on(signal, () => {
       if (cancelDeadline === undefined) {
         cancelDeadline = performance.now() + graceMs;
+        stopSignal = signal;
+        stop.abort();
         if (child) {
           void finalizeGroup(child, signal);
         }
@@ -121,7 +134,9 @@ async function ownWriter() {
     });
     if (process.connected) {
       process.send(outcome, () => {});
-      void finalizeGroup(root, outcome.signal ?? undefined);
+      if (outcome.code !== 0 || outcome.signal) {
+        void finalizeGroup(root, outcome.signal ?? undefined);
+      }
     }
   }
   while (
@@ -131,17 +146,17 @@ async function ownWriter() {
         : performance.now() >= cancelDeadline
           ? "SIGKILL"
           : "SIGTERM",
+      signaledGroup,
     )
   ) {
     await delay(process.connected || cancelDeadline !== undefined ? 20 : 1_000);
   }
-  attestClosure(generation);
   const error = await group;
   if (error !== undefined) {
     console.error("[crabbox] child cleanup failed: " + error);
-    return writerOwnerStatus.groupFailed;
   }
-  return writerOwnerStatus.closed;
+  attestClosure(generation);
+  return error === undefined ? writerOwnerStatus.closed : writerOwnerStatus.groupFailed;
 }
 
 try {

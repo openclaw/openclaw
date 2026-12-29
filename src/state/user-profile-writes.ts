@@ -9,6 +9,7 @@ import {
 } from "../plugin-state/plugin-state-publication.js";
 import { preparePluginStateReceiptInput } from "../plugin-state/plugin-state-receipt-input.js";
 import type { PreparedCorePluginStateReplacement } from "../plugin-state/plugin-state-store.js";
+import type { OpenClawStateDatabaseReadAdmission } from "./openclaw-state-db-async-lifecycle.js";
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
@@ -22,6 +23,7 @@ import {
 import { normalizeProfileEmail } from "./user-profile-email.kernel.js";
 import {
   emitUserProfilesChanged,
+  fenceUserProfileModelAccountLinks,
   fenceUserProfileMutationAuthority,
   publishUserProfileAliasChange,
 } from "./user-profile-events.js";
@@ -67,6 +69,25 @@ function unwrap<T>(result: UserProfileWriteResult<T>): T {
     throw new UserProfileMergeError(result.message);
   }
   throw new UserProfileOwnerError(result.code);
+}
+
+function fenceProfilePublication(
+  admission: OpenClawStateDatabaseReadAdmission,
+  { changes, modelAccountLinks }: UserProfileMutationPublication,
+) {
+  const profile = fenceUserProfileMutationAuthority(admission, changes);
+  if (!modelAccountLinks?.length) {
+    return profile;
+  }
+  const links = modelAccountLinks.map((id) => fenceUserProfileModelAccountLinks(admission, id));
+  return {
+    settle(known: boolean) {
+      profile.settle(known);
+      for (const link of links) {
+        link.settle(known);
+      }
+    },
+  };
 }
 
 async function write<Key extends keyof UserProfileWriteOperations>(
@@ -119,7 +140,7 @@ async function write<Key extends keyof UserProfileWriteOperations>(
             {
               facts: UserProfileMutationPublication;
               publication: ReturnType<typeof retainUserProfileMutationPublication>;
-              fence: ReturnType<typeof fenceUserProfileMutationAuthority>;
+              fence: ReturnType<typeof fenceProfilePublication>;
               granted: boolean;
               published: boolean;
             }
@@ -197,7 +218,7 @@ async function write<Key extends keyof UserProfileWriteOperations>(
               facts.before,
               facts.emailBindings,
             );
-            const fence = fenceUserProfileMutationAuthority(context.admission, facts.changes);
+            const fence = fenceProfilePublication(context.admission, facts);
             const entry = { facts, publication, fence, granted: false, published: false };
             pending.set(facts.sequence, entry);
             entry.granted = grant();
@@ -326,9 +347,26 @@ export async function setCanonicalUserProfileRolesWithCoreState(
 export async function setCanonicalUserProfileDisplayName(
   profileId: string,
   name: string | null,
-  options: ProfileWriteOptions = {},
+  options: ProfileWriteOptions & { onDisplayNameChanged?: (profileId: string) => void } = {},
 ) {
-  return unwrap(await write("userProfiles.setDisplayName", { profileId, name }, options));
+  const onChanged = options.onDisplayNameChanged;
+  return unwrap(
+    await write(
+      "userProfiles.setDisplayName",
+      { profileId, name },
+      options,
+      onChanged &&
+        ((publication) => {
+          const before = new Map(publication.before);
+          for (const [id, row] of publication.after) {
+            const previous = before.get(id);
+            if (row && previous && row.display_name !== previous.display_name) {
+              onChanged(id);
+            }
+          }
+        }),
+    ),
+  );
 }
 export async function setCanonicalUserProfileAvatar(
   profileId: string,
@@ -503,6 +541,13 @@ export async function syncCanonicalGitHubIdentity(
 ) {
   return unwrap(await write("userProfiles.syncGitHub", input, options));
 }
+export async function createCanonicalUserProfile(
+  displayName: string,
+  options: ProfileWriteOptions,
+) {
+  return unwrap(await write("userProfiles.create", { displayName }, options));
+}
+
 export async function ensureCanonicalGatewayOwnerProfile(
   displayName: string | null | (() => Promise<string | null>),
   options: ProfileWriteOptions = {},

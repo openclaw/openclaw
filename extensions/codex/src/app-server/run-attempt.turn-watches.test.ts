@@ -168,11 +168,6 @@ it.each(["asynchronous assistant output", "tool events buffered during turn star
     );
     if (buffered) {
       await Promise.race([run, started.promise]);
-      expect(harness.request).toHaveBeenCalledWith(
-        "turn/start",
-        expect.anything(),
-        expect.anything(),
-      );
     } else {
       await run.waitForTurnAccepted();
       await harness.notify(

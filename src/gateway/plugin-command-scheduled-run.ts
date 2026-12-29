@@ -17,6 +17,7 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { appendAssistantMessageToSessionTranscript } from "../config/sessions/transcript.runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { noteActiveCronJobOperator } from "../cron/active-jobs.js";
 import { resolveCronLegacyPinnedProfileId } from "../cron/inference-binding.js";
 import {
   decodePluginCommandSchedule,
@@ -273,6 +274,7 @@ export async function runPluginCommandScheduledTurn(params: {
       });
       assertParent();
       const operatorAuthority = restored.authority;
+      noteActiveCronJobOperator(job.id, operatorAuthority.profileId);
       const assertCurrent = composeSessionSourceAssertion([assertParent], (assertSources) => {
         assertSources();
         modelLease?.assertCurrent();

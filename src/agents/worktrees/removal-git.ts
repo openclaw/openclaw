@@ -24,68 +24,175 @@ import {
   runGit,
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
-import { canonicalPathKey, retiredCheckoutName } from "./orphan-paths.js";
-import { WorktreeBranchMovedError } from "./removal-errors.js";
+import {
+  canonicalPathKey,
+  defaultWorktreeRootKey,
+  retiredCheckoutName,
+  worktreePathKey,
+} from "./orphan-paths.js";
+import {
+  RetiredCheckoutInUseError,
+  RetiredCheckoutPressureError,
+  WorktreeBranchMovedError,
+} from "./removal-errors.js";
+import {
+  RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE,
+  RETIRED_CHECKOUT_IN_USE,
+  RETIRED_CHECKOUT_PRESSURE,
+  RETIRED_CHECKOUT_YIELD,
+  type RetiredCheckoutBacklog,
+} from "./retired-worktree-cleanup-contract.js";
+import { BTRFS_SUPER_MAGIC } from "./retired-worktree-process-use.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 type GitOptions = Parameters<typeof runGit>[2];
 const log = createSubsystemLogger("agents/worktrees");
+const PRESSURED_SUBVOLUME_INTERVAL_MS = 8_000;
 let checkoutDeletion = Promise.resolve();
 const deletingCheckouts = new Set<string>();
 
 export function isRetiredCheckoutDeletionPending(directory: string): boolean {
-  return deletingCheckouts.has(path.resolve(directory));
+  return deletingCheckouts.has(worktreePathKey(directory));
+}
+
+function runRetiredCheckoutWorker(
+  directory: string,
+  mode: "resume" | "backlog" | "preflight" | undefined,
+  signal?: AbortSignal,
+) {
+  const argv = [
+    process.execPath,
+    ...resolveRuntimeWorkerArgv(
+      resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
+    ),
+    directory,
+    ...(mode ? [mode] : []),
+  ];
+  return runOutsideCommandProcessScope(() =>
+    withChildProcessOperation("worktree.cleanup", () =>
+      runCommandWithTimeout(process.platform === "win32" ? argv : ["nice", "-n", "10", ...argv], {
+        timeoutMs:
+          mode === "backlog"
+            ? 5_000
+            : mode === "preflight"
+              ? WORKTREE_CHECKOUT_TIMEOUT_MS
+              : 30 * 60_000,
+        killProcessTree: true,
+        signal,
+      }),
+    ),
+  );
+}
+
+export async function readRetiredCheckoutBacklog(
+  root: string,
+  signal?: AbortSignal,
+): Promise<RetiredCheckoutBacklog | undefined> {
+  try {
+    await fs.access(root);
+    const result = await runRetiredCheckoutWorker(root, "backlog", signal);
+    if (result.termination === "exit" && result.code === 0) {
+      const backlog: RetiredCheckoutBacklog = JSON.parse(result.stdout);
+      return backlog;
+    }
+  } catch {
+    signal?.throwIfAborted();
+  }
+  return undefined;
 }
 
 export async function deleteRetiredCheckout(
   directory: string,
-  onMarkerRemoved?: () => void,
+  {
+    onQueued,
+    beforePass,
+    env = process.env,
+  }: {
+    onQueued?: () => void;
+    beforePass?: () => void | Promise<void>;
+    env?: NodeJS.ProcessEnv;
+  } = {},
 ): Promise<void> {
   const retired = path.resolve(directory);
-  deletingCheckouts.add(retired);
+  const marker = path.join(retired, ".git");
+  const key = worktreePathKey(retired);
+  deletingCheckouts.add(key);
   try {
-    await fs.unlink(path.join(retired, ".git")).catch(missingPathOrThrow);
-    onMarkerRemoved?.();
-    const argv = [
-      process.execPath,
-      ...resolveRuntimeWorkerArgv(
-        resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
-      ),
-      retired,
-    ];
-    let complete = false;
-    let firstPass = true;
-    while (!complete) {
+    if (process.platform === "linux" && (await fs.lstat(marker).catch(missingPathOrThrow))) {
+      await beforePass?.();
+      const preflight = await runRetiredCheckoutWorker(retired, "preflight");
+      if (preflight.termination !== "exit" || preflight.code !== 0) {
+        const reason = preflight.stderr.trim() || "Cannot verify that the retired checkout is idle";
+        if (preflight.termination === "exit" && preflight.code === RETIRED_CHECKOUT_IN_USE) {
+          throw new RetiredCheckoutInUseError(reason);
+        }
+        throw new Error(reason);
+      }
+    }
+    const defaultRoot = await defaultWorktreeRootKey(env).catch(() => undefined);
+    if (path.dirname(path.dirname(key)) === defaultRoot) {
+      await fs.unlink(marker).catch(missingPathOrThrow);
+    }
+    onQueued?.();
+    let mode: "resume" | undefined;
+    for (;;) {
       const pass = checkoutDeletion.then(async () => {
-        const args = firstPass ? argv : [...argv, "resume"];
-        firstPass = false;
-        const deleted = await runOutsideCommandProcessScope(() =>
-          withChildProcessOperation("worktree.cleanup", () =>
-            runCommandWithTimeout(
-              process.platform === "win32" ? args : ["nice", "-n", "10", ...args],
-              { timeoutMs: 30 * 60_000, killProcessTree: true },
-            ),
-          ),
-        );
-        if (deleted.termination !== "exit" || (deleted.code !== 0 && deleted.code !== 75)) {
+        await beforePass?.();
+        const deleted = await runRetiredCheckoutWorker(retired, mode);
+        if (deleted.termination === "exit" && deleted.code === RETIRED_CHECKOUT_IN_USE) {
+          throw new RetiredCheckoutInUseError(
+            deleted.stderr.trim() || "Cannot verify that the retired checkout is idle",
+          );
+        }
+        const completeWithPressure = deleted.code === RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE;
+        if (
+          deleted.termination !== "exit" ||
+          (deleted.code !== 0 &&
+            !completeWithPressure &&
+            deleted.code !== RETIRED_CHECKOUT_YIELD &&
+            deleted.code !== RETIRED_CHECKOUT_PRESSURE)
+        ) {
           throw new Error(deleted.stderr || "Retired checkout deletion did not complete");
         }
-        if (deleted.code === 75) {
-          await pause(30_000);
+        if (completeWithPressure) {
+          await pause(PRESSURED_SUBVOLUME_INTERVAL_MS);
         }
-        return deleted.code === 0;
+        return deleted.code;
       });
       checkoutDeletion = pass.then(
         () => {},
         () => {},
       );
-      complete = await pass;
+      const outcome = await pass;
+      if (outcome === 0 || outcome === RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE) {
+        return;
+      }
+      if (outcome === RETIRED_CHECKOUT_PRESSURE) {
+        const reason = "Host I/O pressure paused recursive deletion";
+        if (!onQueued) {
+          throw new RetiredCheckoutPressureError(reason);
+        }
+        if (!mode) {
+          log.info(`Retired checkout deletion deferred at ${retired}: ${reason}`);
+        }
+        await pause(30_000);
+      }
+      mode = "resume";
     }
   } finally {
-    deletingCheckouts.delete(retired);
+    deletingCheckouts.delete(key);
   }
+}
+
+export async function isBtrfsSubvolume(directory: string): Promise<boolean> {
+  const stat = await fs.lstat(directory).catch(missingPathOrThrow);
+  return (
+    stat?.isDirectory() === true &&
+    stat.ino === 256 &&
+    (await fs.statfs(directory).catch(missingPathOrThrow))?.type === BTRFS_SUPER_MAGIC
+  );
 }
 
 function missingPathOrThrow(error: unknown): undefined {
@@ -194,6 +301,7 @@ export async function removeManagedCheckout(
   budget: "bounded" | "recovery",
   assertCurrent?: () => void,
   queueSignal?: AbortSignal,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   await withContentGitSlot(
     () =>
@@ -242,10 +350,12 @@ export async function removeManagedCheckout(
           throw error;
         }
         await new Promise<void>((resolve) => {
-          void deleteRetiredCheckout(retired, resolve).catch((error: unknown) => {
-            log.warn(`Retired checkout cleanup failed at ${retired}: ${String(error)}`);
-            resolve();
-          });
+          void deleteRetiredCheckout(retired, { onQueued: resolve, env }).catch(
+            (error: unknown) => {
+              log.warn(`Retired checkout cleanup failed at ${retired}: ${String(error)}`);
+              resolve();
+            },
+          );
         });
       }),
     queueSignal,

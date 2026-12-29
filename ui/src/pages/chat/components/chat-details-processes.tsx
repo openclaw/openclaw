@@ -78,7 +78,7 @@ function ProcessRow(props: {
         <span class="chat-details-processes__icon" aria-hidden="true">
           <Icon name="squareTerminal" />
           <span class="chat-details-processes__badge" data-status="running">
-            <span class="chat-details-processes__spinner" />
+            <span class="spinner-art chat-details-processes__spinner" />
           </span>
         </span>
         <span class="chat-details-processes__name" ref={nameOverflow}>
@@ -98,7 +98,7 @@ function ProcessRow(props: {
           }}
         >
           <Show when={stop().stopping()} fallback={<Icon name="stop" />}>
-            <span class="chat-details-processes__spinner" />
+            <span class="spinner-art chat-details-processes__spinner" />
           </Show>
         </button>
       </Show>

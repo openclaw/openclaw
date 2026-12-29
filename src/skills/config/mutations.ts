@@ -26,17 +26,16 @@ export async function updateSkillConfigEntry(params: {
       if (params.enabled !== undefined) {
         current.enabled = params.enabled;
       }
-      if (params.apiKey !== undefined) {
-        const trimmed = normalizeSecretInput(params.apiKey);
-        if (trimmed === REDACTED_SENTINEL) {
-        } else if (trimmed) {
+      const apiKey = params.apiKey === undefined ? undefined : normalizeSecretInput(params.apiKey);
+      if (apiKey !== undefined && apiKey !== REDACTED_SENTINEL) {
+        if (apiKey) {
           const authored = (snapshot.authoredConfig ?? snapshot.sourceConfig).skills?.entries?.[
             params.skillKey
           ]?.apiKey;
-          if (parseSecretRef(authored) && !parseSecretRef(trimmed)) {
+          if (parseSecretRef(authored) && !parseSecretRef(apiKey)) {
             throw new SkillApiKeyReferenceError(params.skillKey);
           }
-          current.apiKey = trimmed;
+          current.apiKey = apiKey;
         } else {
           delete current.apiKey;
         }

@@ -44,6 +44,10 @@ import type { RuntimeAuthProfileStore } from "./auth-profiles/types.js";
 import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import { modelDefinition, providerConfig } from "./model-auth.fixtures.test-support.js";
+import {
+  PreparedModelRuntimeOwnerNotPublishedError,
+  PreparedModelRuntimeRecoveryError,
+} from "./prepared-model-runtime-admission-errors.js";
 import { PreparedModelRuntimeAuthPublicationOwner } from "./prepared-model-runtime-auth-publication.js";
 import { getPreparedModelRuntimeAuthStore } from "./prepared-model-runtime-auth.js";
 import {
@@ -59,10 +63,12 @@ import {
   markPreparedModelRuntimeSnapshotsStale as markStale,
   prepareModelRuntimeSnapshot as prepare,
   publishPreparedModelRuntimeSnapshot as publish,
+  recoverPreparedModelRuntimeCatalogWorker as recoverCatalogWorker,
   refreshPreparedModelRuntimeSnapshots as refresh,
   registerPreparedModelRuntimePublicationListener,
   type PreparedModelRuntimeSnapshot,
 } from "./prepared-model-runtime.js";
+import { notifyPreparedModelRuntimeHostThaw } from "./prepared-model-runtime.lifecycle.js";
 import {
   ownerKey,
   resolvePreparedModelRuntimeOwnerBySnapshot,
@@ -519,6 +525,59 @@ describe("auth publication generation recovery", () => {
     }
   });
 
+  it.for(["before", "after", "worker-only"] as const)(
+    "keeps workspace plugins and publishes current credentials across overlapping updates (%s)",
+    async (phase, { signal }) => {
+      const agents =
+        phase === "worker-only" ? ["default", "middle", "worker"] : ["default", "worker"];
+      const config = {};
+      mocks.configuredAgentIds = agents;
+      await refresh(config, { gatewayLifecycle: true, catalogMode: "static" });
+      const inputs = agents.map((id) => fixture.agentInput(id, config));
+      const before = await Promise.all(inputs.map((input) => prepare(input)));
+      const capture = createEnteredGate();
+      expect(before[0]?.pluginRegistry).not.toBe(before[1]?.pluginRegistry);
+      mocks.resolveAmbientCredentials.mockClear();
+      if (phase === "after") {
+        mocks.resolveAmbientCredentials.mockImplementationOnce(() => ({}));
+      }
+      mocks.resolveAmbientCredentials.mockImplementationOnce(async () => {
+        await capture.wait();
+        return {};
+      });
+      const mutate = () => mocks.mutationListener?.({ affectsInheritedStores: true });
+      mutate();
+      const waiting = Promise.all(inputs.map((input) => prepare(input)));
+      const latest = { custom: { type: "api_key" as const, key: "latest" } };
+      try {
+        await withinTest(capture.entered, signal);
+        mocks.authStorage.getAll.mockReturnValue(latest);
+        if (phase === "worker-only") {
+          mocks.mutationListener?.({
+            agentDir: fixture.state.agentDir("worker"),
+            affectsInheritedStores: false,
+          });
+        } else {
+          mutate();
+        }
+      } finally {
+        capture.release();
+      }
+      const current = await waiting;
+      if (phase === "worker-only") {
+        expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(agents.length + 1);
+      }
+      for (const [i, snapshot] of current.entries()) {
+        expect(snapshot.isCurrent()).toBe(true);
+        expect(before[i]?.isCurrent()).toBe(false);
+        expect(snapshot.pluginRegistry).toBe(before[i]?.pluginRegistry);
+        expect(
+          getPreparedModelRuntimeAuthStore(snapshot)?.profiles["custom:default"],
+        ).toMatchObject(latest.custom);
+      }
+    },
+  );
+
   it("refreshes owners merged into an already queued recovery component", async () => {
     const { config, registry } = await publishOwner(["default", "worker"]);
     const currentRegistry = createEmptyPluginRegistry();
@@ -932,6 +991,148 @@ describe("startup auth admission publication", () => {
       await Promise.allSettled([publication, admission]);
       await getPreparedModelRuntimeTestApi().resetPreparedModelRuntimeSnapshotsForTest();
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("scheduled catalog recovery across host thaw", () => {
+  async function failCatalogRecovery(config: OpenClawConfig = {}) {
+    mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(() =>
+      createEmptyPluginRegistry(),
+    );
+    mocks.configuredAgentIds = ["default"];
+    await refresh(config, {
+      gatewayLifecycle: true,
+      catalogMode: "static",
+      allowGatewaySubagentBinding: true,
+    });
+    const input = { ...fixture.agentInput("default", config), allowGatewaySubagentBinding: true };
+    const snapshot = await prepare(input);
+    mocks.resolveAmbientCredentials.mockClear().mockImplementation(() => {
+      throw new Error("catalog recovery timed out across sleep");
+    });
+    await expect(
+      recoverCatalogWorker([{ agentDir: input.agentDir, isCurrent: snapshot.isCurrent }]),
+    ).rejects.toThrow("catalog recovery timed out across sleep");
+    mocks.resolveAmbientCredentials.mockClear();
+    return { input, snapshot };
+  }
+
+  it("keeps scheduled recovery capped to one attempt until host thaw resets the epoch", async () => {
+    const { input } = await failCatalogRecovery();
+    mocks.resolveAmbientCredentials.mockImplementation(() => {
+      throw new Error("transient failure during sleep");
+    });
+
+    await expect(
+      loadPublishedDispatch({ agentId: "default", demand: "scheduled" }),
+    ).rejects.toBeInstanceOf(PreparedModelRuntimeRecoveryError);
+    expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(1);
+
+    mocks.resolveAmbientCredentials.mockImplementation(() => ({}));
+    const skipped = await loadPublishedDispatch({
+      agentId: "default",
+      demand: "scheduled",
+    }).catch((error: unknown) => error);
+    expect(skipped).toBeInstanceOf(PreparedModelRuntimeOwnerNotPublishedError);
+    expect(skipped).not.toBeInstanceOf(PreparedModelRuntimeRecoveryError);
+    expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(1);
+
+    notifyPreparedModelRuntimeHostThaw();
+    await expect(
+      loadPublishedDispatch({ agentId: "default", demand: "scheduled" }),
+    ).resolves.toMatchObject({ agentId: "default" });
+    expect((await prepare(input)).isCurrent()).toBe(true);
+    expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(2);
+  });
+
+  it.for(["after-settlement", "concurrent"] as const)(
+    "recovers after a host thaw fires while a scheduled recovery attempt is in flight (%s)",
+    async (waiterTiming, { signal }) => {
+      const { input } = await failCatalogRecovery();
+      const attempt = createEnteredGate();
+      mocks.resolveAmbientCredentials
+        .mockImplementationOnce(async () => {
+          await attempt.wait();
+          throw new Error("pre-thaw publication timed out");
+        })
+        .mockImplementation(() => ({}));
+
+      const first = loadPublishedDispatch({ agentId: "default", demand: "scheduled" });
+      void first.catch(() => {});
+      let waiter: ReturnType<typeof loadPublishedDispatch> | undefined;
+      try {
+        await withinTest(attempt.entered, signal);
+        notifyPreparedModelRuntimeHostThaw();
+        if (waiterTiming === "concurrent") {
+          waiter = loadPublishedDispatch({ agentId: "default", demand: "scheduled" });
+        }
+        attempt.release();
+        const firstError = await first.catch((error: unknown) => error);
+        expect(firstError).toBeInstanceOf(PreparedModelRuntimeRecoveryError);
+        expect(firstError).toMatchObject({ reason: "attempt-failed" });
+        if (waiter) {
+          await expect(waiter).resolves.toMatchObject({ agentId: "default" });
+        } else {
+          await expect(
+            loadPublishedDispatch({ agentId: "default", demand: "scheduled" }),
+          ).resolves.toMatchObject({ agentId: "default" });
+        }
+        expect((await prepare(input)).isCurrent()).toBe(true);
+        expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(2);
+      } finally {
+        attempt.release();
+        await Promise.allSettled([first, waiter]);
+      }
+    },
+  );
+
+  it("preserves the interactive cooldown across host wake while letting scheduled demand recover", async ({
+    signal,
+  }) => {
+    const { input } = await failCatalogRecovery();
+    const attempt = createEnteredGate();
+    mocks.resolveAmbientCredentials
+      .mockImplementationOnce(async () => {
+        await attempt.wait();
+        throw new Error("pre-thaw interactive failure");
+      })
+      .mockImplementation(() => ({}));
+
+    const first = loadPublishedDispatch({ agentId: "default", demand: "interactive" });
+    void first.catch(() => {});
+    try {
+      await withinTest(attempt.entered, signal);
+      notifyPreparedModelRuntimeHostThaw();
+      const beforeRelease = Date.now();
+      attempt.release();
+
+      const firstError = await first.catch((error: unknown) => error);
+      expect(firstError).toBeInstanceOf(PreparedModelRuntimeRecoveryError);
+      expect(firstError).toMatchObject({ reason: "attempt-failed" });
+      expect((firstError as PreparedModelRuntimeRecoveryError).nextEligibleAt).toBeGreaterThan(
+        beforeRelease,
+      );
+
+      const backoffError = await loadPublishedDispatch({
+        agentId: "default",
+        demand: "interactive",
+      }).catch((error: unknown) => error);
+      expect(backoffError).toBeInstanceOf(PreparedModelRuntimeRecoveryError);
+      expect(backoffError).toMatchObject({
+        reason: "backoff",
+        nextEligibleAt: (firstError as PreparedModelRuntimeRecoveryError).nextEligibleAt,
+      });
+      expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(1);
+
+      await expect(
+        loadPublishedDispatch({ agentId: "default", demand: "scheduled" }),
+      ).resolves.toMatchObject({ agentId: "default" });
+      expect((await prepare(input)).isCurrent()).toBe(true);
+      expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(2);
+    } finally {
+      attempt.release();
+      await Promise.allSettled([first]);
     }
   });
 });

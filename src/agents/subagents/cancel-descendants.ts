@@ -12,7 +12,10 @@ import {
 import { killAllControlledSubagentRuns } from "./registry/subagent-control.js";
 import type { SubagentRequestSessionOrigin } from "./registry/subagent-exec-request-ownership.js";
 import { hasRequesterTurnYielded } from "./registry/subagent-requester-turn-custody.js";
-import { isSameSubagentRunOwner } from "./registry/subagent-run-generation.js";
+import {
+  getSubagentRunRuntimeKey,
+  isSameSubagentRunOwner,
+} from "./registry/subagent-run-generation.js";
 import { enqueueStoppedSubagentsNotice } from "./registry/subagent-stop-notice.js";
 
 export async function abortControlledSubagents(params: {
@@ -27,8 +30,9 @@ export async function abortControlledSubagents(params: {
   sessionOrigin?: SubagentRequestSessionOrigin;
   assertCurrent?: () => void;
   beforeKill?: Parameters<typeof killAllControlledSubagentRuns>[0]["beforeKill"];
+  stopParentAfterCapture?: boolean;
   parentStopAccepted?: () => boolean;
-  stopSource?: ExplicitRunStopSource;
+  stopSource?: ExplicitRunStopSource | "talk";
   prepareSelection?: {
     acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"];
     prepare: () => Promise<{
@@ -99,12 +103,16 @@ export async function abortControlledSubagents(params: {
     prepare,
   };
   let execAborted = false;
-  const registryCancelledRequesters: AgentHarnessDescendantCancellationResult["cancelledRequesters"] =
-    [];
-  let yieldedRequesters: Array<{
-    entry: (typeof selected.runs)[number];
-    requester: AgentHarnessDescendantCancellationResult["cancelledRequesters"][number];
-  }> = [];
+  type Requester = AgentHarnessDescendantCancellationResult["cancelledRequesters"][number];
+  const registryCancelledRequesters: Requester[] = [];
+  const cancelledTurns = new Set<string>();
+  const yieldedRequesters = new Map<
+    object,
+    {
+      entry: (typeof selected.runs)[number];
+      requester: Requester;
+    }
+  >();
   let native: Promise<PromiseSettledResult<AgentHarnessDescendantCancellationResult>> | undefined;
   const commandErrors: unknown[] = [];
   const beforeKill = async (sealRootSelection = () => {}) => {
@@ -127,43 +135,43 @@ export async function abortControlledSubagents(params: {
       }
       accepted = true;
       const sessionId = params.sessionId ?? sessionOrigin?.target.sessionId;
-      yieldedRequesters = sessionId
-        ? requestSelection.runs.flatMap((entry) => {
-            const parked = entry.requesterSettleWake?.requesterYieldBatch
-              ? entry.requesterSettleWake.requesterRunId
-              : undefined;
-            const requesterTurnRunId =
-              parked ??
-              params.yieldedRequesterRunId ??
-              (hasRequesterTurnYielded(entry) ? entry.requesterTurnRunId : undefined);
-            return selected.ownsRoot(entry) &&
-              entry.requesterSessionKey === controller.controllerSessionKey &&
-              (entry.requesterAgentId ?? controller.controllerAgentId) ===
-                controller.controllerAgentId &&
-              requesterTurnRunId &&
-              (entry.execution.status !== "terminal" ||
-                entry.pauseReason === "sessions_yield" ||
-                entry.requesterSettleWake)
-              ? [
-                  {
-                    entry,
-                    requester: {
-                      agentId: controller.controllerAgentId,
-                      sessionKey: controller.controllerSessionKey,
-                      sessionId: (parked && entry.completionRequesterSessionId) || sessionId,
-                      lifecycleRevision:
-                        parked && entry.completionRequesterSessionId
-                          ? entry.completionRequesterLifecycleRevision
-                          : (params.lifecycleRevision ??
-                            sessionOrigin?.target.lifecycleRevision ??
-                            undefined),
-                      requesterTurnRunId,
-                    },
-                  },
-                ]
-              : [];
-          })
-        : [];
+      if (sessionId) {
+        for (const entry of requestSelection.runs) {
+          const parked = entry.requesterSettleWake?.requesterYieldBatch
+            ? entry.requesterSettleWake.requesterRunId
+            : undefined;
+          const requesterTurnRunId =
+            parked ??
+            params.yieldedRequesterRunId ??
+            (hasRequesterTurnYielded(entry) ? entry.requesterTurnRunId : undefined);
+          if (
+            selected.ownsRoot(entry) &&
+            entry.requesterSessionKey === controller.controllerSessionKey &&
+            (entry.requesterAgentId ?? controller.controllerAgentId) ===
+              controller.controllerAgentId &&
+            requesterTurnRunId &&
+            (entry.execution.status !== "terminal" ||
+              entry.pauseReason === "sessions_yield" ||
+              entry.requesterSettleWake)
+          ) {
+            yieldedRequesters.set(getSubagentRunRuntimeKey(entry), {
+              entry,
+              requester: {
+                agentId: controller.controllerAgentId,
+                sessionKey: controller.controllerSessionKey,
+                sessionId: (parked && entry.completionRequesterSessionId) || sessionId,
+                lifecycleRevision:
+                  parked && entry.completionRequesterSessionId
+                    ? entry.completionRequesterLifecycleRevision
+                    : (params.lifecycleRevision ??
+                      sessionOrigin?.target.lifecycleRevision ??
+                      undefined),
+                requesterTurnRunId,
+              },
+            });
+          }
+        }
+      }
       native = Promise.allSettled([cancelNative()]).then(([result]) => result);
       try {
         execAborted = commands.cancel();
@@ -207,7 +215,9 @@ export async function abortControlledSubagents(params: {
       });
     }
   };
-  let descendants: Awaited<ReturnType<typeof killAllControlledSubagentRuns>> | undefined;
+  type DescendantStop = Awaited<ReturnType<typeof killAllControlledSubagentRuns>>;
+  const nothingStopped: DescendantStop = { status: "ok", killed: 0, labels: [] };
+  let descendants: DescendantStop | undefined;
   let failure: { error: unknown } | undefined;
   try {
     if (requestSelection.runs.length === 0 && !prepare) {
@@ -218,14 +228,23 @@ export async function abortControlledSubagents(params: {
         controller,
         runs: requestSelection.runs,
         requestSelection,
+        includeInteractive: params.stopSource ? undefined : "all",
         suppressTaskDelivery: true,
         deferInertRoots: params.requesterTurnRunId === undefined,
+        stopParentAfterCapture: params.stopParentAfterCapture,
         onCancelled: (entry) => {
-          const captured = yieldedRequesters.find((item) =>
-            isSameSubagentRunOwner(entry, item.entry),
-          );
-          if (captured && !registryCancelledRequesters.includes(captured.requester)) {
-            registryCancelledRequesters.push(captured.requester);
+          const captured = yieldedRequesters.get(getSubagentRunRuntimeKey(entry));
+          if (captured && isSameSubagentRunOwner(entry, captured.entry)) {
+            const { requester } = captured;
+            const key = JSON.stringify([
+              requester.sessionId,
+              requester.lifecycleRevision,
+              requester.requesterTurnRunId,
+            ]);
+            if (!cancelledTurns.has(key)) {
+              cancelledTurns.add(key);
+              registryCancelledRequesters.push(requester);
+            }
           }
         },
         assertCurrent,
@@ -254,13 +273,14 @@ export async function abortControlledSubagents(params: {
     ...registryCancelledRequesters,
     ...(settledNative?.status === "fulfilled" ? settledNative.value.cancelledRequesters : []),
   ];
-  if (params.stopSource) {
+  if (params.stopSource && params.stopSource !== "talk") {
     enqueueStoppedSubagentsNotice({
       source: params.stopSource,
       requesterSessionKey: controller.controllerSessionKey,
       requesterAgentId: controller.controllerAgentId,
       killed,
       labels: descendants?.labels ?? [],
+      unaddedResults: descendants?.unaddedResults,
     });
   }
   if (failure && !settledNative && !descendants && !execAborted && !params.parentStopAccepted?.()) {
@@ -273,7 +293,7 @@ export async function abortControlledSubagents(params: {
   }
   if (commandErrors.length > 0) {
     return {
-      ...(descendants ?? { killed: 0, labels: [] }),
+      ...(descendants ?? nothingStopped),
       killed,
       cancelledRequesters,
       status: "error" as const,
@@ -287,7 +307,7 @@ export async function abortControlledSubagents(params: {
   }
   return descendants || execAborted || killed
     ? {
-        ...(descendants ?? { status: "ok" as const, killed: 0, labels: [] }),
+        ...(descendants ?? nothingStopped),
         killed,
         cancelledRequesters,
         execAborted: execAborted || descendants?.execAborted === true,

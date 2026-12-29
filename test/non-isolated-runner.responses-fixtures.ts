@@ -2,7 +2,6 @@ import path from "node:path";
 
 const NON_ISOLATED_RESPONSES_PROBE_KEY = "openclaw.nonIsolatedResponsesProbe";
 
-/** Builds a real Responses producer and its next-file teardown observer. */
 export function responsesProducerFixtureFiles(repoRoot: string): Record<string, string> {
   const source = (name: string) => JSON.stringify(path.join(repoRoot, "src", name));
   return {

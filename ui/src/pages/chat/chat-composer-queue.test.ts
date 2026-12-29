@@ -1,10 +1,14 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import * as chunkImports from "../../app/stale-chunk-reload.ts";
+import "../../lib/toast-host.tsx";
 import { i18n, t } from "../../i18n/index.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import { replaceSlashCommands, SLASH_COMMANDS } from "../../lib/chat/commands.ts";
+import { copyToClipboard } from "../../lib/clipboard.ts";
+import * as toasts from "../../lib/toast.ts";
 import { createFrameQueue } from "../../test-helpers/animation-frame-queue.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -25,7 +29,10 @@ import {
   mutateChatPendingInput,
   requestPendingInputPage,
 } from "./chat-pending-inputs.ts";
+import { chatRunPresentation } from "./chat-run-presentation.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
+import { selectChatInputDisplay } from "./history-merge.ts";
 
 type QueueProps = Parameters<typeof renderChatQueueSolid>[0];
 const keydown = (key: string, extra: KeyboardEventInit = {}) =>
@@ -100,11 +107,9 @@ describe("chat composer steering queue", () => {
         state: "queued",
         queued: true,
         runId: "server-run",
-        message: {
-          role: "user",
-          content: "  Ask @Alex about the plan",
-          __openclaw: { humanMentions: [{ profileId: "alex", start: 6, end: 11 }] },
-        },
+        message: untimedMessage("user", "  Ask @Alex about the plan", {
+          humanMentions: [{ profileId: "alex", start: 6, end: 11 }],
+        }),
       },
     ]);
     const { container } = renderQueue({
@@ -179,39 +184,60 @@ describe("chat composer steering queue", () => {
     expect(text(rows[0], "error .chat-queue__badge")).toBe(t("common.failed"));
   });
 
-  it("shows a plain Steer load failure without module details", async () => {
-    const { host, view } = pendingSteerFixture();
-    vi.spyOn(chunkImports, "retryControlUiImport").mockRejectedValueOnce(
-      new TypeError(
-        "Failed to fetch dynamically imported module: https://example.test/assets/action.js",
-      ),
-    );
-    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
-    expect(view.error).toContain("Couldn’t load Steer.");
-    expect(view.error).toContain("still queued");
-    expect(view.error).not.toMatch(/https?:|assets\/|module|TypeError/);
-  });
-
-  it("shows busy without refreshing while Send now holds the message", async () => {
-    const { host } = pendingSteerFixture({
+  it("keeps a busy input queued without loading an action chunk or reporting a failure", async () => {
+    const { host, view, queued } = pendingSteerFixture({
       "chat.steerNow": { status: "queued", reason: "busy" },
     });
+    const imports = vi.spyOn(chunkImports, "retryControlUiImport");
     await host.steerQueuedChatMessage(`pending-input:${input.id}`);
-    expect(host.chatError).toBe(t("chat.pendingInputs.steerRefused.busy"));
-    expect(host.request.mock.calls.map(([method]) => method)).toEqual(["chat.steerNow"]);
+    expect(imports).not.toHaveBeenCalled();
+    expect(host.chatError).toBeNull();
+    expect(view.queuedInputs).toEqual([queued]);
+    expect(host.request.mock.calls.map(([method]) => method)).toEqual([
+      "chat.steerNow",
+      "chat.history",
+    ]);
   });
 
-  it("keeps the original message queued when Steer is refused", async () => {
+  it("moves a queued message to steering on the first click and ignores repeats", async () => {
+    const reply = createDeferred<unknown>();
+    const steer = vi.fn(() => reply.promise);
+    const { host, view } = pendingSteerFixture({ "chat.steerNow": steer });
+    const publish = vi.spyOn(chatRunPresentation(host), "publish");
+    const id = `pending-input:${input.id}`;
+    const first = host.steerQueuedChatMessage(id);
+    expect(publish).toHaveBeenCalled();
+    const display = selectChatInputDisplay([], [], view.queuedInputs);
+    expect(display.queuedInputs).toEqual([]);
+    expect(display.pendingInputs).toMatchObject([
+      { id: input.id, steerNow: { status: "blocked", tools: [] } },
+    ]);
+    await host.steerQueuedChatMessage(id);
+    expect(steer).toHaveBeenCalledOnce();
+    reply.resolve({ status: "queued", reason: "busy" });
+    await first;
+    expect(selectChatInputDisplay([], [], view.queuedInputs).queuedInputs).toHaveLength(1);
+  });
+
+  it("returns the message to the queue when neither Steer nor the refresh gets through", async () => {
+    const { host, view, queued } = pendingSteerFixture({
+      "chat.steerNow": () => Promise.reject(new Error("refused")),
+      "chat.history": () => Promise.reject(new Error("unavailable")),
+    });
+    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    expect(view.queuedInputs).toEqual([queued]);
+  });
+
+  it("moves the original input out of the queue when Steer needs its own turn", async () => {
     const steer = vi.fn(async () => ({ status: "queued", reason: "incompatible" }));
-    const refused = {
+    const promoted = {
       ...input,
       state: "queued" as const,
-      queued: true as const,
-      steerOutcome: { status: "queued" as const, reason: "incompatible" as const },
+      steerNow: { status: "blocked" as const, tools: [] },
     };
     const { host, view } = pendingSteerFixture({
       "chat.steerNow": steer,
-      "chat.history": { sessionId, pendingInputs: { items: [refused], total: 1, queuedCount: 1 } },
+      "chat.history": { sessionId, pendingInputs: { items: [promoted], total: 1, queuedCount: 0 } },
     });
     const props = () => ({
       queue: [],
@@ -226,11 +252,7 @@ describe("chat composer steering queue", () => {
     const button = find(container, "steer");
     expect(button, "original queued input offers Steer").not.toBeNull();
     button?.click();
-    await waitForSolid(() =>
-      expect(buildPendingInputQueueItems(view.queuedInputs)[0]?.sendError).toContain(
-        "Message stays queued.",
-      ),
-    );
+    await waitForSolid(() => expect(view.queuedInputs).toEqual([]));
     expect(host.chatError).toBeNull();
     expect(steer).toHaveBeenCalledWith({
       sessionKey,
@@ -240,9 +262,9 @@ describe("chat composer steering queue", () => {
       retryQueued: true,
     });
     mounted.update(props());
-    expect(view.queuedInputs).toEqual([refused]);
-    expect(text(container, "error")).toContain("Message stays queued.");
-    expect(find(container, "steer")!.hasAttribute("disabled")).toBe(false);
+    expect(view.queuedInputs).toEqual([]);
+    expect(find(container, "error")).toBeNull();
+    expect(find(container, "steer")).toBeNull();
     expect(host.chatMessage).toBe("Unsent draft");
     expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
   });
@@ -387,7 +409,7 @@ describe("chat composer queue reordering", () => {
     expect(editor.selectionStart).toBe(editor.value.length);
     editor.value = "updated draft";
     editor.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(change).toHaveBeenCalledWith("updated draft");
+    expect(change).toHaveBeenCalledWith("updated draft", []);
     const valueWrites = vi.spyOn(editor, "value", "set");
     publishDraft("updated draft");
     expect(find(container, "edit-input")).toBe(editor);
@@ -456,22 +478,21 @@ describe("chat composer queue reordering", () => {
     expect(container.textContent).not.toContain("Notify or invite:");
   });
 
-  it("projects applying settings once and preserves the steer affordance", () => {
+  it("lists a send waiting on settings only until the conversation shows it", () => {
     const { container } = renderQueue({
       canAbort: true,
       queue: [
         waiting("a", 1, { queueMode: "steer", sendState: "waiting-model" }),
-        waiting("b", 2, { sendState: "waiting-model" }),
+        waiting("b", 2, { sendState: "waiting-model", sendSubmittedAtMs: 2 }),
       ],
       onQueueSteer: vi.fn(),
     });
 
-    expect(all(container, "global-state")).toHaveLength(1);
-    expect(text(container, "global-state")).toBe(t("chat.queue.states.applyingSettings"));
-    expect(all(container, "state")).toHaveLength(0);
-    const steerButtons = all<HTMLButtonElement>(container, "steer");
-    expect(steerButtons).toHaveLength(2);
-    expect(steerButtons.every((button) => button.disabled)).toBe(true);
+    expect(all(container, "global-state")).toHaveLength(0);
+    expect(all(container, "item").map((row) => row.dataset.chatQueueItem)).toEqual(["a"]);
+    expect(all<HTMLButtonElement>(container, "steer").map((button) => button.disabled)).toEqual([
+      true,
+    ]);
     expect(all(container, "badge--steered")).toHaveLength(1);
   });
 
@@ -490,6 +511,128 @@ describe("chat composer queue reordering", () => {
     expect(onQueueMove.mock.calls).toEqual([["c", "a"]]);
   });
 });
+
+it.each(["Original input", null])(
+  "retires a queue read when another copy starts (%s)",
+  async (original) => {
+    const showToast = vi.spyOn(toasts, "showToast");
+    const reply = createDeferred<{ text: string | null }>();
+    const own = vi.fn(() => reply.promise);
+    const host = makeChatPageHost({
+      sessionKey,
+      currentSessionId: sessionId,
+      agentsSelectedId: "main",
+      requestHandlers: { "chat.pendingInputs.own": own },
+    });
+    applyChatPendingInputs(host, { items: [input], total: 1 });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const copying = mutateChatPendingInput(host, { kind: "copy", inputId: input.id });
+    await waitForSolid(() => expect(own).toHaveBeenCalledOnce());
+    expect(await copyToClipboard("Second")).toBe(true);
+    reply.resolve({ text: original });
+    await copying;
+    expect(writeText.mock.calls).toEqual([["Second"]]);
+    expect(showToast).not.toHaveBeenCalled();
+  },
+);
+
+it("preserves the other queue failure when looking up an original fails", async () => {
+  const showToast = vi.spyOn(toasts, "showToast").mockReturnValue(true);
+  const reason = "The queued message is too large to copy.";
+  const host = makeChatPageHost({
+    sessionKey,
+    currentSessionId: sessionId,
+    agentsSelectedId: "main",
+    requestHandlers: {
+      "chat.pendingInputs.own": () => {
+        throw new Error(reason);
+      },
+      "chat.pendingInputs.dismiss": () => {
+        throw new Error("Dismissal failed");
+      },
+    },
+  });
+  applyChatPendingInputs(host, { items: [input, { ...input, id: "other" }], total: 2 });
+  await mutateChatPendingInput(host, { kind: "dismiss", inputId: "other" });
+  await mutateChatPendingInput(host, { kind: "copy", inputId: input.id });
+  expect(getChatPendingInputs(host)?.error).toContain("Dismissal failed");
+  expect(showToast).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringContaining(reason) }),
+  );
+});
+
+it("does not report a late queue copy failure after another copy succeeds", async () => {
+  const showToast = vi.spyOn(toasts, "showToast");
+  const host = makeChatPageHost({
+    sessionKey,
+    currentSessionId: sessionId,
+    agentsSelectedId: "main",
+    requestHandlers: { "chat.pendingInputs.own": async () => ({ text: "Original input" }) },
+  });
+  applyChatPendingInputs(host, { items: [input], total: 1 });
+  const first = createDeferred();
+  const writeText = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const copying = mutateChatPendingInput(host, { kind: "copy", inputId: input.id });
+  await waitForSolid(() => expect(writeText).toHaveBeenCalledWith("Original input"));
+  expect(await copyToClipboard("Second")).toBe(true);
+  first.reject(new Error("Blocked"));
+  await copying;
+  expect(showToast).not.toHaveBeenCalled();
+});
+
+it.each(["Original input", null, ""])(
+  "reports one failed copy without losing a dismissal error and allows retry (%s)",
+  async (original) => {
+    const notices = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    onTestFinished(() => notices.remove());
+    const reply = createDeferred<{ text: string | null }>();
+    const own = vi
+      .fn()
+      .mockReturnValueOnce(reply.promise)
+      .mockResolvedValue({ text: "Original input" });
+    const host = makeChatPageHost({
+      sessionKey,
+      currentSessionId: sessionId,
+      agentsSelectedId: "main",
+      requestHandlers: {
+        "chat.pendingInputs.own": own,
+        "chat.pendingInputs.dismiss": () => {
+          throw new Error("Dismissal failed");
+        },
+      },
+    });
+    applyChatPendingInputs(host, { items: [input, { ...input, id: "other" }], total: 2 });
+    const writeText = vi.fn().mockRejectedValue(new Error("Unavailable"));
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const copy = () => mutateChatPendingInput(host, { kind: "copy", inputId: input.id });
+    const copying = copy();
+    await waitForSolid(() => expect(own).toHaveBeenCalledOnce());
+    await mutateChatPendingInput(host, { kind: "dismiss", inputId: "other" });
+    reply.resolve({ text: original });
+    await copying;
+    expect(getChatPendingInputs(host)?.error).toContain("Dismissal failed");
+    await waitForSolid(() =>
+      expect(notices.textContent).toContain(
+        original === null
+          ? t("chat.messages.replyOriginalUnavailable")
+          : original === ""
+            ? t("chat.pendingInputs.untitledInput")
+            : t("common.copyFailed"),
+      ),
+    );
+    if (original === "") {
+      expect(notices.textContent).not.toContain(t("chat.messages.replyOriginalUnavailable"));
+      expect(writeText).not.toHaveBeenCalled();
+    }
+    writeText.mockResolvedValue(undefined);
+    await copy();
+    expect(writeText).toHaveBeenLastCalledWith("Original input");
+    expect(getChatPendingInputs(host)?.error).toContain("Dismissal failed");
+    expect(notices.querySelectorAll(".app-toast")).toHaveLength(1);
+  },
+);
 
 it("keeps a revoked author’s queued text Not sent with copy and remove, without send permission", async () => {
   const revoked = { ...input, endCause: "revoked" as const };

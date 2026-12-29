@@ -8,6 +8,7 @@ import {
   writeOpenAiResponsesText,
 } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as announceOutput from "../agents/subagents/announce/subagent-announce-output.js";
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "../agents/subagents/registry/subagent-registry-helpers.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
@@ -19,6 +20,7 @@ import {
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import * as sessionReconciliation from "../agents/subagents/registry/subagent-session-reconciliation.js";
+import { peekSystemEvents } from "../infra/system-events.js";
 import { sessionControllerMailboxes } from "../sessions/session-controller.mailbox.js";
 import {
   createSubagentStopFixture,
@@ -240,7 +242,7 @@ const awaitedChildTask = "Hold the awaited child of a finished parent turn until
 function startChildModel(
   tasks: readonly string[],
   parentYields = true,
-  child: "hold" | "pause" = "hold",
+  child: "hold" | "pause" | "interactive" = "hold",
 ) {
   const spawnedChildren = createDeferred<{ runId: string; sessionKey: string }[]>();
   const childrenStarted = tasks.map(() => createDeferred());
@@ -260,7 +262,7 @@ function startChildModel(
           return false;
         }
         const started = childrenStarted[index]!;
-        if (child === "hold") {
+        if (child !== "pause") {
           await holdUntilStopped(request, response, () => started.resolve());
           return true;
         }
@@ -287,7 +289,10 @@ function startChildModel(
       }
       parentRequestCount += 1;
       if (parentRequestCount <= tasks.length) {
-        return spawn(tasks[parentRequestCount - 1]!);
+        return spawn(
+          tasks[parentRequestCount - 1]!,
+          child === "interactive" ? { visible: true } : {},
+        );
       }
       if (parentRequestCount === tasks.length + 1) {
         const spawned = spawnReceipts(body);
@@ -640,8 +645,7 @@ it("confirms a stopped child's kill without losing either of two overlapping con
         );
       }
       const [held] = children;
-      const readHeld = createDeferred();
-      const releaseRead = createDeferred();
+      const readGate = createEnteredGate();
       let confirming = 0;
       let holding = true;
       confirmations.mockClear();
@@ -656,15 +660,14 @@ it("confirms a stopped child's kill without losing either of two overlapping con
       reads.mockImplementation(async (params) => {
         if (holding && confirming > 0 && params.childSessionKey === held!.sessionKey) {
           holding = false;
-          readHeld.resolve();
-          await releaseRead.promise;
+          await readGate.hold();
         }
         return await actualRead(params);
       });
       await client.request("sessions.abort", { key: parentSessionKey, clearQueued: true });
-      await readHeld.promise;
+      await readGate.entered;
       await sweepPastKillReconciliation();
-      releaseRead.resolve();
+      readGate.release();
       for (const child of children) {
         await waitForRunOrRemoval(
           child.runId,
@@ -692,5 +695,143 @@ it("confirms a stopped child's kill without losing either of two overlapping con
       confirmations.mockImplementation(actualConfirm);
       reads.mockImplementation(actualRead);
     }
+  });
+});
+
+it.each(["session", "exact run"] as const)(
+  "keeps an interactive child and its helpers running after a parent %s Stop",
+  async (scope) => {
+    const exact = scope === "exact run";
+    const parentRunId = exact ? "parent-stop-exact" : "parent-stop-interactive";
+    const key = `agent:main:${parentRunId}`;
+    const visibleTask = "Coordinate the separate conversation.";
+    const nestedTask = "Wait for the coordinator's decision.";
+    const directTask = "Wait for the original request.";
+    const followup = "Confirm the separate conversation is available.";
+    const direct = createDeferred();
+    const nested = createDeferred();
+    const coordinator = createDeferred<ChildReceipt>();
+    const children = createDeferred<ChildReceipt[]>();
+    const release = createDeferred();
+    const answered = createDeferred();
+    const closed = new Set<string>();
+    let parentCalls = 0;
+    let childCalls = 0;
+    const handle: ModelHandler = async (body, _request, response, sequence) => {
+      const { spawn, reply, pause } = modelActions(response, sequence);
+      if (body.includes(parentPrompt)) {
+        if (++parentCalls === 1) {
+          return spawn(directTask, { label: "direct-helper" });
+        }
+        if (parentCalls === 2) {
+          return spawn(visibleTask, { visible: true, label: "coordinator" });
+        }
+        children.resolve(spawnReceipts(body));
+        if (exact) {
+          await release.promise;
+          return reply("CANCELLED_PARENT");
+        }
+        return parentCalls === 3 ? pause() : reply("UNEXPECTED_PARENT_RESUME");
+      }
+      if (body.includes(followup)) {
+        answered.resolve();
+        return reply("STILL_AVAILABLE");
+      }
+      if (body.includes(visibleTask)) {
+        if (++childCalls === 1) {
+          return spawn(nestedTask, { label: "nested-helper" });
+        }
+        response.once("close", () => closed.add("coordinator"));
+        coordinator.resolve(spawnReceipts(body)[0]!);
+        await release.promise;
+        return reply("COORDINATOR_FINISHED");
+      }
+      const helper = body.includes(directTask)
+        ? "direct"
+        : body.includes(nestedTask)
+          ? "nested"
+          : undefined;
+      if (!helper) {
+        return false;
+      }
+      response.once("close", () => closed.add(helper));
+      (helper === "direct" ? direct : nested).resolve();
+      await release.promise;
+      return reply("HELPER_FINISHED");
+    };
+    await withProof({ handle, release: release.resolve }, parentRunId, async (client) => {
+      await startParentTurn(client, parentRunId);
+      const [, child] = await children.promise;
+      const grandchild = await coordinator.promise;
+      await Promise.all([direct.promise, nested.promise]);
+      if (!exact) {
+        await waitForAgent(client, parentRunId);
+      }
+      await expect(
+        client.request("sessions.abort", exact ? { key, runId: parentRunId } : { key }),
+      ).resolves.toMatchObject({
+        status: "aborted",
+      });
+      await vi.waitFor(() => expect(closed.has("direct")).toBe(true));
+      expect(closed).toEqual(new Set(["direct"]));
+      expect(getSubagentRunByRunId(child!.runId)?.execution.status).toBe("running");
+      expect(getSubagentRunByRunId(grandchild.runId)?.execution.status).toBe("running");
+      expect(peekSystemEvents(key).join("\n")).toContain(
+        "canceled 1 running sub-agent: direct-helper.",
+      );
+      if (exact) {
+        await abortChild(client, child!);
+        await vi.waitFor(() =>
+          expect(closed).toEqual(new Set(["direct", "nested", "coordinator"])),
+        );
+        expect(parentCalls).toBe(3);
+        return;
+      }
+      release.resolve();
+      await waitForAgent(client, grandchild.runId);
+      await waitForAgent(client, child!.runId);
+      await waitForRunOrRemoval(
+        child!.runId,
+        (row) => row.cleanupCompletedAt !== undefined && !row.requesterSettleWake,
+      );
+      await client.request("chat.send", {
+        sessionKey: child!.sessionKey,
+        message: followup,
+        idempotencyKey: "interactive-followup",
+        deliver: false,
+      });
+      await answered.promise;
+      await waitForAgent(client, "interactive-followup");
+      expect(parentCalls).toBe(3);
+    });
+  },
+);
+
+it("retires a yielded parent's wait without stopping its only interactive child", async () => {
+  const script = startChildModel([onlyChildTask], true, "interactive");
+  const parentRunId = "subagent-interactive-only";
+  await withProof(script, parentRunId, async (client) => {
+    await startParentTurn(client, parentRunId);
+    const [child] = await script.children;
+    await script.childrenStarted;
+    await waitForAgent(client, parentRunId);
+    await waitForRun(child!.runId, (row) => row.requesterSettleWake?.requesterYieldBatch === true);
+    try {
+      await expect(
+        client.request("sessions.abort", { key: `agent:main:${parentRunId}` }),
+      ).resolves.toMatchObject({ status: "aborted", abortedRunId: null });
+      expect(peekSystemEvents(`agent:main:${parentRunId}`).join("\n")).not.toContain(
+        "running sub-agent",
+      );
+      expect(getSubagentRunByRunId(child!.runId)?.execution.status).toBe("running");
+      expect(getSubagentRunByRunId(child!.runId)?.requesterSettleWake).toBeUndefined();
+    } finally {
+      await abortChild(client, child!);
+    }
+    await waitForRunOrRemoval(
+      child!.runId,
+      (row) => row.execution.status === "terminal" && !row.requesterSettleWake,
+    );
+    expect(script.continuations()).toEqual([]);
   });
 });

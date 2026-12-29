@@ -193,6 +193,7 @@ type EmbeddedRunAttemptParamsBase = Omit<
   | "thinkingExplicit"
   | "admittedRunContext"
   | "disableToolSearch"
+  | "exactToolGrant"
   | "sessionReadScopeKey"
   | "blindPrompt"
   | "authoredContextTokenCap"
@@ -229,7 +230,8 @@ export type {
   ContextEngineOperation,
   ContextEngineProjection,
 } from "../context-engine/types.js";
-export type { CompactEmbeddedAgentSessionParams } from "../agents/embedded-agent-runner/compact.js";
+export type CompactEmbeddedAgentSessionParams =
+  import("../agents/harness/types.js").AgentHarnessCompactParams;
 export type { EmbeddedAgentCompactResult } from "../agents/embedded-agent-runner/types.js";
 export type { AnyAgentTool } from "../agents/tools/common.js";
 export type {
@@ -271,7 +273,12 @@ export { VERSION as OPENCLAW_VERSION } from "../version.js";
 export { formatErrorMessage } from "../infra/errors.js";
 export { formatApprovalDisplayPath } from "../infra/approval-display-paths.js";
 export { buildAgentHookContextChannelFields } from "../plugins/hook-agent-context.js";
-export { emitAgentEvent, onAgentEvent, resetAgentEventsForTest } from "../infra/agent-events.js";
+export {
+  emitAgentEvent,
+  emitAgentEventWithAssistantSourceIfCurrent,
+  onAgentEvent,
+  resetAgentEventsForTest,
+} from "../infra/agent-events.js";
 export { runAgentCleanupStep } from "../agents/run-cleanup-timeout.js";
 export { resolveAgentRunAbortLifecycleFields } from "../agents/run-termination.js";
 export { isHostScopedAgentToolActive } from "../agents/agent-tools.ring-zero-context.js";

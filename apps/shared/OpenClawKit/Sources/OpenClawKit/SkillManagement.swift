@@ -142,8 +142,6 @@ public struct ClawHubInstalledSkillLink: Codable, Sendable {
     public let valid: Bool
     public let slug: String?
     public let ownerHandle: String?
-    /// Exact reference this skill was installed from. The Gateway records the canonical slug and
-    /// this separately, so an install-only source stays identifiable after install.
     public let requestedReference: String?
     public let installedVersion: String?
     public let reason: String?

@@ -3,7 +3,10 @@ import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import {
+  buildChannelInboundEventContext,
+  runPreparedInboundReply,
+} from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { deleteSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
@@ -206,6 +209,33 @@ it("filters concurrent later history from the older turn without losing it", asy
   const f = await setup("channel");
   f.monitor.groupPolicy = "allowlist";
   f.monitor.account.config.groupAllowFrom = ["trusted"];
+  const actual = await vi.importActual<typeof import("./monitor-turn.js")>("./monitor-turn.js");
+  const runtime = createPluginRuntimeMock();
+  f.monitor.core.channel.text = runtime.channel.text;
+  f.monitor.core.channel.inbound.run = async (params) => {
+    const input = await params.adapter.ingest(params.raw);
+    if (!input) {
+      throw new Error("missing inbound event");
+    }
+    const turn = await params.adapter.resolveTurn(
+      input,
+      { kind: "message", canStartAgentTurn: true },
+      {},
+    );
+    if (!("route" in turn) || !("history" in turn)) {
+      throw new Error("missing turn history");
+    }
+    return runPreparedInboundReply({
+      storePath: path.join(directory, "sessions.json"),
+      channel: "mattermost",
+      routeSessionKey: turn.route.sessionKey,
+      ctxPayload: turn.ctxPayload,
+      history: turn.history,
+      recordInboundSession: async () => {},
+      runDispatch: async () => ({ queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } }),
+    });
+  };
+  dispatch.mockImplementation(actual.dispatchMattermostInboundTurn);
   const handler = createMattermostPostHandler(f.monitor);
   const { entered, release } = holdResponse();
   const pending = receive(handler, posts[2]!);

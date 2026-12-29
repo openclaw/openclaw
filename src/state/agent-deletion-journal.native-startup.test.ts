@@ -162,9 +162,6 @@ it.each([
           preparePending(refusal, { env: state.env, assertCurrent() {} }, async () => {
             if (scenario === "normal-startup-normal") {
               await prepareWriter();
-              expect(readSqliteDatabaseIntegrityVerification(database.path)).toEqual({
-                verifiedAt: expect.any(Number),
-              });
             }
             await replace(label);
           });

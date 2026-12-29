@@ -30,6 +30,7 @@ import {
   resolveAgentConfig,
   resolveAgentModelPrimary,
 } from "../../lib/agents/display.ts";
+import { createAgentConfigEntryLookup } from "../../lib/config/config-state-model.ts";
 import {
   canonicalModelAuthProviderId,
   isMonitoredAuthProvider,
@@ -341,6 +342,8 @@ export function buildModelProviderCards(input: ModelProviderCardsInput): ModelPr
         provider: usage.providerId,
         displayName: provider.displayName,
         windows: usage.windows,
+        ...(usage.usageSource ? { usageSource: usage.usageSource } : {}),
+        ...(usage.authProfileId ? { authProfileId: usage.authProfileId } : {}),
         ...(usage.summary ? { summary: usage.summary } : {}),
         ...(usage.plan ? { plan: usage.plan } : {}),
         ...(usage.billing?.length ? { billing: usage.billing } : {}),
@@ -594,7 +597,7 @@ export function readModelProviderConfig(config: Record<string, unknown> | null):
   };
 }
 
-export type ProviderOption = { id: string; displayName: string };
+type ProviderOption = { id: string; displayName: string };
 
 export function buildUnconfiguredProviderOptions(
   capabilities: NonNullable<ModelAuthStatusResult["providerCapabilities"]>[number][] | undefined,
@@ -622,8 +625,10 @@ export function listAgentUtilityOverrides(
   configObject: Record<string, unknown> | null,
   agents: AgentsListResult["agents"],
 ): AgentUtilityOverride[] {
+  const entryFor = agents.length > 1 ? createAgentConfigEntryLookup(configObject) : null;
   return agents.flatMap((agent) => {
-    const own = readModelSetting(resolveAgentConfig(configObject, agent.id).entry?.utilityModel);
+    const entry = entryFor ? entryFor(agent.id) : resolveAgentConfig(configObject, agent.id).entry;
+    const own = readModelSetting(entry?.utilityModel);
     const model = modelSettingPrimary(own);
     const fallbacks = modelSettingFallbacks(own);
     return model === undefined && fallbacks.length === 0

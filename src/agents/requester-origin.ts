@@ -13,13 +13,29 @@ export type RequesterOrigin = Readonly<{
   conversationId?: string | null;
   messageThreadId?: string | number | null;
   groupId?: string | null;
+  groupParentId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   senderId?: string | null;
+  senderAliases?: readonly string[];
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
 }>;
+
+type RequesterSenderKey = Extract<keyof RequesterOrigin, `sender${string}`>;
+
+/**
+ * Spread to remove a requester's sender identity. It lists every sender fact, aliases included,
+ * so a sender-free requester cannot still match a sender-keyed tool policy.
+ */
+export const NO_REQUESTER_SENDER = {
+  senderId: undefined,
+  senderAliases: undefined,
+  senderName: undefined,
+  senderUsername: undefined,
+  senderE164: undefined,
+} as const satisfies { readonly [K in RequesterSenderKey]-?: undefined };
 
 type RequesterOriginCaptureInput = Omit<Partial<RequesterOrigin>, "accountId" | "chatType"> & {
   requesterOrigin?: RequesterOrigin;
@@ -88,9 +104,11 @@ export function captureRequesterOrigin(
     conversationId: facts.conversationId?.trim() || undefined,
     messageThreadId: facts.messageThreadId,
     groupId: facts.groupId,
+    groupParentId: facts.groupParentId,
     groupChannel: facts.groupChannel,
     groupSpace: facts.groupSpace,
     senderId: facts.senderId,
+    senderAliases: facts.senderAliases?.length ? facts.senderAliases : undefined,
     senderName: facts.senderName,
     senderUsername: facts.senderUsername,
     senderE164: facts.senderE164,
@@ -155,6 +173,7 @@ export function decodeRequesterOrigin(value: unknown): RequesterOrigin | undefin
     "accountId",
     "conversationId",
     "groupId",
+    "groupParentId",
     "groupChannel",
     "groupSpace",
     "senderId",
@@ -178,5 +197,13 @@ export function decodeRequesterOrigin(value: unknown): RequesterOrigin | undefin
     return undefined;
   }
   facts.messageThreadId = thread;
+  const aliases = record.senderAliases;
+  if (
+    aliases !== undefined &&
+    !(Array.isArray(aliases) && aliases.every((alias) => typeof alias === "string"))
+  ) {
+    return undefined;
+  }
+  facts.senderAliases = aliases;
   return captureRequesterOrigin({ requesterOrigin: facts });
 }

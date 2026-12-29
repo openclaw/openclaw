@@ -312,15 +312,6 @@ if [ "$SCENARIO" = "workshop-doctor-recovery" ] && {
   exit 1
 fi
 
-if [ "$SCENARIO" = "dreaming-cron-doctor" ] && {
-  [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" != "1" ] ||
-  [ "$BASELINE_SPEC" != "openclaw@2026.9.6" ] ||
-  [ "$UPDATE_RESTART_MODE" != "manual" ] || [ "$ROOT_MANAGED_VPS" != "0" ] || [ "$LIVE_ENABLED" != "0" ];
-}; then
-  echo "dreaming-cron-doctor requires published openclaw@2026.9.6, manual restart, isolated state, and no live provider" >&2
-  exit 1
-fi
-
 resolve_lane_artifact_suffix() {
   if [ -n "${OPENCLAW_DOCKER_ALL_LANE_NAME:-}" ]; then
     printf "%s" "$OPENCLAW_DOCKER_ALL_LANE_NAME"
@@ -409,6 +400,7 @@ normalize_npm_candidate() {
 }
 
 if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
+  DOCKER_E2E_TRACE_CPU_PROBE=1
   if [ -z "${BASELINE_SPEC// }" ]; then
     echo "OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC is required for published upgrade survivor" >&2
     exit 1
@@ -441,43 +433,37 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-v${BASELINE_SPEC#openclaw@}}"
     git_baseline_ref="$git_baseline_label"
     [ "$git_baseline_ref" != main ] || git_baseline_ref=origin/main
-    git_baseline_fetch_args=()
+    git_shallow="$(git -C "$ROOT_DIR" rev-parse --is-shallow-repository)"
+    git_baseline_fetch_args=(--no-tags --no-auto-maintenance --recurse-submodules=no)
     git_baseline_fetch_refs=("$git_baseline_label")
-    if [ "$(git -C "$ROOT_DIR" rev-parse --is-shallow-repository)" = true ]; then
-
-
-      git_baseline_fetch_args+=(--unshallow)
-
+    if [ "$git_shallow" = true ]; then
+      git_baseline_fetch_args+=(--unshallow --filter=blob:none)
       while IFS= read -r git_shallow_sha; do
         git_baseline_fetch_refs+=("$git_shallow_sha")
       done <"$source_git/shallow"
     fi
-    if [ "${#git_baseline_fetch_args[@]}" -ne 0 ] ||
-      ! baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify --quiet "$git_baseline_ref^{commit}")"; then
-
-      git -C "$ROOT_DIR" fetch --no-tags --filter=blob:none --recurse-submodules=no \
-        "${git_baseline_fetch_args[@]}" origin "${git_baseline_fetch_refs[@]}"
+    if [ "$git_shallow" = true ] ||
+      ! baseline_sha="$(GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" rev-parse --verify --quiet "$git_baseline_ref^{commit}")"; then
+      git -C "$ROOT_DIR" fetch "${git_baseline_fetch_args[@]}" origin "${git_baseline_fetch_refs[@]}"
       baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify 'FETCH_HEAD^{commit}')"
     fi
-
-
-
+    git_merge_base="$(git -C "$ROOT_DIR" merge-base "$baseline_sha" "$CANDIDATE_SPEC")"
     git_preflight_max_commits=10
-    git_hydration_commits="$(
+    git_missing="$(
       {
-        printf '%s\n' "$baseline_sha" "$(git -C "$ROOT_DIR" merge-base "$baseline_sha" "$CANDIDATE_SPEC")"
+        printf '%s\n' "$baseline_sha" "$git_merge_base"
         git -C "$ROOT_DIR" rev-list --max-count="$git_preflight_max_commits" "$CANDIDATE_SPEC"
-      } | sort -u
+      } | git -C "$ROOT_DIR" rev-list --stdin --no-walk --objects --no-object-names \
+        --filter=blob:none --filter-print-omitted |
+        sed -n 's/^~//p' |
+        GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" cat-file --batch-check='%(objectname)' |
+        awk '$2 == "missing" { print $1 }'
     )"
-    while IFS= read -r git_tree; do
-      git_missing="$(git -C "$ROOT_DIR" ls-tree -r "$git_tree" | awk '$2 == "blob" { print $3 }' |
-        GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" cat-file --batch-check | awk '$2 == "missing" { print $1 }')"
-      if [ -n "$git_missing" ]; then
-        # shellcheck disable=SC2086 # one object ID per word
-        git -C "$ROOT_DIR" -c fetch.negotiationAlgorithm=noop fetch --no-tags --no-write-fetch-head \
-          --recurse-submodules=no --filter=blob:none origin $git_missing
-      fi
-    done <<<"$git_hydration_commits"
+    if [ -n "$git_missing" ]; then
+      printf '%s\n' "$git_missing" |
+        GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" -c fetch.negotiationAlgorithm=noop fetch \
+          --stdin --no-tags --no-write-fetch-head --no-auto-maintenance --recurse-submodules=no origin
+    fi
     git_package_spec="${OPENCLAW_UPGRADE_SURVIVOR_GIT_PACKAGE_SPEC:-openclaw@latest}"
 
     if [ "$git_package_spec" = current ]; then
@@ -509,7 +495,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     CANDIDATE_SPEC="$(normalize_npm_candidate "$CANDIDATE_RAW")"
   fi
 
-  if { [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "cron-requester-admission" ] || [ "$SCENARIO" = "dreaming-cron-doctor" ]; } && [ "$CANDIDATE_KIND" != "tarball" ]; then
+  if { [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "cron-requester-admission" ]; } && [ "$CANDIDATE_KIND" != "tarball" ]; then
     echo "$SCENARIO requires a frozen candidate tarball" >&2
     exit 1
   fi
@@ -1018,8 +1004,12 @@ trial_file="$OPENCLAW_STATE_DIR/git-install/releases/.trial"
 candidate_identity="$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/candidate-build.json"
 tar -xOf "$OPENCLAW_CURRENT_PACKAGE_TGZ" package/dist/build-info.json >"$candidate_identity"
 update_args=(update --tag "${OPENCLAW_CURRENT_PACKAGE_TGZ:?missing OPENCLAW_CURRENT_PACKAGE_TGZ}" --yes --json)
+manual_tarball=""
 if [ "$UPDATE_RESTART_MODE" != "auto-auth" ]; then
   update_args+=(--no-restart)
+  if [ "$UPDATE_RESTART_MODE" = "manual" ]; then
+    manual_tarball="$OPENCLAW_CURRENT_PACKAGE_TGZ"
+  fi
 fi
 set +e
 openclaw_e2e_maybe_timeout "$command_timeout" env -u OPENCLAW_GATEWAY_TOKEN -u OPENCLAW_GATEWAY_PASSWORD OPENCLAW_ALLOW_ROOT=1 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$TRUSTED_DIAGNOSTICS" openclaw "${update_args[@]}" >"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.json" 2>"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.err"
@@ -1108,7 +1098,7 @@ if [ "$status_seconds" -gt "$STATUS_BUDGET" ]; then
   fi
 fi
 node "$TRUSTED_ASSERTIONS" assert-status-json "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/status.json" \
-  "$candidate_identity" "$trial_file" "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.json"
+  "$candidate_identity" "$trial_file" "$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/update.json" "$manual_tarball"
 
 echo "Upgrade survivor Docker E2E passed scenario=${OPENCLAW_UPGRADE_SURVIVOR_SCENARIO:-base} updateRestartMode=${UPDATE_RESTART_MODE} startup=${startup_summary} status=${status_seconds}s."
 run_completed="1"
