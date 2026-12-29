@@ -276,7 +276,10 @@ export async function runBrowserHatchHandoff(params: {
     visible.hash = fragment.toString();
     const visibleUrl = visible.toString();
     await params.prompter.note(
-      `${t("wizard.guided.browserHandoffCopy", { url: visibleUrl })}${sshHint}`,
+      `${t("wizard.guided.browserHandoffCopy", { url: visibleUrl })}\n${t(
+        "wizard.guided.browserHandoffTimeLimit",
+        { minutes: String(HEADLESS_HANDOFF_TIMEOUT_MS / 60_000) },
+      )}${sshHint}`,
       t("wizard.guided.browserHandoffTitle"),
     );
   }

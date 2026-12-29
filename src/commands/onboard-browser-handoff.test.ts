@@ -208,6 +208,9 @@ it("falls back to the SSH hint and manual timeout when the browser opener reject
   expect(Date.now()).toBe(300_000);
   expect(sharedMocks.openUrlPrivately).toHaveBeenCalledWith(browserUrl);
   expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");
+  expect(displayedNotes()).toContain(
+    "Waiting up to 5 minutes. After that, setup continues in this terminal.",
+  );
   expect(displayedNotes()).toContain("#bootstrapToken=one-time-bootstrap");
 });
 
