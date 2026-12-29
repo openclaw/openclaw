@@ -36,7 +36,7 @@ const CHECKPOINT = CHECKPOINT_SECTIONS.map((title) => `## ${title}\n- carried-by
   "\n\n",
 );
 
-type RequestKind = "answer" | "notes" | "summary";
+type RequestKind = "answer" | "notes" | "ping" | "summary";
 const requests: RequestKind[] = [];
 const answers: string[] = [];
 const summaryBodies: string[] = [];
