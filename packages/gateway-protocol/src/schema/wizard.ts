@@ -15,7 +15,9 @@ const WizardRunStatusSchema = Type.Union([
 ]);
 
 export const desktopActions = ["setup", "test", "repair", "off"] as const;
-const desktopOutcome = Type.Optional(Type.Enum(["unchanged", "saved", "off", "unknown"]));
+const desktopOutcome = Type.Optional(
+  Type.Enum(["unchanged", "saved", "off", "cleared", "unknown"]),
+);
 export const WizardStartParamsSchema = Type.Object(
   {
     mode: Type.Optional(Type.Union([Type.Literal("local"), Type.Literal("remote")])),

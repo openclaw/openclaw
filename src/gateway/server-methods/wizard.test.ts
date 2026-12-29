@@ -489,6 +489,9 @@ it.each([
   "revoke",
   "published",
   "managed",
+  "external",
+  "unset",
+  "already-off",
   "inline",
 ])("settles hosted Off at routing publication: %s", async (scenario) => {
   const manual = scenario.startsWith("manual");
@@ -517,12 +520,27 @@ it.each([
         }
         expect(await hasStoredComputerConsent(file)).toBe(true);
       }
-      if (scenario === "managed") {
-        await fs.writeFile(
-          file,
-          JSON.stringify({ desktop: { host: { enabled: true, managed: true } } }),
-        );
+      const cleanup = ["managed", "external", "unset", "already-off"].includes(scenario);
+      if (cleanup) {
+        const restored =
+          scenario === "managed"
+            ? { desktop: { host: { enabled: true, managed: true } } }
+            : scenario === "already-off"
+              ? { desktop: { computer: "off" } }
+              : {};
+        await fs.writeFile(file, JSON.stringify(restored));
         resetConfigRuntimeState();
+        if (scenario === "external") {
+          vi.stubEnv("OPENCLAW_CUA_DRIVER_ENDPOINT", "http://desktop.example.test");
+        }
+        const before = await start("off");
+        const beforeSession = getSession(context, before.sessionId);
+        expect(await rpc("wizard.cancel", { sessionId: before.sessionId })).toMatchObject({
+          status: "cancelled",
+          desktopOutcome: "unchanged",
+        });
+        await whenAdmittedWizardSessionSettled(beforeSession);
+        expect(await hasStoredComputerConsent(file)).toBe(true);
       }
       const prior = await read();
       const off = inline ?? (await start("off"));
@@ -554,10 +572,26 @@ it.each([
           });
         });
       const pending = off.next("off");
-      if (scenario === "managed") {
-        expect((await pending).step?.message).toContain("managed desktop is unchanged");
-        expect((await off.next()).desktopOutcome).toBe("unchanged");
+      if (cleanup) {
+        const notice = (await pending).step?.message;
+        expect(notice).toContain(
+          scenario === "managed"
+            ? "managed desktop is unchanged"
+            : scenario === "external"
+              ? "external driver is unchanged"
+              : scenario === "already-off"
+                ? "saved setting is Off"
+                : "Cleared the previous desktop approval",
+        );
+        const terminal =
+          scenario === "external"
+            ? await rpc("wizard.cancel", { sessionId: off.sessionId })
+            : await off.next();
         expect(publish).not.toHaveBeenCalled();
+        expect(terminal).toMatchObject({
+          status: scenario === "external" ? "cancelled" : "done",
+          desktopOutcome: scenario === "already-off" ? "off" : "cleared",
+        });
       } else {
         await entered.promise;
         if (failure) {
@@ -584,7 +618,7 @@ it.each([
       } else {
         expect(await read()).toEqual(prior);
       }
-      if (!["managed", "published", "revoke"].includes(scenario)) {
+      if (!cleanup && !["published", "revoke"].includes(scenario)) {
         const retry = await start("off");
         expect((await retry.next("off")).step?.message).toContain("as Off");
         expect((await retry.next()).desktopOutcome).toBe("off");
@@ -894,7 +928,7 @@ describe("hosted wizard runtime isolation", () => {
     const cancelled = createDeferred();
     const context = createWizardContext(async (opts, _runtime, prompter) => {
       const scope = expectDefined(opts.desktopSetupScope, "desktop scope");
-      scope.onDesktopCommit?.(receipt.promise, true, "openclaw configure --section desktop");
+      scope.onDesktopCommit?.(receipt.promise, "saved", "openclaw configure --section desktop");
       scope.signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
       await prompter.note("Saved");
     });

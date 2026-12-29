@@ -146,7 +146,7 @@ When Hello advertises `computer-desktop-setup-v1`, request `computer.status` wit
 
 An administrator can start `wizard.start` with `{ "flow": "desktop", "desktopAction": "setup" }`. Use `test` to retest existing approval, `repair` to confirm Mac helper repair and retest, or `off` to revoke. Use the actions returned by the Gateway, not the browser URL, to decide what to offer. Setup, test and repair require a local connection. Remote administrators can only turn access off. Stay on the same connection, display the named host and offered choices, and default to Skip. Send `wizard.next` with `sessionId` and `answer: {stepId, value}`; omit the answer when waiting for progress. Never auto-confirm access.
 
-Stop with `wizard.cancel` and `sessionId`. Terminal `desktopOutcome` can be `unchanged`, `saved`, `off` or `unknown`. Cancellation does not undo a committed grant. After a lost reply, refresh passive status on the same Gateway rather than replaying the action.
+Stop with `wizard.cancel` and `sessionId`. Terminal `desktopOutcome` can be `unchanged`, `saved`, `off`, `cleared` or `unknown`. `cleared` means only the previous local approval was removed. It does not change routing or stop a managed desktop or external driver. Cancellation does not undo a committed grant. After a lost reply, refresh passive status on the same Gateway rather than replaying the action.
 
 ### Reconcile a config write after a lost response
 

@@ -18,6 +18,7 @@ import {
   type WizardSelectParams,
   type WizardMultiSelectParams,
 } from "./prompts.js";
+import type { DesktopCommitOutcome } from "./setup.desktop.js";
 
 export type WizardStep = ProtocolWizardStep;
 
@@ -299,13 +300,17 @@ export class WizardSession {
     return this.status === "running" ? undefined : this.desktopResult;
   }
 
-  trackDesktopCommit(result: Promise<boolean | undefined>, enabled: boolean, recovery: string) {
+  trackDesktopCommit(
+    result: Promise<boolean | undefined>,
+    outcome: DesktopCommitOutcome,
+    recovery: string,
+  ) {
     this.desktopCommit = result.then((committed) => {
       if (this.desktopResult !== undefined) {
         if (committed === undefined) {
           this.desktopResult = "unknown";
         } else if (committed) {
-          this.desktopResult = enabled ? "saved" : "off";
+          this.desktopResult = outcome;
         }
         return;
       }
@@ -313,11 +318,14 @@ export class WizardSession {
         this.desktopOutcome =
           "Desktop access could not be confirmed. Review it with " + recovery + ".";
       } else if (committed) {
-        this.desktopOutcome = enabled
-          ? "Gateway desktop access was saved. Run " +
-            recovery +
-            " and choose Turn off Gateway desktop control."
-          : "Gateway desktop control was turned off.";
+        this.desktopOutcome =
+          outcome === "saved"
+            ? "Gateway desktop access was saved. Run " +
+              recovery +
+              " and choose Turn off Gateway desktop control."
+            : outcome === "cleared"
+              ? "The previous local desktop approval was cleared."
+              : "Gateway desktop control was turned off.";
       }
     });
   }

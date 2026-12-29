@@ -18,6 +18,8 @@ import { readSetupConfigAuthority, writeWizardConfigFile } from "./setup.shared.
 
 const provider = "cua-computer";
 
+export type DesktopCommitOutcome = "saved" | "off" | "cleared";
+
 export type DesktopSetupScope = {
   onTest?: (target: OpenClawConfig, path: string, result: DesktopTestResult) => void;
   canOffer?: () => boolean;
@@ -25,7 +27,7 @@ export type DesktopSetupScope = {
   assertCurrent: () => void;
   onDesktopCommit?: (
     result: Promise<boolean | undefined>,
-    enabled: boolean,
+    outcome: DesktopCommitOutcome,
     recovery: string,
   ) => void;
 };
@@ -199,8 +201,14 @@ async function readDesktopTarget(
           assertCurrent: assertSetupCurrent,
           onCommitting: (result) => {
             receipt = result;
-            if (binding !== null || (cleanupOnly && current.desktop?.computer === "off")) {
-              scope?.onDesktopCommit?.(result, binding !== null, recovery);
+            if (binding !== null) {
+              scope?.onDesktopCommit?.(result, "saved", recovery);
+            } else if (cleanupOnly) {
+              scope?.onDesktopCommit?.(
+                result,
+                current.desktop?.computer === "off" ? "off" : "cleared",
+                recovery,
+              );
             }
           },
         },
@@ -231,7 +239,7 @@ async function readDesktopTarget(
                           await import("../config/runtime-snapshot.js");
                         assertSetupCurrent();
                         signal.addEventListener("abort", incomplete, { once: true });
-                        scope?.onDesktopCommit?.(off.promise, false, recovery);
+                        scope?.onDesktopCommit?.(off.promise, "off", recovery);
                         await beforeCommit?.();
                         assertSetupCurrent();
                         unsubscribe = registerRuntimeConfigWriteListener((event) => {
