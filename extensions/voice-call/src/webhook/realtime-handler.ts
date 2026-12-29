@@ -1442,17 +1442,14 @@ export class RealtimeCallHandler {
       bridge: session,
       sendDtmf: (digits) =>
         new Promise((resolve, reject) => {
-          if (
-            bindingClosed ||
-            !/^[0-9A-D*#wW]+$/.test(digits) ||
-            ws.readyState !== WebSocket.OPEN
-          ) {
-            throw new Error("DTMF stream unavailable or invalid digits; do not retry.");
+          if (!/^[0-9A-D*#wW]+$/.test(digits)) {
+            throw new Error("DTMF digits must be 0-9, A-D, *, #, w or W.");
+          }
+          if (bindingClosed || ws.readyState !== WebSocket.OPEN) {
+            throw new Error("No open realtime DTMF stream; do not retry.");
           }
           ws.send(JSON.stringify({ event: "dtmf", streamSid, dtmf: { digits } }), (error) =>
-            error
-              ? reject(new Error("DTMF outcome unknown; do not retry.", { cause: error }))
-              : resolve(),
+            error ? reject(new Error("DTMF outcome unknown; do not retry.")) : resolve(),
           );
         }),
       acknowledgeCarrierMark: (markName) => {

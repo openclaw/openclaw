@@ -257,6 +257,7 @@ it("sends realtime keys once without replacing the call's stream or model", asyn
     f.server.getStreamDisconnectLifecycle(),
   );
   f.server.setRealtimeHandler(handler);
+  expect(Object.hasOwn(f.provider, "sendDtmf")).toBe(false);
   const response = await f.post(f.url);
   const streamUrl = response.body.match(/<Stream url="([^" ]+)"/)?.[1];
   expect(streamUrl).toBeDefined();
@@ -283,18 +284,30 @@ it("sends realtime keys once without replacing the call's stream or model", asyn
     );
     const call = f.manager.getActiveCalls()[0]!;
     await vi.waitFor(() => expect(handler.speak(call.callId, "Control prompt").success).toBe(true));
+    const { createVoiceCallCommandService } = await import("./command-service.js");
+    const commands = createVoiceCallCommandService(
+      async () =>
+        ({
+          config: { provider: "twilio", realtime: { enabled: true } },
+          manager: f.manager,
+          provider: f.provider,
+          webhookServer: f.server,
+        }) as never,
+    );
     const before = f.updates().length;
-    expect(await f.manager.sendDtmf(call.callId, "12#")).toEqual({ success: true });
-    expect(await f.manager.sendDtmf(call.callId, "1w2W3")).toEqual({ success: true });
+    expect(await commands.sendDtmf(call.callId, "12#")).toEqual({ success: true });
+    expect(await commands.sendDtmf(call.callId, "A1w2W3D")).toEqual({ success: true });
     expect(f.updates()).toHaveLength(before);
     await vi.waitFor(() =>
       expect(frames).toEqual([
         { event: "dtmf", streamSid: "MZ-realtime", dtmf: { digits: "12#" } },
-        { event: "dtmf", streamSid: "MZ-realtime", dtmf: { digits: "1w2W3" } },
+        { event: "dtmf", streamSid: "MZ-realtime", dtmf: { digits: "A1w2W3D" } },
       ]),
     );
     for (const digits of ["1p2", "1P2", "1,2"]) {
-      expect((await f.manager.sendDtmf(call.callId, digits)).success).toBe(false);
+      await expect(commands.sendDtmf(call.callId, digits)).rejects.toThrow(
+        "0-9, A-D, *, #, w or W",
+      );
     }
     expect(frames).toHaveLength(2);
     expect(f.updates()).toHaveLength(before);

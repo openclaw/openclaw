@@ -186,11 +186,6 @@ export class VoiceCallWebhookServer {
 
   setRealtimeHandler(handler: RealtimeCallHandler): void {
     this.realtimeHandler = handler;
-    if (this.provider.name === "twilio" && this.provider.sendDtmf) {
-      const sendDtmf = this.provider.sendDtmf.bind(this.provider);
-      this.provider.sendDtmf = (input) =>
-        handler.sendDtmf(input.callId, input.digits) ?? sendDtmf(input);
-    }
   }
 
   getStreamDisconnectLifecycle(): StreamDisconnectGrace {
