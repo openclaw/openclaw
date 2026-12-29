@@ -33,7 +33,7 @@ import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import { resolveModelRouteIntent } from "../model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { authProfilesLog } from "./constants.js";
-import { hasUsableOAuthCredential } from "./credential-state.js";
+import { hasRefreshableOAuthGrant, hasUsableOAuthCredential } from "./credential-state.js";
 import { createSelectedAuthProfileUnavailableError } from "./selection-error.js";
 import { resolveSessionAuthProfilePreference } from "./selection-preference.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./source-check.js";
@@ -545,15 +545,20 @@ async function resolveSessionAuthProfileOverride(
   if (!next) {
     return { profileId: current, store };
   }
-  const saved = params.preferredSubscriptionId;
-  if (saved && store.profiles[next]?.type === "api_key" && order.includes(saved)) {
-    const profile = store.profiles[saved];
+  const saved = params.preferredSubscription;
+  if (saved && store.profiles[next]?.type === "api_key" && order.includes(saved.profileId)) {
+    const { profileId, authRequirement } = saved;
+    const profile = store.profiles[profileId];
     if (
-      profileAuthRequirement({ cfg, store, profileId: saved }) === "subscription" &&
-      (profile?.type !== "oauth" || hasUsableOAuthCredential(profile, { refreshMarginMs: 0 })) &&
-      !isProfileInCooldown(store, saved, undefined, params.modelId)
+      profile &&
+      profile.type !== "api_key" &&
+      profileAuthRequirement({ cfg, store, profileId }) === authRequirement &&
+      (profile.type !== "oauth" ||
+        hasUsableOAuthCredential(profile, { refreshMarginMs: 0 }) ||
+        hasRefreshableOAuthGrant(profile)) &&
+      !isProfileInCooldown(store, profileId, undefined, params.modelId)
     ) {
-      return { profileId: saved, store };
+      return { profileId, store };
     }
   }
   const shouldPersist =
@@ -572,6 +577,11 @@ async function resolveSessionAuthProfileOverride(
   return { profileId: next, store };
 }
 
+export type SavedSubscription = {
+  profileId: string;
+  authRequirement: ProviderModelRouteAuthRequirement;
+};
+
 type SessionAuthSelection = {
   profileId: string;
   source: "auto" | "user";
@@ -584,7 +594,7 @@ export async function resolveSessionAuthSelection(params: {
   modelId: string;
   agentId: string;
   configuredProfileId?: string;
-  preferredSubscriptionId?: string;
+  preferredSubscription?: SavedSubscription;
   nativeAuthProfileIds?: readonly string[];
   agentDir: string;
   reader?: SessionEntryCohortReader;

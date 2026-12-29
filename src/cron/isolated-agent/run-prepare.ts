@@ -33,7 +33,7 @@ import { cronExecutionActor } from "../human-owner.js";
 import {
   isMissingCronPinnedProfile,
   resolveCronLegacyPinnedProfileId,
-  resolveCronSavedSubscriptionId,
+  resolveCronSavedSubscription,
 } from "../inference-binding.js";
 import {
   readCronOwnerApprovedAccount,
@@ -613,7 +613,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             modelId: model,
             agentRuntime: effectiveAgentRuntime,
             ...(configuredProfileId ? { configuredProfileId } : {}),
-            preferredSubscriptionId: resolveCronSavedSubscriptionId(input.job, provider),
+            preferredSubscription: resolveCronSavedSubscription(input.job, provider),
             agentDir,
             cronSession,
             sessionKey: agentSessionKey,

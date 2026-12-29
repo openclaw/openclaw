@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SavedSubscription } from "../agents/auth-profiles/session-override.js";
 import { FailoverError } from "../agents/failover/error.js";
 import type { CronStoredJob } from "./types.js";
 
@@ -21,19 +22,25 @@ export function resolveCronLegacyPinnedProfileId(
     : undefined;
 }
 
-export function resolveCronSavedSubscriptionId(
+export function resolveCronSavedSubscription(
   job: CronStoredJob | undefined,
   provider: string,
-): string | undefined {
+): SavedSubscription | undefined {
   const binding = job?.inferenceBinding;
-  return job?.payload.kind === "agentTurn" &&
-    !job.runtimeAuthority &&
-    !job.useTransferredOwnerAccount &&
-    binding?.source === "auto" &&
-    binding.provider === provider &&
-    binding.authRequirement === "subscription" &&
-    typeof binding.profileId === "string"
-    ? binding.profileId.trim() || undefined
+  if (
+    job?.payload.kind !== "agentTurn" ||
+    job.runtimeAuthority ||
+    job.useTransferredOwnerAccount ||
+    binding?.source !== "auto" ||
+    binding.provider !== provider
+  ) {
+    return undefined;
+  }
+  const { profileId, authRequirement } = binding;
+  return typeof profileId === "string" &&
+    profileId.trim() &&
+    (authRequirement === "subscription" || authRequirement === "api-key")
+    ? { profileId: profileId.trim(), authRequirement }
     : undefined;
 }
 

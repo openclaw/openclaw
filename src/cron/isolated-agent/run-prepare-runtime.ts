@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { retireSessionMcpRuntime } from "../../agents/agent-bundle-mcp-tools.js";
+import type { SavedSubscription } from "../../agents/auth-profiles/session-override.js";
 import { resolveBundledCliBackendAuthPolicy } from "../../agents/cli-runner/cli-backend-auth-policy.js";
 import type { CliDeps } from "../../cli/outbound-send-deps.js";
 import { bindSessionMcpStoreOwner } from "../../config/sessions/session-mcp-store-admission.js";
@@ -159,7 +160,7 @@ export async function resolveCronAuthSelection(params: {
   modelId: string;
   agentRuntime: string;
   configuredProfileId?: string;
-  preferredSubscriptionId?: string;
+  preferredSubscription?: SavedSubscription;
   agentDir: string;
   cronSession: MutableCronSession;
   sessionKey: string;
@@ -176,7 +177,7 @@ export async function resolveCronAuthSelection(params: {
     cfg: params.cfg,
     provider: params.provider,
     modelId: params.modelId,
-    preferredSubscriptionId: params.preferredSubscriptionId,
+    preferredSubscription: params.preferredSubscription,
     nativeAuthProfileIds,
     agentDir: params.agentDir,
     ...(params.approvedProfileId
