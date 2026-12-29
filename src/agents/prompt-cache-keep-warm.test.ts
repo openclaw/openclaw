@@ -1623,6 +1623,38 @@ describe("keep-warm eligibility", () => {
       });
     });
 
+    it("retries an overdue database while slow chats keep coming due", async () => {
+      await withRecoverableChat("overdue", async ({ now, targets, storePath }) => {
+        targets.mockResolvedValue([{ agentId: "broken", storePath: `${storePath}.broken` }]);
+        const read = vi
+          .spyOn(promptCacheRecovery, "readPromptCacheRecoveryKeysInWorker")
+          .mockRejectedValueOnce(new Error("database is locked"))
+          .mockResolvedValue([]);
+        vi.spyOn(sessionEntryRead, "withSessionEntryReadOnlyInWorker").mockImplementation(
+          async () => {
+            now.mockReturnValue(Date.now() + 6_000);
+            throw new Error("database is locked");
+          },
+        );
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recoverAtMs = 0;
+
+        await expect(pass()).resolves.toBe(dueNow + 10_000);
+        expect(read).toHaveBeenCalledTimes(1);
+        for (const name of ["first", "second", "third"]) {
+          promptCacheKeepWarmState.candidates.set(`main\u0000${keyOf(name)}`, {
+            agentId: "main",
+            sessionKey: keyOf(name),
+            storePath,
+            dueAtMs: dueNow + 10_000,
+          });
+        }
+        now.mockReturnValue(dueNow + 10_000);
+        await pass();
+        expect(read).toHaveBeenCalledTimes(2);
+      });
+    });
+
     it("stops reading a database that stays unreadable for an hour", async () => {
       await withRecoverableChat("forgotten", async ({ now, targets, storePath }) => {
         targets.mockResolvedValue([
