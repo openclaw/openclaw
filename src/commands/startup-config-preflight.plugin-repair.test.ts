@@ -123,8 +123,8 @@ it("admits a plugin config repair after core-valid selection and still refuses a
 async function withConvergedNotesPlugin(
   run: (fixture: {
     configPath: string;
-    render: (config: Record<string, unknown>) => string;
-    start: () => Promise<boolean>;
+    render: (config: Record<string, unknown>, mode?: string) => string;
+    start: (afterAdmission?: () => Promise<void>) => Promise<boolean>;
   }) => Promise<void>,
 ) {
   await inPreflightHome(async (home) => {
@@ -168,9 +168,9 @@ async function withConvergedNotesPlugin(
         OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
       },
       async () => {
-        const render = (config: Record<string, unknown>) =>
+        const render = (config: Record<string, unknown>, mode = "local") =>
           JSON.stringify({
-            gateway: { mode: "local" },
+            gateway: { mode },
             plugins: { enabled: false, entries: { "example-notes": { enabled: false, config } } },
           });
         const params = {
@@ -183,14 +183,17 @@ async function withConvergedNotesPlugin(
             },
           },
         };
-        const start = async () => {
+        const start = async (afterAdmission?: () => Promise<void>) => {
           expect(await prepareGatewayRunBootstrap(params)).toBe(true);
           trackDoctorPreflightCache(
             await runStartupConfigPreflight({
               gateway: true,
               observe: false,
-              beforeStatePreparation: (snapshot) =>
-                recheckGatewayRunBootstrap({ ...params, snapshot }),
+              beforeStatePreparation: async (snapshot) => {
+                const admitted = await recheckGatewayRunBootstrap({ ...params, snapshot });
+                await afterAdmission?.();
+                return admitted;
+              },
             }),
           );
           return await recheckGatewayRunBootstrap(params);
@@ -245,5 +248,16 @@ it("keeps a config edit made between reading and saving the repair", async () =>
 
     await expect(start()).resolves.toBe(true);
     expect(await fs.readFile(configPath, "utf8")).toBe(edited);
+  });
+});
+
+it("leaves a config alone that replaced the admitted one before the repair was saved", async () => {
+  await withConvergedNotesPlugin(async ({ configPath, render, start }) => {
+    const replacement = render({ title: "third", retired: true }, "remote");
+    await fs.writeFile(configPath, render({ title: "second", retired: true }));
+    await expect(start(() => fs.writeFile(configPath, replacement))).rejects.toMatchObject({
+      code: 1,
+    });
+    expect(await fs.readFile(configPath, "utf8")).toBe(replacement);
   });
 });

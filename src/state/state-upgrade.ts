@@ -9,6 +9,8 @@ import type { LegacyConfigUpdatePlan } from "../commands/doctor/legacy-config-re
 import type { AutomaticConfigRepairPlan } from "../commands/doctor/shared/automatic-config-repair.js";
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
+import { describeConfigSnapshotInputChange } from "../config/snapshot-inputs.js";
+import type { ConfigFileSnapshot } from "../config/types.js";
 import { shouldWarnOnTouchedVersion } from "../config/version.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
@@ -126,7 +128,7 @@ export async function upgradeStateDirectory(params: {
   deferRecoveryCleanup?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
   skipCorruptAgentStores?: boolean;
   retainedRecoveryIntegrityCheck?: "quick";
-  configRepairPending?: boolean;
+  configRepairSource?: ConfigFileSnapshot;
 }): Promise<StateUpgradeResult> {
   const { env, log } = params;
   const stateDir = path.resolve(resolveStateDir(env));
@@ -171,7 +173,13 @@ export async function upgradeStateDirectory(params: {
     } catch {}
   }
   const convergenceNeeded = !buildId || convergedBuild !== buildId;
-  const configRepairNeeded = convergenceNeeded || !snapshot.valid || params.configRepairPending;
+  const configRepairNeeded =
+    convergenceNeeded ||
+    !snapshot.valid ||
+    (params.configRepairSource !== undefined &&
+      !describeConfigSnapshotInputChange(params.configRepairSource, snapshot, {
+        compareResolvedConfig: false,
+      }));
   let heartbeatMigration:
     | {
         config: NonNullable<
