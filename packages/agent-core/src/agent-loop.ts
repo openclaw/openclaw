@@ -422,15 +422,21 @@ async function runLoop(
       }
       if (executedToolBatch?.repeatStop) {
         pendingRepeatStop = executedToolBatch.repeatStop;
-        if (toolRepeatState.recovery && pendingMessages.length === 0) {
-          const steering = getSteeringAtCheckpoint(config);
-          pendingMessages = Array.isArray(steering) ? steering : await steering;
+        if (!toolRepeatState.recovery) {
+          pendingMessages = [];
+        } else {
           if (pendingMessages.length === 0) {
-            pendingMessages = (await config.getFollowUpMessages?.()) ?? [];
+            const steering = getSteeringAtCheckpoint(config);
+            pendingMessages = Array.isArray(steering) ? steering : await steering;
+          }
+          if (!pendingMessages.some((input) => input.role === "user")) {
+            const followUps = await config.getFollowUpMessages?.();
+            if (followUps?.length) {
+              pendingMessages = [...pendingMessages, ...followUps];
+            }
           }
         }
-        if (!toolRepeatState.recovery || !pendingMessages.some((input) => input.role === "user")) {
-          pendingMessages = [];
+        if (!pendingMessages.some((input) => input.role === "user")) {
           hasMoreToolCalls = true;
           continue;
         }

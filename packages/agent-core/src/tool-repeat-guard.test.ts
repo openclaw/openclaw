@@ -2,6 +2,8 @@ import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   captureAgent,
+  captureToolLoop,
+  createTurnSequenceStream,
   finishMessageStream,
   makeAssistantMessage,
   makeCall,
@@ -24,7 +26,7 @@ import {
   observeToolRepeat,
   type ToolRepeatVerdict,
 } from "./tool-repeat-guard.js";
-import type { AgentTool, AgentToolCall } from "./types.js";
+import type { AgentMessage, AgentTool, AgentToolCall } from "./types.js";
 
 function call(name: string, args: Record<string, unknown> = {}, id = name): AgentToolCall {
   return { type: "toolCall", id, name, arguments: args };
@@ -932,6 +934,60 @@ describe("agent loop repeat guard", () => {
         role: "assistant",
         content: answer,
       });
+    },
+  );
+
+  it.each([true, false])(
+    "preserves drained context when recovery runs out (follow-up=%s)",
+    async (follow) => {
+      const steering: AgentMessage[] = [];
+      const followups: AgentMessage[] = [];
+      const context = {
+        role: "custom" as const,
+        customType: "fixture-context",
+        content: "Context",
+        display: false,
+        timestamp: 5,
+      };
+      const next = { role: "user" as const, content: "Next", timestamp: 6 };
+      const executed: string[] = [];
+      const streamFn = vi.fn(
+        createTurnSequenceStream([
+          Array.from({ length: 19 }, (_, i) => makeCall("read", String(i))),
+          [makeCall("read", "denied")],
+          [makeCall("read", "exhausted")],
+          answer,
+        ]),
+      );
+      const { run } = captureToolLoop({
+        tools: [makeTool("read", executed)],
+        streamFn,
+        config: {
+          toolRepeatRecoveryAttempts: 1,
+          getSteeringMessages: async () => steering.splice(0),
+          getFollowUpMessages: async () => followups.splice(0),
+        },
+        onEvent: (event) => {
+          if (
+            event.type === "turn_end" &&
+            event.toolResults.some((row) => row.toolCallId === "exhausted")
+          ) {
+            steering.push(context);
+            if (follow) {
+              followups.push(next);
+            }
+          }
+        },
+      });
+      const messages = await run;
+      expect(messages.filter((row) => row === context || row === next)).toEqual(
+        follow ? [context, next] : [context],
+      );
+      expect(messages.at(-1)).toMatchObject(
+        follow ? { role: "assistant", content: answer } : { errorCode: TOOL_REPEAT_LIMIT_CODE },
+      );
+      expect(streamFn).toHaveBeenCalledTimes(follow ? 4 : 3);
+      expect(executed).toHaveLength(19);
     },
   );
 
