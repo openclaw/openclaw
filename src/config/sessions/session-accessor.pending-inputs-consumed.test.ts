@@ -971,3 +971,28 @@ it.each([false, true])(
     ).rejects.toThrow("conflicts with the committed input");
   },
 );
+it("rejects changed quote provenance for a new direct recording after receipt retirement", async () => {
+  const { buildPersistedUserTurnMessage } = await import("../../sessions/user-turn-transcript.js");
+  const id = "direct-recording";
+  const make = (quoted: boolean) =>
+    buildPersistedUserTurnMessage({
+      text: "listen",
+      idempotencyKey: id + ":user",
+      media: [
+        {
+          kind: "audio",
+          contentType: "audio/ogg",
+          url: "media://inbound/note.ogg",
+          ...(quoted ? { source: "quote" as const } : {}),
+        },
+      ],
+    });
+  const original = make(false);
+  const source = await stage(id, { message: original });
+  await promote(source);
+  await finish(source);
+  expect(pendingRows("input_id")).toEqual([]);
+  await expect(request(id, { trackCompletion: true, message: make(true) })).rejects.toThrow(
+    "conflicts with the committed input",
+  );
+});

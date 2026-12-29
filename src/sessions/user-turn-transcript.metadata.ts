@@ -122,6 +122,15 @@ export function buildPersistedUserTurnMetadata(
       : {}),
     ...(input.transport ? { transport: structuredClone(input.transport) } : {}),
     ...(normalizedMedia.length > 0 ? { media: normalizedMedia } : {}),
+    ...(normalizedMedia.some((entry) => {
+      const fact = asOptionalRecord(entry);
+      return (
+        fact?.kind === "audio" ||
+        (typeof fact?.contentType === "string" && fact.contentType.startsWith("audio/"))
+      );
+    })
+      ? { mediaSourceRecorded: true }
+      : {}),
     ...(input.mediaImageLayout
       ? {
           mediaImageLayout: {

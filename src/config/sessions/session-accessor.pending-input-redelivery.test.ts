@@ -562,3 +562,37 @@ it("preserves an exact quoted URL next to a verified file on legacy redelivery",
   await retry.recorder.persistApproved();
   await settleUserTurnPendingInput(retry.recorder);
 });
+it("recognizes a quoted recording consumed before source tracking without reopening it", async () => {
+  const audio = {
+    kind: "audio" as const,
+    contentType: "audio/ogg",
+    url: "media://inbound/old.ogg",
+  };
+  const first = attempt("source", [audio]);
+  expect(await first.stage()).toBe(true);
+  const aggregate = createUserTurnTranscriptRecorder({
+    target: { ...scope(), sessionEntry: undefined },
+    input: { text: "collected", idempotencyKey: "aggregate:user" },
+    pendingInputSources: [first.recorder],
+  });
+  await aggregate.persistApproved();
+  await settleUserTurnPendingInput(aggregate);
+  const row = storedRow();
+  assert(row?.consumed_event_id);
+  const old = parseSessionPendingInputMessage(String(row.message_json));
+  const meta = old["__openclaw"];
+  assert(meta && Array.isArray(meta.media));
+  Reflect.deleteProperty(meta, "mediaSourceRecorded");
+  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
+    .db.prepare(
+      "UPDATE session_pending_inputs SET request_hash = ?, message_json = ? WHERE input_id = ?",
+    )
+    .run(sourceTurnMediaRequestHash(old, meta.media), JSON.stringify(old), String(row.input_id));
+  const before = storedRow();
+  const quoted = { ...audio, source: "quote" as const };
+  await expect(
+    attempt("source", [{ ...quoted, url: "media://inbound/other.ogg" }]).stage(),
+  ).rejects.toThrow("conflicts");
+  await expect(attempt("source", [quoted]).stage()).resolves.toBeDefined();
+  expect(storedRow()).toEqual(before);
+});

@@ -185,6 +185,27 @@ function asReferencedForwardMessage(attachments: AttachmentFixture[]) {
   });
 }
 
+it.each(["video/mp4", "audio/ogg"])(
+  "keeps forwarded %s separate from a direct upload",
+  async (mime) => {
+    const name = mime === "video/mp4" ? "clip.mp4" : "note.ogg";
+    readRemoteMediaBuffer.mockResolvedValue({ path: `/tmp/${name}`, contentType: mime });
+    const file = (id: string) => attachmentFixture(id, name, { content_type: mime });
+    const media = await resolveDiscordMessageBatchMedia(
+      [
+        asMessage({
+          attachments: [file("1")],
+          rawData: { message_snapshots: [{ message: { attachments: [file("2")] } }] },
+        }),
+        asReferencedForwardMessage([file("3")]),
+      ],
+      1024,
+      {},
+    );
+    expect(media.map((item) => item.source)).toEqual([undefined, "quote", "quote"]);
+  },
+);
+
 describe("resolveDiscordMessageBatchMedia forwarded media", () => {
   it("downloads forwarded attachments", async () => {
     const fetchImpl = vi.fn<typeof fetch>();

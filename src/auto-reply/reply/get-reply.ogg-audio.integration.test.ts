@@ -44,6 +44,7 @@ type Options = {
   fallbackInput?: ("text" | "audio")[];
   bytes?: Buffer;
   source?: "quote";
+  quoteFirst?: boolean;
   audio?: {
     enabled?: boolean;
     scope?: {
@@ -196,7 +197,14 @@ async function requestsFor(options: Options): Promise<string[]> {
         }
         for (const [index, text] of (options.turns ?? ["listen to this"]).entries()) {
           const early = options.clipFirst ? [clips, [note]] : [[note, ...clips]];
-          await send(text, String(index), early[index] ?? []);
+          if (options.quoteFirst !== undefined) {
+            const quotedPath = path.join(inbound, "quoted.ogg");
+            await fs.writeFile(quotedPath, Buffer.concat([voiceNote, Buffer.from("quoted")]));
+            const quoted = { ...note, path: quotedPath, source: "quote" };
+            await send(text, String(index), options.quoteFirst ? [quoted, note] : [note, quoted]);
+          } else {
+            await send(text, String(index), early[index] ?? []);
+          }
           await vi.waitFor(() => expect(requests.length).toBeGreaterThan(index), 30_000);
         }
         return requests;
@@ -582,3 +590,14 @@ it("keeps sandbox-staged Ogg transcript-only when the Gateway copy still exists"
     expect(JSON.stringify(result.messages)).not.toContain(voiceNote.toString("base64"));
   });
 });
+
+it.each([true, false])(
+  "keeps only directly uploaded audio with a quoted note (first: %s)",
+  async (quoteFirst) => {
+    const [request] = await requestsFor({ ogg: true, quoteFirst });
+    expect(request).not.toContain(
+      Buffer.concat([voiceNote, Buffer.from("quoted")]).toString("base64"),
+    );
+    expect(heard(request!)).toBe(1);
+  },
+);
