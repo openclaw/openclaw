@@ -542,7 +542,12 @@ describe("runtime.llm.complete diagnostics", () => {
       }
       expect(contexts[0]?.priority).toBe("interactive");
       expect(contexts[1]?.priority).toBeUndefined();
-      expect(contexts[0]).toMatchObject({ maxRetryDelayMs: 1_000, timeoutMs: 2_500 });
+      if (timeline) {
+        expect(contexts[0]?.maxRetryDelayMs).toBeUndefined();
+        expect(contexts[0]?.timeoutMs).toBeUndefined();
+      } else {
+        expect(contexts[0]).toMatchObject({ maxRetryDelayMs: 1_000, timeoutMs: 2_500 });
+      }
       expect(contexts[1]?.maxRetryDelayMs).toBeUndefined();
       expect(contexts[1]?.timeoutMs).toBeUndefined();
       expect(outerContext.onRateLimitWait).not.toHaveBeenCalled();

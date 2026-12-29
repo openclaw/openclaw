@@ -184,6 +184,7 @@ async function executePreparedModel(
   const runId = transportContext?.runId ?? callId;
   const requestId = transportContext?.requestId ?? callId;
   const sessionKey = transportContext?.sessionKey;
+  const suppressSessionActivity = Boolean(sessionKey);
   const outerTransport = getModelTransportContext();
   const priority = transportContext?.priority ?? outerTransport?.priority;
   const maxRetryDelayMs = outerTransport?.maxRetryDelayMs;
@@ -224,11 +225,8 @@ async function executePreparedModel(
       nextCallId: () => requestId,
       suppressPluginHooks: true,
       suppressRunStatusEvents: true,
-      suppressSessionActivity: true,
+      suppressSessionActivity,
       priority,
-      ...(transportContext && maxRetryDelayMs !== undefined ? { maxRetryDelayMs } : {}),
-      ...(transportContext && timeoutMs !== undefined ? { timeoutMs } : {}),
-      ...(transportContext && headersTimeoutMs !== undefined ? { headersTimeoutMs } : {}),
     },
     options: completionOptions,
     createObserver: (capturePromptStats, captureByteStats) =>
@@ -237,7 +235,7 @@ async function executePreparedModel(
         capturePromptStats,
         captureByteStats,
         suppressPluginHooks: true,
-        suppressSessionActivity: true,
+        suppressSessionActivity,
       }),
   });
   try {

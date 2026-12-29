@@ -91,8 +91,6 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   headersTimeoutMs?: number;
   priority?: "interactive" | "background";
   purpose?: ModelCallEventBase["purpose"];
-  maxRetryDelayMs?: number;
-  timeoutMs?: number;
 };
 
 type ModelCallErrorFields = Pick<
@@ -221,8 +219,8 @@ export function createModelLifecycle(params: {
     runId: params.ctx.runId,
     requestId: callId,
     priority: params.ctx.priority,
-    maxRetryDelayMs: params.options?.maxRetryDelayMs ?? params.ctx.maxRetryDelayMs,
-    timeoutMs: clampPositiveTimerTimeoutMs(params.options?.timeoutMs ?? params.ctx.timeoutMs),
+    maxRetryDelayMs: params.options?.maxRetryDelayMs,
+    timeoutMs: clampPositiveTimerTimeoutMs(params.options?.timeoutMs),
     headersTimeoutMs:
       params.ctx.headersTimeoutMs !== undefined &&
       [

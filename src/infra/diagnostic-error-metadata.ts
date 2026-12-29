@@ -28,6 +28,9 @@ const FAILURE_KIND_BY_CODE = new Map<string, DiagnosticErrorFailureKind>([
   ["ERR_STREAM_PREMATURE_CLOSE", "connection_closed"],
   ["UND_ERR_SOCKET", "connection_closed"],
   ["UND_ERR_BODY_TIMEOUT", "timeout"],
+  ["UND_ERR_CONNECT_TIMEOUT", "timeout"],
+  ["UND_ERR_HEADERS_TIMEOUT", "timeout"],
+  ["OPENCLAW.PROVIDER_HEADERS_TIMEOUT", "timeout"],
   ["ETIMEDOUT", "timeout"],
   ["ERR_SOCKET_CONNECTION_TIMEOUT", "timeout"],
 ]);

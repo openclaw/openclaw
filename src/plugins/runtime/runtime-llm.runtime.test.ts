@@ -871,6 +871,37 @@ describe("runtime.llm.complete", () => {
   });
 
   it.each([
+    ["UND_ERR_CONNECT_TIMEOUT", "fetch failed"],
+    ["UND_ERR_CONNECT_TIMEOUT", "Connection error."],
+    ["UND_ERR_HEADERS_TIMEOUT", "fetch failed"],
+    ["UND_ERR_HEADERS_TIMEOUT", "Connection error."],
+  ])(
+    "classifies %s as failureKind timeout for generic message %s without transport details",
+    async (errorCode, errorMessage) => {
+      hoisted.completeWithHostAttributedSimpleCompletionModel.mockResolvedValueOnce(
+        makeAssistantMessageFixture({
+          content: [],
+          errorCode,
+          errorType: "transport_error",
+          errorMessage,
+          usage: createUsageFixture(0, 0, 0),
+          diagnostics: [],
+        }),
+      );
+      const llm = createRuntimeLlm({ getConfig: () => cfg, authority: { allowComplete: true } });
+
+      const result = await llm.complete({ messages: [{ role: "user", content: "Ping" }] });
+      expect(result.stopReason).toBe("error");
+      const payload = expectSingleLogPayload(hoisted.logger.info, "plugin llm completion", {
+        runId: expect.any(String),
+        stopReason: "error",
+        failureKind: "timeout",
+      });
+      expect(payload).not.toHaveProperty("transportFailure");
+    },
+  );
+
+  it.each([
     ["invalid prompt ECHOED_CODE_TEXT", "bad request ECHOED_TYPE_TEXT"],
     ["tenant-secret-123", "  tenant-secret-456  "],
     ["  tenant-secret-123  ", "tenant-secret-456"],

@@ -37,7 +37,6 @@ import {
 import {
   diagnosticSessionStates,
   readModelReasoningWarning,
-  recordReasoningSuppressedDiagnostic,
   resetDiagnosticSessionStateForTest,
 } from "../logging/diagnostic-session-state.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
@@ -363,11 +362,17 @@ it.each([false, true])(
         async (_model, _context, options?: SimpleStreamOptions) => {
           const transport = getModelTransportContext();
           expect(transport).toMatchObject(identity);
-          expect(transport).toMatchObject({
-            maxRetryDelayMs: 1_000,
-            timeoutMs: 2_500,
-            headersTimeoutMs: 2_000,
-          });
+          if (timeline) {
+            expect(transport?.maxRetryDelayMs).toBeUndefined();
+            expect(transport?.timeoutMs).toBeUndefined();
+            expect(transport?.headersTimeoutMs).toBeUndefined();
+          } else {
+            expect(transport).toMatchObject({
+              maxRetryDelayMs: 1_000,
+              timeoutMs: 2_500,
+              headersTimeoutMs: 2_000,
+            });
+          }
           await Promise.resolve();
           expect(getModelTransportContext()).toBe(transport);
           transport?.onRateLimitWait?.(Date.now())?.();
@@ -540,15 +545,36 @@ it("warns about auxiliary suppressed reasoning without recording a session warni
     );
     expect(diagnosticSessionStates.size).toBe(0);
     expect(readModelReasoningWarning()).toBeUndefined();
+  } finally {
+    warning.mockRestore();
+    stop();
+    resetDiagnosticSessionStateForTest();
+    setDiagnosticsEnabledForProcess(diagnosticsEnabled);
+  }
+});
 
-    expect(recordReasoningSuppressedDiagnostic({ sessionKey }, model.provider, model.id)).toBe(
-      warning.mock.calls[0]?.[0],
+it("warns about and records suppressed reasoning for public SDK completions without sessionKey", async () => {
+  const model = { ...baseModel, reasoning: false };
+  const message = makeAssistantMessageFixture({
+    stopReason: "stop",
+    diagnostics: [{ type: "reasoning_suppressed", timestamp: 1 }],
+  });
+  const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
+  resetDiagnosticSessionStateForTest();
+  setDiagnosticsEnabledForProcess(true);
+  const stop = onInternalDiagnosticEvent(() => {}, { include: ["model.call.completed"] });
+  const warning = vi.spyOn(log, "warn").mockImplementation(() => {});
+  mocks.complete.mockResolvedValueOnce(message);
+  try {
+    await expect(complete({ model })).resolves.toBe(message);
+    await waitForDiagnosticEventsDrained();
+    expect(warning).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(
+        '"openai/gpt-5.4" emitted reasoning while configured reasoning: false',
+      ),
     );
-    expect(readModelReasoningWarning()).toBe(warning.mock.calls[0]?.[0]);
     expect(diagnosticSessionStates.size).toBe(1);
-    expect(
-      recordReasoningSuppressedDiagnostic({ sessionKey }, model.provider, model.id),
-    ).toBeUndefined();
+    expect(readModelReasoningWarning()).toBe(warning.mock.calls[0]?.[0]);
   } finally {
     warning.mockRestore();
     stop();
