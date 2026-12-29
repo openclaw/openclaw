@@ -619,9 +619,10 @@ enter_worktree() {
     return 1
   fi
 
-  # Validation-only entry never provisions or changes the checkout. Review setup
-  # carries this locked snapshot into its next guarded entry instead of trusting a path.
   if [ "$existing_only" = review ]; then
+    # Read the first PR metadata from the canonical root. Keep the locked
+    # snapshot for the next guarded entry.
+    cd "$root" || return 1
     PR_EXISTING_REVIEW_WORKTREE_STATE="$state"
   fi
   [ "$existing_only" = false ] || return 0

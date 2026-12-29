@@ -23,6 +23,7 @@ type FixtureEvent = {
   kind: string;
   sha?: string;
   shared?: string;
+  cwd?: string;
   args?: string[];
   localObject?: boolean;
 };
@@ -419,7 +420,7 @@ exec ${shellQuote(realGit)} "$@"
     join(bin, "gh"),
     prelude +
       `
-event({ kind: 'gh', args });
+event({ kind: 'gh', args, cwd: process.cwd() });
 function commitAuthor(oid, linked = false) {
   const [name, email] = runGit(['-C', origin, 'show', '-s', '--format=%an%n%ae', oid + '^{commit}']).split('\\n');
   return { commit: { author: { name, email } }, author: linked ? { ...control.metadata.author, type: 'User' } : null };

@@ -1163,6 +1163,14 @@ ${readFileSync(gitShim, "utf8")}
 
       expect(setup.status, setup.stdout + setup.stderr).toBe(0);
       expect(setup.stderr.includes("running wrapper code materialized")).toBe(route === "exported");
+      const firstFileLookup = f
+        .events()
+        .find(
+          (event) =>
+            event.kind === "gh" &&
+            event.args?.includes("repos/fixture/repo/pulls/42/files?per_page=100"),
+        );
+      expect(firstFileLookup?.cwd).toBe(realpathSync(f.canonical));
       expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.head);
       expect(readFileSync(reviewPath, "utf8")).toBe(before);
       expect(f.events().filter((event) => event.kind === "pnpm")).toEqual([]);
