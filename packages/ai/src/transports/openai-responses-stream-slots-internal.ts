@@ -119,6 +119,7 @@ type TextOrigin = SnapshotPart & {
 
 type SnapshotHistory = {
   entries: Snapshot[];
+  slotEntries?: Snapshot[];
   current?: Map<number, TextOrigin>;
   priorParts?: TextOrigin[];
   lastIndex?: number;
@@ -653,7 +654,11 @@ function alignTextSnapshots(
       match === undefined &&
       retained &&
       uniquePosition(source.text, fragment) === at &&
-      unclaimedParts.has(origin.index) &&
+      (unclaimedParts.has(origin.index) ||
+        (ordered.length === 1 &&
+          parts.length === 1 &&
+          source === origin &&
+          source.text === fragment)) &&
       (!projected || (origin.revision && source === origin && source.text === fragment))
     ) {
       return indexed;
@@ -958,6 +963,9 @@ export function createResponsesOutputTracker(
           if (entry.part?.index !== update.index) {
             return true;
           }
+          if (entry.slotIndex !== undefined) {
+            (history.slotEntries ??= []).push(entry);
+          }
           candidates?.delete(entry);
           return false;
         });
@@ -1059,7 +1067,11 @@ export function createResponsesOutputTracker(
       if (!history) {
         return;
       }
-      const { entries } = history;
+      const fromSlot = "content" in item && item.content === content;
+      const entries =
+        fromSlot && history.slotEntries
+          ? [...history.entries, ...history.slotEntries].toSorted((a, b) => a.ordinal - b.ordinal)
+          : history.entries;
       byItem.delete(item);
       if (!entries.length) {
         return;
@@ -1088,6 +1100,11 @@ export function createResponsesOutputTracker(
         }
         return;
       }
+      if (fromSlot && history.slotEntries?.length) {
+        candidates = new Set(
+          [...(candidates ?? []), ...history.slotEntries].toSorted((a, b) => a.ordinal - b.ordinal),
+        );
+      }
       if (!candidates) {
         return;
       }
@@ -1097,7 +1114,6 @@ export function createResponsesOutputTracker(
         : content.map(sourcePart);
       let trimmed: Map<SnapshotPart, TrimmedSeed> | undefined;
       const project = reasoning ? undefined : options?.projectSnapshotText;
-      const fromSlot = !reasoning && "content" in item && item.content === content;
       const current = fromSlot ? undefined : history.current;
       let offset = 0;
       const offsets = parts.map((part) => {
