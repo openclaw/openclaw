@@ -305,7 +305,9 @@ export async function prepareModelSelectionRuntime(params: {
       runtime = {
         kind: "set",
         runtime: choice.runtimeId,
-        ...(runtimeSelection.kind === "clear" ? { replace: true } : {}),
+        ...(runtimeSelection.kind === "clear" && !runtimeSelection.preserveConsent
+          ? { replace: true }
+          : {}),
         ...(runtimeSelection.kind === "set" && runtimeSelection.source
           ? { source: runtimeSelection.source }
           : {}),

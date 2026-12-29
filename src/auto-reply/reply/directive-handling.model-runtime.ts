@@ -9,7 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
 type ModelRuntimeDirectiveResolution =
   | { kind: "unchanged" }
-  | { kind: "clear" }
+  | { kind: "clear"; preserveConsent?: true }
   | { kind: "set"; runtime: string; source?: "user"; replace?: true }
   | { kind: "invalid"; runtime: string; errorText: string };
 
@@ -40,12 +40,15 @@ export function resolveModelRuntimeDirective(params: {
   const modelChanged = Boolean(
     params.previousModel && params.model && params.previousModel.trim() !== params.model.trim(),
   );
+  if (!requestedRuntime && providerChanged) {
+    return { kind: "clear" };
+  }
   if (
     !requestedRuntime &&
-    (providerChanged ||
-      (modelChanged && params.sessionEntry?.agentRuntimeOverrideSource !== "user"))
+    modelChanged &&
+    params.sessionEntry?.agentRuntimeOverrideSource !== "user"
   ) {
-    return { kind: "clear" };
+    return { kind: "clear", preserveConsent: true };
   }
   const compatibleRuntime = resolveCompatibleAgentRuntimeForProvider({
     provider,
