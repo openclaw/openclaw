@@ -13,7 +13,7 @@ import {
   chatItemStartsUserTurn,
   hasForwardedSource,
   assistantGroupIsIndependentBoundary,
-  readProjectedContinuation,
+  type ProjectedContinuationSource,
 } from "./chat-turn-boundary.ts";
 import {
   joinActivityRuns,
@@ -67,10 +67,6 @@ export function chatItemGroups(
     return item.groups;
   }
   return [];
-}
-
-function partContinuation(item: AgentRunFrameInput | ChatItem) {
-  return readProjectedContinuation(chatItemGroups(item)[0]?.messages[0]?.message);
 }
 
 function itemRunId(item: AgentRunFramePart): string | undefined {
@@ -188,14 +184,15 @@ export function coalesceAgentRunFrames(
   let opened: { runId: string; boundaryId: string | undefined } | undefined;
   let resuming = false;
   let afterHandoff = false;
+  let wake: ProjectedContinuationSource | undefined;
   const addPart = (item: AgentRunFramePart) => {
     const last = parts.at(-1);
-    const wake = afterHandoff && last ? partContinuation(item) : undefined;
     const joined =
       afterHandoff && last && (!wake || (wake === "exec" && opts.showToolCalls !== false))
         ? joinActivityRuns(last, item)
         : undefined;
     afterHandoff = false;
+    wake = undefined;
     if (joined) {
       parts[parts.length - 1] = joined;
     } else {
@@ -209,6 +206,7 @@ export function coalesceAgentRunFrames(
     opened = undefined;
     resuming = false;
     afterHandoff = false;
+    wake = undefined;
     if (!runId || !frameRunId || parts.length === 0) {
       return;
     }
@@ -267,6 +265,7 @@ export function coalesceAgentRunFrames(
       opened ??= { runId, boundaryId };
       resuming = true;
       afterHandoff = true;
+      wake = item.continuationSource ?? wake;
       continue;
     }
     if (

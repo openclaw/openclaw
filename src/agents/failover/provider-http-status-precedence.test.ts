@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { classifyFailoverSignal } from "./classify.js";
 
-describe("prepared provider HTTP 429 precedence", () => {
+describe("prepared provider HTTP status precedence", () => {
   it.each(["rate_limit", "billing", null, undefined, "timeout", "context_overflow"] as const)(
     "applies HTTP 429 precedence to the owner's %s decision",
     (reason) => {
@@ -28,4 +28,15 @@ describe("prepared provider HTTP 429 precedence", () => {
       }
     },
   );
+
+  it("keeps the owner's word that a route is blocked on HTTP 404", () => {
+    const classify = (reason?: "route_unavailable" | "timeout") =>
+      classifyFailoverSignal(
+        { provider: "custom-route", status: 404, message: "No endpoints match your data policy" },
+        { providerPlugin: { id: "prepared-owner", classifyFailoverReason: () => reason } },
+      );
+    expect(classify("route_unavailable")).toEqual({ kind: "reason", reason: "route_unavailable" });
+    expect(classify("timeout")).toEqual({ kind: "reason", reason: "model_not_found" });
+    expect(classify()).toEqual({ kind: "reason", reason: "model_not_found" });
+  });
 });

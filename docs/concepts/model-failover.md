@@ -42,9 +42,9 @@ Some failures skip steps:
 
 Fallback lasts one turn, except after a rate limit or safety refusal ([session stickiness](#session-fallback-stickiness)).
 
-After tools finish, if a usage limit blocks the next step before any output and a fallback model remains, OpenClaw can try one more eligible account on the same model first.
+After tools finish, if a usage limit blocks the next step before any output and a fallback remains, OpenClaw can try one more eligible account on the same model first.
 
-OpenClaw stops if an action that is unsafe to repeat may have started. It skips CLI backends and native runtimes that cannot continue from finished tool calls.
+Fallbacks reuse finished tool results without repeating actions. OpenClaw stops if an unsafe action may still be running.
 
 ## Automatic cyber-policy escalation
 
