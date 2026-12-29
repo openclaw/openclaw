@@ -58,10 +58,20 @@ export function retireAnchor(
   loseIdentity: (message: string) => void,
 ): void {
   const pid = owner.pid;
-  if (skip || !pid || pid !== anchorPid || owner.exitCode !== null || owner.signalCode !== null) {
+  if (skip || !pid || owner.exitCode !== null || owner.signalCode !== null) {
     return;
   }
   if (state !== "starting" && state !== "active") {
+    return;
+  }
+  if (anchorPid !== undefined && pid !== anchorPid) {
+    loseIdentity("detached anchor did not answer forced cancellation");
+    control?.destroy();
+    owner.stdout?.destroy();
+    owner.stderr?.destroy();
+    try {
+      process.kill(-anchorPid, "SIGKILL");
+    } catch {}
     return;
   }
   loseIdentity("anchor did not answer forced cancellation");
