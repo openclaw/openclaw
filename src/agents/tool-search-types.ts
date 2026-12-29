@@ -100,9 +100,9 @@ export type ToolSearchCatalogRef = {
   promotedToolNames?: ReadonlySet<string>;
   sessionPinnedToolNames?: ReadonlySet<string>;
   resolvePluginNames?: (
-    marked: readonly AnyAgentTool[],
-    occupied: () => Iterable<string>,
-  ) => ReadonlyMap<string, readonly string[]>;
+    inventory: readonly AnyAgentTool[],
+    required: (tool: AnyAgentTool) => boolean,
+  ) => (extra: readonly string[]) => ReadonlyMap<string, readonly string[]>;
   directClientToolNames?: ReadonlySet<string>;
   hasSessionToolListing?: boolean;
   loadOnDemandTool?: (name: string) => void;

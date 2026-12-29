@@ -4,12 +4,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
 import { retainOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
-import {
-  buildSafeToolName,
-  normalizeReservedToolNames,
-  sanitizeNodeIdFragment,
-  TOOL_NAME_SEPARATOR,
-} from "../agent-bundle-mcp-names.js";
+import { TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
 import { getAgentToolNodeInvocation } from "../agent-tool-metadata.js";
 import type { AnyAgentTool } from "../agent-tools.types.js";
 
@@ -43,52 +38,6 @@ export function sessionToolMcpIdentity(tool: Pick<AnyAgentTool, "name">): string
     mcp?.toolName ?? null,
     mcp?.oauthConnectBootstrap === true,
   ]);
-}
-
-export function createSessionToolNameResolver(
-  bindings: ReadonlyMap<string, string | undefined> | undefined,
-  reserved: ReadonlySet<string>,
-  rebindSaved = false,
-) {
-  const byIdentity = new Map<string, string[]>();
-  for (const [name, id] of bindings ?? []) {
-    if (id && (rebindSaved || !reserved.has(name.toLowerCase()))) {
-      const names = byIdentity.get(id) ?? [];
-      names.push(name);
-      byIdentity.set(id, names);
-    }
-  }
-  return (allowedNames: () => Iterable<string>) => {
-    let occupied: Set<string> | undefined;
-    return (tool: AnyAgentTool) => {
-      const identity = sessionToolMcpIdentity(tool);
-      const own = identity === null ? undefined : byIdentity.get(identity);
-      if (own?.length) {
-        return own;
-      }
-      if (!reserved.has(tool.name.toLowerCase())) {
-        return [tool.name];
-      }
-      const mcp = getPluginToolMeta(tool)?.mcp;
-      const node = getAgentToolNodeInvocation(tool);
-      const serverName = mcp?.safeServerName ?? (node && sanitizeNodeIdFragment(node.nodeId));
-      if (!serverName) {
-        return [];
-      }
-      occupied ??= normalizeReservedToolNames([
-        ...reserved,
-        ...(bindings?.keys() ?? []),
-        ...allowedNames(),
-      ]);
-      const name = buildSafeToolName({
-        serverName,
-        toolName: mcp?.toolName ?? tool.name,
-        reservedNames: occupied,
-      });
-      occupied.add(name.toLowerCase());
-      return [name];
-    };
-  };
 }
 
 export function indexSessionTools(tools: readonly AnyAgentTool[]): Map<string, AnyAgentTool> {

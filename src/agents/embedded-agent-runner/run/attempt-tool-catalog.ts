@@ -46,8 +46,8 @@ import {
 import { selectAlwaysLoadedPluginToolNames } from "../../tool-surface-plan.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { log } from "../logger.js";
+import { createSessionToolPublicationPlan } from "../session-prompt-state.js";
 import {
-  createSessionToolNameResolver,
   indexSessionTools,
   sessionToolMcpIdentity,
   type SessionToolDefinition,
@@ -78,7 +78,10 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     | (() => {
         bindings?: ReadonlyMap<string, string | undefined>;
         requesterChanged: boolean;
-        pin?: { unresolvedToolNames?: readonly string[] };
+        pin?: {
+          unresolvedToolNames?: readonly string[];
+          missingToolIdentities?: Record<string, unknown>;
+        };
       })
     | undefined;
   let legacyRefusalAliases: ReadonlySet<string> | undefined;
@@ -116,16 +119,17 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       if (!match) {
         return;
       }
+      const source = getPluginToolMeta(match)?.mcp ? "mcp" : "openclaw";
       if (
         deferredBySelector &&
         (!listed || search.include || unresolved?.has(name)) &&
-        getPluginToolMeta(match)?.mcp &&
-        deferredBySelector({ source: "mcp", name })
+        (source === "mcp" || (additive && search.mode === "directory")) &&
+        deferredBySelector({ source, name })
       ) {
         if (additive && definitions && !listed) {
           (refusals ??= new Set(legacyRefusalAliases)).add(name);
         }
-        if (!deferredBySelector({ source: "mcp", name: match.name })) {
+        if (!deferredBySelector({ source, name: match.name })) {
           (aliases ??= new Set()).add(match.name);
         }
         return;
@@ -184,15 +188,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         }
       }
       if (additive && catalogRef && aliases?.size) {
-        const { bindings, requesterChanged } = snapshot;
-        const resolve = createSessionToolNameResolver(bindings, reserved, !requesterChanged);
-        catalogRef.resolvePluginNames = (active, occupied) => {
-          const namesFor = resolve(() => [
-            ...occupied(),
-            ...(input.bundleTools.clientTools ?? []).map((t) => t.function.name),
-          ]);
-          return new Map(active.map((tool) => [tool.name, namesFor(tool)]));
-        };
+        catalogRef.resolvePluginNames = createSessionToolPublicationPlan(
+          snapshot,
+          legacyRefusalAliases,
+          input.bundleTools.clientTools,
+        );
       }
     }
     legacyRefusalAliases = refusals ?? legacyRefusalAliases;

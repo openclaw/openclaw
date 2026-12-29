@@ -745,24 +745,8 @@ export function applyToolCatalogCompaction(
       const direct = new Set<string>();
       const required = (tool: AnyAgentTool) =>
         !catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name);
-      const resolve = catalogRef.resolvePluginNames;
-      const mandatory = resolve ? tools.filter(required).map((t) => t.name) : [];
-      const index =
-        resolve && new Map(tools.map((tool, position) => [tool.name, { tool, position }]));
-      const project =
-        resolve && index
-          ? (extra: readonly string[]) => {
-              const names = [...mandatory, ...extra];
-              const active = names
-                .flatMap((n) => index.get(n) ?? [])
-                .toSorted((a, b) => a.position - b.position);
-              return resolve(
-                active.map((t) => t.tool),
-                () => names,
-              );
-            }
-          : undefined;
-      const published = resolve?.(marked, () => mandatory);
+      const project = catalogRef.resolvePluginNames?.(tools, required);
+      const published = project?.(marked.filter((t) => !required(t)).map((t) => t.name));
       const eligible = marked.filter((tool) => {
         if (
           catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name)) ||
@@ -785,12 +769,16 @@ export function applyToolCatalogCompaction(
       if (project) {
         const pinned = new Set(aliases);
         for (const [name, live] of project(chosen)) {
-          if (mandatory.includes(name) || pluginDefaults.has(name)) {
-            for (const alias of live) {
-              if (alias !== name) {
-                pinned.add(alias);
-              }
+          for (const alias of live) {
+            if (alias !== name) {
+              pinned.add(alias);
             }
+          }
+        }
+        const folded = new Set(Array.from(pinned, normalizeToolPolicyName));
+        for (const tool of tools) {
+          if (folded.has(normalizeToolPolicyName(tool.name))) {
+            pinned.add(tool.name);
           }
         }
         setToolSearchPinnedMcpAliases(catalogRef, pinned);
