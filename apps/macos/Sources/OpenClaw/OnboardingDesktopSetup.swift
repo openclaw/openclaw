@@ -327,9 +327,10 @@ struct OnboardingDesktopSetupView: View {
             Text("Off was saved. This desktop is managed separately and may still be active.")
         case "off":
             if let desktop = self.model.desktop, desktop.selection == "off", desktop.target != "none" {
-                Text("Off was saved, but access may still be active. Restart the Gateway to finish turning off control.")
+                Text(
+                    "Off was saved, but access may still be active. Restart the Gateway to finish turning off control.")
             } else {
-                Text("Off was saved. Couldn’t confirm that control stopped. Check access in Settings → Gateway → Computer Control.")
+                Text("Off was saved. Access may still be active. Check Settings → Gateway → Computer Control.")
             }
         case "unchanged": Text("Computer settings are unchanged.")
         default:

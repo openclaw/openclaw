@@ -58,7 +58,8 @@ private actor DesktopWizardFixture {
             let approval = visible == "on" ? "valid" : "missing"
             return """
             {"desktop":{"hostName":"Fixture Mac","platform":"darwin","target":"\(target)",
-            "availability":"\(availability)","selection":"\(visible)","approval":"\(approval)","actions":\(actions),"lastTest":null}}
+            "availability":"\(availability)","selection":"\(visible)","approval":"\(approval)",
+            "actions":\(actions),"lastTest":null}}
             """
         case "wizard.start":
             #expect(params["flow"] as? String == "desktop")
