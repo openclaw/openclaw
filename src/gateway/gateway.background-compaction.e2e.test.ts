@@ -27,6 +27,7 @@ import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/sess
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import * as hostMemory from "../infra/host-memory.js";
+import { loadSessionCostSummary } from "../infra/session-cost-usage.js";
 import { getBackgroundWorkSnapshot } from "../process/background-work.js";
 import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
@@ -1529,15 +1530,27 @@ it("records a cached summary reply that broke off", async () => {
   summaries = "break once";
   expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
   expect(requests).toEqual(["answer", "summary", "summary"]);
-  const reply = (output: number) =>
+  const charge = expect.objectContaining({ cacheRead: expect.closeTo(0.049945, 5) });
+  const billed = await billedSummaries(key);
+  expect(billed).toEqual([
+    expect.objectContaining({ usage: { cost: charge } }),
     expect.objectContaining({
-      usage: expect.objectContaining({
-        cacheRead: 99_890,
-        output,
-        cost: expect.objectContaining({ cacheRead: expect.closeTo(0.049945, 5) }),
-      }),
-    });
-  expect(await billedSummaries(key)).toEqual([reply(0), reply(20)]);
+      usage: expect.objectContaining({ cacheRead: 99_890, output: 20, cost: charge }),
+    }),
+  ]);
+  const { sessionId } = stored(key)!;
+  const total = await loadSessionCostSummary({
+    agentId: "main",
+    sessionId,
+    sessionTarget: {
+      agentId: "main",
+      sessionKey: key,
+      sessionId,
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    },
+    config: {},
+  });
+  expect(total?.cacheReadCost).toBeCloseTo(((2 * 890 + 3 * 99_890) * 0.5) / 1_000_000, 5);
 }, 180_000);
 
 it.each(["before the next one", "while it arrives"])(

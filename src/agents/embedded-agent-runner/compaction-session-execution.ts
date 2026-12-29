@@ -35,6 +35,7 @@ import {
   agentSessionAutomaticCompaction,
   agentSessionSetContextReplacementHook,
   recordBilledReplies,
+  type BilledReply,
 } from "../sessions/agent-session-compaction.js";
 import type { AgentSession } from "../sessions/agent-session.js";
 import { CheckpointSummaryError } from "../sessions/compaction/checkpoint.js";
@@ -80,7 +81,7 @@ async function takePreparedSummary(
   params: Omit<TakeSummaryParams, "write">,
   write: false | { authProfileId: string | undefined; openForUsage: () => Promise<SessionManager> },
 ) {
-  const billed: Record<string, unknown>[] = [];
+  const billed: BilledReply[] = [];
   try {
     const { takeCompactionSummary } = await import("../prompt-cache-keep-warm.js");
     return await runWithoutOwnedSessionTranscriptWrites(() =>

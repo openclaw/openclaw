@@ -34,7 +34,7 @@ import {
   type PromptCacheIdleCompaction,
 } from "../prompt-cache-keep-warm-candidates.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
-import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE, type UsageLike } from "../usage.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import {
   agentSessionAnnounceCompaction,
@@ -83,14 +83,28 @@ export type WarmCheckpointSummary = CheckpointRequest;
 
 const log = createSubsystemLogger("agents/session");
 
-/** Records what each summary reply cost. A record that cannot be written does not stop the others. */
+export type BilledReply = {
+  usage: UsageLike;
+  provider: string;
+  model: string;
+  timestamp: number;
+};
+
+/**
+ * Records what each summary reply cost. A reply that ended early has incomplete token counts, so
+ * only its charge is kept. A record that cannot be written does not stop the others.
+ */
 export async function recordBilledReplies(
   manager: Pick<SessionManager, "appendCustomEntryAsync">,
-  billed: readonly Record<string, unknown>[],
+  billed: readonly BilledReply[],
 ): Promise<void> {
-  for (const data of billed) {
+  for (const reply of billed) {
+    const { usage } = reply;
     await manager
-      .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, data)
+      .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, {
+        ...reply,
+        usage: usage.usageReport?.state === "unavailable" ? { cost: usage.cost } : usage,
+      })
       .catch((error: unknown) =>
         log.warn(`Compaction summary usage was not recorded: ${formatErrorMessage(error)}`),
       );
@@ -442,7 +456,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   }
 
   private async runCompactionWork(options: CompactionWorkOptions): Promise<CompactionWorkOutcome> {
-    const billed: Record<string, unknown>[] = [];
+    const billed: BilledReply[] = [];
     try {
       return await this.summarizeAndCommit(options, billed);
     } finally {
@@ -452,7 +466,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
 
   private async summarizeAndCommit(
     options: CompactionWorkOptions,
-    billed: Record<string, unknown>[],
+    billed: BilledReply[],
   ): Promise<CompactionWorkOutcome> {
     const isManual = options.mode === "manual";
     const assertContextReplacementActive = this.assertContextReplacementActive;
