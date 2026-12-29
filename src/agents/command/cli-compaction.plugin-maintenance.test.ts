@@ -57,7 +57,10 @@ async function setup(writesSummary: boolean) {
   await replaceSessionEntry({ sessionKey, storePath }, sessionEntry);
   const seeded = await SessionManager.openAsync(target);
   await seeded.appendMessageAsync(makeUserMessage("old question", 1));
-  const keptId = await seeded.appendMessageAsync(makeUserMessage("large kept question", 2));
+  const keptId = expectDefined(
+    await seeded.appendMessageAsync(makeUserMessage("large kept question", 2)),
+    "kept entry id",
+  );
 
   const outcomes: string[] = [];
   const engine: ContextEngine = {
