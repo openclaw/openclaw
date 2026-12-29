@@ -2,9 +2,13 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
-import { beforeEach, expect, it, vi } from "vitest";
-import { writeRootBoundJsonFile } from "../../../../src/config/mutate.include-io.js";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import {
+  assertIncludeGraphStillMatchesSnapshot,
+  writeRootBoundJsonFile,
+} from "../../../../src/config/mutate.include-io.js";
 import { ConfigMutationConflictError } from "../../../../src/config/mutation-conflict.js";
+import type { ConfigFileSnapshot } from "../../../../src/config/types.js";
 import { respondConfigMutationConflict } from "../../../../src/gateway/server-methods/config-write-snapshot.js";
 import { withTestDir } from "../../../../src/test-helpers/temp-dir.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
@@ -306,72 +310,115 @@ it.each(["refresh", "ensureSchemaLoaded", "openFile"] as const)(
   },
 );
 
-it("does not resubmit a secret after a terminal config conflict", async () => {
-  let patches = 0;
-  const { runtimeConfig } = await validationEditor(
-    () => {
-      patches++;
-      return validationError({
-        code: "INVALID_REQUEST",
-        message: "included config target changed",
-        details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
-        retryable: false,
-      });
-    },
-    undefined,
-    ["config.patch"],
-  );
-  const context = {
-    runtimeConfig,
-    gateway: { connectionRevision: 1, snapshot: { phase: "connected" } },
-    router: {
-      getState: () => ({ location: { pathname: "/settings/advanced", search: "" }, matches: [] }),
-      subscribe: () => () => undefined,
-    },
-  };
-  const fields = configSecretFields(context as unknown as Parameters<typeof configSecretFields>[0]);
-  await expect(fields.save(["gateway", "auth", "token"], "synthetic-token")).resolves.toMatchObject(
-    { ok: false },
-  );
-  expect(patches).toBe(1);
-});
+it.each([
+  ["terminal target", "included config target changed", false],
+  ["early stale revision", "config changed since last load", true],
+  ["root preparation", "config changed while preparing include write", true],
+] as const)(
+  "does not resubmit a secret after a %s conflict",
+  async (_label, message, retryable) => {
+    let patches = 0;
+    const { runtimeConfig } = await validationEditor(
+      () => {
+        patches++;
+        return validationError({
+          code: "INVALID_REQUEST",
+          message,
+          details: { code: "CONFIG_MUTATION_CONFLICT", mutationAccepted: false },
+          retryable,
+        });
+      },
+      undefined,
+      ["config.patch"],
+    );
+    const context = {
+      runtimeConfig,
+      gateway: { connectionRevision: 1, snapshot: { phase: "connected" } },
+      router: {
+        getState: () => ({ location: { pathname: "/settings/advanced", search: "" }, matches: [] }),
+        subscribe: () => () => undefined,
+      },
+    };
+    const fields = configSecretFields(
+      context as unknown as Parameters<typeof configSecretFields>[0],
+    );
+    await expect(
+      fields.save(["gateway", "auth", "token"], "synthetic-token"),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining("configForm.secretSaveReview"),
+    });
+    expect(patches).toBe(1);
+  },
+);
 
-it.each([true, false])(
-  "preserves the include destination across secret recovery (target changed: %s)",
-  async (targetChanged) => {
+it.each(["target", "contents", "root preparation"] as const)(
+  "requires an explicit save after an include conflict (%s)",
+  async (conflict) => {
+    const targetChanged = conflict === "target";
     await withTestDir({ prefix: "config-secret-target-" }, async (dir) => {
       const configPath = path.join(dir, "openclaw.json");
       const original = path.join(dir, "original.json");
       const replacement = path.join(dir, "replacement.json");
       const includePath = path.join(dir, "include.json");
       const before = JSON.stringify({ token: "existing" });
+      await fs.writeFile(configPath, "{}");
       await fs.writeFile(original, before);
       await fs.writeFile(replacement, before);
       await fs.symlink(targetChanged ? replacement : original, includePath);
       let patches = 0;
-      const { runtimeConfig } = await validationEditor(
-        async () => {
-          patches++;
-          if (patches > 1) {
-            await fs.writeFile(targetChanged ? replacement : original, "synthetic-replayed-secret");
+      let config = { gateway: { auth: { token: "existing" } } };
+      const transport = configServerTransport(
+        async ({ method }) => {
+          if (method === "config.get") {
+            return { ok: true, payload: { config, hash: `revision-${patches}`, valid: true } };
           }
+          if (method !== "config.patch") {
+            return { ok: true, payload: {} };
+          }
+          patches++;
           try {
+            if (patches === 1 && conflict === "root preparation") {
+              const snapshot: ConfigFileSnapshot = {
+                path: configPath,
+                exists: true,
+                raw: "stale root",
+                parsed: {},
+                sourceConfig: {},
+                resolved: {},
+                runtimeConfig: {},
+                config: {},
+                valid: true,
+                issues: [],
+                warnings: [],
+                legacyIssues: [],
+              };
+              await assertIncludeGraphStillMatchesSnapshot({
+                snapshot,
+                writeOptions: undefined,
+                includePath,
+                includeHash: "stale",
+              });
+            }
             await writeRootBoundJsonFile({
               env: {},
+              databaseAccess: "none",
               configPath,
               includePath,
               allowedRoots: [],
-              expectedTargetPath: original,
+              expectedTargetPath: patches === 1 || !targetChanged ? original : replacement,
               value: { token: "synthetic-token" },
-              expectedRaw: "stale contents",
+              expectedRaw: patches === 1 ? "stale contents" : before,
               includeGraph: { hashes: {}, targets: {} },
+              skipBackup: true,
+              skipOutputLogs: true,
               assertIncludeGraphForWrite: async () => undefined,
               assertConfigPathForWrite: () => undefined,
               assertOwnerForRollback: () => undefined,
             });
-            throw new Error("Expected include conflict");
+            config = { gateway: { auth: { token: "synthetic-token" } } };
+            return { ok: true, payload: { config, hash: `revision-${patches}` } };
           } catch (error) {
-            expect(error).toBeInstanceOf(ConfigMutationConflictError);
             if (!(error instanceof ConfigMutationConflictError)) {
               throw error;
             }
@@ -379,11 +426,16 @@ it.each([true, false])(
             respondConfigMutationConflict((_ok, _payload, failure) => {
               response = failure ?? {};
             }, error);
-            return validationError(response);
+            return { ok: false, error: response };
           }
         },
-        undefined,
-        ["config.patch"],
+        () => `include-${++requestId}`,
+      );
+      let requestId = 0;
+      transport.start();
+      onTestFinished(() => transport.stop());
+      const { runtimeConfig } = await loadedConfig((method, params) =>
+        transport.request(method, params),
       );
       const fields = configSecretFields({
         runtimeConfig,
@@ -396,12 +448,21 @@ it.each([true, false])(
           subscribe: () => () => undefined,
         },
       } as unknown as Parameters<typeof configSecretFields>[0]);
-      await fields.save(["gateway", "auth", "token"], "synthetic-token");
-      expect(patches).toBe(targetChanged ? 1 : 2);
+      await expect(
+        fields.save(["gateway", "auth", "token"], "synthetic-token"),
+      ).resolves.toMatchObject({ ok: false });
+      expect(patches).toBe(1);
+      expect(await fs.readFile(original, "utf8")).toBe(before);
       expect(await fs.readFile(replacement, "utf8")).toBe(before);
-      expect(await fs.readFile(original, "utf8")).toBe(
-        targetChanged ? before : "synthetic-replayed-secret",
+      await runtimeConfig.refresh({ background: true });
+      await expect(fields.save(["gateway", "auth", "token"], "synthetic-token")).resolves.toEqual({
+        ok: true,
+      });
+      expect(patches).toBe(2);
+      expect(JSON.parse(await fs.readFile(targetChanged ? replacement : original, "utf8"))).toEqual(
+        { token: "synthetic-token" },
       );
+      expect(await fs.readFile(targetChanged ? original : replacement, "utf8")).toBe(before);
     });
   },
 );

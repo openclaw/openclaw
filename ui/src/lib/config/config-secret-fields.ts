@@ -241,13 +241,12 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
       if (!rowsMatch(path)) {
         return { ok: false, error: t("configForm.draftRejected") };
       }
-      let result = await write(path, value, saveScope);
+      const result = await write(path, value, saveScope);
       if (!result.ok && result.reason === "conflict" && saveScope === currentScope()) {
         await runtime.refresh({ background: true });
         if (saveScope !== currentScope()) {
           return { ok: false, error: "" };
         }
-        result = writable(path) === false ? result : await write(path, value, saveScope);
       }
       if (saveScope !== currentScope()) {
         return { ok: false, error: "" };
@@ -258,7 +257,15 @@ function createConfigSecretFields(context: SecretFieldsContext): ConfigSecretFie
       if (!result.ok && !rowsMatch(path)) {
         return { ok: false, error: t("configForm.draftRejected") };
       }
-      return result.ok ? { ok: true } : { ok: false, error: result.error };
+      return result.ok
+        ? { ok: true }
+        : {
+            ok: false,
+            error:
+              result.reason === "conflict" || result.reason === "rejected"
+                ? `${result.error}\n${t("configForm.secretSaveReview")}`
+                : result.error,
+          };
     },
     subscribe: (listener) => registerListener(listeners, listener),
   };
