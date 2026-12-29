@@ -131,7 +131,7 @@ it.each([
   });
 });
 
-it.each(["file", "missing", "repository", "oversized", "unavailable"] as const)(
+it.each(["file", "missing", "repository", "oversized", "unavailable", "directory"] as const)(
   "reveals only an existing off-page file (%s)",
   async (status) => {
     const { state, resolve, props, settled, reload, listFiles, listing } = await fixture();
@@ -139,13 +139,18 @@ it.each(["file", "missing", "repository", "oversized", "unavailable"] as const)(
     const target = "reports/last.md";
     workspace.browserPath = "reports";
     workspace.pendingReveal = target;
-    workspace.activeId = `file:${target}`;
     const local = status === "file" || status === "missing";
     const page: SessionWorkspaceListResult = {
       ...listing,
       root: local ? "/workspace" : undefined,
       browser: { path: "reports", entries: [], truncated: true },
     };
+    if (status === "directory") {
+      page.browser = {
+        path: "reports",
+        entries: [{ name: "last.md", path: target, kind: "directory" }],
+      };
+    }
     const path = `/workspace/${target}`;
     const statFiles = vi.fn().mockResolvedValue({ files: [{ path, status }] });
     const getFile = vi.fn().mockResolvedValue({ file: textFile(target, "last") });
@@ -172,6 +177,12 @@ it.each(["file", "missing", "repository", "oversized", "unavailable"] as const)(
     await workspace.readResult;
     createSessionWorkspaceProps(state, { expanded: true });
     await settled();
+    if (status === "directory") {
+      expect(props().activeId).toBeNull();
+      expect(props().list?.revealPath).toBeUndefined();
+      expect(getFile).not.toHaveBeenCalled();
+      return;
+    }
     expect(props().list?.browser?.entries.map((entry) => entry.path)).toEqual(
       status === "missing" || status === "unavailable" ? [] : [target],
     );

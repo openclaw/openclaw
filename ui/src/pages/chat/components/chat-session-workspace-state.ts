@@ -2,6 +2,7 @@ import type { ArtifactsListResult } from "../../../../../packages/gateway-protoc
 import { createChangeListeners } from "../../../../../src/shared/listeners.js";
 import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import { readFileDraft } from "./chat-file-drafts.ts";
 import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.ts";
 import { createSessionWorkspaceState, resolvePaneAgent } from "./chat-session-workspace-model.ts";
@@ -386,30 +387,33 @@ export function loadSessionWorkspace(
         return;
       }
       let browser = files?.browser;
-      const revealPath =
+      let revealPath: string | undefined;
+      if (
         pendingReveal &&
         !browserSearch &&
         browser?.path === browserPath &&
         pendingReveal.slice(0, pendingReveal.lastIndexOf("/") + 1) ===
           (browserPath ? `${browserPath}/` : "") &&
-        workspace.activeId === `file:${pendingReveal}`
-          ? pendingReveal
-          : undefined;
-      if (
-        revealPath &&
-        browser?.truncated &&
-        !browser.entries.some((entry) => entry.path === revealPath)
+        workspace.activeId === null
       ) {
-        const confirmed = await confirmWorkspaceFile(state, workspace, files?.root, revealPath);
-        if (!isCurrentListing()) {
+        const entry = browser.entries.find((item) => item.path === pendingReveal);
+        const confirmed = entry
+          ? entry.kind === "file"
+          : browser.truncated &&
+            (await confirmWorkspaceFile(state, workspace, files?.root, pendingReveal));
+        if (!isCurrentListing() || workspace.pendingReload) {
           return;
         }
-        if (confirmed && workspace.activeId === `file:${revealPath}`) {
-          const name = revealPath.slice(revealPath.lastIndexOf("/") + 1);
-          browser = {
-            ...browser,
-            entries: [...browser.entries, { path: revealPath, name, kind: "file" }],
-          };
+        if (confirmed && workspace.activeId === null && workspace.activePreviewId === null) {
+          revealPath = pendingReveal;
+          workspace.activeId = sessionWorkspaceFileKey(sessionKey, files?.root, revealPath);
+          if (!entry) {
+            const name = revealPath.slice(revealPath.lastIndexOf("/") + 1);
+            browser = {
+              ...browser,
+              entries: [...browser.entries, { path: revealPath, name, kind: "file" }],
+            };
+          }
         }
       }
       if (!workspace.pendingReload && workspace.pendingReveal === pendingReveal) {

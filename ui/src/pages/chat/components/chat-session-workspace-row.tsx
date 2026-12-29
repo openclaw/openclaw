@@ -508,7 +508,7 @@ export function WorkspaceRows(props: {
   function Row(rowProps: { row: WorkspaceCatalogRow }) {
     let element: HTMLDivElement;
     onSettled(() => {
-      const unregister = reveal.register(rowProps.row.path, element);
+      const unregister = reveal.register(rowProps.row.workspacePath ?? rowProps.row.path, element);
       if (windowed()) {
         virtualizer.measureElement(element);
       }

@@ -1,6 +1,7 @@
 import { createDeferred } from "@solidjs/signals";
 import { createMemo } from "solid-js";
 import { createScrollPosition } from "../../../lib/reactive/scroll-state.ts";
+import { sessionWorkspaceFileKey } from "../../../lib/sessions/workspace.ts";
 import type { SessionWorkspaceProps } from "./chat-sidebar-view-types.ts";
 
 export function createSessionWorkspaceRead(workspace: () => SessionWorkspaceProps) {
@@ -40,7 +41,10 @@ export function createWorkspaceReveal<Row extends HTMLElement>(
   const path = createMemo(() => {
     const current = workspace();
     const target = current.list?.revealPath;
-    return target && current.activeId === `file:${target}` && !current.browserSearch
+    return target &&
+      current.activeId ===
+        sessionWorkspaceFileKey(current.sessionKey, current.list?.root, target) &&
+      !current.browserSearch
       ? target
       : undefined;
   });
