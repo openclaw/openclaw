@@ -382,12 +382,9 @@ function keepsRowWithToolsHidden(item: ChatItem): boolean {
   );
 }
 
-type LiveWake = { liveContinuation?: ChatRunContinuation | null; soleActiveRunId?: string };
-
-function projectContinuations(items: ChatItem[], live: LiveWake = {}): ChatItem[] {
+function projectContinuations(items: ChatItem[], live?: ChatRunContinuation | null): ChatItem[] {
   let continued: string | undefined | null = null;
-  let wake = live.liveContinuation;
-  const wakeRunId = wake?.runId === live.soleActiveRunId ? wake?.runId : undefined;
+  let wake = live;
   let answered = false;
   const opensLiveWake = (item: ChatItem) => {
     const starts = chatItemStartsUserTurn(item);
@@ -408,11 +405,7 @@ function projectContinuations(items: ChatItem[], live: LiveWake = {}): ChatItem[
     answered = starts ? false : answered || item.kind === "message";
     return opens;
   };
-  return items.flatMap<ChatItem>((source) => {
-    const item =
-      wakeRunId && (source.kind === "stream" || source.kind === "reading-indicator")
-        ? { ...source, runId: source.runId ?? wakeRunId }
-        : source;
+  return items.flatMap<ChatItem>((item) => {
     if (opensLiveWake(item)) {
       return [projectedContinuationBoundary(item.key, 0), item];
     }
@@ -433,7 +426,7 @@ export function projectSessionsYieldItems(
   items: ChatItem[],
   showToolCalls = true,
   complete?: readonly ChatItem[],
-  live?: LiveWake,
+  live?: ChatRunContinuation | null,
 ): ChatItem[] {
   const shown = showToolCalls ? items : items.filter(keepsRowWithToolsHidden);
   const projected = scanSessionsYieldItems(projectContinuations(shown, live), showToolCalls).items;

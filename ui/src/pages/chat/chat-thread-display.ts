@@ -37,7 +37,7 @@ export function groupChatDisplayItems(
   streamOnset?: Extract<ChatItem, { kind: "stream" }>,
 ): Array<ChatItem | MessageGroup> {
   const projectYields = (source: ChatItem[], complete?: ChatItem[]) =>
-    projectSessionsYieldItems(source, props.showToolCalls, complete, props);
+    projectSessionsYieldItems(source, props.showToolCalls, complete, props.liveContinuation);
   const completionHidden = hidden ? new Set(hidden) : undefined;
   const items = projectRunFailureStreaks(
     projectSubagentCompletions(

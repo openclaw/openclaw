@@ -5,6 +5,7 @@ import {
   type SubagentCompletion,
 } from "../../../../src/shared/subagent-completion.ts";
 import { chatItemGroups } from "./chat-agent-run-grouping.ts";
+import { resetWorkingProgress, resolveWorkingProgress } from "./chat-progress.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps, makeMessage } from "./chat-thread.test-support.ts";
 import { readProjectedContinuation } from "./chat-turn-boundary.ts";
@@ -465,6 +466,8 @@ describe("self-woken continuation projection", () => {
     expect(blocks(answeredTurn(), null)).toEqual([block]);
     expect(blocks(answeredTurn(), "Command finished.")).toEqual([block]);
     for (const stream of [null, "Command finished."]) {
+      resetWorkingProgress();
+      resolveWorkingProgress(sessionKey, "ask", 60_000, [], [], []);
       expect(liveFrames(answeredTurn(), stream, null)).toMatchObject([
         { key: block, runId: "late", outcome: { kind: "active" } },
       ]);
