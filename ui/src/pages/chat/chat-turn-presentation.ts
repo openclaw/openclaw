@@ -5,7 +5,7 @@ import { messageSubagentCompletions } from "../../../../src/shared/subagent-comp
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
-import { extractThinkingCached } from "../../lib/chat/message-extract.ts";
+import { extractTextCached, extractThinkingCached } from "../../lib/chat/message-extract.ts";
 import {
   normalizeMessage,
   normalizeRoleForGrouping,
@@ -184,6 +184,61 @@ function isFinalReplyGroup(item: TurnRenderItem): item is MessageGroup {
     assistantMessageKind(item.messages[0]?.message, item.visibleContent) !== "commentary" &&
     !groupEndsRunInFailure(item)
   );
+}
+
+function isReplyBoundaryGroup(item: MessageGroup): boolean {
+  return (
+    assistantGroupCanOwnActiveRunStatus(item) &&
+    item.messages.some(
+      ({ message }) =>
+        Boolean(extractTextCached(message)?.trim() || item.visibleContent === "non-text") &&
+        assistantMessageKind(message, item.visibleContent) !== "commentary",
+    )
+  );
+}
+
+function failedAttemptGroups(turn: TurnRenderItem[]): ReadonlySet<MessageGroup> {
+  const groups = turn.filter((item): item is MessageGroup => item.kind === "group");
+  const boundaryFailed = (group: MessageGroup) =>
+    groupEndsRunInFailure(group) ? true : isReplyBoundaryGroup(group) ? false : undefined;
+  const failed = new Set<MessageGroup>();
+  const unresolved = new Set<MessageGroup>();
+  const later = new Map<string | undefined, boolean>();
+  let followingRunId: string | undefined;
+  for (let index = groups.length - 1; index >= 0; index -= 1) {
+    const group = groups[index]!;
+    const ownOutcome = boundaryFailed(group);
+    if (ownOutcome !== undefined && group.runId === undefined) {
+      later.clear();
+    }
+    if (ownOutcome !== undefined) {
+      later.set(group.runId, ownOutcome);
+    }
+    if (ownOutcome !== undefined || group.runId !== undefined) {
+      followingRunId = group.runId;
+    }
+    const outcome = ownOutcome ?? later.get(group.runId ?? followingRunId) ?? later.get(undefined);
+    if (outcome === undefined) {
+      unresolved.add(group);
+    } else if (outcome) {
+      failed.add(group);
+    }
+  }
+  const earlier = new Map<string | undefined, boolean>();
+  let previous: boolean | undefined;
+  for (const group of groups) {
+    const ownOutcome = boundaryFailed(group);
+    if (ownOutcome !== undefined) {
+      earlier.set(group.runId, ownOutcome);
+      previous = ownOutcome;
+    } else if (
+      unresolved.has(group) &&
+      (group.runId === undefined ? previous : (earlier.get(group.runId) ?? earlier.get(undefined)))
+    ) {
+      failed.add(group);
+    }
+  }
+  return failed;
 }
 
 function hasWorkAuthor(turn: TurnRenderItem[], start: number, end: number): boolean {
@@ -481,16 +536,11 @@ export function collapseCompletedTurnWork(
       );
       continue;
     }
-    const failedRunIds = new Set<string>();
-    for (const item of turn) {
-      if (item.kind === "group" && item.runId !== undefined && groupEndsRunInFailure(item)) {
-        failedRunIds.add(item.runId);
-      }
-    }
+    const failedGroups = failedAttemptGroups(turn);
     const replyRunIds = new Set<string>();
     for (const item of turn) {
       if (item.kind === "stream-run") {
-        if (item.runId && !failedRunIds.has(item.runId)) {
+        if (item.runId) {
           replyRunIds.add(item.runId);
         }
         continue;
@@ -500,7 +550,7 @@ export function collapseCompletedTurnWork(
       }
       const includeText = item.role.toLowerCase() !== "tool";
       if (
-        !failedRunIds.has(item.runId) &&
+        !failedGroups.has(item) &&
         (item.isStreaming || groupHasVisibleReplyContent(item, includeText))
       ) {
         replyRunIds.add(item.runId);
@@ -533,59 +583,17 @@ export function collapseCompletedTurnWork(
         }
       }
     }
-    const untaggedFailedGroups = new Set<MessageGroup>();
-    for (let index = segmentStart; index <= segmentEnd; index += 1) {
-      const item = turn[index]!;
-      if (item.kind !== "group" || item.runId !== undefined) {
-        continue;
-      }
-      // The failed reply's own reasoning stays beside its partial text, and imported CLI
-      // activity before it follows the next reply's ownership.
-      if (groupEndsRunInFailure(item)) {
-        untaggedFailedGroups.add(item);
-        continue;
-      }
-      // Imported CLI tool rows omit run IDs; their ownership follows the next reply
-      // that carries one. If that reply failed, keep the row beside its partial.
-      for (let next = index + 1; next <= segmentEnd; next += 1) {
-        const later = turn[next]!;
-        if (later.kind !== "group") {
-          continue;
-        }
-        if (later.runId !== undefined) {
-          if (failedRunIds.has(later.runId)) {
-            untaggedFailedGroups.add(item);
-          }
-          break;
-        }
-        if (groupEndsRunInFailure(later)) {
-          untaggedFailedGroups.add(item);
-          break;
-        }
-        // A visible untagged reply owns the activity before it; failures after it
-        // (terminal or otherwise) do not retroactively move that activity inline.
-        if (groupHasVisibleReplyContent(later, true)) {
-          break;
-        }
-      }
-    }
     const groups: MessageGroup[] = [];
     const answers: TurnRenderItem[] = [];
     const workRunIds = new Set<string | undefined>();
     let splitTerminalReply: MessageGroup | undefined;
-    const inFailedRun = (group: MessageGroup | undefined) =>
-      group !== undefined &&
-      (groupEndsRunInFailure(group) ||
-        (group.runId !== undefined
-          ? failedRunIds.has(group.runId)
-          : untaggedFailedGroups.has(group)));
     for (let index = segmentStart; index <= segmentEnd; index += 1) {
       const item = turn[index]!;
       const group = item.kind === "group" ? item : undefined;
       const split = showReasoning && group ? splitMixedWorkGroup(group) : null;
       const workAllowed =
         group !== undefined &&
-        !inFailedRun(group) &&
+        !failedGroups.has(group) &&
         (index < finalReplyIndex ||
           (!groupHasFailedResult(group) && !groupEndsRunInFailure(group)));
       if (split && workAllowed && isCollapsibleWorkGroup(split.reasoning)) {
@@ -608,7 +616,7 @@ export function collapseCompletedTurnWork(
         index !== finalReplyIndex &&
         isCollapsibleWorkGroup(item) &&
         !earlierRunReplies.has(item) &&
-        !inFailedRun(item) &&
+        !(group && failedGroups.has(group)) &&
         (index < finalReplyIndex || (!groupHasFailedResult(item) && !groupEndsRunInFailure(item)))
       ) {
         groups.push(item);

@@ -706,7 +706,8 @@ struct ChatSessionsCodingTests {
                 let folded = try #require(works.first { !$0.isActivityRun })
                 #expect(folded.messages.map(\.transcriptMessageID) == ["outer-row", "nested-row"])
             } else {
-                #expect(works.allSatisfy(\.isActivityRun), "\(testCase.name)")
+                let onlyActivityRuns = works.allSatisfy(\.isActivityRun)
+                #expect(onlyActivityRuns, "\(testCase.name)")
                 let visiblePartial = settled.contains { row -> Bool in
                     guard case let .message(message) = row else { return false }
                     return message.transcriptMessageID == "partial"

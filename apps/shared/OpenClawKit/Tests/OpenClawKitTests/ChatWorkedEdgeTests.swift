@@ -115,7 +115,7 @@ struct ChatWorkedEdgeTests {
         #expect(ChatTranscriptRow.collapseCompletedWork(rows, runWorking: false) == rows)
     }
 
-    @Test func `stopped and failed partials stay inline without completing their reply`() throws {
+    @Test func `stopped and failed partials stay inline without a Worked fold`() throws {
         for (stopReason, aborted) in [("stop", true), ("error", false)] {
             let abortField = aborted ? ",\"openclawAbort\":{\"aborted\":true}" : ""
             let json = """
@@ -125,7 +125,7 @@ struct ChatWorkedEdgeTests {
             """
             let partial = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
             #expect(partial.isOwnerAborted == aborted)
-            #expect(!partial.isCompletedReply)
+            #expect(partial.isCompletedReply == aborted)
             let source = [
                 Self.text(role: "user", text: "Check the layout.", at: 1),
                 Self.call("read", at: 2, run: "partial-run"),

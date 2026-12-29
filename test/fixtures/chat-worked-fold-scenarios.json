@@ -1,0 +1,4118 @@
+{
+ "scenarios": [
+  {
+   "name": "tagged successful turn",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "think-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "r"
+     }
+    }
+   ],
+   "worked": [
+    "think-a",
+    "call-a"
+   ],
+   "inline": [
+    "answer-a"
+   ]
+  },
+  {
+   "name": "untagged successful turn",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "think-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "stop",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5
+     }
+    }
+   ],
+   "worked": [
+    "think-a",
+    "call-a"
+   ],
+   "inline": [
+    "answer-a"
+   ]
+  },
+  {
+   "name": "successful turn with commentary and unlabelled pre-tool text",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "note-commentary"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "commentary",
+     "stopReason": "toolUse",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-b",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-b",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "note-pretool"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-c",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 8000,
+     "__openclaw": {
+      "id": "m8",
+      "seq": 8
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-c",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 9000,
+     "__openclaw": {
+      "id": "m9",
+      "seq": 9
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 10000,
+     "__openclaw": {
+      "id": "m10",
+      "seq": 10
+     }
+    }
+   ],
+   "worked": [
+    "call-a",
+    "note-commentary",
+    "call-b",
+    "call-c"
+   ],
+   "inline": [
+    "note-pretool",
+    "answer-a"
+   ]
+  },
+  {
+   "name": "tagged stopped attempt before a successful retry",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "think-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "retry-thinking"
+      },
+      {
+       "type": "toolCall",
+       "id": "retry-call",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "retry-call",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done-answer"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 8000,
+     "__openclaw": {
+      "id": "m8",
+      "seq": 8,
+      "runId": "ok"
+     }
+    }
+   ],
+   "worked": [
+    "retry-thinking",
+    "retry-call"
+   ],
+   "inline": [
+    "think-a",
+    "call-a",
+    "partial-a",
+    "done-answer"
+   ]
+  },
+  {
+   "name": "untagged failed work across untagged commentary",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "note-commentary"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "commentary",
+     "stopReason": "toolUse",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "retry-thinking"
+      },
+      {
+       "type": "toolCall",
+       "id": "retry-call",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "retry-call",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done-answer"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 8000,
+     "__openclaw": {
+      "id": "m8",
+      "seq": 8,
+      "runId": "ok"
+     }
+    }
+   ],
+   "worked": [
+    "retry-thinking",
+    "retry-call"
+   ],
+   "inline": [
+    "call-a",
+    "note-commentary",
+    "partial-a",
+    "done-answer"
+   ]
+  },
+  {
+   "name": "untagged failed work across untagged pre-tool text",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "note-pretool"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-b",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-b",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "retry-thinking"
+      },
+      {
+       "type": "toolCall",
+       "id": "retry-call",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 8000,
+     "__openclaw": {
+      "id": "m8",
+      "seq": 8,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "retry-call",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 9000,
+     "__openclaw": {
+      "id": "m9",
+      "seq": 9,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done-answer"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 10000,
+     "__openclaw": {
+      "id": "m10",
+      "seq": 10,
+      "runId": "ok"
+     }
+    }
+   ],
+   "worked": [
+    "retry-thinking",
+    "retry-call"
+   ],
+   "inline": [
+    "call-a",
+    "note-pretool",
+    "call-b",
+    "partial-a",
+    "done-answer"
+   ]
+  },
+  {
+   "name": "untagged failed work across tagged commentary",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "note-commentary"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "commentary",
+     "stopReason": "toolUse",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-b",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-b",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "timeout",
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "retry-thinking"
+      },
+      {
+       "type": "toolCall",
+       "id": "retry-call",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 8000,
+     "__openclaw": {
+      "id": "m8",
+      "seq": 8,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "retry-call",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 9000,
+     "__openclaw": {
+      "id": "m9",
+      "seq": 9,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done-answer"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 10000,
+     "__openclaw": {
+      "id": "m10",
+      "seq": 10,
+      "runId": "ok"
+     }
+    }
+   ],
+   "worked": [
+    "retry-thinking",
+    "retry-call"
+   ],
+   "inline": [
+    "call-a",
+    "note-commentary",
+    "call-b",
+    "partial-a",
+    "done-answer"
+   ]
+  },
+  {
+   "name": "fully untagged failed attempt before a successful retry",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "note-commentary"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "commentary",
+     "stopReason": "toolUse",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "retry-thinking"
+      },
+      {
+       "type": "toolCall",
+       "id": "retry-call",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "retry-call",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done-answer"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 8000,
+     "__openclaw": {
+      "id": "m8",
+      "seq": 8,
+      "runId": "ok"
+     }
+    }
+   ],
+   "worked": [
+    "retry-thinking",
+    "retry-call"
+   ],
+   "inline": [
+    "call-a",
+    "note-commentary",
+    "partial-a",
+    "done-answer"
+   ]
+  },
+  {
+   "name": "errored attempt before a successful retry",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "errorMessage": "Provider failed",
+     "stopReason": "error",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "retry-thinking"
+      },
+      {
+       "type": "toolCall",
+       "id": "retry-call",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "retry-call",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done-answer"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "ok"
+     }
+    }
+   ],
+   "worked": [
+    "retry-thinking",
+    "retry-call"
+   ],
+   "inline": [
+    "call-a",
+    "partial-a",
+    "done-answer"
+   ]
+  },
+  {
+   "name": "same-run retry after an error",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "errorMessage": "Provider failed",
+     "stopReason": "error",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-b",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-b",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "r"
+     }
+    }
+   ],
+   "worked": [
+    "call-b"
+   ],
+   "inline": [
+    "call-a",
+    "partial-a",
+    "answer-a"
+   ]
+  },
+  {
+   "name": "stopped turn with no later reply",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "think-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "bad"
+     }
+    }
+   ],
+   "worked": [],
+   "inline": [
+    "think-a",
+    "call-a",
+    "partial-a"
+   ]
+  },
+  {
+   "name": "completed reply then resolved tool and stopped tail in the same run",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-b",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-b",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "r"
+     }
+    }
+   ],
+   "worked": [
+    "call-a"
+   ],
+   "inline": [
+    "answer-a",
+    "call-b",
+    "partial-a"
+   ]
+  },
+  {
+   "name": "completed reply then untagged tool and stopped tail",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-b",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-b",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "note-commentary"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "commentary",
+     "stopReason": "toolUse",
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 8000,
+     "__openclaw": {
+      "id": "m8",
+      "seq": 8
+     }
+    }
+   ],
+   "worked": [
+    "call-a"
+   ],
+   "inline": [
+    "answer-a",
+    "call-b",
+    "note-commentary",
+    "partial-a"
+   ]
+  },
+  {
+   "name": "late failed-run tool row after the stopped partial",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-late",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-late",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "retry-thinking"
+      },
+      {
+       "type": "toolCall",
+       "id": "retry-call",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "retry-call",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done-answer"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 8000,
+     "__openclaw": {
+      "id": "m8",
+      "seq": 8,
+      "runId": "ok"
+     }
+    }
+   ],
+   "worked": [
+    "retry-thinking",
+    "retry-call"
+   ],
+   "inline": [
+    "call-a",
+    "partial-a",
+    "call-late",
+    "done-answer"
+   ]
+  },
+  {
+   "name": "late tool result merges into its stopped call",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "retry-thinking"
+      },
+      {
+       "type": "toolCall",
+       "id": "retry-call",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "retry-call",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done-answer"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "ok"
+     }
+    }
+   ],
+   "worked": [
+    "retry-thinking",
+    "retry-call"
+   ],
+   "inline": [
+    "call-a",
+    "partial-a",
+    "done-answer"
+   ]
+  },
+  {
+   "name": "late subagent receipt after the answer",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "subagent_completion",
+       "label": "receipt-child",
+       "childSessionKey": "agent:main:subagent:child",
+       "status": "ok",
+       "result": "receipt-result"
+      },
+      {
+       "type": "text",
+       "text": "receipt-text"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "subagentCompletions": [
+      {
+       "label": "receipt-child",
+       "childSessionKey": "agent:main:subagent:child",
+       "status": "ok"
+      }
+     ],
+     "stopReason": "stop",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "r"
+     }
+    }
+   ],
+   "worked": [
+    "call-a"
+   ],
+   "inline": [
+    "answer-a",
+    "receipt-text"
+   ]
+  },
+  {
+   "name": "tool error inside a successful turn",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": true,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-b",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-b",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "r"
+     }
+    }
+   ],
+   "worked": [
+    "call-a",
+    "call-b"
+   ],
+   "inline": [
+    "answer-a"
+   ]
+  },
+  {
+   "name": "tool error after the answer",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-b",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-b",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": true,
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "r"
+     }
+    }
+   ],
+   "worked": [
+    "call-a"
+   ],
+   "inline": [
+    "answer-a",
+    "call-b"
+   ]
+  },
+  {
+   "name": "reasoning stored with the answer",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "think-mixed"
+      },
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "stop",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "r"
+     }
+    }
+   ],
+   "worked": [
+    "call-a",
+    "think-mixed"
+   ],
+   "inline": [
+    "answer-a"
+   ]
+  },
+  {
+   "name": "reasoning stored with a stopped partial",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "think-mixed"
+      },
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "retry-thinking"
+      },
+      {
+       "type": "toolCall",
+       "id": "retry-call",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "retry-call",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done-answer"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "ok"
+     }
+    }
+   ],
+   "worked": [
+    "retry-thinking",
+    "retry-call"
+   ],
+   "inline": [
+    "think-mixed",
+    "partial-a",
+    "done-answer"
+   ]
+  },
+  {
+   "name": "reasoning stored with an earlier answer",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "think-mixed"
+      },
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "stop",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-b",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-b",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-b"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "r"
+     }
+    }
+   ],
+   "worked": [
+    "call-a",
+    "think-mixed",
+    "call-b"
+   ],
+   "inline": [
+    "answer-a",
+    "answer-b"
+   ]
+  },
+  {
+   "name": "permission request stays beside the answer",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "note-commentary"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "commentary",
+     "stopReason": "toolUse",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-permission",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-permission",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": true,
+     "details": {
+      "permissionMissing": {
+       "nodeId": "example-mac",
+       "nodeName": "Example Mac",
+       "command": "screen.capture",
+       "capabilities": [
+        "screenRecording"
+       ],
+       "state": "denied"
+      }
+     },
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "r"
+     }
+    }
+   ],
+   "worked": [
+    "call-a",
+    "note-commentary"
+   ],
+   "inline": [
+    "call-permission",
+    "answer-a"
+   ],
+   "iosOnly": true
+  },
+  {
+   "name": "sign-in result in a successful turn",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "note-commentary"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "commentary",
+     "stopReason": "toolUse",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-signin",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-signin",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": true,
+     "details": {
+      "mcpConnect": {
+       "serverName": "Fieldnotes",
+       "authorizationUrl": "https://accounts.fieldnotes.example/sign-in"
+      }
+     },
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "r"
+     }
+    }
+   ],
+   "worked": [
+    "call-a",
+    "note-commentary"
+   ],
+   "inline": [
+    "call-signin",
+    "answer-a"
+   ],
+   "swift": {
+    "worked": [
+     "call-a",
+     "note-commentary",
+     "call-signin"
+    ],
+    "inline": [
+     "answer-a"
+    ]
+   }
+  },
+  {
+   "name": "sign-in result on a stopped reply",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-signin",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-signin",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": true,
+     "details": {
+      "mcpConnect": {
+       "serverName": "Fieldnotes",
+       "authorizationUrl": "https://accounts.fieldnotes.example/sign-in"
+      }
+     },
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "bad"
+     }
+    }
+   ],
+   "worked": [],
+   "inline": [
+    "call-signin",
+    "partial-a"
+   ]
+  },
+  {
+   "name": "completed nested turn",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "outer",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "custom",
+     "customType": "openclaw.nested-tool.v1",
+     "display": true,
+     "excludeFromContext": true,
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-nested",
+       "name": "knowledge_status",
+       "arguments": {},
+       "parentToolCallId": "outer",
+       "runId": "r"
+      },
+      {
+       "type": "toolResult",
+       "role": "toolResult",
+       "toolCallId": "call-nested",
+       "toolName": "knowledge_status",
+       "parentToolCallId": "outer",
+       "runId": "r",
+       "isError": false,
+       "content": [
+        {
+         "type": "text",
+         "text": "nested"
+        }
+       ]
+      }
+     ],
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "outer",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "r"
+     }
+    }
+   ],
+   "worked": [
+    "outer",
+    "call-nested"
+   ],
+   "inline": [
+    "answer-a"
+   ],
+   "iosOnly": true
+  },
+  {
+   "name": "stopped nested turn",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "outer",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "custom",
+     "customType": "openclaw.nested-tool.v1",
+     "display": true,
+     "excludeFromContext": true,
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-nested",
+       "name": "knowledge_status",
+       "arguments": {},
+       "parentToolCallId": "outer",
+       "runId": "bad"
+      },
+      {
+       "type": "toolResult",
+       "role": "toolResult",
+       "toolCallId": "call-nested",
+       "toolName": "knowledge_status",
+       "parentToolCallId": "outer",
+       "runId": "bad",
+       "isError": false,
+       "content": [
+        {
+         "type": "text",
+         "text": "nested"
+        }
+       ]
+      }
+     ],
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "bad"
+     }
+    }
+   ],
+   "worked": [],
+   "inline": [
+    "outer",
+    "call-nested",
+    "partial-a"
+   ],
+   "iosOnly": true
+  },
+  {
+   "name": "completed nested reply then stopped nested tail",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "custom",
+     "customType": "openclaw.nested-tool.v1",
+     "display": true,
+     "excludeFromContext": true,
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-nested",
+       "name": "knowledge_status",
+       "arguments": {},
+       "parentToolCallId": "outer",
+       "runId": "r"
+      },
+      {
+       "type": "toolResult",
+       "role": "toolResult",
+       "toolCallId": "call-nested",
+       "toolName": "knowledge_status",
+       "parentToolCallId": "outer",
+       "runId": "r",
+       "isError": false,
+       "content": [
+        {
+         "type": "text",
+         "text": "nested"
+        }
+       ]
+      }
+     ],
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-b",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-b",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "custom",
+     "customType": "openclaw.nested-tool.v1",
+     "display": true,
+     "excludeFromContext": true,
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-tail",
+       "name": "knowledge_status",
+       "arguments": {},
+       "parentToolCallId": "outer",
+       "runId": "r"
+      },
+      {
+       "type": "toolResult",
+       "role": "toolResult",
+       "toolCallId": "call-tail",
+       "toolName": "knowledge_status",
+       "parentToolCallId": "outer",
+       "runId": "r",
+       "isError": false,
+       "content": [
+        {
+         "type": "text",
+         "text": "nested"
+        }
+       ]
+      }
+     ],
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 7000,
+     "__openclaw": {
+      "id": "m7",
+      "seq": 7,
+      "runId": "r"
+     }
+    }
+   ],
+   "worked": [
+    "call-nested"
+   ],
+   "inline": [
+    "answer-a",
+    "call-b",
+    "call-tail",
+    "partial-a"
+   ],
+   "iosOnly": true
+  },
+  {
+   "name": "stopped nested attempt before a successful nested retry",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1
+     }
+    },
+    {
+     "role": "custom",
+     "customType": "openclaw.nested-tool.v1",
+     "display": true,
+     "excludeFromContext": true,
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-nested",
+       "name": "knowledge_status",
+       "arguments": {},
+       "parentToolCallId": "outer",
+       "runId": "bad"
+      },
+      {
+       "type": "toolResult",
+       "role": "toolResult",
+       "toolCallId": "call-nested",
+       "toolName": "knowledge_status",
+       "parentToolCallId": "outer",
+       "runId": "bad",
+       "isError": false,
+       "content": [
+        {
+         "type": "text",
+         "text": "nested"
+        }
+       ]
+      }
+     ],
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "note-commentary"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "commentary",
+     "stopReason": "toolUse",
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "partial-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "openclawAbort": {
+      "aborted": true
+     },
+     "stopReason": "stop",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "bad"
+     }
+    },
+    {
+     "role": "custom",
+     "customType": "openclaw.nested-tool.v1",
+     "display": true,
+     "excludeFromContext": true,
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-retry",
+       "name": "knowledge_status",
+       "arguments": {},
+       "parentToolCallId": "outer",
+       "runId": "ok"
+      },
+      {
+       "type": "toolResult",
+       "role": "toolResult",
+       "toolCallId": "call-retry",
+       "toolName": "knowledge_status",
+       "parentToolCallId": "outer",
+       "runId": "ok",
+       "isError": false,
+       "content": [
+        {
+         "type": "text",
+         "text": "nested"
+        }
+       ]
+      }
+     ],
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "ok"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "done-answer"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "ok"
+     }
+    }
+   ],
+   "worked": [
+    "call-retry"
+   ],
+   "inline": [
+    "call-nested",
+    "note-commentary",
+    "partial-a",
+    "done-answer"
+   ],
+   "iosOnly": true
+  },
+  {
+   "name": "tool adjacent to a permission request",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Check the notes."
+      }
+     ],
+     "timestamp": 1000,
+     "__openclaw": {
+      "id": "m1",
+      "seq": 1,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-a",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 2000,
+     "__openclaw": {
+      "id": "m2",
+      "seq": 2,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-a",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": false,
+     "timestamp": 3000,
+     "__openclaw": {
+      "id": "m3",
+      "seq": 3,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "toolCall",
+       "id": "call-permission",
+       "name": "read",
+       "arguments": {}
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "stopReason": "toolUse",
+     "timestamp": 4000,
+     "__openclaw": {
+      "id": "m4",
+      "seq": 4,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "toolResult",
+     "toolCallId": "call-permission",
+     "toolName": "read",
+     "content": [
+      {
+       "type": "text",
+       "text": "output"
+      }
+     ],
+     "isError": true,
+     "details": {
+      "permissionMissing": {
+       "nodeId": "example-mac",
+       "nodeName": "Example Mac",
+       "command": "screen.capture",
+       "capabilities": [
+        "screenRecording"
+       ],
+       "state": "denied"
+      }
+     },
+     "timestamp": 5000,
+     "__openclaw": {
+      "id": "m5",
+      "seq": 5,
+      "runId": "r"
+     }
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "answer-a"
+      }
+     ],
+     "provider": "openrouter",
+     "model": "qwen/qwen4-35b-a3b",
+     "phase": "final_answer",
+     "stopReason": "stop",
+     "timestamp": 6000,
+     "__openclaw": {
+      "id": "m6",
+      "seq": 6,
+      "runId": "r"
+     }
+    }
+   ],
+   "worked": [],
+   "inline": [
+    "call-a",
+    "call-permission",
+    "answer-a"
+   ],
+   "iosOnly": true,
+   "swift": {
+    "worked": [
+     "call-a"
+    ],
+    "inline": [
+     "call-permission",
+     "answer-a"
+    ]
+   }
+  }
+ ]
+}

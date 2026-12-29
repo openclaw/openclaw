@@ -317,11 +317,7 @@ extension ChatTranscriptRow {
                 }
             }
         }
-        // Failed attempts stay inline beside their partial reply, even under a later answer.
-        let failedRunIDs = Set(turn.compactMap { row -> String? in
-            guard let message = row.workMessage, message.endsRunInFailure else { return nil }
-            return message.workRunID
-        })
+        let failed = Self.failedAttemptCursors(in: turn)
         // Each visible answer bounds its own work. Keep later runs' tools below earlier answers.
         var projected = Array(turn[..<start])
         var lowerBound = start
@@ -331,7 +327,7 @@ extension ChatTranscriptRow {
                 range: lowerBound...reply,
                 finalIndex: reply,
                 continuationID: nil,
-                failedRunIDs: failedRunIDs,
+                failed: failed,
                 runDurations: runDurations)
             lowerBound = reply + 1
         }
@@ -340,40 +336,46 @@ extension ChatTranscriptRow {
             range: lowerBound...end,
             finalIndex: finalIndex,
             continuationID: continuationID,
-            failedRunIDs: failedRunIDs,
+            failed: failed,
             runDurations: runDurations)
         return projected + Array(turn[(end + 1)...])
     }
 
-    /// Imported CLI activity can omit run IDs. Resolve it against the next reply that carries
-    /// ownership or ends the run in failure, so failed work stays beside its partial reply
-    /// (web collapseCompletedTurnWork untaggedFailureGroups, chat-turn-presentation.ts).
-    private static func untaggedFailedCursors(
-        in turn: [Self],
-        range: ClosedRange<Int>,
-        failedRunIDs: Set<String>) -> Set<Int>
-    {
+    private static func failedAttemptCursors(in turn: [Self]) -> Set<Int> {
+        func boundaryFailed(_ message: OpenClawChatMessage) -> Bool? {
+            message.endsRunInFailure ? true : (message.isFinalReply ? false : nil)
+        }
         var failed = Set<Int>()
-        for cursor in range {
-            guard let source = turn[cursor].workMessage, source.workRunID == nil else { continue }
-            if source.endsRunInFailure {
-                failed.insert(cursor)
-                continue
+        var unresolved = Set<Int>()
+        var later: [String?: Bool] = [:]
+        var followingRunID: String?
+        for cursor in turn.indices.reversed() {
+            guard let message = turn[cursor].workMessage else { continue }
+            let runID = message.workRunID
+            let ownOutcome = boundaryFailed(message)
+            if let ownOutcome {
+                if runID == nil { later.removeAll() }
+                later[runID] = ownOutcome
             }
-            guard cursor < range.upperBound else { continue }
-            for next in (cursor + 1)...range.upperBound {
-                guard let later = turn[next].workMessage else { continue }
-                if let runID = later.workRunID {
-                    if failedRunIDs.contains(runID) { failed.insert(cursor) }
-                    break
-                }
-                if later.endsRunInFailure {
-                    failed.insert(cursor)
-                    break
-                }
-                // A visible untagged reply owns the activity before it; failures after it
-                // do not retroactively move that activity inline.
-                if later.hasWorkReplyContent { break }
+            if ownOutcome != nil || runID != nil { followingRunID = runID }
+            switch ownOutcome ?? later[runID ?? followingRunID] ?? later[String?.none] {
+            case true?: failed.insert(cursor)
+            case nil: unresolved.insert(cursor)
+            case false?: break
+            }
+        }
+        var earlier: [String?: Bool] = [:]
+        var previous: Bool?
+        for cursor in turn.indices {
+            guard let message = turn[cursor].workMessage else { continue }
+            let runID = message.workRunID
+            if let ownOutcome = boundaryFailed(message) {
+                earlier[runID] = ownOutcome
+                previous = ownOutcome
+            } else if unresolved.contains(cursor),
+                      (runID == nil ? previous : earlier[runID] ?? earlier[String?.none]) == true
+            {
+                failed.insert(cursor)
             }
         }
         return failed
@@ -384,11 +386,9 @@ extension ChatTranscriptRow {
         range: ClosedRange<Int>,
         finalIndex: Int?,
         continuationID: UUID?,
-        failedRunIDs: Set<String>,
+        failed: Set<Int>,
         runDurations: [String: Double]) -> [Self]
     {
-        let untaggedFailed = Self.untaggedFailedCursors(
-            in: turn, range: range, failedRunIDs: failedRunIDs)
         var work: [OpenClawChatMessage] = []
         var answers: [(row: Self, cursor: Int)] = []
         for cursor in range {
@@ -401,9 +401,8 @@ extension ChatTranscriptRow {
             {
                 continue
             }
-            let failedRun = source.workRunID.map(failedRunIDs.contains) ?? untaggedFailed.contains(cursor)
             // Only a later answer can put a failed result inside completed work (web :420-428).
-            let canFold = !failedRun &&
+            let canFold = !failed.contains(cursor) &&
                 ((finalIndex.map { cursor < $0 } ?? true) ||
                     (!source.hasUnresolvedWork && !source.endsRunInFailure))
             // Launches, permission refusals and approval reviews stay beside the answers: a reader must see what
@@ -501,6 +500,7 @@ extension ChatTranscriptRow {
         let end = Self.completedWorkEnd(
             in: turn, after: finalIndex ?? turn.count - 1, runID: runID, replyRuns: replyRuns)
         let answerRunID = finalIndex.flatMap { turn[$0].workMessage?.workRunID }
+        let failed = Self.failedAttemptCursors(in: turn)
         let parts = (start...end).flatMap { cursor -> [(row: Self, kind: ChatWorkPartKind)] in
             let row = turn[cursor]
             guard let source = row.workMessage else { return [(row, .visible)] }
@@ -510,6 +510,7 @@ extension ChatTranscriptRow {
             let standsAlone = source.standsAlone
             if source.role.lowercased() == "assistant", !source.hasWorkReplyContent,
                !source.content.contains(where: \.isWorkContent) { return [] }
+            if failed.contains(cursor) { return [(row, .visible)] }
             if !standsAlone, let finalIndex, cursor < finalIndex, let answerRunID, source.workRunID == answerRunID,
                source.hasWorkReplyContent, source.foldsAsWork
             {
