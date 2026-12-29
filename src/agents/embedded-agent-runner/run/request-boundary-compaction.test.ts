@@ -3170,22 +3170,31 @@ describe("idle summary held by keep-warm", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("compacts at once when background summaries are turned off during one", async () => {
+  it.each([
+    { name: "background summaries are turned off during one", idle: false, tokensBefore: 7_000 },
+    { name: "the running summary covers too little", idle: true, tokensBefore: 100 },
+  ])("compacts at once when $name", async ({ idle, tokensBefore }) => {
     const f = await idleSession({
       endedAt: Date.now(),
-      config: { agents: { defaults: { compaction: { idle: false } } } },
+      tokensBefore,
+      config: { agents: { defaults: { compaction: { idle } } } },
     });
     const cancel = vi.fn();
-    promptCacheKeepWarmState.early.set(idleKey, {
+    promptCacheKeepWarmState.summaries.set(idleKey, {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        tokensBefore,
         ended: new Promise<void>(() => {}),
         end: () => {},
       },
       cancel,
       cancelIfReplaced: () => {},
-      done: new Promise<boolean>(() => {}),
+      signal: new AbortController().signal,
+      onAttempt: () => {},
+      onProgress: () => {},
+      end: () => {},
+      done: new Promise<void>(() => {}),
     });
     try {
       replies = ["summary"];
@@ -3194,7 +3203,7 @@ describe("idle summary held by keep-warm", () => {
       expect(requests.map(isSummaryRequest)).toEqual([true]);
       expect(compactionEntries(f.manager)).toHaveLength(1);
     } finally {
-      promptCacheKeepWarmState.early.delete(idleKey);
+      promptCacheKeepWarmState.summaries.delete(idleKey);
     }
   });
 
@@ -3221,16 +3230,21 @@ describe("idle summary held by keep-warm", () => {
       content: [{ type: "text", text: evidence }],
       details: {},
     });
-    promptCacheKeepWarmState.early.set(idleKey, {
+    promptCacheKeepWarmState.summaries.set(idleKey, {
       route: { provider: model.provider, model: model.id },
       sent: {
         throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        tokensBefore: 7_000,
         ended: new Promise<void>(() => {}),
         end: () => {},
       },
       cancel: vi.fn(),
       cancelIfReplaced: () => {},
-      done: new Promise<boolean>(() => {}),
+      signal: new AbortController().signal,
+      onAttempt: () => {},
+      onProgress: () => {},
+      end: () => {},
+      done: new Promise<void>(() => {}),
     });
     try {
       replies = ["tool", "done"];
@@ -3240,7 +3254,7 @@ describe("idle summary held by keep-warm", () => {
       expect(compactionEntries(f.manager)).toHaveLength(0);
       expect(heldFor(f.manager)).toBeDefined();
     } finally {
-      promptCacheKeepWarmState.early.delete(idleKey);
+      promptCacheKeepWarmState.summaries.delete(idleKey);
     }
   });
 

@@ -157,15 +157,16 @@ const createPluginContractTestShards =
           task: "contracts-plugins",
         },
       ];
+const fullBoat = process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat";
+const nodeTestIncludes = (shard) => [
+  ...(shard.includePatterns ?? []),
+  ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
+];
 const createMatrix = (include) => ({
   include: include.map((row) => {
-    const capacity =
-      process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat"
-        ? resolveBoatNodeTestCapacity(row.runner, row.check_name, undefined, [
-            ...(row.includePatterns ?? []),
-            ...(row.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-          ])
-        : undefined;
+    const capacity = fullBoat
+      ? resolveBoatNodeTestCapacity(row.runner, row.check_name, undefined, nodeTestIncludes(row))
+      : undefined;
     if (capacity) {
       return { ...row, runner: capacity.runner, runner_label: capacity.runner };
     }
@@ -1658,19 +1659,20 @@ const nodeTestShards = targetNodeTestShards
         targetVolumes = encodeNodeTestGroups(shard.targetVolumes);
       }
     } catch {}
+    // The compiler needs a larger machine on Boat. Hosted runners already have
+    // 16 GiB, so that Boat-only floor must not consume an ordinary CI start.
     let capacity =
-      process.env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND === "boat" ||
+      fullBoat ||
       (remainingBoatNodeJobs > 0 &&
         !shard.requiresDist &&
-        ![
-          ...(shard.includePatterns ?? []),
-          ...(shard.targets ?? []),
-          ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-        ].includes(BOAT_HOSTED_PREPARED_WORKSPACE))
-        ? resolveBoatNodeTestCapacity(shard.runner, shard.checkName, minTotalMemoryBytes, [
-            ...(shard.includePatterns ?? []),
-            ...(shard.groups ?? []).flatMap((group) => group.includePatterns ?? []),
-          ])
+        !shard.targets?.includes(BOAT_HOSTED_PREPARED_WORKSPACE) &&
+        !nodeTestIncludes(shard).includes(BOAT_HOSTED_PREPARED_WORKSPACE))
+        ? resolveBoatNodeTestCapacity(
+            shard.runner,
+            shard.checkName,
+            minTotalMemoryBytes,
+            fullBoat ? nodeTestIncludes(shard) : undefined,
+          )
         : undefined;
     if (capacity && nodeRunnerBackend === "github") {
       capacity =
