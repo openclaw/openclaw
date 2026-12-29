@@ -161,6 +161,9 @@ enum OpenClawConfigFile {
             // Existing files retain their authored or legacy catalog preferences.
             if configMissing {
                 guard self.initializeNativeSessionCatalogPreferences(&output) else { return false }
+                output = self.mergeExistingConfig(
+                    ["agents": ["defaults": ["compaction": ["idle": false]]]],
+                    overridingWith: output)
             }
             self.stampMeta(&output)
 

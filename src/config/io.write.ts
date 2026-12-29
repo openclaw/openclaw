@@ -136,6 +136,21 @@ function restoresRemovedValue(requested: unknown, resolved: unknown): boolean {
   );
 }
 
+function initializeConfigPreferences(config: OpenClawConfig): OpenClawConfig {
+  const { agents } = config;
+  const defaults = agents?.defaults;
+  return initializeNativeSessionCatalogPreferences({
+    ...config,
+    agents: {
+      ...agents,
+      defaults: {
+        ...defaults,
+        compaction: { idle: false, ...defaults?.compaction },
+      },
+    },
+  });
+}
+
 export async function writeConfigFileFromContext(
   context: ConfigIoContext,
   cfg: OpenClawConfig,
@@ -305,9 +320,7 @@ export async function writeConfigFileFromContext(
   const previousSource =
     snapshot.authoredConfig ?? snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig;
   const materialized = stampConfigWriteMetadata(
-    snapshot.exists
-      ? validatedCandidate
-      : initializeNativeSessionCatalogPreferences(validatedCandidate),
+    snapshot.exists ? validatedCandidate : initializeConfigPreferences(validatedCandidate),
     options.lastTouchedVersionOverride,
     snapshot.exists ? previousSource : null,
     deps.env,

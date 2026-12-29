@@ -279,7 +279,7 @@ describe("setupCommand", () => {
         const raw = JSON.parse(await fs.readFile(configPath, "utf-8")) as OpenClawConfig;
 
         expect(raw).toMatchObject({
-          agents: { defaults: { workspace }, entries: { main: {} } },
+          agents: { defaults: { workspace, compaction: { idle: false } }, entries: { main: {} } },
           gateway: { mode: "local" },
         });
         expect(raw.agents?.entries?.main).not.toHaveProperty("name");

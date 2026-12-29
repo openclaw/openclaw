@@ -821,15 +821,15 @@ describe("keep-warm eligibility", () => {
     options: {
       at?: number;
       resolved?: ReturnType<typeof resolvedTestModel>;
-      compaction?: { idle: boolean; keepRecentTokens: number };
+      keepRecentTokens?: number;
     } = {},
   ) {
-    const { at = dueNow, compaction } = options;
+    const { at = dueNow, keepRecentTokens } = options;
     vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
       agents: {
         defaults: {
           model: { primary: "openai/gpt-5.6" },
-          ...(compaction ? { compaction } : {}),
+          ...(keepRecentTokens === undefined ? {} : { compaction: { keepRecentTokens } }),
         },
       },
     });
@@ -2039,7 +2039,7 @@ describe("keep-warm eligibility", () => {
         await seed("summary", { promptTokens: 160_000, agentHarnessId: "openclaw", pings: 2 });
         await mockWorker(workspaceDir, {
           at: replyTs + 30 * 60_000 - 30_000,
-          compaction: { idle: true, keepRecentTokens: 100 },
+          keepRecentTokens: 100,
         });
         mockForkPin();
         const sent: string[] = [];
@@ -2074,10 +2074,7 @@ describe("keep-warm eligibility", () => {
           candidate.dueAtMs = dueAt;
         }
         const resolved = resolvedTestModel(400_000);
-        const now = await mockWorker(workspaceDir, {
-          at: dueAt + 5_000,
-          compaction: { idle: true, keepRecentTokens: 100 },
-        });
+        const now = await mockWorker(workspaceDir, { at: dueAt + 5_000, keepRecentTokens: 100 });
         const modelResolver = await import("./embedded-agent-runner/model.js");
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue({
           ...resolved,
@@ -2189,7 +2186,6 @@ describe("keep-warm eligibility", () => {
       group: true,
       slot: "summary",
     },
-    { name: "idle compaction unset", explicitCompaction: {}, slot: "ping" },
     { name: "idle compaction off", idleOff: true, slot: "ping" },
     {
       name: "an automation session with idle compaction off",
@@ -2538,9 +2534,8 @@ describe("keep-warm eligibility", () => {
               },
               compaction: {
                 keepRecentTokens: 100,
-                ...("explicitCompaction" in row
-                  ? row.explicitCompaction
-                  : { idle: !("idleOff" in row) }),
+                ...("explicitCompaction" in row ? row.explicitCompaction : {}),
+                ...("idleOff" in row ? { idle: false } : {}),
                 ...("compactionOff" in row ? { enabled: false } : {}),
                 ...("maxBytes" in row ? { maxActiveTranscriptBytes: row.maxBytes } : {}),
               },
@@ -3042,7 +3037,7 @@ describe("keep-warm eligibility", () => {
               target,
               entry: { idleSummary: { count: 1 } },
               row: sessionRow,
-              config: runtimeConfig.getRuntimeConfig(),
+              config: undefined,
             }),
           ).toBeUndefined();
           // Pre-upgrade checkpoints already included advice from a stale tool list.
@@ -3052,7 +3047,7 @@ describe("keep-warm eligibility", () => {
               target,
               entry: { idleSummary: { ...stored?.idleSummary, deferredRecovery: undefined } },
               row: sessionRow,
-              config: runtimeConfig.getRuntimeConfig(),
+              config: undefined,
             }),
           ).toBeUndefined();
           const restored = expectDefined(
@@ -3061,7 +3056,7 @@ describe("keep-warm eligibility", () => {
               target,
               entry: stored,
               row: sessionRow,
-              config: runtimeConfig.getRuntimeConfig(),
+              config: undefined,
             }),
             "restored",
           );
@@ -3070,7 +3065,7 @@ describe("keep-warm eligibility", () => {
           expect(promptCacheKeepWarmState.held.get(key, target)).toBe(restored);
           // Compaction turned off while the Gateway runs: the next request drops the held
           // summary and its row.
-          const disabled = { agents: { defaults: { compaction: { enabled: false, idle: true } } } };
+          const disabled = { agents: { defaults: { compaction: { enabled: false } } } };
           expect(
             restoreHeldIdleSummary({
               key,

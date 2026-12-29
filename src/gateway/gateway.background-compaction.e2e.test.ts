@@ -150,10 +150,8 @@ const chat = createChatFixture("background-compaction", {
       ...config.agents,
       defaults: {
         ...config.agents?.defaults,
-        compaction: {
-          ...(background ? { idle: true } : {}),
-          ...(timeoutSeconds ? { timeoutSeconds } : {}),
-        },
+        ...(timeoutSeconds ? { compaction: { timeoutSeconds } } : {}),
+        ...(background ? {} : { compaction: { idle: false } }),
         models: Object.fromEntries(
           [model.modelRef, `${model.providerId}/${OTHER_MODEL}`].map((ref) => [
             ref,

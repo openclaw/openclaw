@@ -1141,6 +1141,33 @@ for (const explicit of [false, true]) {
   });
 }
 
+itWithHome("only seeds idle compaction when creating a config file", async (home) => {
+  const configPath = homePath(home);
+  const io = fastIO(home, { configPath });
+  const config = { agents: { defaults: { compaction: { keepRecentTokens: 12345 } } } };
+  await seed(home, config);
+  await io.writeConfigFile({ ...config, gateway: { mode: "local" } });
+  expect((await readConfig(configPath)).agents?.defaults?.compaction).toEqual({
+    keepRecentTokens: 12345,
+  });
+  await fs.unlink(configPath);
+  await io.writeConfigFile(config);
+  expect((await readConfig(configPath)).agents?.defaults?.compaction).toEqual({
+    keepRecentTokens: 12345,
+    idle: false,
+  });
+});
+
+for (const idle of [true, false]) {
+  itWithHome(`preserves explicit idle: ${idle} on first write`, async (home) => {
+    const configPath = homePath(home);
+    await fastIO(home, { configPath }).writeConfigFile({
+      agents: { defaults: { compaction: { idle } } },
+    });
+    expect((await readConfig(configPath)).agents?.defaults?.compaction?.idle).toBe(idle);
+  });
+}
+
 itWithHome("forwards authorized roster removals", async (home) => {
   const { configPath } = await seed(home, {
     agents: {

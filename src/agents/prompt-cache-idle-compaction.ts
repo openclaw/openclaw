@@ -55,7 +55,7 @@ export function isIdleSummaryDisabled(config: OpenClawConfig | undefined): boole
   const defaults = config?.agents?.defaults;
   return (
     defaults?.compaction?.enabled === false ||
-    defaults?.compaction?.idle !== true ||
+    defaults?.compaction?.idle === false ||
     defaults?.promptCacheKeepWarm === false
   );
 }
