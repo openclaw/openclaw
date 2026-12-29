@@ -290,10 +290,10 @@ export function createSubagentRegistryCompletionRuntime(config: {
     params: SubagentCompletionRequest,
     source: string,
     expectedEntry: SubagentRunRecord,
-    afterReadback?: () => boolean,
+    retryAfterReadback?: () => Promise<void>,
   ) {
     const key = getSubagentRunRuntimeKey(expectedEntry);
-    if (afterReadback) {
+    if (retryAfterReadback) {
       if (readbackRetries.has(key)) {
         return;
       }
@@ -303,11 +303,8 @@ export function createSubagentRegistryCompletionRuntime(config: {
     const ownedParams = { ...params, expectedEntry };
     const timer = setTimeout(() => {
       retryTimers.delete(timer);
-      if (afterReadback) {
+      if (retryAfterReadback) {
         readbackRetries.delete(key);
-        if (!afterReadback()) {
-          return;
-        }
       }
       const current = getCurrentSubagentRunOwner(runs, expectedEntry);
       if (!current || current.generation !== expectedGeneration) {
@@ -317,6 +314,7 @@ export function createSubagentRegistryCompletionRuntime(config: {
         ownedParams,
         source,
         "failed to retry live subagent completion",
+        retryAfterReadback,
       );
     }, GATEWAY_ADMISSION_RETRY_DELAY_MS);
     timer.unref();
@@ -333,6 +331,7 @@ export function createSubagentRegistryCompletionRuntime(config: {
     }
     const generation = entry.generation;
     const stateContext = captureOpenClawStateWorkerContext();
+    let readbackGuard: (() => boolean) | undefined;
     let settledYielded: SubagentRunRecord | undefined;
     const isHostCurrent = () => {
       try {
@@ -344,6 +343,7 @@ export function createSubagentRegistryCompletionRuntime(config: {
       return (
         current !== undefined &&
         entry.generation === generation &&
+        readbackGuard?.() !== false &&
         params.recoveryCurrent?.isHostCurrent() !== false &&
         (!settledYielded ||
           (current.execution.status === "terminal" &&
@@ -365,14 +365,11 @@ export function createSubagentRegistryCompletionRuntime(config: {
         prepare: isCurrent,
         isHostCurrent,
         retryUncommitted: (stillRunning) => {
-          scheduleSubagentCompletionRetry(
-            params,
-            source,
-            entry,
-            () => isHostCurrent() && stillRunning(),
-          );
+          readbackGuard = stillRunning;
+          scheduleSubagentCompletionRetry(ownedParams, source, entry, runCompletion);
         },
         onPublished: (published: SubagentRunRecord) => {
+          readbackGuard = undefined;
           if (ownedParams.settleYielded) {
             if (entry.waitForMessage) {
               closedMessageWaits.add(getSubagentRunRuntimeKey(entry));
@@ -384,34 +381,38 @@ export function createSubagentRegistryCompletionRuntime(config: {
         },
       },
     };
-    try {
-      await runWithGatewayDetachedWorkContinuation(async () => {
-        await completeSubagentRunWithRecoveryAttempt(ownedParams, source, isCurrent);
-      }, "subagents:completion");
-    } catch (error) {
-      if (hasSqliteWorkerOutcomeUnknown(error)) {
-        throw error;
+    const runCompletion = async () => {
+      try {
+        await runWithGatewayDetachedWorkContinuation(async () => {
+          await completeSubagentRunWithRecoveryAttempt(ownedParams, source, isCurrent);
+        }, "subagents:completion");
+      } catch (error) {
+        if (hasSqliteWorkerOutcomeUnknown(error)) {
+          throw error;
+        }
+        if (!(await isCurrent())) {
+          return;
+        }
+        if (!isGatewayRestartDraining()) {
+          throw error;
+        }
+        subagentRegistryLog.warn("subagent completion deferred during gateway drain", {
+          source,
+          runId: params.runId,
+        });
+        scheduleSubagentCompletionRetry(ownedParams, source, entry);
       }
-      if (!(await isCurrent())) {
-        return;
-      }
-      if (!isGatewayRestartDraining()) {
-        throw error;
-      }
-      subagentRegistryLog.warn("subagent completion deferred during gateway drain", {
-        source,
-        runId: params.runId,
-      });
-      scheduleSubagentCompletionRetry(ownedParams, source, entry);
-    }
+    };
+    await runCompletion();
   }
 
   function completeSubagentRunInBackground(
     params: SubagentCompletionRequest,
     source: string,
     warning = "failed to complete subagent run in background",
+    run = () => completeSubagentRunWithRecovery(params, source),
   ) {
-    void completeSubagentRunWithRecovery(params, source).catch((error: unknown) => {
+    void run().catch((error: unknown) => {
       subagentRegistryLog.warn(warning, { source, runId: params.runId, error });
     });
   }
