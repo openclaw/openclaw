@@ -153,6 +153,7 @@ export type VoiceTranscriptRedelivery = {
 };
 
 export type UserTurnTranscriptRecorder = {
+  recoveredChatUpload?: true;
   readonly message: PersistedUserTurnMessage | undefined;
   recordAudioApiKeyFailures?: (
     failures: readonly { reference: string; provider: string }[],

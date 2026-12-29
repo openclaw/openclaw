@@ -442,6 +442,9 @@ export function createGatewayChatUserTurnController(params: {
         }
       : {}),
   });
+  if (recoveredInput) {
+    recorder.recoveredChatUpload = true;
+  }
   bindUserTurnInputActor(recorder, {
     phase: "acceptInput",
     acquire: admission.acquireInputActor,

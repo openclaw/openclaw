@@ -921,9 +921,12 @@ async function materializePromptMediaMessages(
   if (options.sendOggVoiceNotes && options.admittedInputs?.length) {
     // Reuse the input binding established before sender and timestamp projection.
     const admitted = new Map<unknown, AgentMessage>(
-      options.admittedInputs.map(
-        (input) => [input.projectionId ?? input.runtimeMessage, input.transcriptMessage] as const,
-      ),
+      // A queued upload was accepted without a durable grant to forward its original audio.
+      options.admittedInputs
+        .filter((input) => !input.recorder?.recoveredChatUpload)
+        .map(
+          (input) => [input.projectionId ?? input.runtimeMessage, input.transcriptMessage] as const,
+        ),
     );
     for (const [index, source] of messages.entries()) {
       const transcript = admitted.get(Reflect.get(source, admittedInput) ?? source);

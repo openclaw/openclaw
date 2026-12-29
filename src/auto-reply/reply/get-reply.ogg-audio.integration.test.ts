@@ -479,3 +479,72 @@ it("limits Ogg to the originally authorized and still opted-in destination", asy
   expect(allowed(other, config(other, true))).toBe(false);
   expect(allowed(endpoint, config(endpoint, false))).toBe(false);
 });
+
+it("keeps a restored queued Chat upload transcript-only alongside a fresh note", async () => {
+  const { queuedChatInputAdmission } = await import("../../gateway/queued-chat-input-admission.js");
+  const { createGatewayChatUserTurnController } =
+    await import("../../gateway/server-methods/chat-user-turn-recorder.js");
+  const { buildPersistedUserTurnMessage } = await import("../../sessions/user-turn-transcript.js");
+  await withOpenClawTestState({ label: "queued-ogg" }, async (state) => {
+    const dir = path.join(state.stateDir, "media", "inbound");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, "note.ogg"), voiceNote);
+    const makeNote = (text: string) =>
+      buildPersistedUserTurnMessage({
+        text,
+        media: [
+          {
+            url: "media://inbound/note.ogg",
+            kind: "audio",
+            contentType: "audio/ogg",
+            transcribed: true,
+          },
+        ],
+      });
+    const old = makeNote("old transcript");
+    const fresh = makeNote("fresh transcript");
+    const target = {
+      agentId: "main",
+      sessionId: "queued",
+      storePath: state.stateDir,
+      sessionKey: "agent:main:main",
+      inputId: "input",
+      runId: "queued",
+      requestHash: "restore",
+      message: old,
+    };
+    const create = (clientRunId: string) =>
+      createGatewayChatUserTurnController({
+        client: null,
+        admission: {
+          activeRunAbort: { controller: new AbortController() },
+          originatingRoute: { originatingChannel: "webchat", explicitDeliverRoute: false },
+        },
+        request: { p: {}, inboundMessage: "voice", rawMessage: "voice" },
+        session: { ...target, clientRunId, cfg: {}, now: 1 },
+        startedAt: 1,
+        warn: () => {},
+      } as Parameters<typeof createGatewayChatUserTurnController>[0]).recorder;
+    const recovered = queuedChatInputAdmission.run({ target, requestFingerprint: "restore" }, () =>
+      create("queued"),
+    );
+    const current = create("fresh");
+    expect(await recovered.resolveMessage()).toMatchObject({ content: old.content });
+    const result = await materializeProviderContext({
+      context: { messages: [old, fresh] },
+      workspaceDir: state.stateDir,
+      supportsNativeAudio: true,
+      sendOggVoiceNotes: true,
+      admittedInputs: [
+        { runtimeMessage: old, transcriptMessage: old, recorder: recovered },
+        { runtimeMessage: fresh, transcriptMessage: fresh, recorder: current },
+      ],
+    });
+    expect(JSON.stringify(result.messages[0])).toContain("old transcript");
+    expect(
+      result.messages.map((message) =>
+        JSON.stringify(message).includes(voiceNote.toString("base64")),
+      ),
+    ).toEqual([false, true]);
+  });
+});
