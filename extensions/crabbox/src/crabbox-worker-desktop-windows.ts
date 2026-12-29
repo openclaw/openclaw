@@ -55,6 +55,8 @@ $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 if ($userSid -ne [OpenClawActiveSession]::UserSid($consoleSession)) { throw 'Cloud worker active Windows account changed; reprovision the desktop worker' }
 `;
 
+const WINDOWS_LAUNCH_POLL_MS = 100;
+
 function windowsLaunchWaits() {
   return {
     launchMs: resolveTimeoutMs("plugin.crabbox.windows-desktop-launch", 45_000),
@@ -62,7 +64,12 @@ function windowsLaunchWaits() {
   };
 }
 
-function interactiveScript(script: string, preparation = "", waits = windowsLaunchWaits()): string {
+function interactiveScript(
+  script: string,
+  preparation = "",
+  waits = windowsLaunchWaits(),
+  boundedByShell = false,
+): string {
   const inner = `param([string]$ResultPath)
 $ErrorActionPreference = 'Stop'
 $expectedSid = '__CRABBOX_EXPECTED_SID__'
@@ -103,14 +110,21 @@ $settled = $false
 try {
   [IO.File]::WriteAllText($scriptPath, $source, [Text.UTF8Encoding]::new($false))
   [IO.File]::WriteAllLines($requestTemporary, @($scriptPath, $resultPath), [Text.UTF8Encoding]::new($false))
+  ${
+    boundedByShell
+      ? `$launchCutoff = [DateTimeOffset]::FromUnixTimeMilliseconds(__CRABBOX_LAUNCH_CUTOFF__).UtcDateTime
+  if ([DateTime]::UtcNow -ge $launchCutoff) { $settled = $true; throw 'PowerShell timeout leaves no time for launch and cancellation' }`
+      : ""
+  }
   Move-Item -LiteralPath $requestTemporary -Destination $request
   $deadline = [DateTime]::UtcNow.AddMilliseconds(${waits.launchMs})
-  while (-not (Test-Path -LiteralPath $resultPath) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+  ${boundedByShell ? "if ($deadline -gt $launchCutoff) { $deadline = $launchCutoff }" : ""}
+  while (-not (Test-Path -LiteralPath $resultPath) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds ${WINDOWS_LAUNCH_POLL_MS} }
   if (-not (Test-Path -LiteralPath $resultPath)) {
     [IO.File]::WriteAllText($cancelPath, 'cancelled')
     Remove-Item -LiteralPath $request -Force -ErrorAction SilentlyContinue
     $deadline = [DateTime]::UtcNow.AddMilliseconds(${waits.cancelMs})
-    while (-not (Test-Path -LiteralPath $resultPath) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+    while (-not (Test-Path -LiteralPath $resultPath) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds ${WINDOWS_LAUNCH_POLL_MS} }
     if (-not (Test-Path -LiteralPath $resultPath)) { throw 'Cloud desktop launch outcome could not be confirmed; release and reprovision the worker' }
   }
   $raw = [IO.File]::ReadAllText($resultPath).Trim()
@@ -387,6 +401,7 @@ export function createCrabboxWindowsDesktopNodeLauncher(): string {
   } finally { Remove-Item -LiteralPath $nodeScript -Force -ErrorAction SilentlyContinue }`,
     "",
     waits,
+    true,
   );
   const nodeSource = String.raw`const fs = require("node:fs");
 const { spawn, spawnSync } = require("node:child_process");
@@ -430,8 +445,11 @@ ${sessionIdentity}
   return result;
 }
 async function launchWindowsDesktopNode(options) {
+  const launchWindowMs = ${shellMs - waits.cancelMs - 2 * WINDOWS_LAUNCH_POLL_MS};
+  if (launchWindowMs <= 0) throw new Error("PowerShell timeout leaves no time for launch and cancellation");
+  const cutoff = Date.now() + launchWindowMs;
   const source = ${JSON.stringify(nodeSource)}.replace("__CRABBOX_OPTIONS__", () => JSON.stringify(options));
-  const result = runWindowsDesktopPowerShell(${JSON.stringify(launch)}.replace("__CRABBOX_NODE_OPTIONS__", Buffer.from(JSON.stringify(options)).toString("base64")).replace("__CRABBOX_NODE_SOURCE__", Buffer.from(source).toString("base64")));
+  const result = runWindowsDesktopPowerShell(${JSON.stringify(launch)}.replace("__CRABBOX_LAUNCH_CUTOFF__", String(cutoff)).replace("__CRABBOX_NODE_OPTIONS__", Buffer.from(JSON.stringify(options)).toString("base64")).replace("__CRABBOX_NODE_SOURCE__", Buffer.from(source).toString("base64")));
   if (!Number.isSafeInteger(result.pid) || result.pid < 1 || !Number.isSafeInteger(result.sessionId) || result.sessionId < 1 || typeof result.startTime !== "string" || !result.startTime || typeof result.userSid !== "string" || !/^S-1-/.test(result.userSid)) throw new Error("Cloud worker interactive node identity is invalid");
   return result;
 }`;

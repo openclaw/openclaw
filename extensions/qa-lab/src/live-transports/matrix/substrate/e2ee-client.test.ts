@@ -16,6 +16,8 @@ const runtimeFixture = vi.hoisted(() => ({
   unexpectedOperation: async () => {
     throw new Error("Logging fixture does not perform Matrix client operations");
   },
+  construct: vi.fn(),
+  start: vi.fn(),
   ready: vi.fn<() => Promise<() => void>>(),
   encrypt: vi.fn(),
   upload: vi.fn(),
@@ -35,6 +37,9 @@ vi.mock("openclaw/plugin-sdk/qa-runner-runtime", async (importOriginal) => ({
     },
     SqliteBackedMatrixSyncStore: { create: async () => ({}) },
     MatrixClient: class {
+      constructor(_url: string, _accessToken: string, options: { localTimeoutMs: number }) {
+        runtimeFixture.construct(options.localTimeoutMs);
+      }
       bootstrapOwnDeviceVerification = runtimeFixture.unexpectedOperation;
       deleteOwnDevices = runtimeFixture.unexpectedOperation;
       getDeviceVerificationStatus = runtimeFixture.unexpectedOperation;
@@ -61,7 +66,7 @@ vi.mock("openclaw/plugin-sdk/qa-runner-runtime", async (importOriginal) => ({
       sendMessage = runtimeFixture.send;
       on() {}
       off = runtimeFixture.detach;
-      async start() {}
+      start = runtimeFixture.start;
       drainPendingDecryptions = runtimeFixture.drain;
       stopAndPersist = runtimeFixture.persist;
       stopWithoutPersist = runtimeFixture.discard;
@@ -108,6 +113,8 @@ describe("matrix qa e2ee client", () => {
     });
   beforeEach(async () => {
     vi.useFakeTimers();
+    runtimeFixture.construct.mockClear();
+    runtimeFixture.start.mockReset().mockResolvedValue(undefined);
     runtimeFixture.ready.mockReset().mockResolvedValue(() => undefined);
     runtimeFixture.encrypt.mockReset().mockResolvedValue(encryptedMedia());
     runtimeFixture.upload.mockReset().mockResolvedValue("mxc://matrix.test/image");
@@ -125,9 +132,34 @@ describe("matrix qa e2ee client", () => {
       release();
     }
     await client.stop().catch(() => undefined);
+    vi.unstubAllEnvs();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+
+  it.each([
+    [8_000, undefined, undefined, undefined, 10_000, 15_000],
+    [60_000, undefined, undefined, undefined, 60_000, 45_000],
+    [2_000, 3_000, 4_000, 5_000, 3_000, 4_000],
+    [8_000, 20_000, 25_000, 50_000, 20_000, 25_000],
+    [30_000, 5_000, 15_000, 20_000, 30_000, 20_000],
+  ] as const)(
+    "applies request and startup limits to the SDK (scenario %s, request floor %s, ready floor %s, cap %s)",
+    async (scenarioMs, requestFloor, readyFloor, readyCap, expectedRequest, expectedReady) => {
+      await client.stop();
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.qa-lab.matrix.sdk.request": requestFloor,
+          "plugin.qa-lab.matrix.sdk.ready-minimum": readyFloor,
+          "plugin.qa-lab.matrix.sdk.ready": readyCap,
+        }),
+      );
+      client = await createClient(scenarioMs);
+      expect(runtimeFixture.construct).toHaveBeenLastCalledWith(expectedRequest);
+      expect(runtimeFixture.start).toHaveBeenLastCalledWith({ readyTimeoutMs: expectedReady });
+    },
+  );
 
   it("admits notices only after live encrypted room readiness", async () => {
     const ready = pending(() => undefined);

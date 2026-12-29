@@ -7,7 +7,6 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   LLAMA_CPP_PROVIDER_ID,
@@ -301,12 +300,7 @@ export async function runLlamaCppMediaSetup(
             maxBytes: previousMedia?.image?.maxBytes ?? LLAMA_CPP_MEDIA_MAX_BYTES,
             maxChars: previousMedia?.image?.maxChars ?? LLAMA_CPP_MEDIA_MAX_CHARS,
             timeoutSeconds:
-              previousMedia?.image?.timeoutSeconds ??
-              resolveTimeoutSeconds(
-                "plugin.llama-cpp.image-inference",
-                LLAMA_CPP_MEDIA_TIMEOUT_MS / 1000,
-                ctx.config,
-              ),
+              previousMedia?.image?.timeoutSeconds ?? LLAMA_CPP_MEDIA_TIMEOUT_MS / 1000,
           },
         },
       },

@@ -217,11 +217,12 @@ it.each([
   { reply: "bye" },
   { reply: "" },
   { reply: undefined },
+  { reply: undefined, closeMs: 100, fallbackMs: 50 },
   { reply: undefined, closeMs: 300 },
   { reply: undefined, closeMs: 8_000 },
 ])(
   "finalizes once with provider reply=$reply and close budget=$closeMs",
-  async ({ reply, closeMs }) => {
+  async ({ reply, closeMs, fallbackMs }) => {
     const onFinalize = vi.fn();
     using scenario = await createScenario(
       (ws) => {
@@ -249,7 +250,7 @@ it.each([
       scenario.session.close();
       scenario.session.close();
       if (reply === undefined) {
-        await vi.advanceTimersByTimeAsync((closeMs ?? 5_000) - 101);
+        await vi.advanceTimersByTimeAsync((fallbackMs ?? (closeMs ?? 5_000) - 100) - 1);
         expect(scenario.onClose).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
       } else {

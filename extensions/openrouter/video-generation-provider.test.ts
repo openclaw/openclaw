@@ -583,8 +583,10 @@ describe("openrouter video generation provider", () => {
 
   it("applies distinct HTTP and polling budgets to a pending video", async () => {
     postMock.mockResolvedValue(releasedJson(pendingVideoJob()));
+    for (let attempt = 0; attempt < 120; attempt++) {
+      fetchMock.mockResolvedValueOnce(releasedJson(pendingVideoJob()));
+    }
     fetchMock
-      .mockResolvedValueOnce(releasedJson(pendingVideoJob()))
       .mockResolvedValueOnce(releasedJson(completedVideoJob()))
       .mockResolvedValueOnce(releasedVideo());
     await generateVideo({
@@ -596,7 +598,7 @@ describe("openrouter video generation provider", () => {
       },
     });
     expect(requirePostJsonParams().timeoutMs).toBe(90_000);
-    expect(fetchMock.mock.calls.map((call) => call[2])).toEqual([90_000, 90_000, 90_000]);
+    expect(fetchMock.mock.calls.map((call) => call[2])).toEqual(Array(122).fill(90_000));
     expect(waitMock.mock.calls[0]?.[0].deadline.timeoutMs).toBe(720_000);
   });
 

@@ -30,15 +30,26 @@ const EXISTING_SESSION_NAVIGATION_GRACE_MS =
   EXISTING_SESSION_NAVIGATION_RECHECK_DELAYS_MS.reduce<number>((total, delay) => total + delay, 0) +
   (EXISTING_SESSION_NAVIGATION_RECHECK_DELAYS_MS.at(-1) ?? 0);
 
-export function resolveBrowserNavigationTimeoutMs(timeoutMs?: number): number {
+export function resolveBrowserNavigationTimeoutMs(
+  timeoutMs?: number,
+  operationDefaultMs?: number,
+): number {
   const fallbackMs = resolveTimeoutMs("plugin.browser.navigation", 20_000);
+  const operationMs = operationDefaultMs ?? fallbackMs;
   return Math.min(
-    resolveTimeoutMs("plugin.browser.navigation.max", Math.max(120_000, fallbackMs)),
+    resolveTimeoutMs("plugin.browser.navigation.max", Math.max(120_000, fallbackMs, operationMs)),
     resolveTimerTimeoutMs(
-      timeoutMs,
+      timeoutMs ?? operationMs,
       fallbackMs,
-      resolveTimeoutMs("plugin.browser.navigation.min", Math.min(1_000, fallbackMs)),
+      resolveTimeoutMs("plugin.browser.navigation.min", Math.min(1_000, fallbackMs, operationMs)),
     ),
+  );
+}
+
+export function resolveBrowserOpenTabTimeoutMs(timeoutMs?: number): number {
+  return resolveBrowserNavigationTimeoutMs(
+    timeoutMs,
+    resolveTimeoutMs("plugin.browser.client.open-tab", 30_000),
   );
 }
 

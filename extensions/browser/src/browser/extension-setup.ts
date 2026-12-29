@@ -78,6 +78,7 @@ type SetupOptions = {
 
 export async function observeBrowserExtensionSetup(
   options: Omit<SetupOptions, "cfg"> & {
+    windowsManagementTimeoutMs?: number;
     requireCurrentLaunchContext?: boolean;
     expectedRegistrations?: BrowserExtensionStatus["registrations"];
   },
@@ -89,7 +90,7 @@ export async function observeBrowserExtensionSetup(
 }
 
 async function resolveWindowsSetupSelection(
-  options: SetupOptions,
+  options: SetupOptions & { windowsManagementTimeoutMs: number },
   initial: BrowserExtensionStatus,
   resolved: ReturnType<typeof resolveBrowserConfig>,
 ): Promise<{ observed: BrowserExtensionStatus; profile: string }> {
@@ -193,11 +194,14 @@ async function resolveWindowsSetupSelection(
 export async function runBrowserExtensionSetup(
   input: SetupOptions,
 ): Promise<BrowserExtensionSetupResult> {
-  let options = { ...input, requireCurrentLaunchContext: true };
-  options.signal?.throwIfAborted();
-  const windowsBudget = AbortSignal.timeout(
-    resolveTimeoutMs("plugin.browser.extension.windows-management", 60_000, options.cfg),
+  input.signal?.throwIfAborted();
+  const windowsManagementTimeoutMs = resolveTimeoutMs(
+    "plugin.browser.extension.windows-management",
+    60_000,
+    input.cfg,
   );
+  let options = { ...input, requireCurrentLaunchContext: true, windowsManagementTimeoutMs };
+  const windowsBudget = AbortSignal.timeout(windowsManagementTimeoutMs);
   const windowsSignal = options.signal
     ? AbortSignal.any([options.signal, windowsBudget])
     : windowsBudget;

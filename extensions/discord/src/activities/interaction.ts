@@ -17,6 +17,8 @@ import { getDiscordActivitiesRuntime } from "./runtime.js";
 const REGISTRATION_WIDGET_ID = "AAAAAAAAAAAAAAAAAAAAAA";
 
 const PENDING_LAUNCH_WRITE_BUDGET_MS = 250;
+const DISCORD_INITIAL_RESPONSE_MS = 3_000;
+const LAUNCH_RESPONSE_RESERVE_MS = 1_000;
 
 function createActivityButton(ctx: AgentComponentContext) {
   let pendingLaunchFailureLogged = false;
@@ -58,10 +60,13 @@ function createActivityButton(ctx: AgentComponentContext) {
             logPendingLaunchFailure(error);
             return "failed" as const;
           });
-        const timeoutMs = resolveTimeoutMs(
-          "plugin.discord.activity-pending-launch-write",
-          PENDING_LAUNCH_WRITE_BUDGET_MS,
-          ctx.cfg,
+        const timeoutMs = Math.min(
+          DISCORD_INITIAL_RESPONSE_MS - LAUNCH_RESPONSE_RESERVE_MS,
+          resolveTimeoutMs(
+            "plugin.discord.activity-pending-launch-write",
+            PENDING_LAUNCH_WRITE_BUDGET_MS,
+            ctx.cfg,
+          ),
         );
         const result = await raceWithTimeout(write, timeoutMs, () => "timeout", {
           ref: false,

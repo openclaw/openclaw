@@ -2,7 +2,6 @@ import type { Command } from "commander";
 import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pairing";
 import { mutateConfigFile } from "openclaw/plugin-sdk/config-mutation";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { fingerprint } from "../protocol/index.js";
 import {
   parseReefRelayUrl,
@@ -186,7 +185,8 @@ async function runRegister(
     throw new Error("--guard-provider must be one of: anthropic, openai.");
   }
   const relayUrl = parseReefRelayUrl(options.relay);
-  const legacyStateDir = options.stateDir ?? currentReefConfig()?.stateDir;
+  const existing = currentReefConfig();
+  const legacyStateDir = options.stateDir ?? existing?.stateDir;
   const explicitHandle = options.handle?.toLowerCase();
   const runtime = getReefRuntime();
   const identity = await loadReefIdentityBinding(runtime);
@@ -258,7 +258,7 @@ async function runRegister(
     pinnedModel: options.guardModel ?? guardDefaults.pinnedModel,
     apiKeyEnv: options.guardEnv ?? guardDefaults.apiKeyEnv,
     policyVersion: options.guardPolicy,
-    timeoutMs: Math.min(120_000, Math.max(100, resolveTimeoutMs("plugin.reef.guard", 30_000))),
+    timeoutMs: existing?.guard?.timeoutMs ?? 30_000,
   };
   const provisional = {
     enabled: true,

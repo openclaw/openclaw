@@ -215,6 +215,7 @@ export async function fetchAvatarDataUrl(
   rawUrl: string | undefined,
   fetchImpl: typeof fetch,
   signal?: AbortSignal,
+  timeoutMs = resolveTimeoutMs("plugin.github.preview", 2_000),
 ): Promise<string | undefined> {
   const url = safeAvatarUrl(rawUrl);
   if (!url) {
@@ -231,11 +232,11 @@ export async function fetchAvatarDataUrl(
       avatarCaches.set(fetchImpl, cache);
     }
     const { value } = await racePromiseWithAbortSignal(
-      cache.read(url.href, async () => {
+      cache.read(`${timeoutMs}:${url.href}`, async () => {
         const response = await fetchImpl(url, {
           headers: { Accept: "image/webp,image/png,image/jpeg,image/gif" },
           redirect: "error",
-          signal: AbortSignal.timeout(resolveTimeoutMs("plugin.github.preview", 2_000)),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim();
         if (

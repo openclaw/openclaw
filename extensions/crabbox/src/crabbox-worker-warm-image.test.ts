@@ -382,9 +382,16 @@ it.each([
   { nativeWait: 12_345, roundTrip: 89_111, capture: undefined, expected: 101_456 },
   { nativeWait: 2_800_001, roundTrip: 190_009, capture: undefined, expected: 2_990_010 },
   { nativeWait: 12_345, roundTrip: 89_111, capture: 112_222, expected: 112_222 },
+  {
+    nativeWait: 2_700_000,
+    roundTrip: 2_000,
+    capture: 10_000,
+    expected: 10_000,
+    boundedWait: 8_000,
+  },
 ])(
   "passes the configured deadline to checkpoint create ($expected ms)",
-  async ({ nativeWait, roundTrip, capture, expected }) => {
+  async ({ nativeWait, roundTrip, capture, expected, boundedWait }) => {
     const { provider, calls } = createWarmProvider();
     vi.stubEnv(
       "OPENCLAW_TIMEOUTS",
@@ -396,7 +403,7 @@ it.each([
     );
     await captureWarmImage(provider);
     const create = calls.find(({ argv }) => argv[2] === "create");
-    expect(create?.argv).toContain(`${nativeWait}ms`);
+    expect(create?.argv).toContain(`${boundedWait ?? nativeWait}ms`);
     expect(create?.options.timeoutMs).toBe(expected);
     const scrub = calls.find(({ options }) =>
       options.input?.toString().includes("CRABBOX_SCRUB_NODE_SCRIPT"),
@@ -404,6 +411,15 @@ it.each([
     expect(scrub?.options.timeoutMs).toBe(roundTrip);
   },
 );
+
+it("does not submit a blocking checkpoint when no native wait fits", async () => {
+  vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.crabbox.checkpoint-capture": 10_000 }));
+  const { provider, calls, warn } = createWarmProvider();
+  await captureWarmImage(provider);
+  expect(calls.some(({ argv }) => argv[2] === "create")).toBe(false);
+  expect(warn.mock.calls.flat().join(" ")).toContain("checkpoint-capture");
+  expect((await listCrabboxWarmImages(crabboxState))[0]?.capture).toBeUndefined();
+});
 
 it("recovers enrolled class after restart", async () => {
   const initial = scenario();

@@ -8,6 +8,7 @@ import {
   ToolAuthorizationError,
 } from "openclaw/plugin-sdk/channel-actions";
 import type { AnyAgentTool, OpenClawPluginApi } from "openclaw/plugin-sdk/core";
+import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { safeStat } from "openclaw/plugin-sdk/path-existence-runtime";
 import { mulawToPcm } from "openclaw/plugin-sdk/realtime-voice";
 import { detectBinary } from "openclaw/plugin-sdk/setup-tools";
@@ -27,9 +28,6 @@ const MEOWCALLER_CONNECT_TIMEOUT_MS = 60_000;
 const MEOWCALLER_ANSWER_TIMEOUT_MS = 45_000;
 const CALL_SHUTDOWN_GRACE_MS = 10_000;
 const MAX_AUDIO_DURATION_MS = 60_000;
-const MIN_CALL_WINDOW_MS =
-  MEOWCALLER_CONNECT_TIMEOUT_MS + MEOWCALLER_ANSWER_TIMEOUT_MS + CALL_SHUTDOWN_GRACE_MS;
-const MAX_CALL_WINDOW_MS = MIN_CALL_WINDOW_MS + MAX_AUDIO_DURATION_MS;
 const MAX_MESSAGE_LENGTH = 4_000;
 const MAX_COMMAND_OUTPUT_BYTES = 64 * 1024;
 const MEOWCALLER_MAX_DURATION = "65s";
@@ -197,14 +195,14 @@ export function registerWhatsAppCallTool(api: OpenClawPluginApi): void {
             if (audioDurationMs > MAX_AUDIO_DURATION_MS) {
               throw new Error("TTS audio exceeds the 60-second WhatsApp call limit");
             }
+            const callOverheadMs =
+              MEOWCALLER_CONNECT_TIMEOUT_MS + CALL_SHUTDOWN_GRACE_MS + answerTimeoutSeconds * 1_000;
             const callWindowMs = Math.min(
-              MAX_CALL_WINDOW_MS,
+              MAX_TIMER_TIMEOUT_MS,
+              callOverheadMs + MAX_AUDIO_DURATION_MS,
               resolveTimeoutMs(
                 "plugin.whatsapp.call.command",
-                Math.ceil(audioDurationMs) +
-                  MEOWCALLER_CONNECT_TIMEOUT_MS +
-                  CALL_SHUTDOWN_GRACE_MS +
-                  answerTimeoutSeconds * 1_000,
+                Math.ceil(audioDurationMs) + callOverheadMs,
                 cfg,
               ),
             );

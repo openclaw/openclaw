@@ -318,6 +318,27 @@ describe("pw-session createPageViaPlaywright navigation guard", () => {
     expect(route.abort).toHaveBeenCalledTimes(1);
     expect(f.pageClose).not.toHaveBeenCalled();
   });
+  it.each([
+    { open: undefined, explicit: undefined, max: undefined, expected: 30_000 },
+    { open: undefined, explicit: 180_000, max: undefined, expected: 120_000 },
+    { open: 750, explicit: undefined, max: undefined, expected: 750 },
+    { open: 180_000, explicit: undefined, max: undefined, expected: 180_000 },
+    { open: 180_000, explicit: 150_000, max: undefined, expected: 150_000 },
+    { open: 180_000, explicit: undefined, max: 80_000, expected: 80_000 },
+  ])(
+    "opens with navigation budget $expected ms (open=$open, caller=$explicit, max=$max)",
+    async ({ open, explicit, max, expected }) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.browser.client.open-tab": open,
+          "plugin.browser.navigation.max": max,
+        }),
+      );
+      await create({ timeoutMs: explicit });
+      expect(f.pageGoto).toHaveBeenCalledExactlyOnceWith(publicUrl, { timeout: expected });
+    },
+  );
   it("opens a slow page within the requested navigation budget", async () => {
     f.pageGoto.mockImplementationOnce(async (_url, options) => {
       const { timeout } = options as { timeout: number };

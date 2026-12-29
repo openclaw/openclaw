@@ -379,6 +379,25 @@ it.each(["failure", "cancellation"])(
   },
 );
 
+it.each([
+  [undefined, 600],
+  [7, 7],
+  [650, 650],
+] as const)(
+  "uses the image setting %s for both verification and the installed route",
+  async (timeoutSeconds, expected) => {
+    const describeImage = vi.spyOn(registeredMedia, "describeImage");
+    ctx.config.timeouts = { "plugin.llama-cpp.image-inference": 1_250 };
+    ctx.config.tools = { media: { image: { timeoutSeconds } } };
+    const { configPatch: patch } = await unchangedSetup(ctx);
+    expect(describeImage.mock.calls.map(([request]) => request.timeoutMs)).toEqual([
+      expected * 1000,
+      expected * 1000,
+    ]);
+    expect(patch?.tools?.media?.image?.timeoutSeconds).toBe(expected);
+  },
+);
+
 it("preserves chat defaults, inventory, embeddings, provider settings and audio/video routes", async () => {
   const describeImage = vi.spyOn(registeredMedia, "describeImage");
   const provider = managedProvider();
@@ -422,6 +441,7 @@ it("preserves chat defaults, inventory, embeddings, provider settings and audio/
     localService: { env: { CUSTOM_SETTING: "retained" }, cwd: root },
   });
   expect(patch?.memory).toBeUndefined();
+  expect(patch?.tools?.media?.image?.timeoutSeconds).toBe(650);
   expect(patch?.agents?.defaults?.imageModel).toEqual({
     primary: "llama-cpp/smolvlm2-2.2b-instruct-q4_k_m",
     fallbacks: [],

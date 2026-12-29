@@ -2342,12 +2342,54 @@ describe("active-memory plugin", () => {
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
   });
 
-  it("preserves recall settlement time after near-limit preflight latency", async () => {
+  it("applies refreshed hook limits across preflight and recall without re-registering", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    configFile.timeouts = { "plugin.active-memory.before-prompt-hook": 800 };
+    vi.spyOn(api.runtime.state, "openKeyedStore").mockReturnValue({
+      lookup: async () =>
+        await new Promise<undefined>((resolve) => {
+          setTimeout(() => resolve(undefined), 500);
+        }),
+    });
+    const started = createDeferred<void>();
+    mockRun(() => {
+      started.resolve();
+      return new Promise<never>(() => {});
+    });
+    const completed = vi.fn();
+    const result = runRecall("agent:main:live-deadline").then(completed);
+    await vi.advanceTimersByTimeAsync(500);
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(299);
+    expect(completed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(completed).toHaveBeenCalledExactlyOnceWith(undefined);
+    await result;
+  });
+
+  it("allows a longer preflight after registration without the old host cutoff", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    configFile.timeouts = { "plugin.active-memory.preflight": 180_000 };
+    const pending = createDeferred<undefined>();
+    vi.spyOn(api.runtime.state, "openKeyedStore").mockReturnValue({
+      lookup: () => pending.promise,
+    });
+    const completed = vi.fn();
+    const result = runRecall("agent:main:long-preflight").then(completed);
+    await vi.advanceTimersByTimeAsync(179_999);
+    expect(completed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(completed).toHaveBeenCalledExactlyOnceWith(undefined);
+    pending.resolve(undefined);
+    await result;
     expect(api.on).toHaveBeenCalledWith(
       "before_prompt_build",
       expect.any(Function),
-      expect.objectContaining({ timeoutMs: 153_000 }),
+      expect.objectContaining({ timeoutMs: 2_147_000_000, requiresToolAuthority: true }),
     );
+  });
+
+  it("preserves recall settlement time after near-limit preflight latency", async () => {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     api.pluginConfig = {
       agents: ["main"],

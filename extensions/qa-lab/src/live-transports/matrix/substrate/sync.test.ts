@@ -72,7 +72,9 @@ describe("matrix sync helpers", () => {
     [undefined, undefined, 60_000, 10_000, 15_000],
     [40_000, 9_000, 60_000, 40_000, 49_000],
     [500, 200, 60_000, 500, 700],
-    [40_000, 100, 15, 15, 15],
+    [undefined, undefined, 1_000, 500, 1_000],
+    [40_000, 100, 15, 7, 15],
+    [40_000, 100, 1_000, 900, 1_000],
   ] as const)(
     "propagates the sync budget (poll %s, response grace %s, caller %s)",
     async (pollMs, graceMs, callerMs, expectedQueryMs, expectedRequestMs) => {

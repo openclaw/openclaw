@@ -1,7 +1,6 @@
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
 import type { OpenClawConfig, WizardPrompter } from "openclaw/plugin-sdk/core";
 import { patchTopLevelChannelConfigSection } from "openclaw/plugin-sdk/setup";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { fingerprint } from "../protocol/index.js";
 import {
   OpenAiOAuthProfileIdSchema,
@@ -255,6 +254,7 @@ export const reefSetupWizard = {
       message: "Guard policy version",
       initialValue: "reef-v1",
     });
+    const timeoutMs = cfg.channels?.reef?.guard?.timeoutMs;
     const guard =
       authMode === "oauth"
         ? {
@@ -263,21 +263,9 @@ export const reefSetupWizard = {
             authProfileId,
             pinnedModel,
             policyVersion,
-            timeoutMs: Math.min(
-              120_000,
-              Math.max(100, resolveTimeoutMs("plugin.reef.guard", 120_000)),
-            ),
+            timeoutMs: timeoutMs ?? 120_000,
           }
-        : {
-            provider,
-            pinnedModel,
-            apiKeyEnv,
-            policyVersion,
-            timeoutMs: Math.min(
-              120_000,
-              Math.max(100, resolveTimeoutMs("plugin.reef.guard", 30_000)),
-            ),
-          };
+        : { provider, pinnedModel, apiKeyEnv, policyVersion, timeoutMs: timeoutMs ?? 30_000 };
     const reef: ReefChannelConfig = ReefChannelConfigSchema.parse({
       relayUrl,
       handle,

@@ -132,6 +132,7 @@ The wizard writes both the guard selection and the host LLM authorization it nee
 Before rolling back to an OpenClaw version without Reef OAuth support, restore this configuration and remove `authMode` and `authProfileId`; older versions reject those fields.
 
 - `relayUrl` must be an HTTP(S) origin without a path, query, credentials, or fragment.
+- `channels.reef.guard.timeoutMs` controls how long to wait for classification (100 to 120,000 ms). Setup keeps a saved value or starts at 30,000 ms for an API key and 120,000 ms for OAuth.
 - `pinnedModel` must be an immutable model id: a dated snapshot, or one of `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-6.1-sol`. Floating aliases are rejected, and the guard refuses to proceed if the provider reports a different model or none.
 - `apiKeyEnv` names an environment variable visible to the Gateway process.
 - If the guard provider fails, sends fail immediately. Inbound messages wait at the relay and are retried, not rejected.

@@ -94,15 +94,23 @@ async function waitForTransportReady(
 async function waitForConfigRestartSettle(
   env: Pick<QaSuiteRuntimeEnv, "gateway" | "transport"> & QaSuiteTimeoutEnv,
   restartDelayMs = 1_000,
-  timeoutMs = resolveTimeoutMs("plugin.qa-lab.config-restart-settle", 60_000, env.cfg),
+  budget?: number | { mutationTimeoutMs: number },
   settleBufferMs = 750,
 ) {
+  const timeoutMs =
+    typeof budget === "number"
+      ? budget
+      : resolveTimeoutMs(
+          "plugin.qa-lab.config-restart-settle",
+          budget?.mutationTimeoutMs ?? 60_000,
+          env.cfg,
+        );
   const startedAt = Date.now();
   const deadline = startedAt + timeoutMs;
   const readyAfterMs = restartDelayMs + settleBufferMs;
   let lastHealthError: unknown = null;
 
-  if (restartDelayMs >= timeoutMs) {
+  if (typeof budget === "object" && restartDelayMs >= budget.mutationTimeoutMs) {
     await waitForGatewayHealthy(env, timeoutMs);
     await waitForTransportReady(env, Math.max(1, deadline - Date.now()));
     return;
@@ -279,7 +287,7 @@ async function runConfigMutation(params: {
   await waitForConfigRestartSettle(
     params.env,
     restartDelayMs,
-    timeoutMs,
+    { mutationTimeoutMs: timeoutMs },
     params.restartSettleBufferMs,
   );
   return result;

@@ -218,6 +218,31 @@ describe("sendMediaFeishu msg_type routing", () => {
     },
   );
 
+  it.each([
+    [undefined, 120_000],
+    [3_000, 3_000],
+    [165_000, 165_000],
+  ] as const)(
+    "isolates the media budget %s from ordinary account and environment timeouts",
+    async (configured, expected) => {
+      resolveFeishuAccountMock.mockReturnValue({ ...account, config: { httpTimeoutMs: 1_000 } });
+      vi.stubEnv("OPENCLAW_FEISHU_HTTP_TIMEOUT_MS", "2000");
+      try {
+        await sendMediaFeishu({
+          to: "ou_target",
+          mediaUrl: "https://example.test/file.pdf",
+          cfg:
+            configured === undefined
+              ? {}
+              : { timeouts: { "plugin.feishu.media-http": configured } },
+        });
+        expect(createFeishuClientMock.mock.calls[0]?.[1]).toBe(expected);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("rejects images exceeding the platform image-upload limit before contacting Feishu", async () => {
     const oversizedImage = Buffer.alloc(10 * 1024 * 1024 + 1);
     validPngImage.copy(oversizedImage);

@@ -37,7 +37,7 @@ function launcher(result: { status: number; stdout?: string; stderr?: string }) 
     },
     rmSync: vi.fn(),
   };
-  const run = vi.fn(() => result);
+  const run = vi.fn((_program: string, _args: string[], _options: { timeout: number }) => result);
   const dependencies: Record<string, unknown> = {
     "node:fs": mockFs,
     "node:path": path.win32,
@@ -49,15 +49,69 @@ function launcher(result: { status: number; stdout?: string; stderr?: string }) 
 ({ launch: launchWindowsDesktopNode })`,
     {
       Buffer,
+      Date,
       require: (name: string) => dependencies[name] ?? require(name),
     },
   ) as {
     launch: (input: typeof options) => Promise<typeof identity>;
   };
-  return { ...runtime, fs: mockFs, source: () => source };
+  return { ...runtime, fs: mockFs, run, source: () => source };
 }
 
 describe("Windows desktop node service handoff", () => {
+  it.each([
+    { shell: 30_000, cancel: 10_000 },
+    { shell: 130_000, cancel: 15_000 },
+    { shell: undefined, cancel: 10_000 },
+  ])(
+    "reserves cancellation time inside the $shell ms PowerShell deadline",
+    async ({ shell, cancel }) => {
+      const now = 1_800_000_000_000;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({
+          "plugin.crabbox.windows-desktop-powershell": shell,
+          "plugin.crabbox.windows-desktop-launch-cancel": cancel,
+        }),
+      );
+      try {
+        const runtime = launcher({ status: 0, stdout: JSON.stringify(identity) });
+        await expect(runtime.launch(options)).resolves.toEqual(identity);
+        const budget = shell ?? 95_000;
+        expect(runtime.run.mock.calls[0]?.[2].timeout).toBe(budget);
+        const launchWait = Number(
+          runtime
+            .source()
+            .match(/\$deadline = \[DateTime\]::UtcNow.AddMilliseconds\((\d+)\)/u)?.[1],
+        );
+        expect(launchWait).toBe(45_000);
+        const cutoff = runtime.source().match(/FromUnixTimeMilliseconds\((\d+)\)/u)?.[1];
+        const cancelAt = Math.min(now + launchWait, cutoff ? Number(cutoff) : Infinity);
+        expect(cancelAt).toBeGreaterThan(now);
+        expect(cancelAt + cancel).toBeLessThanOrEqual(now + budget);
+        expect(runtime.source()).toContain(`AddMilliseconds(${cancel})`);
+      } finally {
+        clock.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("does not hand off a launch when even cancellation would exceed the PowerShell timeout", async () => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "plugin.crabbox.windows-desktop-powershell": 5_000 }),
+    );
+    try {
+      const runtime = launcher({ status: 0, stdout: JSON.stringify(identity) });
+      await expect(runtime.launch(options)).rejects.toThrow("cancellation");
+      expect(runtime.run).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("delivers literal replacement tokens and apostrophes to the generated node process", async () => {
     const literal = "$& $` $' worker's";
     const requested = {

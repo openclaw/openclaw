@@ -89,6 +89,8 @@ Keep normal gateway authentication enabled. Only the `/discord/activity` prefix 
 
 Widget HTML can be up to 48 KiB. The button is always labeled **Open widget**.
 
+When someone clicks **Open widget**, OpenClaw waits up to 250 ms to record the launch before replying. Set `timeouts["plugin.discord.activity-pending-launch-write"]` in milliseconds to adjust that wait. OpenClaw caps it at 2,000 ms to leave time for the reply within Discord’s three-second window.
+
 ## Security model
 
 - Users sign in with Discord OAuth. Discord must confirm that the user is in the Activity, and the Activity must run in the channel where the widget was posted.

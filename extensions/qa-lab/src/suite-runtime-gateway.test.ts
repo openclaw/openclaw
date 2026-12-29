@@ -357,6 +357,54 @@ describe("qa suite gateway helpers", () => {
     });
   });
 
+  it("does not accept pre-restart health when a scheduled restart outlasts the settle budget", async () => {
+    useFakePromiseTimers();
+    mockHealthyResponse();
+    env.cfg = { timeouts: { "plugin.qa-lab.config-restart-settle": 250 } };
+    const patching = patchConfig({
+      env,
+      patch: { tools: { deny: ["read"] } },
+      restartDelayMs: 500,
+      restartSettleBufferMs: 0,
+    });
+    await Promise.all([
+      expect(patching).rejects.toThrow(
+        "timed out after 250ms waiting for config restart readiness",
+      ),
+      vi.advanceTimersByTimeAsync(500),
+    ]);
+    expect(waitReady).not.toHaveBeenCalled();
+  });
+
+  it("can wait for post-restart health beyond the mutation RPC budget", async () => {
+    useFakePromiseTimers();
+    const started = Date.now();
+    fetchWithSsrFGuardMock.mockImplementation(async () => ({
+      response: { ok: Date.now() - started >= 2_000 },
+      release: async () => {},
+    }));
+    env.cfg = {
+      timeouts: {
+        "plugin.qa-lab.config-mutation": 1_000,
+        "plugin.qa-lab.config-restart-settle": 4_000,
+      },
+    };
+    const patching = patchConfig({
+      env,
+      patch: { tools: { deny: ["read"] } },
+      restartDelayMs: 500,
+      restartSettleBufferMs: 0,
+    });
+    await Promise.all([
+      expect(patching).resolves.toEqual({ ok: true }),
+      vi.advanceTimersByTimeAsync(4_000),
+    ]);
+    expect(gatewayCall).toHaveBeenCalledWith("config.patch", expect.anything(), {
+      timeoutMs: 1_000,
+    });
+    expect(waitReady).toHaveBeenCalledOnce();
+  });
+
   it("keeps polling gateway health instead of sleeping blindly through restart settle", async () => {
     vi.useFakeTimers();
     mockHealthyResponse();

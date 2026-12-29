@@ -2,16 +2,14 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { leaseRunArgs } from "./crabbox-worker-command.js";
 import {
   resolveCrabboxWarmImageProfileKey,
   type parseCrabboxProfile,
 } from "./crabbox-worker-profile.js";
 import {
-  resolveCrabboxCheckpointCaptureTimeoutMs,
+  resolveCrabboxCheckpointCaptureBudget,
   resolveCrabboxWarmImageCommandRoundTripTimeoutMs,
-  WARM_IMAGE_NATIVE_WAIT_TIMEOUT_MS,
 } from "./crabbox-worker-timeouts.js";
 import {
   CrabboxCheckpointCreateError,
@@ -236,6 +234,14 @@ export function createCrabboxWarmImageCapture(dependencies: {
           !existing.image &&
           !existing.previous,
         );
+        const { captureMs, nativeWaitMs, blockingWaitMs } = resolveCrabboxCheckpointCaptureBudget(
+          context.provider,
+        );
+        if (!nonBlocking && blockingWaitMs <= 0) {
+          throw new Error(
+            "Crabbox checkpoint-capture timeout leaves no native wait after command round-trip and source lifecycle time",
+          );
+        }
         const now = Date.now();
         assertCurrent(context);
         claimed = await openStore().update(key, (current) => {
@@ -317,10 +323,6 @@ export function createCrabboxWarmImageCapture(dependencies: {
           await clearCrabboxWarmImageCapture(openStore(), key, captureId);
           return;
         }
-        const nativeWaitMs = resolveTimeoutMs(
-          "plugin.crabbox.warm-image-native-wait",
-          WARM_IMAGE_NATIVE_WAIT_TIMEOUT_MS,
-        );
         const { captureEstablished, ...created } = parseCreatedCheckpoint(
           await checkpointCommand(
             context,
@@ -336,12 +338,12 @@ export function createCrabboxWarmImageCapture(dependencies: {
               "native",
               ...(nonBlocking
                 ? ["--wait=false"]
-                : ["--wait", "--wait-timeout", `${nativeWaitMs}ms`]),
+                : ["--wait", "--wait-timeout", `${blockingWaitMs}ms`]),
               "--json",
               ...(["azure", "daytona"].includes(context.provider) ? ["--no-reboot=false"] : []),
               ...(context.provider === "machine0" ? ["--strategy", "image"] : []),
             ],
-            resolveCrabboxCheckpointCaptureTimeoutMs(context.provider),
+            captureMs,
           ),
           context.id,
         );

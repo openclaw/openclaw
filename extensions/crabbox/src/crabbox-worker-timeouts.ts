@@ -30,7 +30,7 @@ export const CRABBOX_HEARTBEAT_TIMEOUT_MS = 150_000;
 export const CRABBOX_MACHINE_CATALOG_TIMEOUT_MS = 5_000;
 export const WARM_IMAGE_COMMAND_TIMEOUT_MS = 60_000;
 export const WARM_IMAGE_COMMAND_ROUND_TRIP_TIMEOUT_MS = 180_000;
-export const WARM_IMAGE_NATIVE_WAIT_TIMEOUT_MS = 45 * 60_000;
+const WARM_IMAGE_NATIVE_WAIT_TIMEOUT_MS = 45 * 60_000;
 
 export const CRABBOX_SETUP_TIMEOUT_MS = 15 * 60_000;
 const CRABBOX_NODE_ENROLLMENT_TIMEOUT_FLOOR_MS = 15 * 60_000;
@@ -80,13 +80,19 @@ function resolveCrabboxWarmImageNativeWaitMs(): number {
   );
 }
 
-export function resolveCrabboxCheckpointCaptureTimeoutMs(provider: string): number {
-  return resolveTimeoutMs(
+export function resolveCrabboxCheckpointCaptureBudget(provider: string) {
+  const nativeWaitMs = resolveCrabboxWarmImageNativeWaitMs();
+  const overheadMs =
+    resolveCrabboxWarmImageCommandRoundTripTimeoutMs() + checkpointSourceLifecycleMs(provider);
+  const captureMs = resolveTimeoutMs(
     "plugin.crabbox.checkpoint-capture",
-    resolveCrabboxWarmImageCommandRoundTripTimeoutMs() +
-      resolveCrabboxWarmImageNativeWaitMs() +
-      checkpointSourceLifecycleMs(provider),
+    overheadMs + nativeWaitMs,
   );
+  return {
+    captureMs,
+    nativeWaitMs,
+    blockingWaitMs: Math.min(nativeWaitMs, captureMs - overheadMs),
+  };
 }
 
 export function requiredCrabboxCaptureSourceWindowMs(
@@ -106,7 +112,7 @@ export function requiredCrabboxCaptureSourceWindowMs(
     roundTrip +
     Math.max(
       roundTrip + nativeWait + checkpointSourceLifecycleMs(provider),
-      resolveCrabboxCheckpointCaptureTimeoutMs(provider),
+      resolveCrabboxCheckpointCaptureBudget(provider).captureMs,
     )
   );
 }
@@ -126,7 +132,7 @@ export function resolveCrabboxWarmImageCaptureTimeoutMs(provider: string): numbe
       resolveCrabboxSetupTimeoutMs() +
       5 * resolveCrabboxWarmImageCommandTimeoutMs() +
       resolveCrabboxWarmImageCommandRoundTripTimeoutMs() +
-      resolveCrabboxCheckpointCaptureTimeoutMs(provider) +
+      resolveCrabboxCheckpointCaptureBudget(provider).captureMs +
       7 * CRABBOX_COMMAND_SETTLEMENT_TIMEOUT_MS,
   );
 }

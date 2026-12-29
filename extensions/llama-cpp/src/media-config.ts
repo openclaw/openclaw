@@ -6,7 +6,6 @@ import {
   isRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export type LlamaCppMediaTask = "ocr" | "vision";
 
@@ -17,12 +16,10 @@ export const LLAMA_CPP_MEDIA_TIMEOUT_MS = 600_000;
 
 export function resolveLlamaCppImageTimeoutMs(config: OpenClawConfig): number {
   const seconds = config.tools?.media?.image?.timeoutSeconds;
-  return seconds === undefined
-    ? resolveTimeoutMs("plugin.llama-cpp.image-inference", LLAMA_CPP_MEDIA_TIMEOUT_MS, config)
-    : Math.min(
-        (asPositiveSafeInteger(seconds) ?? LLAMA_CPP_MEDIA_TIMEOUT_MS / 1000) * 1000,
-        2_147_483_647,
-      );
+  return Math.min(
+    (asPositiveSafeInteger(seconds) ?? LLAMA_CPP_MEDIA_TIMEOUT_MS / 1000) * 1000,
+    2_147_483_647,
+  );
 }
 
 export function isManagedLlamaCppMediaProvider(provider: ModelProviderConfig | undefined): boolean {

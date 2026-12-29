@@ -31,18 +31,20 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
     const workerUrl = resolveRuntimeWorkerUrl(
       createPluginRuntimeProcessEntrypoint("openAiRealtimeSocket", import.meta.url),
     );
+    const socketCloseTimeoutMs = resolveTimeoutMs("plugin.openai.quicksilver-socket-close", 1_000);
     const worker = createCpuTrackedWorker(workerUrl, {
       workerData: {
         url,
         options: { headers: options.headers, maxPayload: options.maxPayload },
         ...media,
-        socketCloseTimeoutMs: resolveTimeoutMs("plugin.openai.quicksilver-socket-close", 1_000),
+        socketCloseTimeoutMs,
       },
       execArgv: resolveRuntimeWorkerArgv(workerUrl).slice(0, -1),
     });
     return new OpenAIQuicksilverWorkerSocket(
       worker,
       callbacks,
+      socketCloseTimeoutMs,
       media.audioFormat?.encoding === "g711_ulaw",
     );
   }
@@ -65,6 +67,7 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
   private constructor(
     private readonly worker: Worker,
     private readonly callbacks: QuicksilverSocketCallbacks,
+    private readonly socketCloseTimeoutMs: number,
     private readonly telephony: boolean,
   ) {
     super();
@@ -166,7 +169,10 @@ export class OpenAIQuicksilverWorkerSocket extends EventEmitter implements Quick
       () => {
         void this.worker.terminate();
       },
-      resolveTimeoutMs("plugin.openai.quicksilver-worker-close", 2_000),
+      resolveTimeoutMs(
+        "plugin.openai.quicksilver-worker-close",
+        Math.max(2_000, this.socketCloseTimeoutMs + 1_000),
+      ),
     );
     this.closeTimer.unref();
   }

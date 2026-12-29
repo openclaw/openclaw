@@ -88,18 +88,13 @@ async function pollMatrixQaRoomObserver(
   }
 
   params.roomObserver.pollPromise = (async () => {
+    const responseGraceMs = resolveTimeoutMs("plugin.qa-lab.matrix.sync.response-grace", 5_000);
     const pollTimeoutMs = Math.min(
       resolveTimeoutMs("plugin.qa-lab.matrix.sync.long-poll", 10_000),
-      params.timeoutMs,
+      Math.max(Math.floor(params.timeoutMs / 2), params.timeoutMs - responseGraceMs),
     );
     const deadlineSignal = AbortSignal.timeout(
-      Math.min(
-        params.timeoutMs,
-        addSafeTimeoutDelayGraceMs(
-          pollTimeoutMs,
-          resolveTimeoutMs("plugin.qa-lab.matrix.sync.response-grace", 5_000),
-        ),
-      ),
+      Math.min(params.timeoutMs, addSafeTimeoutDelayGraceMs(pollTimeoutMs, responseGraceMs)),
     );
     let response;
     try {

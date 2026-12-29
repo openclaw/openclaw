@@ -210,25 +210,6 @@ export default definePluginEntry({
       },
     });
 
-    const hookMaximumMs = Math.min(
-      MAX_TIMER_TIMEOUT_MS,
-      Math.max(
-        MAX_TIMEOUT_MS,
-        resolveTimeoutMs("plugin.active-memory.recall", MAX_TIMEOUT_MS, initialConfig),
-      ) +
-        MAX_SETUP_GRACE_TIMEOUT_MS +
-        hookRecoveryGraceMs(initialConfig) +
-        resolveTimeoutMs(
-          "plugin.active-memory.preflight",
-          hookRecoveryGraceMs(initialConfig),
-          initialConfig,
-        ),
-    );
-    const beforePromptBuildTimeoutMs = resolveTimeoutMs(
-      "plugin.active-memory.before-prompt-hook",
-      hookMaximumMs,
-      initialConfig,
-    );
     const logRecallSkipped = (reason: string) => {
       api.logger.info?.(`active-memory: recall skipped reason=${reason}`);
     };
@@ -253,35 +234,31 @@ export default definePluginEntry({
                 modelId: ctx.modelId,
               })
             : { provider: ctx.modelProviderId, model: ctx.modelId }) ?? {};
-        const cliDispatchEligibility =
-          await api.runtime.agent.resolveCliBackendDispatchEligibilityAsync({
-            provider: timeoutModelRef.provider,
-            model: timeoutModelRef.model,
-            config: liveConfig,
-            ...(timeoutAgentId
-              ? {
-                  agentId: timeoutAgentId,
-                  agentDir: resolveAgentDir(liveConfig, timeoutAgentId),
-                  workspaceDir: resolveAgentWorkspaceDir(liveConfig, timeoutAgentId),
-                }
-              : {}),
-          });
-        const invocationConfig = applyCliRuntimeRecallTimeoutDefault(
-          config,
-          cliDispatchEligibility !== undefined,
+        const currentConfig = config;
+        const recoveryGraceMs = hookRecoveryGraceMs(liveConfig);
+        const preflightMs = resolveTimeoutMs(
+          "plugin.active-memory.preflight",
+          recoveryGraceMs,
           liveConfig,
         );
-        const authorityAllowedRecallTools = invocationConfig.toolsAllow.filter((toolName) =>
-          toolAuthority.allows(toolName),
-        );
-        const recoveryGraceMs = hookRecoveryGraceMs(liveConfig);
-        const liveRecallTimeoutMs = Math.min(
+        const hookMaximumMs = Math.min(
           MAX_TIMER_TIMEOUT_MS,
-          invocationConfig.timeoutMs + invocationConfig.setupGraceTimeoutMs + recoveryGraceMs,
+          Math.max(
+            MAX_TIMEOUT_MS,
+            resolveTimeoutMs("plugin.active-memory.recall", MAX_TIMEOUT_MS, liveConfig),
+          ) +
+            MAX_SETUP_GRACE_TIMEOUT_MS +
+            recoveryGraceMs +
+            preflightMs,
         );
+        const hookEndsAt =
+          performance.now() +
+          resolveTimeoutMs("plugin.active-memory.before-prompt-hook", hookMaximumMs, liveConfig);
         const deadlineController = new AbortController();
         const hookDeadline = createActiveMemoryHookDeadline();
-        const armHookDeadline = (timeoutMs: number, phase: "preflight" | "recall") => {
+        const armHookDeadline = (phaseBudgetMs: number, phase: "preflight" | "recall") => {
+          const remainingMs = Math.max(1, Math.ceil(hookEndsAt - performance.now()));
+          const timeoutMs = Math.min(phaseBudgetMs, remainingMs);
           hookDeadline.arm(timeoutMs, () => {
             deadlineController.abort(
               new Error(`active-memory ${phase} timeout after ${timeoutMs}ms`),
@@ -291,13 +268,36 @@ export default definePluginEntry({
             );
           });
         };
-        armHookDeadline(
-          resolveTimeoutMs("plugin.active-memory.preflight", recoveryGraceMs, liveConfig),
-          "preflight",
-        );
+        armHookDeadline(preflightMs, "preflight");
         const handlerPromise = (async () => {
           try {
-            const resolvedAgentId = resolveStatusUpdateAgentId(ctx);
+            const cliDispatchEligibility =
+              await api.runtime.agent.resolveCliBackendDispatchEligibilityAsync({
+                provider: timeoutModelRef.provider,
+                model: timeoutModelRef.model,
+                config: liveConfig,
+                ...(timeoutAgentId
+                  ? {
+                      agentId: timeoutAgentId,
+                      agentDir: resolveAgentDir(liveConfig, timeoutAgentId),
+                      workspaceDir: resolveAgentWorkspaceDir(liveConfig, timeoutAgentId),
+                    }
+                  : {}),
+              });
+            deadlineController.signal.throwIfAborted();
+            const invocationConfig = applyCliRuntimeRecallTimeoutDefault(
+              currentConfig,
+              cliDispatchEligibility !== undefined,
+              liveConfig,
+            );
+            const authorityAllowedRecallTools = invocationConfig.toolsAllow.filter((toolName) =>
+              toolAuthority.allows(toolName),
+            );
+            const liveRecallTimeoutMs = Math.min(
+              MAX_TIMER_TIMEOUT_MS,
+              invocationConfig.timeoutMs + invocationConfig.setupGraceTimeoutMs + recoveryGraceMs,
+            );
+            const resolvedAgentId = timeoutAgentId;
             const storePath = api.runtime.agent.session.resolveStorePath(
               liveConfig.session?.store,
               {
@@ -638,7 +638,7 @@ export default definePluginEntry({
           hookDeadline.stop();
         }
       },
-      { timeoutMs: beforePromptBuildTimeoutMs, requiresToolAuthority: true },
+      { timeoutMs: MAX_TIMER_TIMEOUT_MS, requiresToolAuthority: true },
     );
     api.on("agent_end", (event, ctx) => {
       const runId = event.runId ?? ctx.runId;

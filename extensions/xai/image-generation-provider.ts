@@ -78,9 +78,6 @@ export function buildXaiImageGenerationProvider(): ImageGenerationProvider {
       defaultBaseUrl: XAI_BASE_URL,
       resolveAllowPrivateNetwork: ({ providerConfig }) =>
         providerConfig?.request?.allowPrivateNetwork === true,
-      get defaultTimeoutMs() {
-        return resolveTimeoutMs("plugin.xai.image-generation", XAI_IMAGE_DEFAULT_TIMEOUT_MS);
-      },
       buildGenerateRequest: buildRequest,
       buildEditRequest: buildRequest,
       missingApiKeyError: "xAI API key missing",
@@ -89,5 +86,15 @@ export function buildXaiImageGenerationProvider(): ImageGenerationProvider {
         edit: "xAI image edit failed",
       },
     });
-  return Object.assign(metadata, { generateImage, isConfigured, isConfiguredAsync });
+  return Object.assign(metadata, {
+    generateImage: (req: Parameters<typeof generateImage>[0]) =>
+      generateImage({
+        ...req,
+        timeoutMs:
+          req.timeoutMs ??
+          resolveTimeoutMs("plugin.xai.image-generation", XAI_IMAGE_DEFAULT_TIMEOUT_MS, req.cfg),
+      }),
+    isConfigured,
+    isConfiguredAsync,
+  });
 }

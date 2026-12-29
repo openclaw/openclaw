@@ -11,6 +11,7 @@ import {
   resolveProbeTransport,
   type TelegramProbeOptions,
 } from "./probe.js";
+import { resolveTelegramLongPollTimeoutSeconds } from "./request-timeouts.js";
 
 const t = createSetupTranslator();
 const UPDATE_BATCH_LIMIT = 100;
@@ -75,9 +76,10 @@ export async function linkTelegramOwner(params: {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          timeout: Math.min(
-            Math.max(0, Math.floor(timeoutMs / 1000)),
+          timeout: resolveTelegramLongPollTimeoutSeconds(
             resolveTimeoutSeconds("plugin.telegram.owner-link-long-poll", 5, connection.cfg),
+            connection.cfg,
+            timeoutMs,
           ),
           limit: UPDATE_BATCH_LIMIT,
         }),

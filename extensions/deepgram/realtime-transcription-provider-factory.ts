@@ -332,7 +332,7 @@ export function buildDeepgramRealtimeTranscriptionProvider({
                 transport.closeNow();
               }
             },
-            Math.max(1, closeTimeoutMs - 100),
+            closeTimeoutMs - Math.min(100, Math.floor(closeTimeoutMs / 2)),
           );
           transport.sendJson({ type: "Finalize" });
         },

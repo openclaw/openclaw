@@ -102,6 +102,7 @@ export async function installChromeExtensionBootstrap(params: {
   pluginRoot: string;
   waitMs?: number;
   cfg?: Parameters<typeof resolveTimeoutMs>[2];
+  windowsManagementTimeoutMs?: number;
   requestStoreInstall?: boolean;
   onProgress?: (message: string) => void;
   signal?: AbortSignal;
@@ -139,6 +140,7 @@ export async function installChromeExtensionBootstrap(params: {
     const { installWindowsNativeHost } = await import("./extension-windows-host.js");
     const windows = await installWindowsNativeHost({
       ...params,
+      timeoutMs: params.windowsManagementTimeoutMs,
       executable: params.nativeHostExecutable,
       extensionIds: predictedIds,
     });
@@ -243,6 +245,7 @@ export async function browserExtensionStatus(params: {
   nativeHostExecutable?: string;
   browserProfile?: string;
   signal?: AbortSignal;
+  windowsManagementTimeoutMs?: number;
   windowsObservation?: import("./extension-windows-host.js").WindowsHostProjection;
   requireCurrentLaunchContext?: boolean;
 }): Promise<BrowserExtensionStatus> {
@@ -271,6 +274,7 @@ export async function browserExtensionStatus(params: {
         ).inspectWindowsNativeHosts({
           pluginRoot: params.pluginRoot,
           executable: params.nativeHostExecutable,
+          timeoutMs: params.windowsManagementTimeoutMs,
           extensionIds: predictedIds,
           browserProfile: params.browserProfile,
           signal: params.signal,

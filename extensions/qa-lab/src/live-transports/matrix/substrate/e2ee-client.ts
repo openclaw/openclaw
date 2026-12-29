@@ -132,10 +132,10 @@ async function createMatrixQaE2eeMatrixClient(params: MatrixQaE2eeClientParams) 
       deviceId: params.deviceId,
       encryption: true,
       idbSnapshotPath: storage.idbSnapshotPath,
-      localTimeoutMs:
-        params.timeoutMs > 0
-          ? params.timeoutMs
-          : resolveTimeoutMs("plugin.qa-lab.matrix.sdk.request", 10_000),
+      localTimeoutMs: Math.max(
+        params.timeoutMs,
+        resolveTimeoutMs("plugin.qa-lab.matrix.sdk.request", 10_000),
+      ),
       password: params.password,
       recoveryKeyPath: storage.recoveryKeyPath,
       ssrfPolicy: { allowPrivateNetwork: true },
@@ -234,9 +234,10 @@ export async function createMatrixQaE2eeScenarioClient(
     await client.start({
       readyTimeoutMs: Math.min(
         resolveTimeoutMs("plugin.qa-lab.matrix.sdk.ready", 45_000),
-        params.timeoutMs > 0
-          ? params.timeoutMs
-          : resolveTimeoutMs("plugin.qa-lab.matrix.sdk.ready-minimum", 15_000),
+        Math.max(
+          params.timeoutMs,
+          resolveTimeoutMs("plugin.qa-lab.matrix.sdk.ready-minimum", 15_000),
+        ),
       ),
     });
   } catch (error) {

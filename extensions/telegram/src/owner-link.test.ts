@@ -37,15 +37,16 @@ async function runSetup(params: {
   groupPolicy?: "allowlist";
   groupAllowFrom?: string[];
   accounts?: Record<string, object>;
+  timeouts?: OpenClawConfig["timeouts"];
 }) {
   let code = "";
   let polls = 0;
-  const offsets: unknown[] = [];
+  const requests: { offset?: number; timeout: number }[] = [];
   const server = createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => (body += chunk));
     request.on("end", () => {
-      offsets.push(JSON.parse(body).offset);
+      requests.push(JSON.parse(body));
       const result =
         ++polls > (params.failures ?? 0)
           ? params.messages(code).map(({ text, id, chat = "private" }, index) => ({
@@ -79,6 +80,7 @@ async function runSetup(params: {
   const { cfg } = await runSetupWizardConfigure({
     configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
     cfg: {
+      timeouts: params.timeouts,
       channels: {
         telegram: {
           apiRoot,
@@ -110,7 +112,13 @@ async function runSetup(params: {
     options: { secretInputMode: "plaintext" as const },
     accountOverrides: { telegram: "default" },
   });
-  return { telegram: cfg.channels?.telegram, questions, offsets, prompter };
+  return {
+    telegram: cfg.channels?.telegram,
+    questions,
+    offsets: requests.map((request) => request.offset),
+    requests,
+    prompter,
+  };
 }
 
 describe("connecting your own Telegram account during setup", () => {
@@ -213,18 +221,47 @@ describe("connecting your own Telegram account during setup", () => {
     );
   });
 
-  it("keeps pairing and leaves unrelated messages for the bot when skipped", async () => {
-    const { telegram, offsets, prompter } = await runSetup({
-      messages: () => [{ text: "hello", id: 7 }],
-      skipAfter: 1,
-    });
-    expect(telegram?.allowFrom).toBeUndefined();
-    expect(offsets).toEqual([undefined]);
-    expect(prompter.note).toHaveBeenCalledWith(
-      expect.stringContaining("hasn't received your Start message"),
-      "Connect your Telegram account",
-    );
-  });
+  it.each<{ name: string; timeouts?: OpenClawConfig["timeouts"]; pollSeconds: number }>([
+    { name: "default", pollSeconds: 5 },
+    {
+      name: "short request",
+      timeouts: { "plugin.telegram.owner-link-request": 4_000 },
+      pollSeconds: 0,
+    },
+    {
+      name: "request-limited long poll",
+      timeouts: {
+        "plugin.telegram.owner-link-request": 12_500,
+        "plugin.telegram.owner-link-long-poll": 15_000,
+      },
+      pollSeconds: 7,
+    },
+    {
+      name: "longer owner-link poll independent of ingress",
+      timeouts: {
+        "plugin.telegram.owner-link-request": 40_000,
+        "plugin.telegram.owner-link-long-poll": 27_000,
+        "plugin.telegram.get-updates-request": 1_000,
+        "plugin.telegram.long-poll": 1_000,
+      },
+      pollSeconds: 27,
+    },
+  ])(
+    "keeps pairing and leaves unrelated messages queued after a $name poll",
+    async ({ timeouts, pollSeconds }) => {
+      const { telegram, requests, prompter } = await runSetup({
+        messages: () => [{ text: "hello", id: 7 }],
+        skipAfter: 1,
+        timeouts,
+      });
+      expect(telegram?.allowFrom).toBeUndefined();
+      expect(requests).toEqual([{ timeout: pollSeconds, limit: 100 }]);
+      expect(prompter.note).toHaveBeenCalledWith(
+        expect.stringContaining("hasn't received your Start message"),
+        "Connect your Telegram account",
+      );
+    },
+  );
 
   it.each<{ name: string } & Omit<Parameters<typeof runSetup>[0], "messages">>([
     { name: "an account that was already set up", previousToken: "old-token" },

@@ -18,7 +18,6 @@ import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ClawdbotConfig } from "../runtime-api.js";
 import { resolveFeishuRuntimeAccount } from "./accounts.js";
 import { raceWithTimeoutAndAbort } from "./async.js";
-import { resolveConfiguredHttpTimeoutMs } from "./client-timeout.js";
 import { createFeishuClient } from "./client.js";
 import { requestFeishuApi } from "./comment-shared.js";
 import { normalizeFeishuExternalKey } from "./external-keys.js";
@@ -77,10 +76,7 @@ function createConfiguredFeishuMediaClient(
   return createFeishuClient(
     account,
     httpTimeoutMs ??
-      resolveConfiguredHttpTimeoutMs(
-        account,
-        resolveTimeoutMs("plugin.feishu.media-http", FEISHU_MEDIA_HTTP_TIMEOUT_MS, params.cfg),
-      ),
+      resolveTimeoutMs("plugin.feishu.media-http", FEISHU_MEDIA_HTTP_TIMEOUT_MS, params.cfg),
   );
 }
 

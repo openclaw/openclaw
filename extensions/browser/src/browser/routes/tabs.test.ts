@@ -1,5 +1,6 @@
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { browserOpenTab } from "../client.js";
 import type { BrowserTab } from "../client.types.js";
 import { makeBrowserProfile } from "../server-context.test-harness.js";
 import { gate } from "./agent-route.test-support.js";
@@ -213,6 +214,31 @@ describe("browser tab routes", () => {
       expect(profileCtx.openTab).not.toHaveBeenCalled();
     },
   );
+
+  it("preserves a shorter caller deadline across the open-tab client and route", async () => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.client.open-tab": 180_000 }));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const profileCtx = makeProfile();
+    const routes = createRouteFixture();
+    registerBrowserTabRoutes(routes.app, makeContext(profileCtx) as never);
+    const url = "https://example.test/";
+    await browserOpenTab(
+      async (req) => {
+        expect(req.timeoutMs).toBe(155_000);
+        const response = await routes.request("post", req.path, { body: req.body });
+        expect(response.statusCode).toBe(200);
+        return response.body;
+      },
+      url,
+      { timeoutMs: 150_000 },
+    );
+    expect(profileCtx.openTab).toHaveBeenCalledWith(
+      url,
+      expect.objectContaining({ timeoutMs: 150_000 }),
+    );
+  });
 
   it("returns tab-open navigation failures instead of a success payload", async () => {
     const navigationError = new Error("page.goto: net::ERR_NAME_NOT_RESOLVED");

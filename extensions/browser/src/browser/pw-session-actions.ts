@@ -3,7 +3,7 @@ import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, Page, Response } from "playwright-core";
-import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
+import { resolveBrowserOpenTabTimeoutMs } from "./act-policy.js";
 import { readCdpCurrentHistoryUrl } from "./cdp-page-session.js";
 import { isSelectableCdpBrowserTarget } from "./cdp-target-filter.js";
 import {
@@ -71,8 +71,6 @@ import {
 } from "./pw-session.page-cdp.js";
 import { prepareTabAudio } from "./pw-tab-audio.js";
 import { dispatchBrowserTabClose, readBrowserDashboardTabs } from "./session-tab-store.js";
-
-const DEFAULT_OPEN_NAVIGATION_TIMEOUT_MS = 30_000;
 
 export async function getObservedBrowserStateViaPlaywright(
   opts: BrowserObservationPolicy & {
@@ -602,13 +600,7 @@ export async function createPageViaPlaywright(
           cdpUrl: opts.cdpUrl,
           page,
           url: targetUrl,
-          timeoutMs: resolveBrowserNavigationTimeoutMs(
-            opts.timeoutMs ??
-              resolveTimeoutMs(
-                "plugin.browser.client.open-tab",
-                DEFAULT_OPEN_NAVIGATION_TIMEOUT_MS,
-              ),
-          ),
+          timeoutMs: resolveBrowserOpenTabTimeoutMs(opts.timeoutMs),
           ...navigationPolicy,
           targetId: createdTargetId ?? undefined,
           assertPageCurrent: assertCurrent,

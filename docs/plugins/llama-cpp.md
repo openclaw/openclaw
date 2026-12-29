@@ -310,8 +310,7 @@ embedding models, so switching tasks can add loading time.
 
 ### Choose the image task
 
-The `local_image` tool accepts a local path or `media://` reference and a task.
-Omitting `task` selects vision:
+`local_image`: local path or `media://` reference, default `task: "vision"`. Managed `tools.media.image.timeoutSeconds` defaults to 600:
 
 ```json
 { "path": "./receipt.png", "task": "ocr" }

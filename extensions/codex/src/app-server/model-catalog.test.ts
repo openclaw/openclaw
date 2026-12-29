@@ -653,14 +653,37 @@ describe("Codex app-server model catalog", () => {
     expect(read({ modelId: "synthetic-configured" })).toBeUndefined();
   });
 
-  it("bounds the live call with the configured discovery timeout", async () => {
-    listModelsMock.mockResolvedValue({ models: [] });
-    await loadCodexAppServerModelCatalog(catalogParams, { discovery: { timeoutMs: 750 } });
-    expect(withCodexAppServerJsonClient).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ timeoutMs: 750 }),
-      expect.any(Function),
-    );
-  });
+  it.each([
+    { probeMs: 0, remainingMs: 750 },
+    { probeMs: 200, remainingMs: 550 },
+    { probeMs: 750, remainingMs: 0 },
+  ])(
+    "gives the live call $remainingMs ms after $probeMs ms of setup",
+    async ({ probeMs, remainingMs }) => {
+      using clock = vi.spyOn(performance, "now").mockReturnValue(0);
+      listModelsMock.mockResolvedValue({ models: [] });
+      if (probeMs) {
+        vi.mocked(probeCodexNativeAuth).mockImplementationOnce(async () => {
+          clock.mockReturnValue(probeMs);
+          return { apiKey: "native-presence", source: "native login", mode: "api-key" };
+        });
+      }
+      const load = loadCodexAppServerModelCatalog(catalogParams, {
+        ...(probeMs && nativePluginConfig),
+        discovery: { timeoutMs: 750 },
+      });
+      if (!remainingMs) {
+        await expect(load).rejects.toThrow(/timed out/);
+        expect(withCodexAppServerJsonClient).not.toHaveBeenCalled();
+        return;
+      }
+      await load;
+      expect(withCodexAppServerJsonClient).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ timeoutMs: remainingMs }),
+        expect.any(Function),
+      );
+    },
+  );
   it.each([
     {
       account: { type: "apiKey" },

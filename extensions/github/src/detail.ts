@@ -420,12 +420,14 @@ async function loadGitHubDetailWithIdentity(
       }
 
       const { preview, avatarUrl } = parseControlUiGitHubPreviewResponse(parsed, value);
+      const avatarTimeoutMs = resolveTimeoutMs("plugin.github.detail-avatar", 500);
       const avatar =
         section === undefined || section === "overview"
           ? fetchAvatarDataUrl(
               avatarUrl,
               fetchImpl,
-              AbortSignal.timeout(resolveTimeoutMs("plugin.github.detail-avatar", 500)),
+              AbortSignal.timeout(avatarTimeoutMs),
+              avatarTimeoutMs,
             )
           : undefined;
       const content = markdownBody(value.body, BODY_MAX_CHARS);

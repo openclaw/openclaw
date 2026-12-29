@@ -689,6 +689,30 @@ describe("progressive GitHub documents", () => {
     }
   });
 
+  it.each([250, 5_000])(
+    "uses the %i ms detail avatar budget for the underlying fetch",
+    async (timeoutMs) => {
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.github.detail-avatar": timeoutMs }));
+      const timers = vi.spyOn(AbortSignal, "timeout");
+      let transportSignal: AbortSignal | null | undefined;
+      const user = { login: "octocat", avatar_url: "https://avatars.githubusercontent.com/u/7" };
+      const { read } = fixture("pull", { ...fullPull(), user }, (path, options) => {
+        if (path !== "/u/7") {
+          return undefined;
+        }
+        transportSignal = options?.signal;
+        return pngResponse();
+      });
+      expect((await read("overview")).imageUrl).toBe("data:image/png;base64,iVBORw==");
+      expect(transportSignal).toBeDefined();
+      expect(
+        timers.mock.calls.filter(
+          (_, index) => timers.mock.results[index]?.value === transportSignal,
+        ),
+      ).toEqual([[timeoutMs]]);
+    },
+  );
+
   it("adds the author's picture to the overview without holding the document for it", async () => {
     const author = { login: "octocat", avatar_url: "https://avatars.githubusercontent.com/u/7" };
     const picture = createDeferred<Response>();

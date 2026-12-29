@@ -3,7 +3,7 @@ import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime"
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
-import { resolveBrowserNavigationTimeoutMs } from "../act-policy.js";
+import { resolveBrowserOpenTabTimeoutMs } from "../act-policy.js";
 import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
 import {
   isOperatorOnlyBrowserPageUrl,
@@ -273,7 +273,7 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
       timeoutMs =
         requestedTimeoutMs === undefined
           ? undefined
-          : resolveBrowserNavigationTimeoutMs(requestedTimeoutMs);
+          : resolveBrowserOpenTabTimeoutMs(requestedTimeoutMs);
     } catch (err) {
       return jsonError(res, 400, String(err instanceof Error ? err.message : err));
     }

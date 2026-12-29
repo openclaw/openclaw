@@ -1,5 +1,6 @@
 import type { WorkerDesktopEndpoint } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import { createCrabboxBrowserReadiness } from "./crabbox-worker-desktop-browser-readiness.js";
 import {
   createCrabboxMacosDesktopEndpoint,
   createCrabboxMacosDesktopSetup,
@@ -59,8 +60,7 @@ export function createCrabboxXfceSessionEnvironment(): string[] {
 }
 
 function browserLauncher(leaseId: string): string[] {
-  const readyMs = resolveTimeoutMs("plugin.crabbox.desktop-browser-ready", 20_000);
-  const probeSeconds = resolveTimeoutMs("plugin.crabbox.desktop-browser-cdp-probe", 1_000) / 1000;
+  const { readyMs, script } = createCrabboxBrowserReadiness("linux");
   return [
     "#!/bin/bash",
     "set -euo pipefail",
@@ -76,18 +76,14 @@ function browserLauncher(leaseId: string): string[] {
     'exec 9>"$CRABBOX_BROWSER_PROFILE/.openclaw-launch.lock"',
     "flock -x 9",
     `cdp_url=http://127.0.0.1:${CRABBOX_WORKER_BROWSER_CDP_PORT}/json/version`,
-    `if curl --fail --silent --show-error --max-time ${probeSeconds} "$cdp_url" >/dev/null; then`,
-    "  exit 0",
-    "fi",
+    script,
+    "if cdp_ready; then exit 0; fi",
+    "if ready_remaining; then",
     'launch_log="$CRABBOX_BROWSER_PROFILE/launch.log"',
     ': >"$launch_log"',
     `nohup /usr/local/bin/crabbox-browser --remote-debugging-address=127.0.0.1 --remote-debugging-port=${CRABBOX_WORKER_BROWSER_CDP_PORT} about:blank >>"$launch_log" 2>&1 </dev/null 9>&- &`,
-    `for ((_attempt=0; _attempt<${Math.ceil(readyMs / 500)}; _attempt++)); do`,
-    `  if curl --fail --silent --show-error --max-time ${probeSeconds} "$cdp_url" >/dev/null; then`,
-    "    exit 0",
-    "  fi",
-    "  sleep 0.5",
-    "done",
+    "  if wait_for_cdp :; then exit 0; fi",
+    "fi",
     `echo "Browser CDP did not become ready on 127.0.0.1:${CRABBOX_WORKER_BROWSER_CDP_PORT} within ${readyMs / 1000} seconds" >&2`,
     "exit 1",
   ];

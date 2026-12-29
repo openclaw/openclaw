@@ -224,6 +224,8 @@ describe("WhatsApp call tool", () => {
   it.each([
     [12_001, "13s", 84_000],
     [60_000, "60s", 131_000],
+    [180_000, "180s", 251_000],
+    [2_147_000_000, "2147000s", 2_147_000_000],
   ] as const)(
     "passes a %i ms answer budget through the companion and outer command",
     async (answerMs, cliValue, commandMs) => {
