@@ -1,3 +1,5 @@
+import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import type {
   ErrorShape,
@@ -228,26 +230,45 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   const raw = params.patch.model;
   const profile = raw && splitTrailingAuthProfile(raw).profile;
   if (raw && profile && isUserModelAuthProfileId(profile)) {
-    try {
-      for (const { targetAgentId } of prepared) {
-        const catalog = await catalogs.load(targetAgentId);
-        if (!resolveLiteralCatalogModel(raw, catalog.entries, cfg.auth?.profiles)) {
-          personalModelSelection = await preparePersonalModelSelection(params, raw);
-          break;
+    // Check account ownership before catalog access unless a configured model
+    // actually has the same name as this personal selection.
+    const ref = parseProviderModelRef(raw);
+    const ambiguous =
+      ref &&
+      Object.entries(cfg.models?.providers ?? {}).some(
+        ([provider, config]) =>
+          normalizeProviderId(provider) === normalizeProviderId(ref.provider) &&
+          config?.models.some((model) => model.id === ref.model),
+      );
+    const accountTargets: PreparedPatchTarget[] = [];
+    for (const target of prepared) {
+      if (ambiguous) {
+        const catalog = await catalogs.prepare(target.targetAgentId);
+        if (
+          !catalog.ok ||
+          resolveLiteralCatalogModel(raw, catalog.value.entries, cfg.auth?.profiles)
+        ) {
+          // The target's projection reports a failed catalog in its own outcome.
+          continue;
         }
       }
-    } catch (error) {
-      return {
-        ok: false as const,
-        error: unexpectedPatchError(params.targets[0]?.key ?? "", error),
-      };
+      accountTargets.push(target);
+    }
+    if (accountTargets.length) {
+      try {
+        personalModelSelection = await preparePersonalModelSelection(params, raw);
+      } catch (error) {
+        for (const { index, key } of accountTargets) {
+          outcomes[index] = { ok: false, error: unexpectedPatchError(key, error) };
+        }
+      }
     }
   }
 
   await using preparation = await sessionPatchExpectations.prepareSessionPatchTargets({
     cfg,
     getCurrentConfig,
-    prepared,
+    prepared: prepared.filter(({ index }) => !outcomes[index]),
     targets: params.targets,
     placementChecks,
     outcomes,
@@ -507,6 +528,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           agentId: target.targetAgentId,
                           patch: target.fullPatch,
                           entry: projected.entry,
+                          requestedProfile: projected.requestedProfile,
                           expectedEntry: existingEntry,
                           callerCanConsent: callerIsAdmin && !isSyntheticGatewayCaller(client),
                           operatorAuthority,

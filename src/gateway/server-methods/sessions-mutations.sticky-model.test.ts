@@ -6,6 +6,7 @@ import {
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { recordingDestinationRevision, recordingMatchesAttempt } from "../../agents/model-input.js";
 import { makeProviderModelFixture } from "../../agents/test-helpers/provider-model-fixture.js";
+import * as runtimeNormalization from "../../auto-reply/reply/model-runtime-normalization.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
 import { resolveReplySessionRolloverState } from "../../auto-reply/reply/session-rollover-state.js";
@@ -487,6 +488,67 @@ describe("sessions.patch sticky model persistence", () => {
 });
 
 describe("sessions.patch personal model-account ownership", () => {
+  it("commits the healthy agent's personal selection when another catalog fails", async () => {
+    const first = "agent:main:dm:unavailable-catalog";
+    const second = "agent:work:dm:healthy-catalog";
+    const { before, caller, requestContext } = await personalSession(first);
+    await seedSession(second, {}, "work");
+    requestContext.loadGatewayModelCatalogSnapshot.mockImplementation(async (options) => {
+      if (options?.agentId === "main") {
+        throw new Error("first catalog unavailable");
+      }
+      return catalogSnapshot();
+    });
+    const { responses, running } = startSessionMutationRequest(
+      "sessions.patchMany",
+      {
+        targets: [{ key: first }, { key: second }],
+        patch: { model: `openai/gpt-5.6-sol@${personalAuthProfileId}` },
+      },
+      { client: caller, context: requestContext },
+    );
+    await running;
+    expect(responses[0]?.[0]).toBe(true);
+    expect(responses[0]?.[1]).toMatchObject({
+      outcomes: [
+        { key: first, ok: false },
+        { key: second, ok: true },
+      ],
+    });
+    expect(readSession(first)).toEqual(before);
+    expect(sessionMutationFixture(second, "work").read()).toMatchObject(personalPin());
+  });
+
+  it.each(["openai", "openai "])(
+    "checks the runtime again for a literal model under '%s'",
+    async (provider) => {
+      const key = "agent:main:dm:literal-runtime";
+      const id = "gpt-5.6-sol@test";
+      await seedSession(key, { ...selectedModel, modelOverride: id });
+      const before = readSession(key);
+      const ctx = context();
+      ctx.loadGatewayModelCatalogSnapshot.mockImplementation(async () =>
+        catalogSnapshot([...modelCatalog, { provider: "openai", id, name: "Test" }]),
+      );
+      const prepare = vi
+        .spyOn(runtimeNormalization, "prepareModelSelectionRuntime")
+        .mockResolvedValue({
+          status: "rejected",
+          reason: "invalid-runtime",
+          message: "The selected runtime is no longer available.",
+        });
+      const response = await patchSession(
+        { key, model: `${provider}/${id}` },
+        ["operator.admin"],
+        ctx,
+      );
+      expect(prepare, response[2]?.message).toHaveBeenCalled();
+      expect(response[0]).toBe(false);
+      expect(response[2]?.message).toContain("The selected runtime is no longer available.");
+      expect(readSession(key)).toEqual(before);
+    },
+  );
+
   it("lets the connected human select a saved personal account for this session", async () => {
     const sessionKey = "agent:main:dm:personal-selection-owner";
     const { patch } = await personalSession(sessionKey, { sessionId: "personal-selection-owner" });

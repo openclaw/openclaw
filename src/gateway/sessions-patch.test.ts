@@ -1526,6 +1526,32 @@ describe("gateway sessions patch", () => {
     expect(entry.liveModelSwitchPending).toBe(existing ? true : undefined);
   });
 
+  test("preserves a pin stored only for this agent when the name is also a model", async () => {
+    using lookup = vi
+      .spyOn(authStore, "prepareAuthProfileProvider")
+      .mockImplementation(async ({ profileId }) => ({
+        provider: profileId === "work" ? "demo" : undefined,
+      }));
+    const entry = await patchOk({
+      cfg: modelConfig(OPENAI_GPT_MODEL),
+      model: "demo/x@work",
+      loadGatewayModelCatalog: loadCatalog("demo/x", "demo/x@work"),
+    });
+    expectModelSelection(entry, "demo", "x");
+    expectAuthOverride(entry, { profile: "work" });
+    expect(lookup).toHaveBeenCalledWith(expect.objectContaining({ profileId: "work" }));
+  });
+
+  test("matches a provider-qualified pin after canonicalizing the provider", async () => {
+    const entry = await patchOk({
+      cfg: modelConfig(OPENAI_GPT_MODEL),
+      model: "DEMO/x@demo:work",
+      loadGatewayModelCatalog: loadCatalog("demo/x", "demo/x@demo:work"),
+    });
+    expectModelSelection(entry, "demo", "x");
+    expectAuthOverride(entry, { profile: "demo:work" });
+  });
+
   test("preserves a provider-qualified profile when its spelling is also a catalog ID", async () => {
     const entry = await patchOk({
       cfg: modelConfig(OPENAI_GPT_MODEL),
@@ -1560,7 +1586,9 @@ describe("gateway sessions patch", () => {
   test("prepares the existing profile asynchronously for a literal catalog ID", async () => {
     using previousProfile = vi
       .spyOn(authStore, "prepareAuthProfileProvider")
-      .mockResolvedValue({ provider: "demo" });
+      .mockImplementation(async ({ profileId }) => ({
+        provider: profileId === "demo:work" ? "demo" : undefined,
+      }));
     const entry = await applyMainModelPatch({
       cfg: modelConfig(OPENAI_GPT_MODEL),
       store: mainStoreEntry({

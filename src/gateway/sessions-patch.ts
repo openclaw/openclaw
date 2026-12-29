@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -130,7 +131,12 @@ type SessionPatchProjectionParams = {
 };
 
 type SessionPatchProjectionResult =
-  | { ok: true; entry: SessionEntry; validateModelSelection?: () => ErrorShape | undefined }
+  | {
+      ok: true;
+      entry: SessionEntry;
+      requestedProfile?: string;
+      validateModelSelection?: () => ErrorShape | undefined;
+    }
   | { ok: false; error: ErrorShape };
 
 type SessionPatchPreparation =
@@ -172,11 +178,12 @@ export async function prepareSessionsPatchEntry(
       profileId,
     });
   const raw = params.patch.model ?? "";
-  let recordedProvider =
-    pinnedProfile && !splitTrailingAuthProfile(raw).profile
-      ? await preparePinned(pinnedProfile)
-      : undefined;
-  const projection = projectSessionPatchSteps(params, acpMeta, () => recordedProvider);
+  const { profile } = splitTrailingAuthProfile(raw);
+  const profiles = {
+    recordedProvider: pinnedProfile && !profile ? await preparePinned(pinnedProfile) : undefined,
+    storedPin: false,
+  };
+  const projection = projectSessionPatchSteps(params, acpMeta, profiles);
   const first = projection.next();
   if (first.done) {
     return { kind: "complete", result: first.value };
@@ -184,13 +191,20 @@ export async function prepareSessionsPatchEntry(
   return {
     kind: "model-catalog",
     finish: async (catalog) => {
-      if (
-        pinnedProfile &&
-        !recordedProvider &&
+      const literal =
+        profile &&
         catalog &&
-        resolveLiteralCatalogModel(raw, catalog.entries, params.cfg.auth?.profiles)
-      ) {
-        recordedProvider = await preparePinned(pinnedProfile);
+        resolveLiteralCatalogModel(raw, catalog.entries, params.cfg.auth?.profiles);
+      if (literal && profile) {
+        if (!isUserModelAuthProfileId(profile)) {
+          const { provider } = await preparePinned(profile);
+          profiles.storedPin = Boolean(
+            provider && normalizeProviderId(provider) === literal.provider,
+          );
+        }
+        if (pinnedProfile && !profiles.storedPin) {
+          profiles.recordedProvider = await preparePinned(pinnedProfile);
+        }
       }
       const completed = projection.next(catalog);
       if (!completed.done) {
@@ -220,7 +234,7 @@ export async function projectSessionsPatchEntry(
 function* projectSessionPatchSteps(
   params: SessionPatchProjectionParams,
   acpMeta: SessionAcpMeta | undefined,
-  getRecordedProvider: () => { provider: string | undefined } | undefined,
+  profiles: { recordedProvider?: { provider: string | undefined }; storedPin: boolean },
 ): Generator<void, SessionPatchProjectionResult, ModelCatalogSnapshot | undefined> {
   const { cfg, storeKey, patch, creation } = params;
   const now = Date.now();
@@ -252,6 +266,7 @@ function* projectSessionPatchSteps(
   };
   let loadedModelCatalog: ModelCatalogSnapshot | undefined;
   let validateModelSelection: (() => ErrorShape | undefined) | undefined;
+  let requestedProfile: string | undefined;
   let catalogPrepared = false;
   function* loadPreparedModelCatalogForPatch(): Generator<
     void,
@@ -579,6 +594,7 @@ function* projectSessionPatchSteps(
         agentId: sessionAgentId,
         catalog,
         raw: trimmed,
+        storedPin: profiles.storedPin,
         defaultProvider:
           (statusModelPatch && next.providerOverride?.trim()) || selectionDefault?.provider,
         defaultModel: selectionDefault?.model,
@@ -589,6 +605,7 @@ function* projectSessionPatchSteps(
         return invalid(resolved.error);
       }
       selection = resolved;
+      requestedProfile = resolved.profile;
       selection.isDefault = shouldClearSessionModelPin(selection, next, {
         cfg,
         agentId: sessionAgentId,
@@ -687,7 +704,7 @@ function* projectSessionPatchSteps(
         selection,
         explicitDefaultSelection: selection.isDefault,
         profileOverride: selection.profile,
-        recordedProvider: getRecordedProvider(),
+        recordedProvider: profiles.recordedProvider,
         markLiveSwitchPending: statusModelPatch || raw !== null,
       });
       if (raw === null && !statusModelPatch) {
@@ -790,5 +807,10 @@ function* projectSessionPatchSteps(
       return { ok: false, error };
     }
   }
-  return { ok: true, entry: next, ...(validateModelSelection ? { validateModelSelection } : {}) };
+  return {
+    ok: true,
+    entry: next,
+    ...(requestedProfile ? { requestedProfile } : {}),
+    ...(validateModelSelection ? { validateModelSelection } : {}),
+  };
 }

@@ -185,13 +185,16 @@ export function resolveSessionPatchModelSelection(params: {
   defaultModel: string | undefined;
   subagentModelHint?: string;
   preparedModelSelection?: ModelRef;
+  storedPin?: boolean;
 }):
   | { ok: true; provider: string; model: string; profile?: string; isDefault: boolean }
   | { ok: false; error: string } {
   const { cfg, agentId } = params;
   const defaultProvider = params.defaultProvider ?? DEFAULT_PROVIDER;
   const raw = params.raw.trim();
-  const literal = resolveLiteralCatalogModel(raw, params.catalog, cfg.auth?.profiles);
+  const literal = params.storedPin
+    ? undefined
+    : resolveLiteralCatalogModel(raw, params.catalog, cfg.auth?.profiles);
   const { model: modelWithoutProfile, profile } = literal
     ? { model: raw, profile: undefined }
     : splitTrailingAuthProfile(raw);
@@ -346,6 +349,7 @@ export async function prepareSessionPatchRuntimeSelection(params: {
   expectedEntry?: SessionEntry;
   hydrateThinkingCatalog?: boolean;
   prepareNativeCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
+  requestedProfile?: string;
   validateModelSelection?: () => ErrorShape | undefined;
 }): Promise<
   | { ok: true; validate?: () => ErrorShape | undefined; release?: () => void }
@@ -393,15 +397,10 @@ export async function prepareSessionPatchRuntimeSelection(params: {
           sessionKey: params.placement?.sessionKey ?? params.patch.key,
         })
       : undefined;
-    const requestedProfile =
-      typeof params.patch.model === "string" &&
-      params.patch.model.trim() !== `${model.provider}/${model.model}`
-        ? splitTrailingAuthProfile(params.patch.model).profile
-        : undefined;
     const preservesRuntimeSelection =
       params.patch.agentRuntime === undefined &&
       !grantingConsent &&
-      requestedProfile !== undefined &&
+      params.requestedProfile !== undefined &&
       previousModel?.provider === model.provider &&
       previousModel.model === model.model &&
       params.expectedEntry?.authProfileOverride === params.entry.authProfileOverride;

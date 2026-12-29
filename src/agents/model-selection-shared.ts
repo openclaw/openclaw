@@ -1348,7 +1348,8 @@ export function createModelVisibilityPolicyWithFallbacks(
   };
   const exactConfiguredKeys = new Set<string>();
   for (const raw of visibility.exactModelRefs) {
-    const resolved = addConfiguredRef(raw, false, policyAliasIndex, false);
+    const literal = resolveLiteralCatalogModel(raw, prepared.catalog, params.cfg?.auth?.profiles);
+    const resolved = addConfiguredRef(literal ?? raw, false, policyAliasIndex, false);
     if (resolved) {
       exactConfiguredKeys.add(modelKey(resolved.provider, resolved.model));
     }

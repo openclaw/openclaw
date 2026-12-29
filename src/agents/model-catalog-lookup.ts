@@ -203,13 +203,16 @@ export function resolveLiteralCatalogModel(
     return undefined;
   }
   const { profile } = splitTrailingAuthProfile(raw);
+  const provider = normalizeProviderId(ref.provider);
+  const qualifier = profile?.split(":", 1)[0];
   if (
     profile &&
-    (profile.startsWith(`${ref.provider}:`) || Object.hasOwn(profiles ?? {}, profile))
+    ((qualifier && profile.includes(":") && normalizeProviderId(qualifier) === provider) ||
+      Object.hasOwn(profiles ?? {}, profile))
   ) {
     return undefined;
   }
-  return ref;
+  return { provider, model: ref.model };
 }
 
 export function findModelInCatalog<T extends Pick<ModelCatalogEntry, "provider" | "id">>(
