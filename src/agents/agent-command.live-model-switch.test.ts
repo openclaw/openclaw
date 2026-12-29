@@ -3783,6 +3783,9 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
           }),
         ),
       );
+      await expect(
+        claimPendingAgentQuestionAnswer({ sessionKey: childSessionKey, text: "Vanilla" }),
+      ).resolves.toBe(false);
       const questionId = expectDefined(
         questionRequest?.questions[0]?.questionId,
         "manual ACP question id",

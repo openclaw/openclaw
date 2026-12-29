@@ -65,8 +65,7 @@ async function resolveSpawnThreadQuestionDelivery(params: {
   cfg: OpenClawConfig;
   opts: AgentCommandOpts;
   sessionKey: string;
-}): Promise<{ prompt?: QuestionPromptDelivery; channelAnswerScope: string }> {
-  const unanswerable = { channelAnswerScope: NO_ACP_CHANNEL_ANSWER_SCOPE };
+}): Promise<{ prompt: QuestionPromptDelivery; channelAnswerScope: string } | undefined> {
   const prompt = createChannelQuestionPromptDelivery({
     cfg: params.cfg,
     channel: params.opts.replyChannel ?? params.opts.channel,
@@ -81,7 +80,7 @@ async function resolveSpawnThreadQuestionDelivery(params: {
     !senderId ||
     normalizeMessageChannel(requester?.messageProvider) !== prompt.messageChannel
   ) {
-    return unanswerable;
+    return undefined;
   }
   const bindings = (await listSessionBindingsBySessionAsync(params.sessionKey)).filter(
     (binding) =>
@@ -89,7 +88,7 @@ async function resolveSpawnThreadQuestionDelivery(params: {
   );
   const conversation = bindings.length === 1 ? bindings[0]?.conversation : undefined;
   if (!conversation) {
-    return unanswerable;
+    return undefined;
   }
   return {
     prompt,
@@ -204,15 +203,15 @@ export async function runAcpAgentCommand(params: {
       }
     };
     const spawnThreadQuestion =
-      params.opts.acpTurnSource !== "manual_spawn" || params.opts.deliver !== true
-        ? undefined
-        : resolveAcpDispatchPolicyError(params.cfg)
-          ? { channelAnswerScope: NO_ACP_CHANNEL_ANSWER_SCOPE }
-          : await resolveSpawnThreadQuestionDelivery({
-              cfg: params.cfg,
-              opts: params.opts,
-              sessionKey: params.sessionKey,
-            });
+      params.opts.acpTurnSource === "manual_spawn" &&
+      params.opts.deliver === true &&
+      !resolveAcpDispatchPolicyError(params.cfg)
+        ? await resolveSpawnThreadQuestionDelivery({
+            cfg: params.cfg,
+            opts: params.opts,
+            sessionKey: params.sessionKey,
+          })
+        : undefined;
     const askInChildTurn = createLazyAcpElicitationHandler({
       sourceSessionKey: params.opts.inputProvenance?.sourceSessionKey ?? params.sessionKey,
       targetSessionKey: params.sessionKey,
@@ -220,7 +219,7 @@ export async function runAcpAgentCommand(params: {
       agentId: params.sessionAgentId,
       runId: params.runId,
       delivery: {
-        channelAnswerScope: spawnThreadQuestion?.channelAnswerScope,
+        channelAnswerScope: spawnThreadQuestion?.channelAnswerScope ?? NO_ACP_CHANNEL_ANSWER_SCOPE,
         onBlockReply: async (payload, context) => {
           if (!isTurnActive()) {
             throw new Error("ACP input request is no longer active.");
@@ -231,7 +230,7 @@ export async function runAcpAgentCommand(params: {
               event: { type: "status", text: payload.text, tag: "elicitation" },
             });
           }
-          await spawnThreadQuestion?.prompt?.send(payload, { signal: context?.abortSignal });
+          await spawnThreadQuestion?.prompt.send(payload, { signal: context?.abortSignal });
         },
       },
       isActive: isTurnActive,
