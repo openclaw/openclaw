@@ -153,7 +153,10 @@ export function groupHistoryScope(
               return body === originalCaption
                 ? undefined
                 : {
-                    body,
+                    body:
+                      body && selectedCaption?.forwarded
+                        ? renderGroupHistoryBody({ sender: "", body, forwarded: true })
+                        : body,
                     historyWithoutCaption: renderGroupHistoryParts(
                       target?.batchedMessages?.filter((part) => part.id !== replyId) ?? [],
                     ),
