@@ -394,6 +394,13 @@ it.each<[string, object, Partial<PluginInstallRecord>, object | undefined]>([
   ],
   ["asks about a new skill", { skills: ["./new"] }, {}, { widened: { skills: ["./new"] } }],
   ["asks when the package changed since approval", {}, { integrity: "sha512-other" }, {}],
+  [
+    "asks when approved after bundle MCP servers were listed",
+    {},
+    { acceptedSurfaceAt: "2026-12-09T06:00:00.000Z" },
+    {},
+  ],
+  ["asks when the approval has no date", {}, { acceptedSurfaceAt: undefined }, {}],
   ["asks when the saved approval was edited", {}, { acceptedSurfaceHash: "edited" }, {}],
   [
     "asks when another permission was never approved",
@@ -419,6 +426,7 @@ it.each<[string, object, Partial<PluginInstallRecord>, object | undefined]>([
         bundle: {
           ...acceptedRecord(previousDir, "sha512-previous"),
           ...approval(createDeclaredSurface({ skills: ["./bundle-skills"] })),
+          acceptedSurfaceAt: "2026-12-07T10:00:00.000Z",
           ...recordFields,
         },
       },
@@ -441,15 +449,18 @@ it.each<[string, object, Partial<PluginInstallRecord>, object | undefined]>([
   },
 );
 
-it("asks when a native plugin's installed MCP servers were never approved", async () => {
-  const files = pluginFiles("plugin", bundleMcpServers);
-  const previousDir = createArtifactFixture(files);
-  const stagedDir = createArtifactFixture(files);
+it.each([
+  ["a native plugin", pluginFiles("plugin", bundleMcpServers)],
+  ["a bundle", { ".claude-plugin/plugin.json": { name: "plugin", ...bundleMcpServers } }],
+])("asks when unapproved MCP servers of a native plugin carry over to %s", async (_label, next) => {
+  const previousDir = createArtifactFixture(pluginFiles("plugin", bundleMcpServers));
+  const stagedDir = createArtifactFixture(next);
   const consent = createConsent({
     previousRecords: {
       plugin: {
         ...acceptedRecord(previousDir, "sha512-previous"),
         ...approval(createDeclaredSurface()),
+        acceptedSurfaceAt: "2026-12-07T10:00:00.000Z",
       },
     },
   });
