@@ -119,7 +119,8 @@ type SnapshotHistory = {
 
 function sourceParts(content: readonly unknown[], history?: SnapshotHistory, terminalCount = 0) {
   const parts: SnapshotPart[] = [];
-  const limit = Math.max(content.length, terminalCount);
+  const observed = content.length + (history?.entries.length ?? 0) + (history?.cleared?.size ?? 0);
+  const limit = Math.max(observed, terminalCount);
   for (const [arrival, part] of content.entries()) {
     const initial = history?.addedParts?.get(arrival);
     const index = initial?.index ?? arrival;

@@ -1150,81 +1150,90 @@ it.each([...crossSlotOrders, ...toolSettlement])(
   },
 );
 
+const partFrames = ["content_part.added", "content_part.done", "output_text.done"] as const;
 it.each(
   ["item", "response"].flatMap((boundary) =>
-    [[], ["footer"], ["extra", "footer"]].map((added) => ({ boundary, added })),
+    [[], ["footer"], ["extra", "footer"]].flatMap((added) =>
+      partFrames.flatMap((first) =>
+        partFrames.map((second) => ({ boundary, added, first, second })),
+      ),
+    ),
   ),
-)("unprojected compacted Responses: $boundary added=$added", async ({ boundary, added }) => {
-  const start = 1_800_000_000_000;
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
-  const { model, source, stream, requestObservation } = await observeInterruptedResponses();
-  const block = (text: string) => ({ type: "output_text", text, annotations: [] });
-  const item = {
-    id: "text",
-    type: "message",
-    role: "assistant",
-    content: [block("answer"), ...added.map(block)],
-  };
-  const thought = {
-    id: "reason",
-    type: "reasoning",
-    summary: [{ type: "summary_text", text: "live" }],
-  };
-  async function* wire() {
-    clock.mockReturnValue(start + 20);
-    yield { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } };
-    for (const [index, text] of ["discard", "answer"].entries()) {
-      clock.mockReturnValue(start + 20 + index * 20);
+)(
+  "unprojected compacted Responses: $boundary added=$added $first then $second",
+  async ({ boundary, added, first, second }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+    const block = (text: string) => ({ type: "output_text", text, annotations: [] });
+    const item = {
+      id: "text",
+      type: "message",
+      role: "assistant",
+      content: [block("answer"), ...added.map(block)],
+    };
+    const thought = {
+      id: "reason",
+      type: "reasoning",
+      summary: [{ type: "summary_text", text: "live" }],
+    };
+    async function* wire() {
+      clock.mockReturnValue(start + 20);
+      yield { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } };
+      for (const [index, text] of ["discard", "answer"].entries()) {
+        clock.mockReturnValue(start + 20 + index * 20);
+        const frame = index === 0 ? first : second;
+        yield {
+          type: "response." + frame,
+          output_index: 0,
+          item_id: "text",
+          content_index: index,
+          ...(frame === "output_text.done" ? { text } : { part: block(text) }),
+        };
+      }
+      clock.mockReturnValue(start + 60);
       yield {
-        type: "response.content_part.added",
-        output_index: 0,
-        item_id: "text",
-        content_index: index,
-        part: block(text),
+        type: "response.output_item.added",
+        output_index: 1,
+        item: { ...thought, summary: [] },
+      };
+      yield {
+        type: "response.reasoning_text.delta",
+        output_index: 1,
+        item_id: "reason",
+        content_index: 0,
+        delta: "live",
+      };
+      clock.mockReturnValue(start + 100);
+      if (boundary === "item") {
+        yield { type: "response.output_item.done", output_index: 0, item };
+      }
+      yield { type: "response.output_item.done", output_index: 1, item: thought };
+      yield {
+        type: "response.completed",
+        response: { id: "resp", status: "completed", output: [item, thought] },
       };
     }
-    clock.mockReturnValue(start + 60);
-    yield {
-      type: "response.output_item.added",
-      output_index: 1,
-      item: { ...thought, summary: [] },
-    };
-    yield {
-      type: "response.reasoning_text.delta",
-      output_index: 1,
-      item_id: "reason",
-      content_index: 0,
-      delta: "live",
-    };
-    clock.mockReturnValue(start + 100);
-    if (boundary === "item") {
-      yield { type: "response.output_item.done", output_index: 0, item };
+    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+    const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
+      requestObservation,
+    });
+    source.push({ type: "done", reason: "stop", message }, terminalAt);
+    source.end(message);
+    const deltas = [];
+    for await (const event of stream) {
+      if (event.type === "thinking_delta") {
+        deltas.push(event.delta);
+      }
     }
-    yield { type: "response.output_item.done", output_index: 1, item: thought };
-    yield {
-      type: "response.completed",
-      response: { id: "resp", status: "completed", output: [item, thought] },
-    };
-  }
-  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
-  const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-    requestObservation,
-  });
-  source.push({ type: "done", reason: "stop", message }, terminalAt);
-  source.end(message);
-  const deltas = [];
-  for await (const event of stream) {
-    if (event.type === "thinking_delta") {
-      deltas.push(event.delta);
-    }
-  }
-  expect(deltas).toEqual(["live"]);
-  expect((await stream.result()).content).toMatchObject([
-    { type: "text", text: "answer" + added.join("") },
-    { type: "thinking", thinking: "live" },
-  ]);
-  expect(await exportedTiming()).toEqual({ bound: 40, first: undefined, generation: undefined });
-});
+    expect(deltas).toEqual(["live"]);
+    expect((await stream.result()).content).toMatchObject([
+      { type: "text", text: "answer" + added.join("") },
+      { type: "thinking", thinking: "live" },
+    ]);
+    expect(await exportedTiming()).toEqual({ bound: 40, first: undefined, generation: undefined });
+  },
+);
 
 it.each(
   ["sdk", "runner"].flatMap((wrapper) =>
