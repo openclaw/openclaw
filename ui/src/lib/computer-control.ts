@@ -41,6 +41,8 @@ export function offerComputerControl(context: ApplicationContext) {
 export class ComputerControlSession {
   desktop?: Desktop;
   step?: WizardStep;
+  saved = false;
+  hostName?: string;
   busy = false;
   reading = false;
   message?: Outcome | "busy" | "expired" | "failed" | "cancelled";
@@ -52,6 +54,7 @@ export class ComputerControlSession {
   constructor(
     private readonly client: Pick<GatewayBrowserClient, "request">,
     private readonly changed: () => void,
+    readonly sessionKey?: string,
   ) {}
 
   async refresh() {
@@ -70,6 +73,14 @@ export class ComputerControlSession {
         return;
       }
       this.desktop = result.desktop;
+      if (
+        this.saved &&
+        this.desktop?.selection === "off" &&
+        !this.desktop.actions.includes("off")
+      ) {
+        this.saved = false;
+        this.message = "off";
+      }
     } catch {
       if (this.generation === generation) {
         this.desktop = undefined;
@@ -87,16 +98,38 @@ export class ComputerControlSession {
     this.changed();
   }
 
+  get status() {
+    if (this.saved && this.desktop?.selection !== "on") {
+      return undefined;
+    }
+    return this.desktop;
+  }
+  get actions(): readonly Action[] {
+    if (this.saved && (this.message || !this.status?.actions.includes("off"))) {
+      return ["off"];
+    }
+    return this.desktop?.actions ?? [];
+  }
   get running() {
     return this.busy || Boolean(this.step);
   }
   get canCancel() {
     return this.running && !this.cancelling;
   }
+  canStart(action: Action) {
+    return !(
+      this.retired ||
+      this.running ||
+      (this.reading && !this.saved) ||
+      !this.actions.includes(action)
+    );
+  }
   async start(action: Action) {
-    if (this.retired || this.running || this.reading || !this.desktop?.actions.includes(action)) {
+    if (!this.canStart(action)) {
       return;
     }
+    this.reading = false;
+    this.hostName = this.desktop?.hostName ?? this.hostName;
     await this.advance(action);
   }
   async answer(step: WizardStep, value: unknown) {
@@ -228,6 +261,10 @@ export class ComputerControlSession {
     await this.settle();
   }
   private settle() {
+    if (this.message === "saved" || this.message === "off") {
+      this.saved = this.message === "saved";
+      this.desktop = undefined;
+    }
     this.sessionId = undefined;
     this.waiter = undefined;
     this.step = undefined;

@@ -62,6 +62,10 @@ it.each(["saved", "unchanged"])(
     ]);
     expect(session.message).toBe(desktopOutcome);
     expect(session.running).toBe(false);
+    await session.start("off");
+    expect(request.mock.calls.filter(([method]) => method === "wizard.start")).toHaveLength(
+      desktopOutcome === "saved" ? 2 : 1,
+    );
   },
 );
 

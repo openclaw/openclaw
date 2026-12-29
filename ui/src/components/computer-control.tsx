@@ -35,12 +35,20 @@ export function ComputerControl(props: { onContinue?: () => void }) {
       const admin = canCallGatewayMethod(snapshot, "wizard.start", "operator.admin", {
         requireAdvertisement: false,
       });
-      if (holder.state.session && canManage === admin) {
+      if (
+        holder.state.session &&
+        holder.state.session.sessionKey === snapshot.sessionKey &&
+        canManage === admin
+      ) {
         return;
       }
       retire();
       canManage = admin;
-      const owner = new ComputerControlSession(snapshot.client, holder.invalidate);
+      const owner = new ComputerControlSession(
+        snapshot.client,
+        holder.invalidate,
+        snapshot.sessionKey,
+      );
       holder.state.session = owner;
       const firstRead = initial;
       initial = false;
@@ -58,15 +66,15 @@ export function ComputerControl(props: { onContinue?: () => void }) {
     },
   });
   const admin = () => Boolean(current() && canManage);
-  const desktop = () => current()?.desktop;
-  const loaded = () => current() && (desktop() || !current()?.reading);
+  const desktop = () => current()?.status;
+  const loaded = () => current() && (desktop() || current()?.hostName || !current()?.reading);
   const running = () => current()?.running;
   const message = () => current()?.message;
-  const saved = () => message() === "saved";
+  const saved = () => current()?.saved;
   const actions = createMemo(
     () =>
-      desktop()?.actions.filter((action) =>
-        saved() ? action === "off" : !props.onContinue || action === "setup",
+      current()?.actions.filter(
+        (action) => !props.onContinue || (saved() ? action === "off" : action === "setup"),
       ) ?? [],
   );
   const missing = () =>
@@ -77,12 +85,12 @@ export function ComputerControl(props: { onContinue?: () => void }) {
   let skip: HTMLButtonElement | undefined;
   const controls = () => (
     <div class="computer-control" id="computer-control">
+      <Show when={!current()?.step?.title && (desktop()?.hostName ?? current()?.hostName)}>
+        {(host) => <strong>{t("connection.computer.host", { host: host() })}</strong>}
+      </Show>
       <Show when={desktop()}>
         {(status) => (
           <>
-            <Show when={!current()?.step?.title}>
-              <strong>{t("connection.computer.host", { host: status().hostName })}</strong>
-            </Show>
             <Show when={!running() && (!props.onContinue || saved() || status().lastTest)}>
               <p>
                 {status().selection === "on" && status().approval !== "valid"
@@ -149,7 +157,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
           </>
         )}
       </Show>
-      <Show when={!current()?.reading && !desktop()}>
+      <Show when={!running() && !current()?.reading && !current()?.desktop}>
         <p role="alert">{t("connection.computer.result.readFailed")}</p>
       </Show>
       <Show when={message()}>
@@ -189,7 +197,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
         when={running()}
         fallback={
           <>
-            <Show when={props.onContinue || saved()}>
+            <Show when={props.onContinue || (saved() && message())}>
               <button
                 type="button"
                 class="btn"
@@ -211,7 +219,9 @@ export function ComputerControl(props: { onContinue?: () => void }) {
             </Show>
             <Show
               when={
-                (!props.onContinue && !saved()) || (current() && !current()?.reading && !desktop())
+                (!props.onContinue && !saved()) ||
+                (saved() && message() !== "saved") ||
+                (current() && !current()?.reading && !desktop())
               }
             >
               <button
@@ -223,23 +233,25 @@ export function ComputerControl(props: { onContinue?: () => void }) {
                 {t("connection.computer.refresh")}
               </button>
             </Show>
-            <Show when={admin()}>
-              <For each={actions()}>
-                {(action) => (
-                  <button
-                    type="button"
-                    class={["btn", { primary: action === "setup" }]}
-                    disabled={current()?.reading}
-                    onClick={() => void current()?.start(action)}
-                  >
-                    {t(
-                      action === "off" && saved()
-                        ? "connection.computer.revoke"
-                        : `connection.computer.${action}`,
-                    )}
-                  </button>
-                )}
-              </For>
+            <Show when={admin() && current()} keyed>
+              {(owner) => (
+                <For each={actions()}>
+                  {(action) => (
+                    <button
+                      type="button"
+                      class={["btn", { primary: action === "setup" }]}
+                      disabled={!current()?.canStart(action)}
+                      onClick={() => void owner.start(action)}
+                    >
+                      {t(
+                        action === "off" && saved()
+                          ? "connection.computer.revoke"
+                          : `connection.computer.${action}`,
+                      )}
+                    </button>
+                  )}
+                </For>
+              )}
             </Show>
           </>
         }

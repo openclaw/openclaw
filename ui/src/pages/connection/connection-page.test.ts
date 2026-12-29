@@ -156,25 +156,157 @@ async function mount(
   };
 }
 
+const desktopStatus = {
+  desktop: {
+    hostName: "Studio",
+    selection: "unset",
+    platform: "linux",
+    target: "none",
+    approval: "missing",
+    availability: "unavailable",
+    permissions: ["accessibility", "screenRecording", "eventPosting"].map((id) => ({
+      id,
+      state: "notApplicable",
+    })),
+    actions: ["setup"],
+    lastTest: null,
+  },
+};
+
+const desktopHello = (scope: string) => {
+  const value = gatewayHelloForMethods(
+    ["computer.status", "wizard.start", "wizard.next", "wizard.cancel"],
+    [scope],
+  );
+  return {
+    ...value,
+    features: { ...value.features, capabilities: ["computer-desktop-setup-v1"] },
+  };
+};
+
+it.each(["stale", "failed", "pending", "cancelled", "revoked", "replacement", "off"])(
+  "keeps saved access revocable only on the original authorized connection: %s",
+  async (state) => {
+    const pending = deferred<typeof desktopStatus>();
+    const readStatus = vi
+      .fn()
+      .mockResolvedValueOnce(desktopStatus)
+      .mockResolvedValue(desktopStatus);
+    if (state === "failed") {
+      readStatus.mockRejectedValueOnce(new Error("offline"));
+    }
+    if (state === "pending") {
+      readStatus.mockReturnValueOnce(pending.promise);
+    }
+    if (state === "off") {
+      readStatus.mockResolvedValueOnce({ desktop: { ...desktopStatus.desktop, selection: "off" } });
+    }
+    const start = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessionId: "setup",
+        done: false,
+        step: {
+          id: "consent",
+          type: "select",
+          options: [{ label: "Allow and test", value: "allow" }],
+        },
+      })
+      .mockResolvedValue({
+        sessionId: "stop",
+        done: false,
+        step: { id: "off", type: "confirm", message: "Turn off Studio?" },
+      });
+    const next = vi
+      .fn()
+      .mockResolvedValueOnce(
+        state === "cancelled"
+          ? { done: false, step: { type: "confirm", id: "receipt", message: "Continue setup?" } }
+          : { done: true, desktopOutcome: "saved" },
+      )
+      .mockResolvedValue(
+        state === "failed"
+          ? { done: true, status: "error" }
+          : { done: true, desktopOutcome: "unknown" },
+      );
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      switch (method) {
+        case "computer.status":
+          return readStatus();
+        case "wizard.start":
+          return start(params);
+        case "wizard.next":
+          return next(params);
+        case "wizard.cancel":
+          return { desktopOutcome: "saved" };
+        default:
+          return deviceSystemInfo;
+      }
+    });
+    const current = source(createTestGatewayClient(request));
+    publish(current, { hello: desktopHello("operator.admin") });
+    const { page } = await mount(current.gateway);
+    const button = (label: string) => findButton(page, label);
+    const revoke = "Turn off Gateway desktop control";
+    await waitForPage(() => expect(button("Enable")).toBeDefined());
+    button("Enable")!.click();
+    await waitForPage(() => expect(button("Allow and test")).toBeDefined());
+    button("Allow and test")!.click();
+    if (state === "cancelled") {
+      await waitForPage(() => expect(page.textContent).toContain("Continue setup?"));
+      button("Cancel")!.click();
+    }
+    await waitForPage(() => expect(readStatus).toHaveBeenCalledTimes(2));
+    expect(next).toHaveBeenCalledWith({
+      sessionId: "setup",
+      answer: { stepId: "consent", value: "allow" },
+    });
+    if (state === "off") {
+      await waitForPage(() => expect(button("Enable")).toBeDefined());
+      expect(page.textContent).not.toContain("Access saved.");
+      expect(button(revoke)).toBeUndefined();
+      return;
+    }
+    await waitForPage(() => expect(page.textContent).toContain("Access saved."));
+    expect(button("Continue")).toBeDefined();
+    expect(button(revoke)?.disabled).toBe(false);
+    expect(page.textContent).not.toContain("Not set up");
+    const off = button(revoke)!;
+    if (state === "revoked" || state === "replacement") {
+      publish(
+        current,
+        state === "revoked"
+          ? { hello: desktopHello("operator.read") }
+          : { sessionKey: "replacement" },
+      );
+      await waitForPage(() => expect(button(revoke)).toBeUndefined());
+      off.click();
+      expect(start).toHaveBeenCalledTimes(1);
+      return;
+    }
+    off.click();
+    await waitForPage(() => expect(page.textContent).toContain("Turn off Studio?"));
+    expect(start).toHaveBeenLastCalledWith({ flow: "desktop", desktopAction: "off" });
+    button("Yes")!.click();
+    await waitForPage(() =>
+      expect(page.textContent).toContain(
+        state === "failed" ? "The desktop check failed" : "The result is uncertain",
+      ),
+    );
+    pending.resolve({ desktop: { ...desktopStatus.desktop, selection: "off" } });
+    await waitForPage(() => expect(button("Refresh Computer Control")).toBeDefined());
+    expect(button(revoke)?.disabled).toBe(false);
+    expect(page.textContent).not.toContain("Gateway desktop control is off.");
+    button("Refresh Computer Control")!.click();
+    await waitForPage(() => expect(readStatus).toHaveBeenCalledTimes(4));
+    expect(start).toHaveBeenCalledTimes(2);
+  },
+);
+
 it("retires Computer Control consent when admin access is revoked on the same connection", async () => {
   const request = vi.fn(async (method: string) => {
     if (method === "computer.status") {
-      return {
-        desktop: {
-          hostName: "Studio",
-          selection: "unset",
-          platform: "linux",
-          target: "none",
-          approval: "missing",
-          availability: "unavailable",
-          permissions: ["accessibility", "screenRecording", "eventPosting"].map((id) => ({
-            id,
-            state: "notApplicable",
-          })),
-          actions: ["setup"],
-          lastTest: null,
-        },
-      };
+      return desktopStatus;
     }
     if (method === "wizard.start") {
       return {
@@ -186,24 +318,14 @@ it("retires Computer Control consent when admin access is revoked on the same co
     return deviceSystemInfo;
   });
   const current = source(createTestGatewayClient(request));
-  const hello = (scope: string) => {
-    const value = gatewayHelloForMethods(
-      ["computer.status", "wizard.start", "wizard.next", "wizard.cancel"],
-      [scope],
-    );
-    return {
-      ...value,
-      features: { ...value.features, capabilities: ["computer-desktop-setup-v1"] },
-    };
-  };
-  publish(current, { hello: hello("operator.admin") });
+  publish(current, { hello: desktopHello("operator.admin") });
   const { page } = await mount(current.gateway);
   await waitForPage(() => expect(findButton(page, "Enable")).toBeDefined());
   expect(page.textContent).toContain("Agents with the computer tool");
   expect(page.textContent).not.toContain("No compatible interactive desktop");
   findButton(page, "Enable")!.click();
   await waitForPage(() => expect(page.textContent).toContain("Allow control of Studio?"));
-  publish(current, { hello: hello("operator.read") });
+  publish(current, { hello: desktopHello("operator.read") });
   await waitForPage(() => expect(page.textContent).toContain("Read only."));
   expect(findButton(page, "Enable")).toBeUndefined();
   expect(request).toHaveBeenCalledWith("wizard.cancel", { sessionId: "desktop-check" });
