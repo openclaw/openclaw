@@ -154,9 +154,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   let replyDispatchRun: ReplyDispatchRun | undefined;
   const isRunCurrent = () =>
     !activeRunAbort.controller.signal.aborted && isRpcSourceRegistered(activeRunAbort.entry);
-  const mediaRequester = client?.internal?.agentToolCaller?.workerMessageOwner
-    ? { ...ctx, workerPermissions: { permissionMode: entry?.permissionMode } }
-    : ctx;
+  const mediaRequester = {
+    ...ctx,
+    participationCeiling: admission.operatorAuthority?.participationCeiling,
+    ...(client?.internal?.agentToolCaller?.workerMessageOwner && {
+      workerPermissions: { permissionMode: entry?.permissionMode },
+    }),
+  };
   const replyDispatch = createChatSendReplyDispatch({
     getRuntimeConfig: context.getRuntimeConfig,
     assertWorkCurrent: admission.assertWorkAdmissionCurrent,

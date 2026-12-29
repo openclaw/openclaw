@@ -193,10 +193,7 @@ export class KnowledgeStorage extends StorageConversations {
       );
     });
   }
-  async memoryCandidates(
-    input: { kind: "trigger" | "project"; limit: number },
-    access: VaultAccess,
-  ) {
+  async memoryCandidates(input: { limit: number }, access: VaultAccess) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       const records = this.store
@@ -206,10 +203,7 @@ export class KnowledgeStorage extends StorageConversations {
         .filter((record) => record.lifecycle === "active")
         .flatMap((record) => {
           const recall = data.recall.get(record.id);
-          if (
-            !recall ||
-            (input.kind === "trigger" ? !recall.triggers?.length : !recall.projects?.length)
-          ) {
+          if (!recall?.triggers?.length) {
             return [];
           }
           return [

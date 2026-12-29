@@ -11,17 +11,23 @@ import {
   promptCacheKeepWarmState,
   type PromptCacheIdleCompaction,
 } from "../agents/prompt-cache-keep-warm-candidates.js";
-import { runPromptCacheKeepWarm, startEarlySummary } from "../agents/prompt-cache-keep-warm.js";
+import {
+  runPromptCacheKeepWarm,
+  startEarlySummary,
+  takeCompactionSummary,
+} from "../agents/prompt-cache-keep-warm.js";
 import * as sessionFork from "../agents/session-fork-run.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../agents/usage.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import * as hostMemory from "../infra/host-memory.js";
+import { loadSessionCostSummary } from "../infra/session-cost-usage.js";
 import { getBackgroundWorkSnapshot } from "../process/background-work.js";
 import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
@@ -36,25 +42,45 @@ const CHECKPOINT = CHECKPOINT_SECTIONS.map((title) => `## ${title}\n- carried-by
   "\n\n",
 );
 
-type RequestKind = "answer" | "notes" | "summary";
+const OTHER_MODEL = "other-background-model";
+
+type RequestKind = "answer" | "notes" | "ping" | "summary";
 const requests: RequestKind[] = [];
 const answers: string[] = [];
+const summaryBodies: string[] = [];
 const held: Array<() => void> = [];
 let measured = 1_000;
 let contextWindow = WINDOW;
 let timeoutSeconds: number | undefined;
 let plugins: "memory" | undefined;
 let retention: "short" | "none" = "short";
-let summaries: "hold" | "write" | "fail" | "too long" | "unusable" = "hold";
+let summaries:
+  | "hold"
+  | "write"
+  | "fail"
+  | "fail once"
+  | "break once"
+  | "stall"
+  | "too long"
+  | "unusable" = "hold";
+const FREE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+const PAID = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
+let price = FREE;
 let outputTokens = 20;
 let maxTokens = 4_096;
 let background = true;
 let countsOutput = false;
 const refused: RequestKind[] = [];
 let cached = true;
+let overflows = 0;
 let notes: "write" | "hold" | "fail" = "write";
 
-const write = (response: ServerResponse, text: string, promptTokens: number) => {
+const write = (
+  response: ServerResponse,
+  text: string,
+  promptTokens: number,
+  ends?: "breaks" | "stalls",
+) => {
   const send = (type: string, data: object = {}) =>
     response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
   response.writeHead(200, { "content-type": "text/event-stream" });
@@ -74,6 +100,14 @@ const write = (response: ServerResponse, text: string, promptTokens: number) => 
       },
     },
   });
+  if (ends === "stalls") {
+    return;
+  }
+  if (ends === "breaks") {
+    send("error", { error: { type: "api_error", message: "reply broke off" } });
+    response.end();
+    return;
+  }
   send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
   send("content_block_delta", { index: 0, delta: { type: "text_delta", text } });
   send("content_block_stop", { index: 0 });
@@ -101,7 +135,12 @@ const chat = createChatFixture("background-compaction", {
         ...config.agents?.defaults,
         ...(timeoutSeconds ? { compaction: { timeoutSeconds } } : {}),
         ...(background ? {} : { compaction: { idle: false } }),
-        models: { [model.modelRef]: { params: { cacheRetention: retention, transport: "sse" } } },
+        models: Object.fromEntries(
+          [model.modelRef, `${model.providerId}/${OTHER_MODEL}`].map((ref) => [
+            ref,
+            { params: { cacheRetention: retention, transport: "sse" } },
+          ]),
+        ),
       },
     },
     ...(plugins === "memory"
@@ -121,18 +160,16 @@ const chat = createChatFixture("background-compaction", {
           ...model.config,
           api: "anthropic-messages",
           baseUrl: model.config.baseUrl.replace(/\/v1\/?$/u, ""),
-          models: [
-            {
-              id: model.modelId,
-              name: model.modelId,
-              api: "anthropic-messages",
-              reasoning: false,
-              input: ["text"],
-              contextWindow,
-              maxTokens,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            },
-          ],
+          models: [model.modelId, OTHER_MODEL].map((id) => ({
+            id,
+            name: id,
+            api: "anthropic-messages" as const,
+            reasoning: false,
+            input: ["text" as const],
+            contextWindow,
+            maxTokens,
+            cost: price,
+          })),
         },
       },
     },
@@ -160,23 +197,32 @@ const chat = createChatFixture("background-compaction", {
     }
     if (body.includes(SUMMARY_REQUEST)) {
       requests.push("summary");
-      if (summaries === "fail" || summaries === "too long") {
+      summaryBodies.push(body);
+      if (summaries === "fail" || summaries === "fail once" || summaries === "too long") {
+        const tooLong = summaries === "too long";
+        summaries = summaries === "fail once" ? "write" : summaries;
         response.writeHead(400, { "content-type": "application/json" });
         response.end(
           JSON.stringify({
             type: "error",
             error: {
               type: "invalid_request_error",
-              message:
-                summaries === "fail"
-                  ? "summary refused"
-                  : "prompt is too long: 201000 tokens > 200000",
+              message: tooLong ? "prompt is too long: 201000 tokens > 200000" : "summary refused",
             },
           }),
         );
         return undefined;
       }
       const size = measured;
+      if (summaries === "break once") {
+        summaries = "write";
+        write(response, "", size, "breaks");
+        return undefined;
+      }
+      if (summaries === "stall") {
+        write(response, "", size, "stalls");
+        return undefined;
+      }
       const finish = () =>
         write(response, summaries === "unusable" ? "No sections here." : CHECKPOINT, size);
       if (summaries !== "hold") {
@@ -204,8 +250,38 @@ const chat = createChatFixture("background-compaction", {
       }
       return undefined;
     }
+    if ((JSON.parse(body) as { max_tokens: number }).max_tokens === 0) {
+      requests.push("ping");
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          id: `msg_${randomUUID()}`,
+          type: "message",
+          role: "assistant",
+          model: "background-model",
+          content: [],
+          stop_reason: "max_tokens",
+          usage: { input_tokens: 10, cache_read_input_tokens: 119_990, output_tokens: 0 },
+        }),
+      );
+      return undefined;
+    }
     requests.push("answer");
     answers.push(body);
+    if (overflows > 0) {
+      overflows -= 1;
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          type: "error",
+          error: {
+            type: "invalid_request_error",
+            message: "prompt is too long: 201000 tokens > 200000 maximum",
+          },
+        }),
+      );
+      return undefined;
+    }
     write(response, "Short answer.", measured);
     return undefined;
   },
@@ -236,7 +312,7 @@ const fill = async (sessionKey: string, size: number) => {
   await send(sessionKey, "Third question", size);
 };
 const until = (check: () => void) => vi.waitFor(check, { timeout: 20_000, interval: 20 });
-const settled = () => until(() => expect(promptCacheKeepWarmState.early.size).toBe(0));
+const settled = () => until(() => expect(promptCacheKeepWarmState.summaries.size).toBe(0));
 
 beforeEach(async () => {
   promptCacheKeepWarmState.candidates.clear();
@@ -251,12 +327,15 @@ beforeEach(async () => {
   countsOutput = false;
   refused.length = 0;
   cached = true;
+  price = FREE;
   plugins = undefined;
   contextWindow = WINDOW;
   timeoutSeconds = undefined;
   retention = "short";
   requests.length = 0;
   answers.length = 0;
+  summaryBodies.length = 0;
+  overflows = 0;
   compactionPhases.length = 0;
   held.length = 0;
 }, 120_000);
@@ -275,7 +354,7 @@ afterEach(async () => {
     for (const finish of held.splice(0)) {
       finish();
     }
-    expect(promptCacheKeepWarmState.early.size).toBe(0);
+    expect(promptCacheKeepWarmState.summaries.size).toBe(0);
   });
   await Promise.all([...chats].map((key) => waitForSessionMaintenance(key)));
   chats.clear();
@@ -290,7 +369,7 @@ afterAll(stop, 120_000);
 /** Cases without plugins share one Gateway. */
 const start = async (selected?: typeof plugins) => {
   plugins = selected;
-  const wanted = `${plugins}/${retention}/${contextWindow}/${timeoutSeconds}/${maxTokens}/${background}`;
+  const wanted = `${plugins}/${retention}/${contextWindow}/${timeoutSeconds}/${maxTokens}/${background}/${price.input}`;
   if (running !== wanted) {
     await stop();
     await chat.start();
@@ -479,6 +558,12 @@ it("uses the smaller window that the chat selected", async () => {
   const signal = AbortSignal.timeout(60_000);
   expect(await startEarlySummary(candidate, signal)).toBeUndefined();
   await patchSessionEntryCore(candidate, () => ({ contextTokens: 120_000 }));
+  const fallback = { provider: "other", model: "fallback" };
+  const compacting = { authProfileId: undefined, onUsage: () => {} };
+  expect(
+    await startEarlySummary(candidate, signal, { ...compacting, route: fallback }),
+  ).toBeUndefined();
+  expect(requests).toEqual(["answer"]);
   expect(await startEarlySummary(candidate, signal)).toBe(0);
   expect(requests).toEqual(["answer", "summary"]);
 }, 180_000);
@@ -530,6 +615,19 @@ it("keeps other chats going when the provider refuses one early summary as too l
   await send(key, "Asked at the trigger", 5_000);
   expect(requests).toEqual(["answer", "summary", "answer"]);
   expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("keeps other chats going when the provider refuses one idle summary as too long", async () => {
+  contextWindow = 400_000;
+  await start();
+  const key = "agent:main:idle-too-long";
+  summaries = "too long";
+  await fill(key, 250_000);
+  const { idle } = await runIdleSummary(key);
+  await idle;
+  expect(requests).toEqual(["answer", "summary"]);
+  expect([...promptCacheKeepWarmState.providerBackoffUntil.keys()]).toEqual([]);
+  expect(promptCacheKeepWarmState.earlyPausedUntil.size).toBe(1);
 }, 180_000);
 
 it("answers the next message as before when the provider counts the output against the window", async () => {
@@ -862,7 +960,7 @@ it("summarizes in front of the request when the early summary is still queued", 
   await fill(slow, ABOVE_EARLY_MARK);
   await until(() => expect(held).toHaveLength(1));
   await fill(key, ABOVE_TRIGGER);
-  await until(() => expect(promptCacheKeepWarmState.early.size).toBe(2));
+  await until(() => expect(promptCacheKeepWarmState.summaries.size).toBe(2));
   summaries = "write";
   requests.length = 0;
   await send(key, "Asked at the trigger", 5_000);
@@ -950,7 +1048,7 @@ const runIdleSummary = async (key: string) => {
   vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 245_000 });
   const due = { ...candidate, dueAtMs: 0 };
   promptCacheKeepWarmState.candidates.set(`main\0${key}`, due);
-  promptCacheKeepWarmState.recovered = true;
+  promptCacheKeepWarmState.recoverAtMs = Infinity;
   vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   const idle = runPromptCacheKeepWarm(signal);
   // The Gateway's own pass must not take the same chat.
@@ -964,7 +1062,9 @@ const overlapIdleSummary = async (key: string) => {
   const { idle } = await runIdleSummary(key);
   await until(() => expect(held).toHaveLength(1));
   await send(key, "Asked during the idle summary", 300_000);
-  await until(() => expect(promptCacheKeepWarmState.early.size).toBe(1));
+  await until(() =>
+    expect(promptCacheKeepWarmState.summaries.get(`main\0${key}`)?.early).toBe(true),
+  );
   return { idle };
 };
 
@@ -978,7 +1078,7 @@ it("uses an idle summary that a new message arrived beside", async () => {
   await until(() =>
     expect({
       requests: requests.toSorted(),
-      early: promptCacheKeepWarmState.early.size,
+      early: promptCacheKeepWarmState.summaries.size,
       stored: Boolean(stored(key)?.idleSummary),
     }).toEqual({
       requests: ["answer", "answer", "notes", "summary"],
@@ -1204,7 +1304,7 @@ it("sends no more pings after a summary that missed the cache", async () => {
   held.shift()?.();
   await until(() => expect(stored(key)?.idleSummary).toBeDefined());
   await settled();
-  expect(promptCacheKeepWarmState.candidates.has(`main\0${key}`)).toBe(false);
+  expect(promptCacheKeepWarmState.candidates.get(`main\0${key}`)?.dueAtMs).toBe(Infinity);
 }, 180_000);
 
 it("saves no early notes for a chat that started over during the summary", async () => {
@@ -1246,9 +1346,9 @@ it("sends no queued summary while its provider is paused", async () => {
   await fill("agent:main:paused-first", ABOVE_EARLY_MARK);
   await until(() => expect(held).toHaveLength(1));
   await fill("agent:main:paused-second", ABOVE_EARLY_MARK);
-  await until(() => expect(promptCacheKeepWarmState.early.size).toBe(2));
+  await until(() => expect(promptCacheKeepWarmState.summaries.size).toBe(2));
   requests.length = 0;
-  const [early] = promptCacheKeepWarmState.early.values();
+  const [early] = promptCacheKeepWarmState.summaries.values();
   const pausedUntil = Date.now() + 60_000;
   promptCacheKeepWarmState.providerBackoffUntil.set(early!.route.provider, pausedUntil);
   held.shift()?.();
@@ -1262,7 +1362,7 @@ it("sends no queued summary after background summaries are turned off", async ()
   await fill("agent:main:first-in-line", ABOVE_EARLY_MARK);
   await until(() => expect(held).toHaveLength(1));
   await fill("agent:main:second-in-line", ABOVE_EARLY_MARK);
-  await until(() => expect(promptCacheKeepWarmState.early.size).toBe(2));
+  await until(() => expect(promptCacheKeepWarmState.summaries.size).toBe(2));
   requests.length = 0;
   const config = getRuntimeConfig();
   setRuntimeConfigSnapshot({
@@ -1300,3 +1400,449 @@ it("saves notes once when the chat reaches the trigger during the summary", asyn
   expect(compactions(key)).toBe(1);
   expect(stored(key)?.memoryFlush?.compactionCount).toBe(0);
 }, 180_000);
+
+const compact = (sessionKey: string) =>
+  chat.client.request("sessions.compact", { key: sessionKey }, { timeoutMs: 120_000 });
+const fillWithSummary = async (sessionKey: string) => {
+  summaries = "write";
+  await fill(sessionKey, ABOVE_EARLY_MARK);
+  await until(() => expect(stored(sessionKey)?.idleSummary).toBeDefined());
+  await settled();
+  await waitForSessionMaintenance(sessionKey);
+  requests.length = 0;
+};
+const billedSummaries = async (sessionKey: string) => {
+  const manager = await SessionManager.openAsync({
+    agentId: "main",
+    sessionKey,
+    sessionId: stored(sessionKey)!.sessionId,
+    storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+  });
+  return manager
+    .getBranch()
+    .flatMap((entry) =>
+      entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE
+        ? [entry.data]
+        : [],
+    );
+};
+/** The parts of a request that must repeat for the provider to read them from its cache. */
+const prefix = (body: string) => {
+  const { system, tools, messages } = JSON.parse(
+    JSON.stringify(JSON.parse(body), (name, value: unknown) =>
+      name === "cache_control" ? undefined : value,
+    ),
+  ) as { system: unknown; tools: unknown; messages: unknown[] };
+  return { system, tools, messages };
+};
+
+it("compacts on request with the summary that is ready", async () => {
+  await start();
+  const key = "agent:main:manual-ready";
+  await fillWithSummary(key);
+  expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
+  expect(requests).toEqual([]);
+  expect(compactions(key)).toBe(1);
+  expect(stored(key)?.idleSummary).toBeUndefined();
+  await send(key, "Asked afterwards", 5_000);
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(answers.at(-1)).toContain("Asked afterwards");
+}, 180_000);
+
+it.each(["rpc", "command"])(
+  "compacts on request from the cached history (%s)",
+  async (route) => {
+    price = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
+    await start();
+    const key = `agent:main:manual-cached-${route}`;
+    summaries = "write";
+    await fill(key, 100_000);
+    await waitForSessionMaintenance(key);
+    const answered = prefix(answers.at(-1)!);
+    await (route === "rpc" ? compact(key) : sendChatAndWait(chat.client, key, "/compact"));
+    expect(requests).toEqual(["answer", "summary"]);
+    const summary = prefix(summaryBodies[0]!);
+    expect(summary.system).toEqual(answered.system);
+    expect(summary.tools).toEqual(answered.tools);
+    expect(summary.messages.slice(0, answered.messages.length)).toEqual(answered.messages);
+    expect(compactions(key)).toBe(1);
+    expect(await billedSummaries(key)).toEqual([
+      expect.objectContaining({
+        usage: expect.objectContaining({
+          input: 10,
+          cacheRead: 99_890,
+          cacheWrite: 100,
+          cost: expect.objectContaining({
+            input: expect.closeTo(0.00005),
+            cacheRead: expect.closeTo(0.049945, 5),
+            cacheWrite: expect.closeTo(0.000625, 5),
+          }),
+        }),
+      }),
+    ]);
+  },
+  180_000,
+);
+
+it.each(["on request", "after a rejected message"])(
+  "compacts with the summary that is being written, %s",
+  async (trigger) => {
+    await start();
+    const key = `agent:main:joins-${trigger.replaceAll(" ", "-")}`;
+    await fill(key, ABOVE_EARLY_MARK);
+    await until(() => expect(held).toHaveLength(1));
+    requests.length = 0;
+    overflows = trigger === "on request" ? 0 : 1;
+    const work = trigger === "on request" ? compact(key) : send(key, "Asked past the limit", 5_000);
+    await sleep(2_000);
+    expect(compactions(key)).toBe(0);
+    expect(requests).toEqual(trigger === "on request" ? [] : ["answer"]);
+    held.shift()?.();
+    await work;
+    expect(requests).toEqual(trigger === "on request" ? [] : ["answer", "answer"]);
+    expect(compactions(key)).toBe(1);
+  },
+  180_000,
+);
+
+it("recovers a rejected message with the summary that is ready", async () => {
+  await start();
+  const key = "agent:main:overflow-ready";
+  await fillWithSummary(key);
+  overflows = 1;
+  await send(key, "Asked past the limit", 5_000);
+  expect(requests).toEqual(["answer", "answer"]);
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(answers.at(-1)).toContain("Asked past the limit");
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it.each([6_000, ABOVE_EARLY_MARK / 2])(
+  "writes a new summary when the ready one keeps less than %i recent tokens",
+  async (keepRecentTokens) => {
+    await start();
+    const key = `agent:main:manual-retention-${keepRecentTokens}`;
+    await fillWithSummary(key);
+    await fs.writeFile(
+      path.join(resolveAgentDir({}, "main"), "settings.json"),
+      JSON.stringify({ compaction: { keepRecentTokens } }),
+    );
+    expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
+    expect(requests).toEqual(["summary"]);
+    expect(compactions(key)).toBe(1);
+  },
+  180_000,
+);
+
+it("writes a new summary for a request with instructions", async () => {
+  await start();
+  const key = "agent:main:manual-focus";
+  await fillWithSummary(key);
+  summaryBodies.length = 0;
+  await sendChatAndWait(chat.client, key, "/compact Focus on the heron");
+  expect(requests).toEqual(["summary"]);
+  expect(summaryBodies[0]).toContain("Focus on the heron");
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+const SUMMARY_CHARGE = { cacheRead: expect.closeTo(0.049945, 5) };
+
+it("records a cached summary reply that broke off", async () => {
+  price = PAID;
+  await start();
+  const key = "agent:main:manual-broken";
+  await fill(key, 100_000);
+  await waitForSessionMaintenance(key);
+  summaries = "break once";
+  expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
+  expect(requests).toEqual(["answer", "summary", "summary"]);
+  const billed = await billedSummaries(key);
+  expect(billed).toEqual([
+    expect.objectContaining({
+      usage: { cost: expect.objectContaining({ ...SUMMARY_CHARGE, status: "partial" }) },
+    }),
+    expect.objectContaining({
+      usage: expect.objectContaining({
+        cacheRead: 99_890,
+        output: 20,
+        cost: expect.objectContaining(SUMMARY_CHARGE),
+      }),
+    }),
+  ]);
+  const { sessionId } = stored(key)!;
+  const total = await loadSessionCostSummary({
+    agentId: "main",
+    sessionId,
+    sessionTarget: {
+      agentId: "main",
+      sessionKey: key,
+      sessionId,
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    },
+    config: {},
+  });
+  expect(total?.cacheReadCost).toBeCloseTo(((2 * 890 + 3 * 99_890) * 0.5) / 1_000_000, 5);
+  expect(total?.missingCostEntries).toBe(1);
+}, 180_000);
+
+it.each(["before the next one", "while it arrives"])(
+  "records a paid summary reply when the compaction is stopped %s",
+  async (moment) => {
+    price = PAID;
+    await start();
+    const sessionKey = `agent:main:manual-stopped-${moment.replaceAll(" ", "-")}`;
+    await fill(sessionKey, 100_000);
+    await waitForSessionMaintenance(sessionKey);
+    const stalls = moment === "while it arrives";
+    summaries = stalls ? "stall" : "hold";
+    const { runId } = await chat.client.request<{ runId: string }>("chat.send", {
+      sessionKey,
+      message: "/compact",
+      deliver: false,
+      idempotencyKey: randomUUID(),
+    });
+    if (stalls) {
+      await until(() => expect(requests).toEqual(["answer", "summary"]));
+      await sleep(1_000);
+    } else {
+      await until(() => expect(held).toHaveLength(1));
+      summaries = "unusable";
+      held.shift()?.();
+      summaries = "hold";
+      await until(() => expect(requests).toEqual(["answer", "summary", "summary"]));
+    }
+    await chat.client.request("chat.abort", { sessionKey, runId });
+    await vi.waitFor(
+      async () =>
+        expect(await billedSummaries(sessionKey)).toEqual([
+          expect.objectContaining({
+            usage: expect.objectContaining({ cost: expect.objectContaining(SUMMARY_CHARGE) }),
+          }),
+        ]),
+      { timeout: 20_000, interval: 100 },
+    );
+    expect(compactions(sessionKey)).toBe(0);
+  },
+  180_000,
+);
+
+it("writes no cached summary for a compaction that pays with another profile", async () => {
+  await start();
+  const sessionKey = "agent:main:manual-profile";
+  summaries = "write";
+  await fill(sessionKey, 100_000);
+  await waitForSessionMaintenance(sessionKey);
+  const { modelProvider: provider, model } = stored(sessionKey)!;
+  const take = (authProfileId?: string) =>
+    takeCompactionSummary({
+      candidate: {
+        agentId: "main",
+        sessionKey,
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      },
+      route: { provider: provider!, model: model! },
+      write: { authProfileId, onUsage: () => {} },
+      signal: AbortSignal.timeout(60_000),
+      timeoutMs: 60_000,
+      onProgress: () => {},
+    });
+  expect(await take("background:backup")).toBeUndefined();
+  expect(requests).toEqual(["answer"]);
+  expect(await take()).toBeDefined();
+  expect(requests).toEqual(["answer", "summary"]);
+}, 180_000);
+
+it("compacts on request after the cached summary failed", async () => {
+  await start();
+  const key = "agent:main:manual-retry";
+  await fill(key, 100_000);
+  await waitForSessionMaintenance(key);
+  summaries = "fail once";
+  expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
+  expect(requests).toEqual(["answer", "summary", "summary"]);
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("compacts on request within its timeout while another chat's summary is running", async () => {
+  timeoutSeconds = 9;
+  await start();
+  const key = "agent:main:manual-queued";
+  await fill(key, 100_000);
+  await waitForSessionMaintenance(key);
+  await fill("agent:main:manual-other", ABOVE_EARLY_MARK);
+  await until(() => expect(held).toHaveLength(1));
+  summaries = "write";
+  expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
+  expect(held).toHaveLength(1);
+}, 180_000);
+
+const inFlightIdleSummary = async (key: string) => {
+  contextWindow = 400_000;
+  await start("memory");
+  await fill(key, 250_000);
+  const { idle } = await runIdleSummary(key);
+  await until(() => expect(held).toHaveLength(1));
+  return { idle };
+};
+
+it("stops an idle summary when the chat starts over, then pings the next chat", async () => {
+  contextWindow = 400_000;
+  await start("memory");
+  const key = "agent:main:idle-reset";
+  const other = "agent:main:idle-reset-other";
+  await fill(other, 120_000);
+  const waiting = promptCacheKeepWarmState.candidates.get(`main\0${other}`)!;
+  waiting.dueAtMs = Infinity;
+  await fill(key, 250_000);
+  requests.length = 0;
+  const { idle } = await runIdleSummary(key);
+  await until(() => expect(held).toHaveLength(1));
+  waiting.dueAtMs = 0;
+  const ping = runPromptCacheKeepWarm(AbortSignal.timeout(120_000));
+  waiting.dueAtMs = Infinity;
+  await sleep(1_000);
+  expect(requests).toEqual(["summary"]);
+  await chat.client.request("sessions.reset", { key });
+  await until(() => expect(requests).toEqual(["summary", "ping"]));
+  await Promise.all([idle, ping]);
+  expect(held).toHaveLength(1);
+  expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+  expect(stored(key)?.idleSummary).toBeUndefined();
+}, 180_000);
+
+it("stops an idle summary for a chat that started over just before it was sent", async () => {
+  contextWindow = 400_000;
+  await start("memory");
+  const key = "agent:main:idle-reset-before-send";
+  await fill(key, 250_000);
+  const original = sessionFork.runSessionFork;
+  const fork = vi
+    .spyOn(sessionFork, "runSessionFork")
+    .mockImplementationOnce(async (params, settle) => {
+      await chat.client.request("sessions.reset", { key });
+      return await original(params, settle);
+    });
+  const { idle } = await runIdleSummary(key);
+  let ended = false;
+  void idle.finally(() => (ended = true));
+  await until(() =>
+    expect({ forks: fork.mock.calls.length, ended }).toEqual({ forks: 1, ended: true }),
+  );
+  expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+  expect(stored(key)?.idleSummary).toBeUndefined();
+}, 180_000);
+
+it("drops an idle summary when background summaries are turned off while it is written", async () => {
+  const key = "agent:main:idle-turned-off";
+  const { idle } = await inFlightIdleSummary(key);
+  const config = getRuntimeConfig();
+  setRuntimeConfigSnapshot({
+    ...config,
+    agents: {
+      ...config.agents,
+      defaults: { ...config.agents?.defaults, compaction: { idle: false } },
+    },
+  });
+  try {
+    held.shift()?.();
+    await idle;
+    await sleep(2_000);
+    await waitForSessionMaintenance(key);
+    expect(requests).not.toContain("notes");
+    expect(stored(key)?.idleSummary).toBeUndefined();
+  } finally {
+    setRuntimeConfigSnapshot(config);
+  }
+}, 180_000);
+
+it("applies the running idle summary when a message reaches the trigger", async () => {
+  const key = "agent:main:idle-and-turn";
+  const { idle } = await inFlightIdleSummary(key);
+  summaries = "write";
+  measured = 5_000;
+  requests.length = 0;
+  compactionPhases.length = 0;
+  const next = sendChatAndWait(
+    chat.client,
+    key,
+    `Asked at the trigger ${"detail ".repeat(60_000)}`,
+    AbortSignal.timeout(120_000),
+  );
+  await until(() => expect(compactionPhases).toEqual(["start"]));
+  await sleep(1_000);
+  expect(requests).not.toContain("summary");
+  held.shift()?.();
+  await next;
+  await idle;
+  expect(requests).not.toContain("summary");
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("recovers a rejected message with the idle summary that is being written", async () => {
+  const key = "agent:main:idle-and-rejected";
+  const { idle } = await inFlightIdleSummary(key);
+  summaries = "write";
+  requests.length = 0;
+  overflows = 1;
+  const next = send(key, "Asked past the limit", 5_000);
+  await until(() => expect(overflows).toBe(0));
+  await sleep(2_000);
+  expect(requests).not.toContain("summary");
+  held.shift()?.();
+  await next;
+  await idle;
+  expect(requests).not.toContain("summary");
+  expect(answers.at(-1)).toContain("carried-by-checkpoint");
+  expect(answers.at(-1)).toContain("Asked past the limit");
+  expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("still stops an idle summary on a reset after a compaction stopped waiting for it", async () => {
+  const key = "agent:main:idle-joined-then-stopped";
+  const { idle } = await inFlightIdleSummary(key);
+  const summary = promptCacheKeepWarmState.summaries.get(`main\0${key}`);
+  const stopped = new AbortController();
+  const joined = startEarlySummary(
+    { ...promptCacheKeepWarmState.candidates.get(`main\0${key}`)! },
+    stopped.signal,
+    { route: summary!.route, authProfileId: undefined, onUsage: () => {} },
+  );
+  await until(() => expect(summary?.early).toBe(true));
+  stopped.abort();
+  await joined;
+  expect(promptCacheKeepWarmState.summaries.get(`main\0${key}`)).toBe(summary);
+  expect(summary?.early).toBeUndefined();
+  let ended = false;
+  void idle.finally(() => (ended = true));
+  await chat.client.request("sessions.reset", { key });
+  await until(() => expect(ended).toBe(true));
+  expect(promptCacheKeepWarmState.summaries.size).toBe(0);
+}, 180_000);
+
+it.each(["right after the switch", "after a reply from the new model"])(
+  "stops the previous model's idle summary when it compacts on request, %s",
+  async (moment) => {
+    const key = `agent:main:idle-other-model-${moment.replaceAll(" ", "-")}`;
+    const { idle } = await inFlightIdleSummary(key);
+    let ended = false;
+    void idle.finally(() => (ended = true));
+    summaries = "write";
+    const { provider } = promptCacheKeepWarmState.summaries.get(`main\0${key}`)!.route;
+    await chat.client.request("sessions.patch", { key, model: `${provider}/${OTHER_MODEL}` });
+    if (moment !== "right after the switch") {
+      await send(key, "Asked on the new model", 250_000);
+    }
+    requests.length = 0;
+    const work = compact(key);
+    await until(() => expect(requests).toEqual(["summary"]));
+    expect(JSON.parse(summaryBodies.at(-1)!)).toMatchObject({ model: OTHER_MODEL });
+    expect(await work).toMatchObject({ ok: true, compacted: true });
+    await until(() => expect(ended).toBe(true));
+    expect(held).toHaveLength(1);
+    expect(requests).toEqual(["summary"]);
+    expect(compactions(key)).toBe(1);
+    expect(stored(key)?.idleSummary).toBeUndefined();
+  },
+  180_000,
+);

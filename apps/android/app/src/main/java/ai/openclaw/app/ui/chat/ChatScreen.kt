@@ -1285,6 +1285,7 @@ internal fun ChatScreen(
               composerState.isMediaAcquisitionActive(mediaAuthorizationId)
             ) {
               voiceNoteCommitCheckpoint.begin(ownerSnapshot, mediaAuthorizationId, mediaAuthorizationId)
+              detailsExpanded = false
             } else {
               voiceNoteRecorder.cancel()
             }

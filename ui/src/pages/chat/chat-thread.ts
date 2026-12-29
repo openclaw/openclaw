@@ -167,6 +167,7 @@ const CHAT_ITEM_FIELDS = {
     "failure",
     "files",
     "handoffBoundary",
+    "continuationSource",
     "activityBoundary",
     "startsTurn",
     "boundaryId",

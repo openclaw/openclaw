@@ -342,7 +342,7 @@ For channel posts, use `message`.
 
 | `mode`     | Behavior                                                                                                               |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `steer`    | Joins the active run when it can. Otherwise starts a turn.                                                             |
+| `steer`    | Joins the active run [after its current step](/concepts/queue-steering#runtime-boundary). Otherwise starts a turn.     |
 | `followup` | Always starts its own turn after active work.                                                                          |
 | `notify`   | Adds context without starting a turn. The target reads it on its next turn. Fails when 20 notices are already waiting. |
 | `resume`   | Continues a paused child task. Sending to your own paused child without `mode` does the same.                          |

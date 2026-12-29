@@ -15,6 +15,9 @@ import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { subscribeChatPaneSettings } from "./chat-pane-startup-subscriptions.ts";
 import { createPageState } from "./chat-state-page.ts";
 
+// Load the lazy error surface before timing the inline renderer failure and recovery.
+await import("./chat-view-notices-content.tsx");
+
 const loadPresentation = presentation.inlineCommandPresentation;
 beforeEach(() => {
   vi.stubGlobal("localStorage", createStorageMock());
