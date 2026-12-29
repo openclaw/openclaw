@@ -1217,11 +1217,20 @@ function allocateMirrorSlot(syncRoot: string, key: string) {
   }
 }
 
+function mirrorSourceMatches(receipt: Receipt) {
+  return (
+    isAbsolute(receipt.repository) &&
+    resolve(receipt.repository) === receipt.repository &&
+    createHash("sha256").update(receipt.repository).digest("hex") === receipt.mirror?.key
+  );
+}
+
 function deadMirror({ root, receipt, disposal }: ReturnType<typeof mirrorSlot>) {
   return receipt?.mirror &&
     !disposal &&
     !receipt.mirror.disposing &&
     !idleMirror(receipt) &&
+    mirrorSourceMatches(receipt) &&
     ownerState(receipt) === "absent" &&
     !lstatSync(join(root, "recovery.lock"), { throwIfNoEntry: false })
     ? { receipt, mirror: receipt.mirror }
@@ -1328,11 +1337,7 @@ export async function trimMirrorStaging(
             current.disposal ||
             lstatSync(join(current.root, "recovery.lock"), { throwIfNoEntry: false }) ||
             (receipt &&
-              (!idleMirror(receipt) ||
-                receipt.mirror?.disposing ||
-                !isAbsolute(receipt.repository) ||
-                resolve(receipt.repository) !== receipt.repository ||
-                createHash("sha256").update(receipt.repository).digest("hex") !== key))
+              (!idleMirror(receipt) || receipt.mirror?.disposing || !mirrorSourceMatches(receipt)))
           ) {
             return [];
           }

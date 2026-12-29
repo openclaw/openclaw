@@ -1420,6 +1420,27 @@ DatabaseSync.prototype.exec=function(sql){if(sql.includes('BEGIN EXCLUSIVE'))loc
       expect(existsSync(join(mirrors, healthy!, "stage"))).toBe(true);
     }));
 
+  it("keeps a stopped slot whose receipt names another repository", async () =>
+    withFixture("empty", async (f) => {
+      const stopped = await f.program(`${seedMirror}
+const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(owner);
+owner.staging.admitted(captureClaimNamespace(source));owner.finish();
+console.log(JSON.stringify(owner.staging.root));`);
+      expect(stopped.status, stopped.stderr).toBe(0);
+      const path = join(JSON.parse(stopped.stdout) as string, "staging.json");
+      const receipt = JSON.parse(readFileSync(path, "utf8"));
+      receipt.repository = join(f.root, "unrelated-missing-source");
+      const changed = JSON.stringify(receipt);
+      writeFileSync(path, changed);
+      const slot = join(f.staging, "mirrors", stagedSlotKey(f.staging));
+      const result = await f.program(
+        `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(path, "utf8")).toBe(changed);
+      expect(existsSync(join(slot, "stage"))).toBe(true);
+    }));
+
   it("stops freeing dead slots at the cleanup deadline and resumes on the next run", async () =>
     withFixture("empty", async (f) => {
       const stopped = await f.program(`${seedMirror}
