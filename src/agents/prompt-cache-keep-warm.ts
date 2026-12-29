@@ -1841,7 +1841,7 @@ export async function takeCompactionSummary(params: {
     Math.min(EARLY_SUMMARY_RECHECK_MS, params.timeoutMs / 3),
   );
   try {
-    await racePromiseWithAbortSignal(
+    await racePromiseWithAbortSignal<unknown>(
       early?.done ?? startEarlySummary(params.candidate, waiting, route),
       waiting,
     );
