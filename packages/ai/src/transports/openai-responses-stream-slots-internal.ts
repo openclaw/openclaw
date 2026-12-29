@@ -287,7 +287,21 @@ function textGap(source: string, destination: string, sourceStart: number, from:
   } else {
     trailing = Math.min(trailing, shared - leading);
   }
-  return { source, destination, sourceStart, from, leading, trailing };
+  const unmatched = source.slice(leading, source.length - trailing);
+  const available = destination.slice(leading, destination.length - trailing);
+  const sequence = retainedPrefix(available, unmatched, 1);
+  const shift =
+    uniquePosition(unmatched, sequence) === 0 ? uniquePosition(available, sequence) : undefined;
+  return {
+    source,
+    destination,
+    sourceStart,
+    from,
+    leading,
+    trailing,
+    shift,
+    sequenceEnd: leading + sequence.length,
+  };
 }
 
 function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
@@ -313,6 +327,7 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
       part,
       base: sourceOffset,
       reservedEnd,
+      indexedEnd: target + (indexed?.text.length ?? 0),
       exact,
       shortened:
         sameKind && indexed?.text && part.text.startsWith(indexed.text)
@@ -347,7 +362,14 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
       const adjacent = next.at - part.text.length;
       let at = position.at;
       if (embedded !== undefined) {
-        at = embedded + base;
+        const occurrence = embedded + base;
+        if (
+          at === undefined ||
+          occurrence < at ||
+          occurrence + part.text.length > position.indexedEnd
+        ) {
+          at = occurrence;
+        }
       } else if (
         !position.exact &&
         (at === undefined || !next.indexed) &&
@@ -415,6 +437,14 @@ function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
     }
     const { source, destination, sourceStart, from, leading, trailing } = window;
     const start = base + inside - sourceStart;
+    if (
+      window.shift !== undefined &&
+      start >= leading &&
+      start + fragment.length <= window.sequenceEnd
+    ) {
+      const offset = from + window.shift + start;
+      return fits(offset) ? offset : undefined;
+    }
     const unclaimed = start >= leading && start + fragment.length <= source.length - trailing;
     const left = unclaimed ? leading : 0;
     const right = unclaimed ? trailing : 0;

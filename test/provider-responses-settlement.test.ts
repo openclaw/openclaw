@@ -9730,16 +9730,16 @@ const displacedSnapshots: Array<{
     visible: "draft answer",
     bound: suffix ? undefined : 20,
   })),
-  ...["tail", "tail!"].flatMap((tail) =>
+  ...[["tail"], ["tail!"], ["tail", "!"]].flatMap((tail) =>
     [true, false].map((remove) => ({
-      name: "copy adjacent to footer " + tail + " remove=" + String(remove),
+      name: "copy adjacent to footer " + tail.join("/") + " remove=" + String(remove),
       seed: "A",
       delta: "+B",
       later: "footer",
       trailing: "tail!",
-      raw: ["A+B/A+B", "footer", tail],
+      raw: ["A+B/A+B", "footer", ...tail],
       from: remove ? "A+B/" : "/A+B",
-      visible: "A+Bfooter" + tail,
+      visible: "A+Bfooter" + tail.join(""),
       bound: remove ? undefined : 20,
     })),
   ),
@@ -9804,6 +9804,17 @@ const displacedSnapshots: Array<{
     visible: "answer",
     bound: 20,
   },
+  ...[true, false].map((remove) => ({
+    name: "compacted repeated sequence remove first=" + String(remove),
+    seed: "OK\n",
+    delta: "",
+    later: "OK\n",
+    trailing: "draft",
+    raw: "Result:\nOK\nOK\nfinal",
+    from: remove ? "Result:\nOK\n" : "Result:\n",
+    visible: remove ? "OK\nfinal" : "OK\nOK\nfinal",
+    bound: remove ? 80 : 20,
+  })),
   {
     name: "near duplicate sibling grows",
     seed: "AB",
