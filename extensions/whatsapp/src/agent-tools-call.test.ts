@@ -150,7 +150,7 @@ describe("WhatsApp call tool", () => {
           name: "ToolAuthorizationError",
           status: 403,
           message:
-            "OpenClaw didn’t run the WhatsApp call tool. This turn has no verified WhatsApp requester to call. Ask the person who wants the call to request it in a new WhatsApp message from their own account.",
+            "OpenClaw didn’t run the WhatsApp call tool. This turn has no verified WhatsApp requester to call. Ask the requester to repeat their original request in a new message from their own WhatsApp account.",
         });
       }
       expect(detectBinary).not.toHaveBeenCalled();
