@@ -13,6 +13,7 @@ import {
   getDockerArg,
   getDockerScript,
   installFsBridgeTestHarness,
+  mockContainerCanonicalPaths,
   mockedExecDockerRaw,
   mockedOpenRootFile,
 } from "./fs-bridge.test-helpers.js";
@@ -104,6 +105,163 @@ describe("sandbox fs bridge anchored ops", () => {
     await expect(bridge.readFile({ filePath: "from.txt", maxBytes: -1 })).rejects.toThrow(
       /non-negative safe integer/,
     );
+  });
+
+  it("rejects copyFile sources that changed after authorization", async () => {
+    mockContainerCanonicalPaths({ "/workspace/alias.txt": "/workspace/from.txt" });
+    const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "alias.txt" });
+    expect(expectedPolicyPath).toBe("/workspace/from.txt");
+    await expect(
+      bridge.copyFile!({
+        sourcePath: "alias.txt",
+        destinationPath: "to.txt",
+        expectedPolicyPath: "/workspace/other.txt",
+      }),
+    ).rejects.toThrow("changed after authorization");
+    mockedExecDockerRaw.mockClear();
+    await expect(
+      bridge.copyFile!({
+        sourcePath: "alias.txt",
+        destinationPath: "to.txt",
+        expectedPolicyPath,
+      }),
+    ).resolves.toBeUndefined();
+    const copyCall = findCallByDockerArg(1, "copy");
+    expect(copyCall).toBeDefined();
+    expect(getDockerArg(copyCall![0], 2)).toBe("/workspace");
+    expect(getDockerArg(copyCall![0], 3)).toBe("");
+    expect(getDockerArg(copyCall![0], 4)).toBe("from.txt");
+  });
+
+  it("rejects readDirectory paths that changed after authorization", async () => {
+    const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "nested" });
+    expect(expectedPolicyPath).toBe("/workspace/nested");
+    await expect(
+      bridge.copySourceAdmission!.readDirectory({
+        filePath: "nested",
+        expectedPolicyPath: "/workspace/other",
+      }),
+    ).rejects.toThrow("changed after authorization");
+    const run = mockedExecDockerRaw.getMockImplementation()!;
+    mockedExecDockerRaw.mockImplementation(async (args, options) =>
+      getDockerScript(args).includes("openclaw-admitted-directory-listing")
+        ? dockerExecResult(JSON.stringify([{ name: "child.txt", isDirectory: false }]))
+        : run(args, options),
+    );
+    await expect(
+      bridge.copySourceAdmission!.readDirectory({ filePath: "nested", expectedPolicyPath }),
+    ).resolves.toEqual([{ name: "child.txt", isDirectory: false, isFile: true }]);
+  });
+
+  it("refuses incomplete listings when copy requires a complete directory", async () => {
+    await fs.mkdir(path.join(workspaceDir, "openclaw-id"), { recursive: true });
+    const run = mockedExecDockerRaw.getMockImplementation()!;
+    mockedExecDockerRaw.mockImplementation(async (args, options) =>
+      getDockerArg(args, 1) === "readdir" ||
+      getDockerScript(args).includes("openclaw-admitted-directory-listing")
+        ? dockerExecResult(
+            JSON.stringify([
+              { name: "gateway-v2.key", isDirectory: false, isFile: true },
+              { name: "status.json", isDirectory: false, isFile: true },
+            ]),
+          )
+        : run(args, options),
+    );
+    await expect(bridge.readDirectory!({ filePath: "openclaw-id" })).resolves.toEqual([
+      { name: "status.json", isDirectory: false },
+    ]);
+    await expect(
+      bridge.copySourceAdmission!.readDirectory({
+        filePath: "openclaw-id",
+        expectedPolicyPath: "/workspace/openclaw-id",
+      }),
+    ).rejects.toThrow("protected entries are omitted");
+  });
+
+  it.each([
+    { code: 127, reason: "interpreter is missing" },
+    { code: 41, reason: "directory changed after authorization" },
+    { code: 42, reason: "directory is not readable" },
+    { code: 43, reason: "no longer exists or changed" },
+    { code: 1, reason: "directory listing failed" },
+  ])("sanitizes admitted directory listing failure $code", async ({ code, reason }) => {
+    await fs.mkdir(path.join(workspaceDir, "nested"), { recursive: true });
+    const run = mockedExecDockerRaw.getMockImplementation()!;
+    mockedExecDockerRaw.mockImplementation(async (args, options) =>
+      getDockerScript(args).includes("openclaw-admitted-directory-listing")
+        ? {
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.from("Traceback (most recent call last): PermissionError"),
+            code,
+          }
+        : run(args, options),
+    );
+    let error: Error | undefined;
+    try {
+      await bridge.copySourceAdmission!.readDirectory({
+        filePath: "nested",
+        expectedPolicyPath: "/workspace/nested",
+      });
+    } catch (caught) {
+      error = caught as Error;
+    }
+    expect(error?.message).toContain("Cannot copy sandbox directory nested");
+    expect(error?.message).toContain(reason);
+    expect(error?.message).not.toContain("Traceback");
+  });
+
+  it("rejects final file symlink copy sources when the expected policy path is supplied", async () => {
+    mockContainerCanonicalPaths({ "/workspace/alias-leaf.txt": "/workspace/from.txt" });
+    const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath: "alias-leaf.txt" });
+    expect(expectedPolicyPath).toBe("/workspace/from.txt");
+    const statSpy = vi.spyOn(bridge, "stat").mockResolvedValue({
+      type: "other",
+      size: 1,
+      mtimeMs: 1,
+    });
+    await expect(
+      bridge.copyFile!({
+        sourcePath: "alias-leaf.txt",
+        destinationPath: "leaf-copy.txt",
+        expectedPolicyPath,
+      }),
+    ).rejects.toThrow("unsupported filesystem entry");
+    statSpy.mockRestore();
+  });
+
+  it("keeps an authorized final file link on the bounded read path", async () => {
+    await fs.writeFile(path.join(workspaceDir, "from.txt"), "allowed bytes");
+    mockContainerCanonicalPaths({ "/workspace/alias-leaf.txt": "/workspace/from.txt" });
+    const filePath = "alias-leaf.txt";
+    const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath });
+    const stat = vi
+      .spyOn(bridge, "stat")
+      .mockResolvedValueOnce({ type: "other", size: 1, mtimeMs: 1 });
+    try {
+      await expect(bridge.statCopySource!({ filePath, expectedPolicyPath })).resolves.toMatchObject(
+        { type: "other", size: 13 },
+      );
+      await expect(
+        bridge.readFile({ filePath, expectedPolicyPath, maxBytes: 13 }),
+      ).resolves.toEqual(Buffer.from("allowed bytes"));
+    } finally {
+      stat.mockRestore();
+    }
+  });
+
+  it("rejects an unsupported mounted entry at copy-source classification before buffered reads", async () => {
+    const stat = vi.spyOn(bridge, "stat").mockResolvedValue({ type: "other", size: 1, mtimeMs: 1 });
+    try {
+      await expect(
+        bridge.statCopySource!({
+          filePath: "alias-leaf.txt",
+          expectedPolicyPath: "/workspace/from.txt",
+        }),
+      ).rejects.toThrow("unsupported filesystem entry");
+      expect(stat.mock.calls[0]?.[0].expectedPolicyPath).toBeUndefined();
+    } finally {
+      stat.mockRestore();
+    }
   });
 
   it("rejects growth after opening the descriptor", async () => {

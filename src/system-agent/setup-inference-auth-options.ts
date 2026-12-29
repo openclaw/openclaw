@@ -22,6 +22,7 @@ export type SetupInferenceAuthOption = SetupInferenceOptionPresentation & {
   actionLabel?: string;
   kind: "oauth" | "device-code" | "install" | "custom";
   featured: boolean;
+  free?: true;
   groupLabel?: string;
 };
 
@@ -181,6 +182,7 @@ export function listSetupInferenceAuthOptions(
         : {}),
       kind: choice.appGuidedAuth ?? "install",
       featured: choice.onboardingFeatured === true,
+      ...(choice.onboardingFree ? { free: true as const } : {}),
     }),
   });
 }
@@ -217,19 +219,27 @@ export function listSetupInferencePrepareOptions(
   });
 }
 
+/** Outlives activation, so a later setup still checks a free account only with its free model. */
+export const FREE_SETUP_CHOICE_KEY = "freeSetupChoice";
+
 export function findSetupCredentialChoice(
   choices: readonly ProviderAuthChoiceMetadata[],
   credential: AuthProfileCredential,
 ): ProviderAuthChoiceMetadata | undefined {
   const saved = credential.setup;
+  const freeChoice =
+    credential.type === "api_key" ? credential.metadata?.[FREE_SETUP_CHOICE_KEY] : undefined;
   return choices.find((choice) =>
     saved?.authChoice
       ? choice.choiceId === saved.authChoice && choice.pluginId === saved.pluginId
-      : normalizeProviderId(choice.providerId) === normalizeProviderId(credential.provider) &&
-        supportsSetupTextInference(choice.onboardingScopes) &&
-        (credential.type === "oauth"
-          ? Boolean(choice.appGuidedAuth)
-          : choice.appGuidedSecret === true &&
-            (credential.type !== "api_key" || choice.methodId !== "setup-token")),
+      : freeChoice
+        ? choice.choiceId === freeChoice &&
+          normalizeProviderId(choice.providerId) === normalizeProviderId(credential.provider)
+        : normalizeProviderId(choice.providerId) === normalizeProviderId(credential.provider) &&
+          supportsSetupTextInference(choice.onboardingScopes) &&
+          (credential.type === "oauth"
+            ? Boolean(choice.appGuidedAuth)
+            : choice.appGuidedSecret === true &&
+              (credential.type !== "api_key" || choice.methodId !== "setup-token")),
   );
 }

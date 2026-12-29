@@ -15,7 +15,7 @@ import {
   buildProviderReplayFamilyHooks,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
-  streamWithPayloadPatch,
+  streamWithOpenAICompatibleReasoningPatch,
   isOpenAICompatibleThinkingEnabled,
   normalizeOpenAICompatibleReasoningReplay,
   resolveOpenAICompatibleBodyOverrides,
@@ -153,6 +153,7 @@ function wrapMiMoStream({
       ["high", "max"],
       thinkingLevel,
       extraParams,
+      options,
     );
     const overrideOff = override === "none" || override === "off";
     const configuredType = isRecord(configuredThinking) ? configuredThinking.type : undefined;
@@ -165,11 +166,13 @@ function wrapMiMoStream({
     // An explicit switch can enable replay on an off turn. It does not
     // authorize generating an effort the user never selected.
     const replayEnabled = configuredSwitch ?? (configuredType === "enabled" || enabled);
+    const normalizeReplay = (payload: Record<string, unknown>) =>
+      normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: replayEnabled });
     const hint = mapped ?? (level === "max" || level === "xhigh" ? "max" : "high");
     const accepts = (effort: unknown) => enabled && allowed.some((tier) => tier === effort);
     const generated =
       hint === "max" && accepts("max") ? "max" : accepts("high") ? "high" : undefined;
-    return streamWithPayloadPatch(
+    return streamWithOpenAICompatibleReasoningPatch(
       streamFn,
       model,
       context,
@@ -178,7 +181,7 @@ function wrapMiMoStream({
         if (configuredThinking === undefined || payload.thinking !== configuredThinking) {
           payload.thinking = { type: replayEnabled ? "enabled" : "disabled" };
         }
-        normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: replayEnabled });
+        normalizeReplay(payload);
         const selected = override && payload.reasoning_effort === override ? override : generated;
         if (selected) {
           payload.reasoning_effort = selected;
@@ -192,7 +195,10 @@ function wrapMiMoStream({
           applySwitch(payload, replayEnabled);
         }
       },
-      (payload, restore) => {
+      (payload, restore, source) => {
+        if (source === "copy") {
+          normalizeReplay(payload);
+        }
         if (
           !enabled ||
           (payload.reasoning_effort !== undefined && !acceptsEdit(payload.reasoning_effort))

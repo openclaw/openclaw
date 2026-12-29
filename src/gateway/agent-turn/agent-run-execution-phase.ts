@@ -248,13 +248,14 @@ async function executeAgentRun(
             storePath: params.resolvedSessionKey ? prepared.lifecycleStorePath : undefined,
             abortSignal: abortController.signal,
           },
-          async () =>
+          async (_operation, turnSignal) =>
             preparedModelRuntimeLease.run(() =>
               withPreparedModelRuntimePluginGenerationScope(
                 replyDispatchRuntime.pluginGeneration,
                 () => {
                   dispatched = true;
                   const owner = params.client?.internal?.agentRunTracking;
+                  dispatch.turnSignal = turnSignal;
                   const run = () => dispatchAgentRunWithMedia(dispatch, params);
                   return owner === "native_subagent" || owner === "plugin_subagent"
                     ? runWithSubagentDiagnostics(

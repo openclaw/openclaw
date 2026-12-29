@@ -45,7 +45,7 @@ New sessions on the same agent, OpenAI route, and credential can reuse the syste
 
 ## Warm compaction requests
 
-Automatic compaction sends its summary request as the session's next normal request, so it reads the cached history. On routes without caching it costs ordinary input. Manual `/compact` and overflow recovery send a separate request. See [Compaction](/concepts/compaction#when-compaction-runs).
+Automatic compaction sends its summary request as the session's next normal request, so it reads the cached history. On routes without caching it costs ordinary input. Manual `/compact` and overflow recovery use a background summary when there is one that fits the current settings. Without one, `/compact` can read the cached history while the cache is warm, if the last prompt was at least 50,000 tokens and the route supports [keep-warm](#idle-keep-warm). In all other cases, and for `/compact` with focus text, OpenClaw sends the history in a separate request. See [Compaction](/concepts/compaction#when-compaction-runs).
 
 ## Idle keep-warm
 
@@ -86,7 +86,9 @@ At your next message:
 - **The cache has expired:** OpenClaw compacts the session with that summary and logs `Idle compaction applied`. The Control UI marks that turn `Idle compacted` with the size before and after.
 - **The cache is still warm:** OpenClaw keeps the summary and uses the full history. The summary is used later if the session reaches its compaction limit.
 
-If no summary is available, a large session that returns after its cache expired can get a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history, with the same `Idle compacted` mark. The full transcript is kept, and the model can still look up earlier messages.
+If no summary can be used, a session of that size returns after its cache expired with a shorter [context handoff view](/concepts/model-failover#history-after-a-switch) instead of its full history, with the same `Idle compacted` mark. A history that is already short enough, or that shortening would barely reduce, is still sent whole. How the last reply ended does not matter: a stopped, failed, or silent reply, or a session waiting on subagents, gets the same view. The full transcript is kept, and the model can still look up earlier messages.
+
+Automations and subagents get this view too when they can use `sessions_history`. Subagents without it, and subagents started with a copy of their parent's history, send their full history. Claude CLI, Codex, and ACP agents manage the history of a session they resume themselves.
 
 ### Summary before the limit
 
