@@ -278,43 +278,49 @@ it.each([false, true])(
   },
 );
 
-it("keeps a note with its message when another message reaches the model with it", async () => {
-  await withOpenClawTestState({ label: "ogg-batch" }, async (state) => {
-    const inbound = path.join(state.stateDir, "media", "inbound");
-    await fs.mkdir(inbound, { recursive: true });
-    await fs.writeFile(path.join(inbound, "note.ogg"), voiceNote);
-    const note = (text: string) => ({
-      role: "user" as const,
-      content: text,
-      timestamp: 1,
-      __openclaw: {
-        media: [{ url: "media://inbound/note.ogg", contentType: "audio/ogg", kind: "audio" }],
-      },
+it.each([false, true])(
+  "keeps a note with its message when another message reaches the model with it (shared URI: %s)",
+  async (shared) => {
+    await withOpenClawTestState({ label: "ogg-batch" }, async (state) => {
+      const inbound = path.join(state.stateDir, "media", "inbound");
+      await fs.mkdir(inbound, { recursive: true });
+      await fs.writeFile(path.join(inbound, "note.ogg"), voiceNote);
+      const note = (text: string) => ({
+        role: "user" as const,
+        content: text,
+        timestamp: 1,
+        __openclaw: {
+          media: [{ url: "media://inbound/note.ogg", contentType: "audio/ogg", kind: "audio" }],
+        },
+      });
+      const current = note("new");
+      const correction = shared
+        ? note("another input sharing this URI")
+        : { role: "user" as const, content: "and a correction", timestamp: 2 };
+      const admitted = { runtimeMessage: current, transcriptMessage: current };
+      const { messages } = await materializeProviderContext({
+        context: {
+          messages: [
+            note("answered"),
+            makeAssistantMessageFixture({ content: [{ type: "text", text: "Done." }] }),
+            current,
+            correction,
+          ],
+        },
+        workspaceDir: state.stateDir,
+        supportsNativeAudio: true,
+        sendOggVoiceNotes: true,
+        admittedInputs: [admitted],
+      });
+      const audio = messages.map(
+        ({ content }) =>
+          Array.isArray(content) &&
+          content.some((block: { type: string }) => block.type === "audio"),
+      );
+      expect(audio).toEqual([false, false, true, false]);
     });
-    const current = note("new");
-    const correction = { role: "user" as const, content: "and a correction", timestamp: 2 };
-    const admitted = { runtimeMessage: current, transcriptMessage: current };
-    const { messages } = await materializeProviderContext({
-      context: {
-        messages: [
-          note("answered"),
-          makeAssistantMessageFixture({ content: [{ type: "text", text: "Done." }] }),
-          current,
-          correction,
-        ],
-      },
-      workspaceDir: state.stateDir,
-      supportsNativeAudio: true,
-      sendOggVoiceNotes: true,
-      admittedInputs: [admitted],
-    });
-    const audio = messages.map(
-      ({ content }) =>
-        Array.isArray(content) && content.some((block: { type: string }) => block.type === "audio"),
-    );
-    expect(audio).toEqual([false, false, true, false]);
-  });
-});
+  },
+);
 
 for (const scenario of ["unanswered history", "tool continuation", "steered with image"]) {
   it(`forwards only admitted notes: ${scenario}`, async () => {

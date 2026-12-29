@@ -3,6 +3,7 @@ import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-tra
 
 export type UserTranscriptContext = {
   runtimeMessage: AgentMessage;
+  projectedMessage?: AgentMessage;
   transcriptMessage: AgentMessage;
   recorder?: UserTurnTranscriptRecorder;
   timestampedExcerpt?: string;

@@ -227,6 +227,7 @@ export function createLlmBoundaryMessageNormalizer(policy: UserProjectionPolicy)
         ? projected
         : projectPersistedSenderMessage(projected, transcriptMessage);
     if (context) {
+      context.projectedMessage = result;
       const original = readFirstUserText(recorded.content);
       const shown = result.role === "user" ? readFirstUserText(result.content) : undefined;
       context.timestampedExcerpt =

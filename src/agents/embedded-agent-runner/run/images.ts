@@ -919,37 +919,27 @@ async function materializePromptMediaMessages(
   }
   beforeHistory?.(audioBudget);
   if (options.sendOggVoiceNotes && options.admittedInputs?.length) {
-    // Only this run's admitted messages authorize an original. Tool results do not end a turn.
-    const admitted = new Map<string, MediaFact>();
-    for (const { transcriptMessage } of options.admittedInputs) {
-      for (const fact of readPersistedMediaFacts(transcriptMessage) ?? []) {
-        const uri = voiceNoteUri(fact);
-        if (uri) {
-          admitted.set(uri, fact);
-        }
-      }
-    }
-    for (let index = activeUserIndex; index >= 0 && admitted.size; index -= 1) {
-      const source = messages[index];
+    // Reuse the input binding established before sender and timestamp projection.
+    const admitted = new Map(
+      options.admittedInputs.map(
+        (input) =>
+          [input.projectedMessage ?? input.runtimeMessage, input.transcriptMessage] as const,
+      ),
+    );
+    for (const [index, source] of messages.entries()) {
+      const transcript = admitted.get(source);
       const current = hydrated?.[index];
       if (
-        !source ||
+        !transcript ||
         !isMediaUserMessage(source) ||
         current?.role !== "user" ||
         !Array.isArray(current.content)
       ) {
         continue;
       }
-      // Steering can project only images into the runtime list after transcription.
-      const facts = readPersistedMediaFacts(source) ?? readRuntimePromptMediaFacts(source) ?? [];
       const notes: ModelInputContent[] = [];
-      for (const fact of facts) {
-        const uri = voiceNoteUri(fact);
-        const original = uri && admitted.get(uri);
-        if (uri && original) {
-          admitted.delete(uri);
-          notes.push(...(await loadOggVoiceNote(original, options, audioBudget)));
-        }
+      for (const fact of readPersistedMediaFacts(transcript) ?? []) {
+        notes.push(...(await loadOggVoiceNote(fact, options, audioBudget)));
       }
       if (notes.length) {
         current.content = [...current.content, ...notes] as typeof current.content;
