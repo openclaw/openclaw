@@ -424,6 +424,9 @@ describe("Gateway computer service", () => {
     f.config.desktop = { computer: "off" };
     await withEnvAsync({ OPENCLAW_CONFIG_READONLY: "1" }, async () => {
       expect(await actions()).toEqual([]);
+      expect(
+        (await f.service.status({ probe: false, includeDesktop: true })).desktop?.approval,
+      ).toBe("unknown");
     });
     expect(stored).not.toHaveBeenCalled();
     expect(await actions()).toEqual(["setup", "off"]);
@@ -542,6 +545,20 @@ describe("Gateway computer service", () => {
     } finally {
       platform.mockRestore();
     }
+  });
+
+  it("keeps a live desktop available after another agent fails policy", async () => {
+    const { resolveConfigPath } = await import("../../config/paths.js");
+    selectInteractive();
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
+    expect((await f.service.status()).available).toBe(true);
+    const failure = { outcome: "failed", step: "policy", atMs: 42 } as const;
+    f.service.desktopTests.record(f.config, resolveConfigPath(), failure);
+    expect((await f.service.status({ probe: false, includeDesktop: true })).desktop).toMatchObject({
+      availability: "available",
+      lastTest: failure,
+    });
+    expect(capture).toHaveBeenCalled();
   });
 
   it("offers Windows retesting without probing identity or asking for a second approval", async () => {

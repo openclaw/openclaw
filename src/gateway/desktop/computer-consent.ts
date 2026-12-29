@@ -60,7 +60,7 @@ export async function captureComputerConsent(selection: string, configPath = res
   }
   const binding = await computerBinding();
   if (binding === null) {
-    return undefined;
+    throw new Error("Could not verify this computer and account. Retry the desktop check.");
   }
   const expected = sha256Hex(binding + selection);
   const context = captureOpenClawStateReadWorkerContext();

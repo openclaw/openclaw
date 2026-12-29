@@ -506,6 +506,53 @@ it.each([
   }, manual);
 });
 
+it("keeps Windows retest available when identity times out but not when approval is missing", async () => {
+  await withHostedDesktop(async ({ start, file, service, check }) => {
+    const setup = await start("setup");
+    let result = await setup.next("allow");
+    while (result.step?.type === "progress") {
+      result = await setup.next();
+    }
+    expect((await setup.next("continue")).desktopOutcome).toBe("saved");
+    const saved = JSON.parse(await fs.readFile(file, "utf8"));
+    const { mockProcessPlatform } = await import("../../test-utils/vitest-spies.js");
+    const roots = await import("../../infra/windows-install-roots.js");
+    const exec = await import("../../process/exec.js");
+    const platform = mockProcessPlatform("win32");
+    try {
+      using shell = vi
+        .spyOn(roots, "getWindowsPowerShellExePath")
+        .mockReturnValue("powershell.exe");
+      using run = vi
+        .spyOn(exec, "runExec")
+        .mockRejectedValueOnce(new Error("timeout"))
+        .mockResolvedValue({ stdout: "a".repeat(64), stderr: "" });
+      const { readDesktopSetupStatus } = await import("../desktop/computer-setup-status.js");
+      for (const missing of [false, true]) {
+        const test = await start("test");
+        expect(await test.next("test")).toMatchObject({ done: true, status: "error" });
+        const status = await readDesktopSetupStatus(
+          saved,
+          saved,
+          file,
+          service.desktopTests,
+          false,
+        );
+        expect(status).toMatchObject({
+          approval: missing ? "missing" : "unknown",
+          actions: missing ? ["setup", "off"] : ["test", "off"],
+          lastTest: { outcome: "failed", step: missing ? "approval" : "identity" },
+        });
+      }
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(shell).toHaveBeenCalledTimes(2);
+      expect(check).toHaveBeenCalledOnce();
+    } finally {
+      platform.mockRestore();
+    }
+  });
+});
+
 it("chooses a readiness agent without limiting approval or prompting for Off", async () => {
   await withHostedDesktop(async ({ start, file, check, service }) => {
     const { resetConfigRuntimeState } = await import("../../config/io.js");

@@ -565,8 +565,16 @@ export async function setupGatewayDesktop(params: {
       throw new Error("Desktop approval required");
     }
     const { captureComputerConsent } = await import("../gateway/desktop/computer-consent.js");
-    const read = await captureComputerConsent(selection, params.configPath);
-    if (!read || !(await read(effects.signal))) {
+    let approved: boolean;
+    try {
+      const read = await captureComputerConsent(selection, params.configPath);
+      approved = read ? await read(effects.signal) : false;
+    } catch (error) {
+      effects.assertCurrent();
+      params.onTest?.(current, { outcome: "failed", step: "identity", atMs: Date.now() });
+      throw error;
+    }
+    if (!approved) {
       effects.assertCurrent();
       params.onTest?.(current, { outcome: "failed", step: "approval", atMs: Date.now() });
       throw new Error("Desktop approval required");

@@ -83,7 +83,7 @@ export async function readDesktopSetupStatus(
       } else {
         approval = "missing";
       }
-    } else if (selection !== "on") {
+    } else if (selection !== "on" && (selection !== "off" || writable)) {
       if (writable && !canTurnOff) {
         canTurnOff = await racePromiseWithAbortSignal(
           () => consent.hasStoredComputerConsent(path),
@@ -130,12 +130,7 @@ export async function readDesktopSetupStatus(
   } else if (aligned && target === "none") {
     availability = "unavailable";
   } else if (aligned && target === "interactive") {
-    if (
-      !runtimeEnabled ||
-      !enabled ||
-      approval === "missing" ||
-      (lastTest?.outcome === "failed" && lastTest.step === "policy")
-    ) {
+    if (!runtimeEnabled || !enabled || approval === "missing") {
       availability = "unavailable";
     } else if (ready && approval === "valid") {
       availability = "available";
