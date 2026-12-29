@@ -594,4 +594,12 @@ describe("OpenClawStdioClientTransport", () => {
     expect(onerror).toHaveBeenCalledOnce();
     expect(onerror.mock.calls[0]?.[0].message).toMatch(/exceeded maximum size/);
   });
+
+  it("requests host-loss termination for owned stdio servers", async () => {
+    const fixture = createFixture({ command: "node" });
+    await fixture.transport.start();
+    expect(spawnMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ terminateOnHostLoss: true }),
+    );
+  });
 });
