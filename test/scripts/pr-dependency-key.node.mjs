@@ -31,13 +31,7 @@ const audit = {
 const expectedKey = (identity) =>
   hash(JSON.stringify([identity, runtime.platform, runtime.arch, runtime.modules]));
 
-function decide(
-  input = rows,
-  tree = "first-tree",
-  policy = audit,
-  readBlob = undefined,
-  project = projectDependencyInputs,
-) {
+function decide(input, tree, policy, readBlob, project = projectDependencyInputs) {
   const context = {
     createHash,
     projectDependencyInputs: project,
@@ -49,17 +43,17 @@ function decide(
 }
 
 test("dependency key reasons preserve audited reuse and conservative key bytes", () => {
-  const shared = decide();
+  const shared = decide(rows, "first-tree", audit);
   assert.deepEqual(shared, {
     key: expectedKey([rows.slice(0, -1), [true]]),
     scope: "audited-inputs",
     reason: null,
   });
   assert.deepEqual(
-    decide([...rows.slice(0, -1), row("src/page.ts", "changed")], "next-tree"),
+    decide([...rows.slice(0, -1), row("src/page.ts", "changed")], "next-tree", audit),
     shared,
   );
-  assert.notEqual(decide(rows.slice(0, -1)).key, shared.key);
+  assert.notEqual(decide(rows.slice(0, -1), "first-tree", audit).key, shared.key);
 
   const cases = [
     [rows, null, "audit-missing"],

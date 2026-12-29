@@ -1212,8 +1212,6 @@ closeSync(fd);
         expect(result.status, result.stderr).toBe(0);
         expect(existsSync(anchor)).toBe(false);
       };
-      // Without a local-only blob reader the original digest can still share, but a
-      // manifest edit must isolate every subsequent tree.
       const canReadLocalBlobs =
         runCommand(guard.selected, ["--no-lazy-fetch", "--version"], guard.env).status === 0;
       const fallback = "full-tree, audit-inputs-changed";
