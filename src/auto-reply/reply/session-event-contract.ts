@@ -176,7 +176,6 @@ export type SessionEventOptions = {
   preserveOccurrenceOnRejection?: true;
   deliver?: boolean;
   suppressErrorDelivery?: true;
-  /** "allow-silence" accepts an authored NO_REPLY; an empty reply still fails. */
   replyExpectation?: "optional" | "allow-silence";
   assertCurrent?: () => void;
   recoverScriptWake?: {

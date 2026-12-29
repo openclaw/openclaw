@@ -112,7 +112,10 @@ it.each<OriginCase>([
   expect(resolveOriginDeliveryContext.mock.calls).toEqual(
     resolvesOrigin ? [[{ sessionKey: target.sessionKey, agentId: target.agentId }]] : [],
   );
-  expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith("check the queue", expected);
+  expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith("check the queue", {
+    ...expected,
+    replyExpectation: "allow-silence",
+  });
   if (!origin) {
     expect(enqueueSessionEvent.mock.calls[0]?.[1]).not.toHaveProperty("deliveryContext");
   }
@@ -162,6 +165,7 @@ it("sends an immediate script follow-up to the captured session while scheduling
     agentId: "finn",
     expectedTarget: scriptTarget,
     assertAcceptanceCurrent: expect.any(Function),
+    replyExpectation: "allow-silence",
   });
   expect(state.deps.enqueueSystemEvent).not.toHaveBeenCalled();
   expect(state.deps.deferSessionEvent).not.toHaveBeenCalled();
