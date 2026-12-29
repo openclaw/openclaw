@@ -89,6 +89,7 @@ const resetRetryState = (
     sendAttempts: attempted ? entry.sendAttempts : 0,
     sendError: entry.sendState === "failed" ? entry.sendError : undefined,
     sendRequestStartedAtMs: attempted ? entry.sendRequestStartedAtMs : undefined,
+    expectedLeafEntryId: renewAdmission ? undefined : entry.expectedLeafEntryId,
     sendRunId: renewAdmission ? generateUUID() : entry.sendRunId,
     sessionId: renewAdmission ? undefined : (entry.sessionId ?? reviewedSessionId),
     ...reviewed,
@@ -123,6 +124,7 @@ export async function retryChatDelivery(
   const userInitiated = intent.source === "user";
   const canDispatch = userInitiated ? undefined : intent.canDispatch;
   if (
+    !chatOutboxOwner(host).savedInputs.has(id) &&
     isBranchBoundInput(item) &&
     item.sendState === "held" &&
     (!userInitiated ||

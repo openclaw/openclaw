@@ -6,6 +6,7 @@ import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/
 import type { RequestFrame } from "../../../../packages/gateway-protocol/src/schema/frames.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { createTestGatewayClient as clientWithRequest } from "../../test-helpers/gateway-client.ts";
@@ -15,6 +16,7 @@ import {
 } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { reloadChatDocumentStorage } from "./chat-delivery-attachments.test-support.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
@@ -56,6 +58,99 @@ function expectDrained(host: ReturnType<typeof makeChatHost>) {
 }
 
 describe("transient outbox delivery recovery", () => {
+  it.each([
+    [undefined, "waiting-reconnect"],
+    [null, "waiting-reconnect"],
+    ["anchor", "held"],
+  ] as const)(
+    "restores an older interrupted outbox with leaf %s without inventing a target",
+    (leaf, state) => {
+      const saved = {
+        id: "queued",
+        text: "Original question",
+        createdAt: 1,
+        sessionId: "original",
+        sendRunId: "original-run",
+        sendAttempts: 1,
+        sendState: "sending",
+        ...(leaf !== undefined ? { expectedLeafEntryId: leaf } : {}),
+      };
+      const restored = normalizeStoredQueueItem(saved);
+      expect(restored).toMatchObject({ ...saved, sendState: state });
+      expect(restored?.expectedLeafEntryId).toBe(leaf);
+      expect(normalizeStoredQueueItem(restored)).toEqual(restored);
+    },
+  );
+
+  it("does not replay a written reviewed frame after losing its acknowledgement", async () => {
+    const frames: RequestFrame[] = [];
+    const issued = Promise.withResolvers<void>();
+    const pending = new GatewayPendingRequests({
+      createRequestId: () => "request",
+      createRequestError: (error) => new GatewayRequestError(error),
+      nowMs: Date.now,
+    });
+    let first = true;
+    const host = makeChatHost({
+      currentSessionId: "original",
+      chatDisplayedLeafEntryId: "anchor",
+      chatMessage: "Original question",
+      client: clientWithRequest((method, params, options) => {
+        if (method !== "chat.send") {
+          return Promise.resolve({
+            messages: [{ role: "assistant", content: "Prior" }],
+            sessionId: "original",
+            sessionInfo: {
+              ...idleChatHistory().sessionInfo,
+              sessionId: "original",
+              activeLeafEntryId: "anchor",
+              lifecycleRevision: "one",
+            },
+          });
+        }
+        if (first) {
+          first = false;
+          return Promise.reject(
+            new GatewayRequestError({ code: "INVALID_REQUEST", message: "Rejected" }),
+          );
+        }
+        return pending.request(
+          {
+            send(raw) {
+              frames.push(JSON.parse(raw));
+              issued.resolve();
+            },
+          },
+          method,
+          params,
+          options,
+        );
+      }),
+    });
+    await loadChatHistory(host, { deferBranches: true });
+    await handleSendChat(host);
+    const failed = host.chatQueue[0]!;
+    expect(failed.sendState).toBe("failed");
+
+    const retry = retryQueuedChatMessage(host, failed.id, { source: "user" });
+    await Promise.race([issued.promise, retry]);
+    expect(frames).toHaveLength(1);
+    host.connected = false;
+    markQueuedChatSendsWaitingForReconnect(host);
+    pending.flush(new Error("gateway closed (1006)"));
+    await retry;
+    host.connected = true;
+    host.connectionEpoch++;
+    host.chatDisplayedLeafEntryId = "other";
+    await resumeStoredChatOutboxes(host);
+    expect(frames).toHaveLength(1);
+    expect(host.chatQueue[0]).toMatchObject({
+      sendState: "held",
+      expectedLeafEntryId: "anchor",
+      sendRunId: requireRecord(frames[0]!.params, "frame").idempotencyKey,
+    });
+  });
+
   it("retries a known unsent guarded input only on its original branch", async () => {
     const send = vi.fn(started).mockRejectedValueOnce(
       new GatewayProtocolRequestTimeoutError({
@@ -119,11 +214,19 @@ describe("transient outbox delivery recovery", () => {
           details: { method: "chat.send" },
         }),
       );
-      const history = vi.fn(() => ({
-        ...idleChatHistory(),
-        sessionId: "original",
-        inputReceipts: [] as { runId: string; state: "consumed" }[],
-      }));
+      const receipt: { consumed?: string } = {};
+      const history = vi.fn((params: unknown) => {
+        const ids = requireRecord(params, "history").inputRunIds;
+        const { consumed } = receipt;
+        return {
+          ...idleChatHistory(),
+          sessionId: "original",
+          inputReceipts:
+            consumed && Array.isArray(ids) && ids.includes(consumed)
+              ? [{ runId: consumed, state: "consumed" }]
+              : [],
+        };
+      });
       const host = makeChatHost({
         currentSessionId: "original",
         chatDisplayedLeafEntryId: "anchor",
@@ -176,11 +279,10 @@ describe("transient outbox delivery recovery", () => {
         expectedLeafEntryId: "anchor",
         sendState: "held",
       });
-      history.mockReturnValue({
-        ...idleChatHistory(),
-        sessionId: "original",
-        inputReceipts: [{ runId: held.sendRunId!, state: "consumed" }],
-      });
+      expect(history).toHaveBeenCalledWith(
+        expect.objectContaining({ inputRunIds: [held.sendRunId] }),
+      );
+      receipt.consumed = held.sendRunId;
       await retryQueuedChatMessage(restored, held.id, { source: "user" });
       expect(send).toHaveBeenCalledOnce();
       expectDrained(restored);
