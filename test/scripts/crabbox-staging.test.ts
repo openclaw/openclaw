@@ -464,7 +464,6 @@ function seed(owner) {
   const blob=crypto.createHash('sha1').update('blob '+bytes.length+'\\0').update(bytes).digest('hex');
   owner.staging.prepared({files:[{path:'source.txt',mode:'100644',blob}],deleted:[]});
   return source;
-
 }`;
 
 function preloadEnv(path: string) {
@@ -1411,12 +1410,12 @@ console.log(JSON.stringify(owner.staging.root));`);
       );
       rmSync(join(mirrors, interrupted!, "stage"));
       const result = await f.program(
-        `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});`,
-        `const {DatabaseSync}=await import('node:sqlite');const execute=DatabaseSync.prototype.exec;
-DatabaseSync.prototype.exec=function(sql){if(sql.includes('BEGIN EXCLUSIVE'))throw new Error('trim locked a slot');return execute.call(this,sql);};`,
+        `await trimMirrorStaging(ctx.staging,ctx.repository,{minimumFreeBytes:0});console.log(JSON.stringify({locks}));`,
+        `const {DatabaseSync}=await import('node:sqlite');const execute=DatabaseSync.prototype.exec;let locks=0;
+DatabaseSync.prototype.exec=function(sql){if(sql.includes('BEGIN EXCLUSIVE'))locks++;return execute.call(this,sql);};`,
       );
       expect(result.status, result.stderr).toBe(0);
-      expect(result.stderr).toBe("");
+      expect(JSON.parse(result.stdout)).toEqual({ locks: 0 });
       expect(readdirSync(join(mirrors, interrupted!))).toEqual(["lock"]);
       expect(existsSync(join(mirrors, healthy!, "stage"))).toBe(true);
     }));

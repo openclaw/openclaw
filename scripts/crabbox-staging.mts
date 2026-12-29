@@ -5,6 +5,7 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   opendirSync,
   readdirSync,
@@ -1257,9 +1258,8 @@ function releaseDeadMirrorSlot(syncRoot: string, key: string) {
     }
     release.assertOwned();
     assertIdentity(slot, slotIdentity);
-    const released = join(syncRoot, ".released-mirror-slot");
-    rmSync(released, { recursive: true, force: true });
-    renameSync(slot, released);
+    const released = mkdtempSync(join(syncRoot, ".released-mirror-slot-"));
+    renameSync(slot, join(released, "slot"));
     release();
     rmSync(released, { recursive: true, force: true });
     return true;
