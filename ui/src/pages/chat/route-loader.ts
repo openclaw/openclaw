@@ -174,18 +174,58 @@ export async function loadChatRoute(
     const { phase, client, hello, selfUser } = gateway.snapshot;
     return { phase, client, hello, profileId: selfUser?.id };
   };
-  const owner = { ...readSource(), sessions, revision: gateway.connectionRevision };
-  let prepared: (ReturnType<typeof readSource> & { event: GatewayEventFrame }) | undefined;
-  const stop =
-    target.kind === "short" && !revalidation
-      ? gateway.subscribeEvents((event) => {
-          if (event.event === "models.snapshot" && gateway.snapshot.phase === "connected") {
-            prepared = { ...readSource(), event };
+  const short = target.kind === "short" && !revalidation;
+  const owner = {
+    ...readSource(),
+    sessions,
+    revision: gateway.connectionRevision,
+    firstSignIn: false,
+  };
+  const stopOwner =
+    !revalidation &&
+    !owner.profileId &&
+    (owner.client || (!sessions.cachedRoutingDefaults && !context.offlineSessionDefaults))
+      ? gateway.subscribe((next) => {
+          if (
+            !owner.firstSignIn &&
+            !owner.hello &&
+            owner.phase !== "connected" &&
+            next.initialSignIn
+          ) {
+            owner.firstSignIn = true;
+            owner.revision = gateway.connectionRevision;
+          }
+          if (
+            next.phase !== "connected" ||
+            !next.client ||
+            !next.hello ||
+            owner.revision !== gateway.connectionRevision
+          ) {
+            return;
+          }
+          if (!owner.hello && owner.phase !== "connected") {
+            owner.phase = next.phase;
+            owner.client = next.client;
+            owner.hello = next.hello;
+          }
+          if (owner.client === next.client && owner.hello === next.hello && !next.accessLost) {
+            owner.profileId ??= next.selfUser?.id;
           }
         })
       : undefined;
+  let prepared: (ReturnType<typeof readSource> & { event: GatewayEventFrame }) | undefined;
+  const stop = short
+    ? gateway.subscribeEvents((event) => {
+        if (event.event === "models.snapshot" && gateway.snapshot.phase === "connected") {
+          prepared = { ...readSource(), event };
+        }
+      })
+    : undefined;
   const { loadSessionReferenceRoute } = await import("./route-loader-session-reference.ts").finally(
-    () => stop?.(),
+    () => {
+      stopOwner?.();
+      stop?.();
+    },
   );
   return loadSessionReferenceRoute(
     presentation,

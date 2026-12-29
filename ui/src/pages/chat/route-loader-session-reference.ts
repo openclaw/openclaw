@@ -1,11 +1,15 @@
 import { notFound, type RouteLocation } from "@openclaw/uirouter";
 import type { SessionsResolveResult } from "../../../../packages/gateway-protocol/src/index.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { pathForSession } from "../../app-session-path-builder.ts";
 import type { SessionPathTarget } from "../../app-session-route-paths.ts";
+import { RetiredGatewayScopeError } from "../../app/gateway-presentation-scope.ts";
 import { waitForGatewayClient } from "../../app/gateway-readiness.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { prepareSessionNavigationHandoff } from "../../lib/sessions/navigation-handoff.ts";
 import {
   findUiSessionRow,
@@ -39,15 +43,10 @@ import {
   type SessionRoutePresentation,
   sessionReferenceResolution,
   type SessionReferenceResolution,
+  type ShortSessionRetry,
 } from "./route-loader-short-resolve.ts";
 import type { ChatRouteData } from "./session-route-data.ts";
-
-export type MissingSessionRouteData = {
-  kind: "missing-session";
-  face: BoardFace;
-  currentSessionHref: string;
-  sessionsHref: string;
-};
+import type { MissingSessionRouteData } from "./session-route-missing-data.ts";
 
 type SessionReferenceSearch = { agentId: string; key: string; slug?: string };
 
@@ -251,7 +250,11 @@ export async function loadSessionReferenceRoute(
     | (Extract<SessionPathTarget, { kind: "main" }> & { sessionKey: string }),
   signal: AbortSignal,
   defaultsKnown: boolean,
-  owner: ReferenceSource & { sessions: ApplicationContext["sessions"]; revision: number },
+  owner: ReferenceSource & {
+    sessions: ApplicationContext["sessions"];
+    revision: number;
+    firstSignIn: boolean;
+  },
   revalidation?: { sessionKey?: string },
   publication?: ReferenceSource & { event: GatewayEventFrame },
 ): Promise<ChatRouteData | ReturnType<typeof notFound>> {
@@ -265,27 +268,119 @@ export async function loadSessionReferenceRoute(
   signal.throwIfAborted();
   context.lifecycleAbortSignal?.throwIfAborted();
   const { gateway } = context;
+  const { firstSignIn, revision } = owner;
+  let confirmedProfile = owner.profileId;
   const sameConnection = () =>
     context.sessions === owner.sessions &&
-    gateway.connectionRevision === owner.revision &&
-    (owner.phase !== "connected" || gateway.snapshot.client === owner.client);
-  if (owner.phase === "connected" && sameConnection()) {
-    if (gateway.snapshot.phase === "reconnecting") {
-      await waitForGatewayClient(gateway, signal);
+    gateway.connectionRevision === revision &&
+    (!firstSignIn || confirmedProfile !== undefined || gateway.snapshot.initialSignIn === true);
+  const replaced = () =>
+    firstSignIn ||
+    (owner.phase === "connected" &&
+      (gateway.snapshot.client !== owner.client || gateway.snapshot.hello !== owner.hello));
+  const changed = () =>
+    new RetiredGatewayScopeError("The Gateway connection changed while resolving the session.");
+  const waitForProgress = async (waiting: AbortSignal) => {
+    const { phase, client, hello } = gateway.snapshot;
+    const ready = Promise.withResolvers<void>();
+    const stop = gateway.subscribe((next) => {
+      if (
+        !sameConnection() ||
+        next.phase !== phase ||
+        next.client !== client ||
+        next.hello !== hello ||
+        (phase === "connected" &&
+          (next.selfUser !== undefined || next.selfProfileFailed || next.accessLost))
+      ) {
+        ready.resolve();
+      }
+    });
+    const cancel = listen(waiting, "abort", () => ready.reject(waiting.reason), { once: true });
+    try {
+      waiting.throwIfAborted();
+      if (phase === "connected") {
+        void gateway.loadSelfProfile().then(
+          () => ready.resolve(),
+          (error: unknown) => {
+            if (
+              error instanceof GatewayRequestError &&
+              error.code === "UNAVAILABLE" &&
+              error.retryable
+            ) {
+              return;
+            }
+            ready.reject(error);
+          },
+        );
+      }
+      await ready.promise;
+    } finally {
+      cancel();
+      stop();
     }
-    if (owner.profileId && sameConnection() && gateway.snapshot.selfUser === undefined) {
-      await gateway.loadSelfProfile();
+  };
+  const confirmOwner = async (retry?: ShortSessionRetry) => {
+    const profileId = confirmedProfile ?? retry?.profileId;
+    const connected = firstSignIn || owner.phase === "connected" || Boolean(retry);
+    if (retry && (retry.revision !== revision || retry.profileId !== profileId)) {
+      throw changed();
+    }
+    if (connected) {
+      while (sameConnection()) {
+        const { phase, client, hello, selfUser, selfProfileFailed, accessLost } = gateway.snapshot;
+        const connecting =
+          phase === "reconnecting" || phase === "connecting" || phase === "starting";
+        const pendingProfile =
+          phase === "connected" &&
+          (profileId || firstSignIn) &&
+          selfUser === undefined &&
+          !selfProfileFailed &&
+          !accessLost;
+        if (!connecting && !pendingProfile) {
+          break;
+        }
+        await waitForProgress(
+          context.lifecycleAbortSignal
+            ? AbortSignal.any([signal, context.lifecycleAbortSignal])
+            : signal,
+        );
+        if (
+          pendingProfile &&
+          gateway.snapshot.phase === phase &&
+          gateway.snapshot.client === client &&
+          gateway.snapshot.hello === hello
+        ) {
+          break;
+        }
+      }
     }
     signal.throwIfAborted();
     context.lifecycleAbortSignal?.throwIfAborted();
-  }
-  if (
-    !sameConnection() ||
-    (owner.phase === "connected" && gateway.snapshot.phase !== "connected") ||
-    (owner.profileId && owner.profileId !== gateway.snapshot.selfUser?.id)
-  ) {
-    throw new Error("The Gateway connection changed while resolving the session.");
-  }
+    const snapshot = gateway.snapshot;
+    const firstAdmission =
+      firstSignIn &&
+      !retry &&
+      snapshot.initialSignIn &&
+      snapshot.hello &&
+      (!owner.hello || (snapshot.client === owner.client && snapshot.hello === owner.hello));
+    if (
+      !sameConnection() ||
+      (connected && snapshot.phase !== "connected") ||
+      (profileId && profileId !== snapshot.selfUser?.id) ||
+      ((retry || replaced()) &&
+        ((!profileId && !firstAdmission) ||
+          snapshot.accessLost ||
+          !canCallGatewayMethod(snapshot, "sessions.resolve", "operator.sessions.read", {
+            requireAdvertisement: false,
+          })))
+    ) {
+      throw changed();
+    }
+    if (firstSignIn) {
+      confirmedProfile ??= snapshot.selfUser?.id;
+    }
+  };
+  await confirmOwner();
   const prepared = () => {
     const { client, hello, phase, selfUser } = gateway.snapshot;
     return publication &&
@@ -336,7 +431,7 @@ export async function loadSessionReferenceRoute(
   }
   if (target.kind === "literal") {
     const cachedRow =
-      defaultsKnown && !revalidation
+      defaultsKnown && !revalidation && !replaced()
         ? (findUiSessionRow(context, target.sessionKey, target.agentId) ??
           (context.sessions.state.resultCached && !preferenceDerived
             ? findLocalSessionReference(
@@ -377,7 +472,8 @@ export async function loadSessionReferenceRoute(
     }
     return literalSessionRoute(context, target, routeLocation, defaultsKnown, signal);
   }
-  const cached = revalidation ? undefined : findCachedShortSession(context, routeLocation, target);
+  const cached =
+    revalidation || replaced() ? undefined : findCachedShortSession(context, routeLocation, target);
   if (cached && !cached.row) {
     const canonicalLocation = locationWithoutNavigationHints(routeLocation);
     const canonicalLocationChanged = canonicalLocation.search !== routeLocation.search;
@@ -394,10 +490,11 @@ export async function loadSessionReferenceRoute(
     };
   }
   let localRow = cached?.row;
-  if (!cached && !preferenceDerived && !revalidation) {
+  if (!cached && !preferenceDerived && !revalidation && !replaced()) {
     await context.sessions.whenCachedRosterSettled();
     signal.throwIfAborted();
     if (
+      !replaced() &&
       context.gateway.snapshot.phase !== "connected" &&
       (defaultsKnown || context.sessions.cachedRoutingDefaults?.scope === "per-sender") &&
       context.sessions.state.resultCached
@@ -409,13 +506,13 @@ export async function loadSessionReferenceRoute(
       );
     }
   }
-  if (!localRow && !preferenceDerived && !revalidation) {
+  if (!localRow && !preferenceDerived && !revalidation && !replaced()) {
     if (context.gateway.snapshot.client?.offlineRecoveryPending) {
       await waitForGatewayClient(context.gateway, signal);
     }
     const snapshot = await findSnapshotSessionReference(context, target);
     signal.throwIfAborted();
-    if (snapshot) {
+    if (snapshot && !replaced()) {
       return {
         kind: "session",
         sessionKey: snapshot.key,
@@ -426,11 +523,43 @@ export async function loadSessionReferenceRoute(
       };
     }
   }
+  const resolveShort = async () => {
+    let retry: ShortSessionRetry | undefined;
+    for (;;) {
+      if (retry || replaced()) {
+        await confirmOwner(retry);
+      }
+      const { client, hello } = gateway.snapshot;
+      const requireLiveResult = Boolean(retry) || replaced();
+      const result = await resolveShortSessionReference(
+        context,
+        target,
+        routeLocation,
+        signal,
+        prepared,
+        requireLiveResult,
+      );
+      if (result.kind === "reconnect") {
+        retry ??= result;
+        continue;
+      }
+      if (
+        requireLiveResult &&
+        (!result.isCurrent() ||
+          gateway.snapshot.client !== client ||
+          gateway.snapshot.hello !== hello ||
+          gateway.snapshot.accessLost)
+      ) {
+        throw changed();
+      }
+      return result;
+    }
+  };
   const resolution = revalidatedResolution
     ? { ...revalidatedResolution, isCurrent: isResolutionSourceCurrent }
     : localRow
       ? { kind: "unique" as const, session: localRow, isCurrent: isResolutionSourceCurrent }
-      : await resolveShortSessionReference(context, target, routeLocation, signal, prepared);
+      : await resolveShort();
   if (resolution.kind === "prepared") {
     const data: Extract<ChatRouteData, { kind: "session" }> = {
       kind: "session",

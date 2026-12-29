@@ -205,6 +205,7 @@ export function createApplicationGateway(
       canvasPluginSurfaceUrl: null,
       selfUser: undefined,
       selfProfileFailed: false,
+      initialSignIn: false,
       accessLost: false,
       ...CLEARED_CONNECT_FAILURE,
       ...patch,
@@ -353,6 +354,7 @@ export function createApplicationGateway(
     const {
       sessionKey: requestedSessionKey,
       automaticBrowserSignIn,
+      manualInitialSignIn,
       ...connectionOverrides
     } = overrides;
     const logicalGatewayChanged =
@@ -383,9 +385,30 @@ export function createApplicationGateway(
       ["gatewayUrl", "token", "password", "bootstrapToken", "bootstrapProfile"] as const
     ).some((key) => nextConnection[key] !== connection[key]);
     const retiredEventLog = credentialsChanged ? eventLog.resetConnection() : null;
+    const firstCredential =
+      credentialsChanged &&
+      connectionRevision === 0 &&
+      credentials.beforeFirstHello &&
+      requestedSessionKey === undefined &&
+      nextConnection.gatewayUrl === connection.gatewayUrl &&
+      !connection.token &&
+      !connection.password &&
+      !connection.bootstrapToken &&
+      !connection.bootstrapProfile &&
+      (automaticBrowserSignIn === true ||
+        (!nextConnection.bootstrapToken &&
+          !nextConnection.bootstrapProfile &&
+          Boolean(nextConnection.token.trim() || nextConnection.password.trim())));
+    const initialSignIn = firstCredential && !credentials.hasStartupOwner;
     if (credentialsChanged) {
+      const manual =
+        firstCredential &&
+        manualInitialSignIn &&
+        snapshot.phase === "stopped" &&
+        (snapshot.lastErrorCode === ConnectErrorDetailCodes.AUTH_TOKEN_MISSING ||
+          snapshot.lastErrorCode === ConnectErrorDetailCodes.AUTH_PASSWORD_MISSING);
       connectionRevision += 1;
-      credentials.retire(true, automaticBrowserSignIn);
+      credentials.retire(true, automaticBrowserSignIn ? "browser" : manual ? "manual" : undefined);
       deferredIntents.discard();
       if (stopped) {
         return;
@@ -498,6 +521,7 @@ export function createApplicationGateway(
           connect({}, true);
           return;
         }
+        const initialAdmission = initialSignIn && !acceptedAuth;
         acceptedAuth = hello.auth;
         if (earlyCatalog) {
           metadataObserver.captureTarget(earlyCatalog);
@@ -554,6 +578,7 @@ export function createApplicationGateway(
         setConnectionSnapshot({
           client: nextClient,
           phase: "connected",
+          initialSignIn: initialAdmission,
           restartPending: false,
           suspensionPhase: readSuspensionPhase(asOptionalRecord(hello.snapshot)?.suspension),
           hello,
@@ -635,6 +660,7 @@ export function createApplicationGateway(
         setConnectionSnapshot({
           client: nextClient,
           offlineStable: snapshot.offlineStable || !replacingSocket,
+          initialSignIn: initialSignIn && !acceptedAuth && willRetry,
           accessLost:
             !retainPresentation ||
             code === 4001 ||
@@ -705,6 +731,7 @@ export function createApplicationGateway(
     setConnectionSnapshot({
       client: nextClient,
       accessLost: accessWithdrawnClient,
+      initialSignIn,
       phase: everConnected ? "reconnecting" : "connecting",
       reconnectAt: undefined,
       selfUser:

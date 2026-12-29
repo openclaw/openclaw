@@ -33,22 +33,29 @@ type ResolvedShortSessionReference = SessionReferenceResolution & {
   isCurrent: () => boolean;
 };
 
+export type ShortSessionRetry = {
+  kind: "reconnect";
+  profileId: string | undefined;
+  revision: number;
+};
+
 export async function resolveShortSessionReference(
   context: ApplicationContext,
   target: Extract<SessionPathTarget, { kind: "short" }>,
   location: RouteLocation,
   signal: AbortSignal,
   initialPublication?: () => GatewayEventFrame | undefined,
-): Promise<ResolvedShortSessionReference | PreparedShortSessionReference> {
+  requireLiveResult = false,
+): Promise<ResolvedShortSessionReference | PreparedShortSessionReference | ShortSessionRetry> {
   const client = await waitForGatewayClient(context.gateway, signal);
   signal.throwIfAborted();
   const { gateway, sessions } = context;
   const { hello } = gateway.snapshot;
-  const profileId = gateway.snapshot.selfUser?.id;
+  let profileId = gateway.snapshot.selfUser?.id;
   const connectionRevision = gateway.connectionRevision;
   const lifecycleSignal = context.lifecycleAbortSignal;
   let retired = false;
-  const isCurrent = () =>
+  const sameHello = () =>
     !retired &&
     !signal.aborted &&
     !lifecycleSignal?.aborted &&
@@ -56,8 +63,8 @@ export async function resolveShortSessionReference(
     gateway.connectionRevision === connectionRevision &&
     gateway.snapshot.phase === "connected" &&
     gateway.snapshot.client === client &&
-    gateway.snapshot.hello === hello &&
-    gateway.snapshot.selfUser?.id === profileId;
+    gateway.snapshot.hello === hello;
+  const isCurrent = () => sameHello() && gateway.snapshot.selfUser?.id === profileId;
   const resolution = Promise.resolve().then(async () => {
     signal.throwIfAborted();
     const result = await client.request<SessionsResolveResult>("sessions.resolve", {
@@ -69,10 +76,16 @@ export async function resolveShortSessionReference(
     signal.throwIfAborted();
     return { ...sessionReferenceResolution(result), isCurrent };
   });
-  if (target.namespace !== "chat" || location.search || location.hash || !hello) {
+  const acceptPrepared =
+    !requireLiveResult &&
+    target.namespace === "chat" &&
+    !location.search &&
+    !location.hash &&
+    hello;
+  if (!hello && !profileId) {
     return resolution;
   }
-  const prepared = createDeferredCore<PreparedShortSessionReference>();
+  const prepared = createDeferredCore<PreparedShortSessionReference | ShortSessionRetry>();
   let canonicalizationPending = false;
   let stopEvents = () => {};
   let stopGateway = () => {};
@@ -118,16 +131,33 @@ export async function resolveShortSessionReference(
       isCurrent,
     });
   };
-  stopEvents = gateway.subscribeEvents(onEvent);
-  const publication = initialPublication?.();
-  if (publication) {
-    onEvent(publication);
+  if (acceptPrepared) {
+    stopEvents = gateway.subscribeEvents(onEvent);
+    const publication = initialPublication?.();
+    if (publication) {
+      onEvent(publication);
+    }
   }
-  stopGateway = gateway.subscribe(() => {
+  const reconnect = (): ShortSessionRetry | undefined =>
+    gateway.snapshot.phase !== "connected" ||
+    gateway.connectionRevision !== connectionRevision ||
+    context.sessions !== sessions ||
+    (gateway.snapshot.client && gateway.snapshot.client !== client)
+      ? { kind: "reconnect", profileId, revision: connectionRevision }
+      : undefined;
+  const checkOwner = () => {
+    if (sameHello()) {
+      profileId ??= gateway.snapshot.selfUser?.id;
+    }
     if (!isCurrent()) {
+      const retry = reconnect();
+      if (retry) {
+        prepared.resolve(retry);
+      }
       retire();
     }
-  });
+  };
+  stopGateway = gateway.subscribe(checkOwner);
   const listenerOptions = { once: true, signal: listeners.signal };
   listen(signal, "abort", abort, listenerOptions);
   if (lifecycleSignal) {
@@ -136,18 +166,27 @@ export async function resolveShortSessionReference(
   try {
     signal.throwIfAborted();
     lifecycleSignal?.throwIfAborted();
-    if (!isCurrent()) {
-      retire();
-    }
+    checkOwner();
     const result = await Promise.race([resolution, prepared.promise]);
+    const retry = reconnect();
+    if (retry) {
+      return retry;
+    }
     if (result.kind === "prepared") {
       if (!isCurrent()) {
-        return await resolution;
+        const resolved = await resolution;
+        return reconnect() ?? resolved;
       }
       canonicalizationPending = true;
       void resolution.then(stop, stop);
     }
     return result;
+  } catch (error) {
+    const retry = reconnect();
+    if (retry) {
+      return retry;
+    }
+    throw error;
   } finally {
     stopEvents();
     if (!canonicalizationPending) {

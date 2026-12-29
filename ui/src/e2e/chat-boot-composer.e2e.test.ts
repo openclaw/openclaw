@@ -49,6 +49,23 @@ async function bootGateway(
   });
 }
 
+async function seedDraftOwner(page: Page, owner: string | null, sameScope = false) {
+  await page.addInitScript(
+    (record) => {
+      localStorage.setItem(
+        "openclaw.control.bootRecord.v1:" + record.scope,
+        JSON.stringify(record),
+      );
+    },
+    makeBootRecord(controlUiBundledGatewayUrl(suite.server.baseUrl), {
+      authMethod: "trusted-proxy",
+      credential: "",
+      profileId: owner,
+      recoveryScope: sameScope ? "e2e-recovery-scope" : "previous-scope",
+    }),
+  );
+}
+
 const storedDrafts = (page: Page) =>
   page.evaluate(() =>
     JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]),
@@ -143,6 +160,93 @@ suite.define(() => {
       },
     );
   });
+
+  async function manualDraft(
+    queued: boolean,
+    source: "document" | "protected" | "unknown",
+    user: string,
+    outcome: "send" | "review" | "discard",
+    unavailable?: string,
+  ) {
+    await suite.withPage({ viewport }, async ({ page }) => {
+      const gateway = await bootGateway(
+        page,
+        ["connect", "sessions.resolve", ...(unavailable ? ["users.self"] : [])],
+        source === "document" ? "reader" : undefined,
+        user,
+        source === "protected",
+      );
+      if (source === "protected") {
+        await seedDraftOwner(page, "reader");
+      }
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const boot = page.locator("#openclaw-boot-composer");
+      const draft = "Review this note after signing in";
+      await boot.fill(draft);
+      if (queued) {
+        await boot.press("Enter");
+      }
+      await gateway.waitForRequest("connect");
+      await gateway.rejectDeferred("connect", {
+        code: "UNAUTHORIZED",
+        message: "Gateway token required",
+        details: { code: "AUTH_TOKEN_MISSING" },
+      });
+      await page.locator("openclaw-login-gate").waitFor();
+      await gateway.deferNext("connect");
+      await page.getByLabel("Gateway secret", { exact: true }).fill("synthetic-gateway-secret");
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      const signIn = await gateway.waitForRequest("connect", { after: 1 });
+      expect(signIn.params).toMatchObject({
+        auth: { token: "synthetic-gateway-secret", password: "synthetic-gateway-secret" },
+      });
+      expect(await gateway.getRequests("chat.send")).toEqual([]);
+      await gateway.resolveDeferred("connect");
+      if (unavailable) {
+        await gateway.waitForRequest("users.self");
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        await gateway.rejectDeferred("users.self", {
+          code: unavailable,
+          message: "Profile unavailable",
+        });
+      }
+      await gateway.waitForRequest("sessions.resolve");
+      expect(await gateway.getRequests("chat.send")).toEqual([]);
+      await gateway.resolveDeferred("sessions.resolve");
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      await composer.waitFor();
+      if (outcome === "send") {
+        await gateway.waitForRequest("chat.send");
+      }
+      await expect.poll(() => composer.inputValue()).toBe(outcome === "review" ? draft : "");
+      expect(await gateway.getRequests("chat.send")).toMatchObject(
+        outcome === "send" ? [{ params: { sessionKey, message: draft } }] : [],
+      );
+    });
+  }
+
+  it.each([false, true])(
+    "keeps an unknown-owner draft after manual sign-in (queued: %s)",
+    (queued) => manualDraft(queued, "unknown", "reader", "review"),
+  );
+
+  it.each(["document", "protected"] as const)(
+    "restores unsent text after manual sign-in matches the %s owner",
+    (source) => manualDraft(false, source, "reader", "review"),
+  );
+  it.each(["document", "protected"] as const)(
+    "sends once after manual sign-in matches the %s owner",
+    (source) => manualDraft(true, source, "reader", "send"),
+  );
+  it.each(["document", "protected"] as const)(
+    "discards queued text after manual sign-in changes the %s owner",
+    (source) => manualDraft(true, source, "other", "discard"),
+  );
+
+  it.each(["FORBIDDEN", "INVALID_REQUEST"])(
+    "keeps a document owner's draft out of an unconfirmed account after %s",
+    (code) => manualDraft(true, "document", "other", "discard", code),
+  );
 
   it("accepts typing before the Gateway and route are ready, then sends Enter once", async () => {
     await suite.withPage({ viewport }, async ({ page }) => {
@@ -254,20 +358,7 @@ suite.define(() => {
         }
         const gateway = await bootGateway(page, held, viewer, user, owner !== undefined && !viewer);
         if (owner !== undefined) {
-          await page.addInitScript(
-            (record) => {
-              localStorage.setItem(
-                "openclaw.control.bootRecord.v1:" + record.scope,
-                JSON.stringify(record),
-              );
-            },
-            makeBootRecord(controlUiBundledGatewayUrl(suite.server.baseUrl), {
-              authMethod: "trusted-proxy",
-              credential: "",
-              profileId: owner,
-              recoveryScope: sameScope ? "e2e-recovery-scope" : "previous-scope",
-            }),
-          );
+          await seedDraftOwner(page, owner, sameScope);
         }
         const boot = page.locator("#openclaw-boot-composer");
         const draft = "Review the itinerary";

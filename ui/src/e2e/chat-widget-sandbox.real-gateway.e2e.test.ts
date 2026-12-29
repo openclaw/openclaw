@@ -130,7 +130,10 @@ suite.define(() => {
     { timeout: 120_000 },
     async (face) => {
       const key = `agent:main:dashboard:warm-connect-${face}`;
+      const sidebarKey = `agent:main:thread:warm-private-sidebar-${face}`;
+      const sidebarTitle = `Private warm sidebar ${face}`;
       const sessionId = await createSession(key, `Warm ${face} connection`);
+      await createSession(sidebarKey, sidebarTitle);
       await rpc("sessions.patch", { key, boardFace: "dashboard" });
       await rpc("board.widget.put", {
         sessionKey: key,
@@ -154,6 +157,9 @@ suite.define(() => {
         ]);
       }
       const url = await sessionUrl(key, face);
+      const handoff = new URLSearchParams(new URL(url).hash.slice(1));
+      expect(handoff.get("bootstrapToken")).toBeTruthy();
+      expect(handoff.get("bootstrapProfile")).toBe("owner");
       const observations: unknown[] = [];
       await suite.withPage(browserOptions, async ({ page }) => {
         await page.addInitScript(installWarmConnectSocketTrace);
@@ -184,27 +190,84 @@ suite.define(() => {
         );
         for (let reload = 0; reload < 2; reload++) {
           await page.locator('aside.sidebar[data-snapshot-saved="true"]').waitFor();
-          await page.evaluate(persistColdLoadWarmState, {
+          const warm = await page.evaluate(persistColdLoadWarmState, {
             sessionKey: key,
             sidebarView: "sessions",
           } satisfies Parameters<typeof persistColdLoadWarmState>[0]);
+          const saved = warm.storage.records.snapshots.find((record) =>
+            record.sessionKey.endsWith(`\u0000${key}`),
+          );
+          expect(warm.messages).toBe(8);
+          expect(
+            warm.storage.local.some(([name, value]) => {
+              if (!name.startsWith("openclaw.control.bootRecord.v1:")) {
+                return false;
+              }
+              const record = JSON.parse(value) as { authMethod?: string; credential?: string };
+              return record.authMethod === "device-token" && Boolean(record.credential);
+            }),
+          ).toBe(true);
+          expect(warm.rosterContainsSession).toBe(true);
+          expect(JSON.stringify(warm.storage.records.sidebarSnapshots)).toContain(sidebarKey);
+          expect(JSON.stringify(warm.storage.records.sidebarSnapshots)).toContain(sidebarTitle);
+          expect(JSON.stringify(saved?.snapshot.messages)).toContain(
+            "Cached warm connection transcript.",
+          );
+          expect(JSON.stringify(saved?.snapshot.messages)).toContain(
+            "[Linked mission](/chat/main/3c4d5e6f)",
+          );
           if (reload === 0) {
-            await page.evaluate(() => sessionStorage.setItem("warm-connect-hold-identity", "1"));
+            await page.evaluate(
+              (fixture) => {
+                sessionStorage.setItem("warm-connect-private-fixture", JSON.stringify(fixture));
+                sessionStorage.setItem("warm-connect-hold-identity", "1");
+              },
+              { sidebarKey, sidebarTitle, title: `Warm ${face} connection` },
+            );
           }
           await page.reload();
           if (reload === 0) {
+            let finalExposure;
             try {
               await page.waitForFunction(() => window.warmConnectIdentityPending === true);
-              await transcript.waitFor();
-              await page.getByRole("link", { name: "Linked mission", exact: true }).waitFor();
+              await page.locator("openclaw-app-sidebar .sidebar-footer-bar__home").waitFor();
+              await page.evaluate(async () => {
+                await document.fonts.ready;
+                await new Promise<void>((resolve) => {
+                  requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                });
+              });
+              expect(await page.evaluate(() => window.warmConnectIdentityPending)).toBe(true);
               const trace = await page.evaluate(() => window.warmConnectSocketTrace);
-              observations.push({ face, reload, stage: "cached-before-connect", trace });
+              expect(trace?.connects).toBe(0);
+              const exposed = await page.evaluate(() => window.readWarmConnectPrivacy?.());
+              observations.push({ face, reload, stage: "identity-held", trace, exposed });
+              expect(exposed).toEqual({
+                transcript: false,
+                title: false,
+                sidebar: false,
+                link: false,
+              });
             } finally {
-              await page.evaluate(() => window.releaseWarmConnectIdentity?.());
+              finalExposure = await page.evaluate(() => window.releaseWarmConnectIdentity?.());
             }
+            expect(finalExposure).toEqual({
+              transcript: false,
+              title: false,
+              sidebar: false,
+              link: false,
+            });
           }
-          await waitForControlUiGatewayReady(page);
-          await transcript.waitFor();
+          try {
+            await waitForControlUiGatewayReady(page);
+            await transcript.waitFor();
+            await page.getByRole("link", { name: "Linked mission", exact: true }).waitFor();
+            if (reload === 0) {
+              await page.waitForFunction(() => (window.warmConnectHeldHistoryResponses ?? 0) > 0);
+            }
+          } finally {
+            await page.evaluate(() => window.releaseWarmConnectHistory?.());
+          }
           const trace = await page.evaluate(() => window.warmConnectSocketTrace);
           observations.push({ face, reload, trace });
           await writeFile(

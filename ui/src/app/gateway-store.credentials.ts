@@ -56,10 +56,17 @@ export function createGatewayCredentials(ownsWarmBoot: boolean, pending: Pending
   let liveOwner: BootRecordOwner | undefined;
   let automaticBootstrap: true | undefined;
   let hasReceivedHello = false;
+  let hadBootOwner = Boolean(pending.record);
   return {
     pending: () => (scope && pending.record ? readBootRecord(scope, () => "", pending) : null),
     get hasWarmBoot() {
       return capturedOwner !== undefined;
+    },
+    get beforeFirstHello() {
+      return canOwnWarmBoot && !hasReceivedHello;
+    },
+    get hasStartupOwner() {
+      return hadBootOwner || Boolean(pending.record);
     },
     prepare(
       connection: ApplicationGatewayConnection,
@@ -71,6 +78,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean, pending: Pending
         canOwnWarmBoot && !credentialsChanged
           ? readCredentialBootRecord(pending, connection)
           : null;
+      hadBootOwner ||= Boolean(boot || pending.record);
       if (boot) {
         capturedOwner = bootRecordOwner(boot);
         selectBootRecordSignIn(boot.authMethod);
@@ -121,10 +129,10 @@ export function createGatewayCredentials(ownsWarmBoot: boolean, pending: Pending
     acceptRecoveryScope(gatewayUrl: string, recoveryScope?: string): void {
       retirePluginRecoveryStorage(gatewayUrl, recoveryScope);
     },
-    retire(clearCaches: boolean, automaticBrowserSignIn?: true): void {
+    retire(clearCaches: boolean, signIn?: "browser" | "manual"): void {
       if (clearCaches) {
-        automaticBootstrap = automaticBrowserSignIn;
-        if (!automaticBrowserSignIn) {
+        automaticBootstrap = signIn === "browser" ? true : undefined;
+        if (!signIn) {
           retireBootComposer();
         }
       }

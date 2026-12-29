@@ -26,7 +26,10 @@ import {
 import type { SolidRouteProps } from "./app-route-types.tsx";
 import { retireBootComposer } from "./app/boot-composer.ts";
 import type { ApplicationContext } from "./app/context.ts";
-import { gatewayPresentationScope } from "./app/gateway-presentation-scope.ts";
+import {
+  gatewayPresentationScope,
+  RetiredGatewayScopeError,
+} from "./app/gateway-presentation-scope.ts";
 import { retryControlUiImport } from "./app/stale-chunk-reload.ts";
 import { i18n } from "./i18n/lib/translate.ts";
 import { page as aboutPage } from "./pages/about/route.ts";
@@ -325,7 +328,11 @@ export async function startApplicationRouter(
       };
       const recoverSessionRoute = () => {
         const target = currentTarget();
-        if (!target || !isSessionRouteId(target.routeId)) {
+        if (
+          !target ||
+          !isSessionRouteId(target.routeId) ||
+          target.error instanceof RetiredGatewayScopeError
+        ) {
           interrupted = undefined;
           return;
         }

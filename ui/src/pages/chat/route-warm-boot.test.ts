@@ -181,6 +181,7 @@ it.each(["global literal", "uncached short"] as const)(
 
 it("opens an explicit key when the linked-session resolver is unavailable", async () => {
   const { load, request } = warmRoute();
+  // mock-isolation: Simulate a resolver module that fails to load.
   vi.doMock(import("./route-loader-session-reference.ts"), () => {
     throw new Error("Resolver unavailable");
   });

@@ -1,7 +1,7 @@
 import type { RouteLocation } from "@openclaw/uirouter";
 import type { SessionCatalogProfileRelation } from "../../../../packages/gateway-protocol/src/index.js";
 import type { BoardFace } from "../../lib/board/settings.ts";
-import type { MissingSessionRouteData } from "./route-loader-session-reference.ts";
+import type { MissingSessionRouteData } from "./session-route-missing-data.ts";
 
 export type SessionRouteCandidate = ({ agentId: string } | { catalogLabel: string }) & {
   displayName: string;

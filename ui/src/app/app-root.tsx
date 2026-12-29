@@ -553,6 +553,7 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                 gatewayUrl: loginGatewayUrl(),
                 token: loginToken(),
                 password: loginPassword(),
+                manualInitialSignIn: true,
               });
             },
           }}

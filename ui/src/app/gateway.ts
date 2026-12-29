@@ -30,6 +30,7 @@ export type ApplicationGatewaySnapshot = {
   client: GatewayBrowserClient | null;
   phase: ApplicationGatewayPhase;
   offlineStable: boolean;
+  initialSignIn?: boolean;
   accessLost?: boolean;
   deferredIntentCount?: number;
   deferredIntentDraining?: boolean;
@@ -63,6 +64,7 @@ export type ApplicationGatewayConnection = {
 export type ApplicationGatewayConnectOptions = Partial<ApplicationGatewayConnection> & {
   sessionKey?: string;
   automaticBrowserSignIn?: true;
+  manualInitialSignIn?: true;
 };
 
 export type ApplicationGatewayOptions = {

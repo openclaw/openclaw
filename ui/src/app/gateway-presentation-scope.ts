@@ -2,6 +2,8 @@ import { readOfflineStorageScope } from "./boot-record.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 import type { AuthenticatedUser } from "./user-profile.ts";
 
+export class RetiredGatewayScopeError extends Error {}
+
 type GatewayPresentationScope = {
   readonly key: number;
   displayUser: AuthenticatedUser | null;

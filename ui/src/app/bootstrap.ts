@@ -275,8 +275,11 @@ export function bootstrapApplication(
   let firstPreferencesConnection = true;
   const stopBootstrapPreferences = gateway.subscribe((snapshot) => {
     updateBootComposer(snapshot);
-    if (bootComposerElement() && draftAccount() === "changed") {
-      retireBootComposer();
+    if (bootComposerElement()) {
+      const account = draftAccount();
+      if (account === "changed" || (viewer && account === "unknown")) {
+        retireBootComposer();
+      }
     }
     if (snapshot.phase !== "connected" || !snapshot.client || !firstPreferencesConnection) {
       return;
