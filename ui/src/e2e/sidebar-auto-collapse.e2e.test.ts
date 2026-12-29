@@ -1,6 +1,7 @@
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { HOME_PANEL_TOGGLE_EVENT } from "../components/panel-toggle-contract.ts";
+import type { SidebarLayout } from "../pages/chat/sidebar-layout-types.ts";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
@@ -335,16 +336,16 @@ suite.define(() => {
   });
 
   it("reopens Sessions after widening when a saved wide dock is clamped by the cap", async () => {
-    const layout = {
+    const layout: SidebarLayout = {
       columns: [
         {
           id: "side-panel-column",
           side: "right",
           panels: [
             { id: "conversation", slot: "conversation" },
-            { id: "files", slot: "files" },
+            { id: "workspace", slot: "workspace" },
           ],
-          activePanelId: "files",
+          activePanelId: "workspace",
           width: 900,
           height: 360,
         },
@@ -369,6 +370,38 @@ suite.define(() => {
 
         await page.setViewportSize({ width: 1430, height: 878 });
         await twoFrames(page);
+        await expectSidebar(page, "open");
+      },
+    );
+  });
+
+  it("keeps Sessions when Swap leaves the conversation in the side track", async () => {
+    const layout: SidebarLayout = {
+      columns: [
+        {
+          id: "side-panel-column",
+          side: "right",
+          panels: [
+            { id: "workspace", slot: "workspace" },
+            { id: "conversation", slot: "conversation" },
+          ],
+          activePanelId: "conversation",
+          width: 430,
+          height: 360,
+        },
+      ],
+      mainPanelId: "workspace",
+      open: true,
+    };
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1090, height: HEIGHT } },
+      async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, {
+          sidebarSessionLayouts: { [SESSION_KEY]: layout },
+        });
+        await openChat(page);
+        await waitForPanelGeometry(page);
+        await page.locator(".sidebar-region--side-visible").waitFor();
         await expectSidebar(page, "open");
       },
     );

@@ -119,6 +119,13 @@ type ChatPanelFootprint = {
   key: unknown;
 };
 
+export type ChatPanelReservation = {
+  width: number;
+  fraction?: number;
+  project?: (paneWidth: number) => number;
+  key?: unknown;
+};
+
 const chatPanels = new Map<Element, ChatPanelFootprint>();
 const chatPanelListeners = new Set<() => void>();
 
@@ -134,13 +141,9 @@ export function chatPanelAvailableWidth(centerWidth: number) {
   return available;
 }
 
-export function reserveChatPanel(
-  chat: Element,
-  width: number,
-  project?: (paneWidth: number) => number,
-  key: unknown = project,
-) {
+export function reserveChatPanel(chat: Element, reservation: ChatPanelReservation | null) {
   const previous = chatPanels.get(chat);
+  const width = reservation?.width ?? 0;
   if (width <= 0) {
     if (!previous) {
       return;
@@ -150,13 +153,16 @@ export function reserveChatPanel(
     const region = chat.closest(".sidebar-region");
     const split = chat.closest(".chat-split-view");
     const fraction =
-      region && split && split.clientWidth > 0
+      reservation?.fraction ??
+      (region && split && split.clientWidth > 0
         ? Math.min(1, region.clientWidth / split.clientWidth)
-        : 1;
+        : 1);
+    const project = reservation?.project ?? (() => width);
+    const key = reservation?.key ?? reservation?.project;
     if (previous?.width === width && previous.fraction === fraction && previous.key === key) {
       return;
     }
-    chatPanels.set(chat, { width, fraction, project: project ?? (() => width), key });
+    chatPanels.set(chat, { width, fraction, project, key });
   }
   chatPanelListeners.forEach((listener) => listener());
 }

@@ -27,13 +27,13 @@ describe("chat panel navigation fit", () => {
     Object.defineProperty(column, "clientWidth", { value: 760 });
 
     try {
-      reserveChatPanel(chat, 430);
+      reserveChatPanel(chat, { width: 430 });
       expect(chatPanelWidth()).toBe(430);
       expect(hasSessionRightDock()).toBe(true);
       expect(chatPanelAvailableWidth(1520)).toBe(330);
       expect(chatPanelAvailableWidth(1780)).toBe(460);
     } finally {
-      reserveChatPanel(chat, 0);
+      reserveChatPanel(chat, null);
     }
     expect(chatPanelAvailableWidth(1520)).toBe(1520);
   });
@@ -50,13 +50,13 @@ describe("chat panel navigation fit", () => {
     };
 
     try {
-      reserveChatPanel(chat, 839);
+      reserveChatPanel(chat, { width: 839 });
       expect(chatPanelAvailableWidth(1120)).toBeLessThan(400);
 
-      reserveChatPanel(chat, 839, project, layout);
+      reserveChatPanel(chat, { width: 839, project, key: layout });
       expect(chatPanelAvailableWidth(1120)).toBe(436);
     } finally {
-      reserveChatPanel(chat, 0);
+      reserveChatPanel(chat, null);
     }
   });
 
@@ -66,16 +66,16 @@ describe("chat panel navigation fit", () => {
     let updates = 0;
     const unsubscribe = onChatPanelResize(() => updates++);
     try {
-      reserveChatPanel(first, 430);
-      reserveChatPanel(second, 200);
+      reserveChatPanel(first, { width: 430 });
+      reserveChatPanel(second, { width: 200 });
       expect(chatPanelWidth()).toBe(430);
       expect(updates).toBe(2);
-      reserveChatPanel(second, 240);
+      reserveChatPanel(second, { width: 240 });
       expect(updates).toBe(3);
       expect(chatPanelAvailableWidth(900)).toBe(470);
     } finally {
-      reserveChatPanel(first, 0);
-      reserveChatPanel(second, 0);
+      reserveChatPanel(first, null);
+      reserveChatPanel(second, null);
       unsubscribe();
     }
   });

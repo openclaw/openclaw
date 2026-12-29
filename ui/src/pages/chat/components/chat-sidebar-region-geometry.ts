@@ -5,7 +5,9 @@ import { reserveChatPanel } from "../../../lib/right-dock-width.ts";
 import {
   fitSidebarLayout,
   SIDEBAR_DIVIDER_WIDTH_PX,
+  sidebarActivePanel,
   sidebarDock,
+  sidebarMainPanel,
 } from "../sidebar-layout-geometry.ts";
 import { SIDEBAR_GEOMETRY_COMMIT_EVENT } from "../sidebar-layout.ts";
 import type { RegionElement, RegionProps } from "./chat-sidebar-region-types.ts";
@@ -22,32 +24,46 @@ export function createSidebarRegionGeometry(
   const clearReservation = () => {
     const primary = props.elements?.primary;
     if (primary) {
-      reserveChatPanel(primary, 0);
+      reserveChatPanel(primary, null);
     }
   };
-  const reserve = (regionWidth: number, primaryWidth: number) => {
+  const reservationAt = (primaryWidth: number) => {
     const elements = props.elements;
     if (!elements) {
-      return;
+      return null;
     }
-    const primary = elements.primary;
     const layout = props.layout;
-    const sideBySide =
+    const mainConversation = (sidebarMainPanel(layout)?.slot ?? "conversation") === "conversation";
+    const sideConversation = sidebarActivePanel(layout)?.slot === "conversation";
+    const canReserve =
       presented() &&
       props.presentation !== "mobile" &&
       layout.open === true &&
       layout.expanded !== true &&
-      sidebarDock(layout) !== "bottom";
-    if (!sideBySide) {
-      clearReservation();
-      return;
+      sidebarDock(layout) !== "bottom" &&
+      (mainConversation || sideConversation);
+    if (!canReserve) {
+      return null;
     }
+    const region = elements.shell;
+    const split = region.closest(".chat-split-view");
+    const regionWidth = region.clientWidth;
     const width = Math.max(0, regionWidth - primaryWidth);
+    if (width <= 0) {
+      return null;
+    }
+    const fraction =
+      split && split.clientWidth > 0 ? Math.min(1, regionWidth / split.clientWidth) : 1;
     const project = (paneWidth: number) => {
       const column = fitSidebarLayout(layout, paneWidth)?.columns[0];
-      return column ? Math.min(paneWidth, column.width + SIDEBAR_DIVIDER_WIDTH_PX) : paneWidth;
+      if (!column) {
+        return paneWidth;
+      }
+      return mainConversation
+        ? Math.min(paneWidth, column.width + SIDEBAR_DIVIDER_WIDTH_PX)
+        : paneWidth - Math.min(paneWidth, column.width);
     };
-    reserveChatPanel(primary, width, project, layout);
+    return { width, fraction, key: layout, project };
   };
   const schedule = () => {
     if (!presented()) {
@@ -71,13 +87,14 @@ export function createSidebarRegionGeometry(
         slot: content.dataset.panelSlot ?? "conversation",
         width: content.getBoundingClientRect().width,
       }));
+      const reservation = reservationAt(measured[0]!.width);
       const geometry = measured.map(({ slot, width }) => `${slot}:${width}`).join(":");
       return () => {
         if (!presented()) {
           clearReservation();
           return;
         }
-        reserve(elements.shell.getBoundingClientRect().width, measured[0]!.width);
+        reserveChatPanel(elements.primary, reservation);
         panel()?.dispatchEvent(
           new CustomEvent(SIDEBAR_GEOMETRY_COMMIT_EVENT, {
             bubbles: true,
