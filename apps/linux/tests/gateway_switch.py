@@ -346,9 +346,11 @@ class GatewaySwitchFixture(GatewayFixture):
             raise RuntimeError("Restarting the app discarded the saved Gateway dashboard's origin storage")
         record("saved Gateway dashboard keeps its origin storage across restart")
 
-        # An upgrade can also leave the previous AppImage executable.
+        # An upgrade can leave the old copy executable. Older xdg-mime
+        # skips its quoted path and finds the system default instead.
         previous.symlink_to(binary)
         generated.write_text(old_entry)
+        (launcher.parent / "mimeapps.list").write_text(f"[Default Applications]\n{mime}={launcher.name};\n")
         expect_handler(generated.name)
         cli = Path.home() / ".openclaw/bin/openclaw"
         disabled_cli = cli.with_name("openclaw-disabled")

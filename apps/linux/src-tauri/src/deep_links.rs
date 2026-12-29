@@ -13,8 +13,9 @@ pub(crate) fn register_linux(
 
     // Tauri sets the default unconditionally. Its is_registered() cannot
     // distinguish an unassigned scheme from another app's selection.
+    let mime = format!("x-scheme-handler/{scheme}");
     let output = std::process::Command::new("xdg-mime")
-        .args(["query", "default", &format!("x-scheme-handler/{scheme}")])
+        .args(["query", "default", &mime])
         .output()?;
     let default = std::str::from_utf8(&output.stdout)?.trim();
     // Some xdg-utils versions exit with 4 when no handler exists.
@@ -32,9 +33,22 @@ pub(crate) fn register_linux(
             return Ok(());
         };
         let generated = format!("{}-handler.desktop", name.to_string_lossy());
+        let launcher = format!("{}.desktop", app.package_info().name);
+        if default != generated && default != launcher {
+            return Ok(());
+        }
+        // Tauri's bundled launcher advertises the scheme, but its bare
+        // command drops the URL. A customized launcher must keep its choice.
+        let bare_launcher = |info: &AppInfo| {
+            info.id().as_deref() == Some(launcher.as_str())
+                && info.commandline().as_deref() == Some(std::path::Path::new(name))
+        };
         let repair = match current {
             None => default == generated,
-            Some(info) if default == generated && info.id().as_deref() == Some(default) => {
+            Some(info) if info.id().as_deref() == Some(generated.as_str()) => {
+                if default == launcher && !AppInfo::all_for_type(&mime).iter().any(bare_launcher) {
+                    return Ok(());
+                }
                 // A previous AppImage may still exist. Refresh only Tauri's
                 // two-argument command, keeping customized launchers intact.
                 let target = app.env().appimage.unwrap_or_else(|| exe.into_os_string());
@@ -45,14 +59,7 @@ pub(crate) fn register_linux(
                     && matches!(args.as_deref(), Some([path, url])
                         if url == "%u" && std::path::Path::new(path).is_absolute() && *path != target)
             }
-            Some(info) => {
-                // The bundled launcher's bare Exec drops the URL, including
-                // when GIO falls back to it after an AppImage move.
-                let launcher = format!("{}.desktop", app.package_info().name);
-                (default == generated || default == launcher)
-                    && info.id().as_deref() == Some(launcher.as_str())
-                    && info.commandline().as_deref() == Some(std::path::Path::new(name))
-            }
+            Some(info) => bare_launcher(&info),
         };
         if !repair {
             return Ok(());
