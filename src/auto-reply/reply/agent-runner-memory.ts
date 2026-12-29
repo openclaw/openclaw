@@ -142,7 +142,7 @@ export async function runMemoryFlushIfNeeded(
   });
   if (contextBoundary) {
     const cycle = sha256HexPrefixCore(`${contextBoundary}\0${compactionCount}`, 12);
-    compactionCount = Number.parseInt(cycle, 16);
+    compactionCount = 2 ** 48 + Number.parseInt(cycle, 16);
   }
   if (!entry || entry.memoryFlush?.compactionCount === compactionCount) {
     assertMemoryFlushCurrent();

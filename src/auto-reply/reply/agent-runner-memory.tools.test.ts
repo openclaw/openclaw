@@ -352,6 +352,30 @@ describe("provider-owned memory flush", () => {
     expect(fs.existsSync(path.join(rootDir, "memory"))).toBe(false);
   });
 
+  it("changes the tools flush ID after a compaction the session has not counted yet", async () => {
+    const { entry, overrides } = await createToolsFlushFixture();
+    const transcript = SessionManager.open(
+      { ...overrides, agentId: "main", sessionId: entry.sessionId },
+      rootDir,
+    );
+    runEmbeddedAgentMock.mockImplementation(persist);
+    let sessionEntry = entry;
+    for (const timestamp of [1, 2]) {
+      const kept = transcript.appendMessage({ role: "user", content: "More work", timestamp });
+      transcript.appendCompaction("Summary", kept, 120);
+      const result = await runDefaultMemoryFlush(sessionEntry, overrides);
+      expect(result.outcome).toBe("completed");
+      sessionEntry = result.sessionEntry ?? sessionEntry;
+      expect(sessionEntry.compactionCount).toBe(1);
+    }
+    const [first, second] = [0, 1].map(
+      (index) => requireEmbeddedAgentCall(index).memoryFlushTools?.flushId,
+    );
+    expect(first).toMatch(/^[a-f0-9-]{36}$/);
+    expect(second).toMatch(/^[a-f0-9-]{36}$/);
+    expect(second).not.toBe(first);
+  });
+
   it("keeps a tools flush ID across fallback and retry, then changes it after compaction", async () => {
     const { entry, overrides } = await createToolsFlushFixture();
     runEmbeddedAgentMock.mockRejectedValueOnce(new Error("model unavailable"));

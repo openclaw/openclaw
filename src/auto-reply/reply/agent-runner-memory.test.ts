@@ -568,6 +568,7 @@ describe("runMemoryFlushIfNeeded", () => {
     const readEntry = () => expectDefined(loadSessionEntry({ sessionKey, storePath }), "session");
     return {
       scope,
+      readEntry,
       summarize,
       setSavedCount: async (compactionCount: number) =>
         await writeTestSessionStore(storePath, sessionKey, { ...readEntry(), compactionCount }),
@@ -600,6 +601,24 @@ describe("runMemoryFlushIfNeeded", () => {
     chat.summarize();
     expect(await chat.checkpoint()).toBe("completed");
     expect(await chat.checkpoint()).toBe("skipped");
+  });
+
+  it("does not cover a summary that lands while notes are being saved", async () => {
+    const chat = await createCheckpointChat(1, 1, 1);
+    runWithModelFallbackMock.mockImplementationOnce(async (params: ModelFallbackParams) => {
+      chat.summarize();
+      return await runSelectedMemoryModel(params);
+    });
+    expect(await chat.checkpoint()).toBe("completed");
+    const first = expectDefined(chat.readEntry().memoryFlush?.compactionCount, "first cycle");
+    expect(await chat.checkpoint()).toBe("completed");
+    const second = expectDefined(chat.readEntry().memoryFlush?.compactionCount, "second cycle");
+    expect(second).not.toBe(first);
+    expect(await chat.checkpoint()).toBe("skipped");
+    for (const cycle of [first, second]) {
+      expect(Number.isSafeInteger(cycle)).toBe(true);
+      expect(cycle).toBeGreaterThanOrEqual(2 ** 48);
+    }
   });
 
   it("follows the saved count when the engine writes no summaries", async () => {
