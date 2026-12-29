@@ -271,6 +271,9 @@ export function createSessionManagedListRefresh(
       if (readIsCurrent(read) && (read.managed || hasDemand())) {
         entry.reads.delete(read);
         if (read.managed && !managedIsCurrent(read)) {
+          if (ownsManagedRead(read) && entry.listeners.size > 0) {
+            entry.coordinator.schedule(read.managed.refresh.transcriptOnly);
+          }
           publishManagedList(entry, { ...entry.snapshot, loading: false }, () =>
             readIsCurrent(read),
           );
@@ -359,7 +362,7 @@ export function createSessionManagedListRefresh(
             entry.pending = null;
           }
           managed.completion.resolve();
-          if (queued?.background && readIsCurrent(read) && isPageActive(entry)) {
+          if (queued?.background && readIsCurrent(read)) {
             entry.coordinator.schedule(queued.transcriptOnly);
           }
         }
@@ -545,6 +548,17 @@ export function createSessionManagedListRefresh(
   ): Promise<SessionRefreshAttempt | null> => {
     if (!host.connection.capture()) {
       return Promise.resolve(null);
+    }
+    if (
+      options.transcriptOnly &&
+      primaryRead?.presentation?.isCurrent() &&
+      isSameSessionListQuery(
+        primaryRead.options,
+        prepareSessionRefreshOptions(options, host.snapshot()),
+        false,
+      )
+    ) {
+      return primaryRead.completion.promise;
     }
     if (primaryRead || intent !== "explicit") {
       const completion =

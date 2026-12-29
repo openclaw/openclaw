@@ -627,14 +627,14 @@ it("keeps a queued send parked after a non-canonical idle publication", async ()
   expect([...calls("chat.history"), ...calls("chat.send")]).toEqual([]);
 });
 
-function receiveRunlessNote(state: ChatPageHost) {
+function receiveRunlessMessage(state: ChatPageHost, role: "assistant" | "user" = "assistant") {
   state.chatRunId = "server-run";
   handlePageGatewayEvent(
     state,
     gatewayEventFrame("session.message", {
       sessionKey: state.sessionKey,
-      messageId: "note",
-      message: { role: "assistant", model: "gateway-injected" },
+      messageId: role,
+      message: role === "user" ? { role } : { role, model: "gateway-injected" },
     }),
   );
 }
@@ -680,6 +680,9 @@ it("does not let a waiting note start a future pagination retry", async () => {
 it.each([
   { source: "note", read: "immediate" },
   { source: "note", read: "hidden" },
+  { source: "note", read: "settled while hidden" },
+  { source: "note", read: "queued before hiding" },
+  { source: "note", read: "interrupted while hidden" },
   { source: "note", read: "retry" },
   { source: "user", read: "immediate" },
   { source: "user", read: "retry" },
@@ -692,8 +695,10 @@ it.each([
       queuedSendFixture();
     request.mockResolvedValueOnce(sessionsResult(active));
     await host.sessions.refresh({ agentId: "main", force: true });
+    const interrupted = read === "interrupted while hidden";
     const query = {
       source: "sidebar",
+      ...(interrupted ? { pageSize: 1 } : {}),
       agentId: "main",
       limit: 2,
       excludeSubagentKeys: true,
@@ -705,6 +710,13 @@ it.each([
     const first = createDeferred<SessionsListResult>();
     request.mockImplementationOnce(() => first.promise);
     const reading = host.sessions.refresh({ agentId: "main", force: true });
+    const delayed = read === "queued before hiding";
+    const initial = createDeferred<SessionsListResult>();
+    let sidebar: Promise<void> | undefined;
+    if (read === "settled while hidden" || delayed || interrupted) {
+      request.mockImplementationOnce(() => initial.promise);
+      sidebar = host.sessions.refreshList(query);
+    }
     if (read === "retry") {
       request.mockRejectedValueOnce(pendingInspection("main"));
     }
@@ -717,6 +729,19 @@ it.each([
       }),
     );
     listRefresh.resolve(sessionsResult(idle));
+    if (sidebar) {
+      if (delayed) {
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+      const visibility = hideRoster();
+      initial.resolve(sessionsResult(active));
+      await sidebar;
+      expect(host.sessions.listSnapshot(query).result?.sessions[0]?.hasActiveRun).toBe(
+        interrupted ? undefined : true,
+      );
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
     await vi.advanceTimersByTimeAsync(5_000);
     if (read === "retry") {
       expect(host.sessions.listSnapshot(query).startupPending).toBe(true);
@@ -735,7 +760,7 @@ it.each([
     expect(host.sessions.canonicalListRevision).toBe(1);
     expect(host.sessions.state.result?.sessions[0]?.hasActiveRun).toBe(false);
     expect(host.chatRunId).not.toBe("server-run");
-    expect(calls("chat.send")).toHaveLength(source === "user" ? 1 : 0);
+    expect(calls("chat.send")).toHaveLength(source === "user" || interrupted ? 1 : 0);
     first.resolve(sessionsResult(idle));
     await reading;
     await vi.waitFor(() => expect(calls("chat.send")).toHaveLength(1));
@@ -762,7 +787,7 @@ it.each([
     });
     expect(host.sessions.state.startupPending).toBe(true);
     if (trigger === "note") {
-      receiveRunlessNote(pane.state!);
+      receiveRunlessMessage(pane.state!);
     }
     listRefresh.resolve(sessionsResult(idle));
     await vi.advanceTimersByTimeAsync(7_000);
@@ -791,7 +816,7 @@ it.each(["archived", "active"] as const)(
       ...pane.state!,
       sessionsArchivedFilter: filter,
     });
-    receiveRunlessNote(pane.state!);
+    receiveRunlessMessage(pane.state!);
     first.resolve(sessionsResult(active));
     listRefresh.resolve(sessionsResult(idle));
     await Promise.all([reading, queued]);
@@ -808,6 +833,18 @@ it.each(["archived", "active"] as const)(
   },
 );
 
+it("retains a matching user read when a note arrives before its idle response", async () => {
+  const { pane, host, idle, listRefresh, calls } = queuedSendFixture();
+  receiveRunlessMessage(pane.state!, "user");
+  expect(calls("sessions.list")).toHaveLength(1);
+  receiveRunlessMessage(pane.state!);
+  listRefresh.resolve(sessionsResult(idle));
+  await vi.dynamicImportSettled();
+  expect(host.sessions.state.result?.sessions[0]?.hasActiveRun).toBe(false);
+  expect(calls("chat.send")).toHaveLength(1);
+  expect(calls("sessions.list")).toHaveLength(1);
+});
+
 it.each(["refresh", "hidden refresh", "mutation"] as const)(
   "only carries a pending mutation through a superseded %s read",
   async (kind) => {
@@ -823,7 +860,12 @@ it.each(["refresh", "hidden refresh", "mutation"] as const)(
         : refreshCurrentChatSessionList(pane.state!);
     await reading;
     expect(calls("sessions.list")).toHaveLength(2);
-    receiveRunlessNote(pane.state!);
+    const replacement = host.sessions.refresh({
+      agentId: "main",
+      force: true,
+      archivedFilter: "archived",
+    });
+    receiveRunlessMessage(pane.state!);
     if (kind === "hidden refresh") {
       hideRoster();
     }
@@ -835,6 +877,7 @@ it.each(["refresh", "hidden refresh", "mutation"] as const)(
     if (kind === "mutation") {
       await expect(queued).resolves.toEqual({ status: "refreshed" });
     }
+    await replacement;
     await vi.dynamicImportSettled();
     expect(calls("sessions.list")).toHaveLength(3);
     expect(host.sessions.canonicalListRevision).toBe(1);
@@ -842,24 +885,40 @@ it.each(["refresh", "hidden refresh", "mutation"] as const)(
   },
 );
 
-it.each(["note", "note and user", "session.message", "interrupted note"] as const)(
+it.each([
+  "note",
+  "note and user",
+  "session.message",
+  "interrupted note",
+  "settled primary",
+  "visibility only",
+] as const)(
   "resumes a waiting send only with user activity or an independent list read (%s)",
   async (source) => {
     vi.useFakeTimers();
     cleanups.push(() => vi.useRealTimers());
-    const { host, pane, listRefresh, idle, calls, emitEvent } = queuedSendFixture();
+    const { host, pane, listRefresh, idle, calls, emitEvent, request, active } =
+      queuedSendFixture();
+    const visibilityOnly = source === "visibility only";
+    const primary = source === "settled primary" || visibilityOnly;
+    if (primary) {
+      request.mockResolvedValueOnce(sessionsResult(active));
+      void refreshCurrentChatSessionList(pane.state!);
+    }
     const update = { sessionKey: idle.key, agentId: "main", phase: "message" };
     if (source === "session.message") {
-      receiveRunlessNote(pane.state!);
-    } else {
+      receiveRunlessMessage(pane.state!);
+    } else if (!visibilityOnly) {
       emitEvent(gatewayEventFrame("sessions.changed", update));
       if (source === "note and user") {
         emitEvent(gatewayEventFrame("sessions.changed", { ...update, messageRole: "user" }));
       }
     }
-    const interrupted = source === "interrupted note";
+    const interrupted = source === "interrupted note" || primary;
     if (interrupted) {
-      await vi.advanceTimersByTimeAsync(5_000);
+      if (source === "interrupted note") {
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
       expect(calls("sessions.list")).toHaveLength(1);
       const visibility = hideRoster();
       listRefresh.resolve(sessionsResult(idle));
@@ -873,7 +932,7 @@ it.each(["note", "note and user", "session.message", "interrupted note"] as cons
     await vi.dynamicImportSettled();
     expect(host.sessions.canonicalListRevision).toBe(interrupted ? 2 : 1);
     expect(calls("sessions.list")).toHaveLength(interrupted ? 2 : 1);
-    if (source !== "note and user") {
+    if (source !== "note and user" && !visibilityOnly) {
       expect(calls("chat.send")).toHaveLength(0);
       expect(host.chatQueue).toHaveLength(1);
       await host.sessions.refresh({ force: true });

@@ -397,11 +397,12 @@ export function createSessionRosterRefresh(
     pageActive = !markDirty && document.visibilityState !== "hidden";
     eventRefreshCoordinator.setActive(
       isPageActive() && demanded(),
-      markDirty || requests.pendingPrimaryOptions,
+      markDirty,
+      requests.pendingPrimaryOptions,
     );
     for (const entry of managedLists.values()) {
       if (entry.listeners.size > 0) {
-        entry.coordinator.setActive(isPageActive(entry), markDirty || entry.pending?.refresh);
+        entry.coordinator.setActive(isPageActive(entry), markDirty, entry.pending?.refresh);
       }
     }
   };

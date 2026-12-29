@@ -24,7 +24,7 @@ export function createSessionEventRefreshCoordinator({
   let nextAllowed = 0;
   let pending: object | null = null;
   let revision = 0;
-  let queued = false;
+  let queued: "event" | "visibility" | undefined;
   let independent = false;
   let retryAt: number | null = null;
   let fallback: ReturnType<typeof setTimeout> | undefined;
@@ -36,7 +36,7 @@ export function createSessionEventRefreshCoordinator({
   const needsRefresh = () => queued || (!windowRead && windowWake?.queued);
 
   const queue = (transcriptOnly = false) => {
-    queued = true;
+    queued = "event";
     independent ||= !transcriptOnly;
   };
   const clearTimer = () => {
@@ -62,13 +62,14 @@ export function createSessionEventRefreshCoordinator({
     if (!active || pending || !needsRefresh()) {
       return;
     }
-    const event = queued;
+    const event = Boolean(queued);
+    independent ||= queued === "visibility";
     const wake = windowWake;
     if (wake) {
       independent ||= wake.queued;
       wake.queued = false;
     }
-    queued = false;
+    queued = undefined;
     retryAt = null;
     const request = {};
     pending = request;
@@ -94,7 +95,7 @@ export function createSessionEventRefreshCoordinator({
     fallback = undefined;
     revision += 1;
     clearTimer();
-    queued = false;
+    queued = undefined;
     retryAt = null;
     const hasIndependentTrigger = independent || Boolean(windowWake?.queued);
     independent = false;
@@ -199,7 +200,11 @@ export function createSessionEventRefreshCoordinator({
       queue(transcriptOnly);
       arm();
     },
-    setActive(next: boolean, dirty?: boolean | { transcriptOnly?: boolean } | null) {
+    setActive(
+      next: boolean,
+      dirty?: boolean | { transcriptOnly?: boolean } | null,
+      pendingRead?: { transcriptOnly?: boolean },
+    ) {
       active = next;
       if (next) {
         arm(false);
@@ -207,6 +212,8 @@ export function createSessionEventRefreshCoordinator({
       }
       if (dirty) {
         queue(dirty !== true && dirty.transcriptOnly);
+      } else if (pendingRead) {
+        queued ??= pendingRead.transcriptOnly ? "event" : "visibility";
       }
       clearTimer();
     },
