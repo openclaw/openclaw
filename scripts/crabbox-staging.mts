@@ -1217,37 +1217,31 @@ function allocateMirrorSlot(syncRoot: string, key: string) {
   }
 }
 
-function deadMirrorSlot(syncRoot: string, key: string) {
-  const slot = join(syncRoot, "mirrors", key);
-  if (!lstatSync(join(slot, "stage"), { throwIfNoEntry: false })) {
-    return undefined;
-  }
-  const { root, slotIdentity, receipt, disposal } = mirrorSlot(syncRoot, key);
+function deadMirror({ root, receipt, disposal }: ReturnType<typeof mirrorSlot>) {
   return receipt?.mirror &&
     !disposal &&
     !receipt.mirror.disposing &&
     !idleMirror(receipt) &&
     ownerState(receipt) === "absent" &&
     !lstatSync(join(root, "recovery.lock"), { throwIfNoEntry: false })
-    ? { slot, slotIdentity, root, receipt, mirror: receipt.mirror }
+    ? { receipt, mirror: receipt.mirror }
     : undefined;
 }
 
 function releaseDeadMirrorSlot(syncRoot: string, key: string) {
-  if (!deadMirrorSlot(syncRoot, key)) {
-    return false;
-  }
   const release = mirrorLock(join(syncRoot, "mirrors", key, "lock"));
   if (!release) {
     return false;
   }
   let allocation: ReturnType<typeof mirrorLock>;
   try {
-    const dead = deadMirrorSlot(syncRoot, key);
+    const current = mirrorSlot(syncRoot, key);
+    const dead = deadMirror(current);
     if (!dead) {
       return false;
     }
-    const { slot, slotIdentity, root, receipt, mirror } = dead;
+    const { slot, slotIdentity, root } = current;
+    const { receipt, mirror } = dead;
     const detached: Receipt = {
       ...receipt,
       identityRecordedAtNs: receiptDeadline(receipt)?.toString(),
@@ -1280,26 +1274,6 @@ function releaseDeadMirrorSlot(syncRoot: string, key: string) {
   } finally {
     release();
     allocation?.();
-  }
-}
-
-function releaseDeadMirrorSlots(syncRoot: string, deadline: number, signal?: AbortSignal) {
-  let released = 0;
-  for (const key of readdirSync(join(syncRoot, "mirrors"))) {
-    if (signal?.aborted || performance.now() >= deadline) {
-      break;
-    }
-    if (!/^[a-f0-9]{64}$/u.test(key)) {
-      continue;
-    }
-    try {
-      released += Number(releaseDeadMirrorSlot(syncRoot, key));
-    } catch {}
-  }
-  if (released) {
-    console.error(
-      `[crabbox] freed ${released} source mirror slots held by stopped commands; their copies are retained for recovery`,
-    );
   }
 }
 
@@ -1336,15 +1310,19 @@ export async function trimMirrorStaging(
     privateMirrorDirectory(mirrors);
     const requested = createHash("sha256").update(realpathSync(repository)).digest("hex");
     const deadline = performance.now() + 5_000;
-    releaseDeadMirrorSlots(syncRoot, deadline, signal);
+    let released = 0;
     const slots = readdirSync(mirrors).filter((name) => name !== ".allocation.lock");
     const candidates = slots
       .flatMap((key) => {
         try {
-          if (performance.now() >= deadline || !/^[a-f0-9]{64}$/u.test(key)) {
+          if (!/^[a-f0-9]{64}$/u.test(key)) {
             return [];
           }
           const current = mirrorSlot(syncRoot, key);
+          if (!signal?.aborted && performance.now() < deadline && deadMirror(current)) {
+            released += Number(releaseDeadMirrorSlot(syncRoot, key));
+            return [];
+          }
           const receipt = current.receipt;
           if (
             current.disposal ||
@@ -1381,8 +1359,13 @@ export async function trimMirrorStaging(
           Number(a.key === requested) - Number(b.key === requested) ||
           a.lastUsed - b.lastUsed,
       );
+    if (released) {
+      console.error(
+        `[crabbox] freed ${released} source mirror slots held by stopped commands; their copies are retained for recovery`,
+      );
+    }
     let idleBytes = candidates.reduce((total, entry) => total + entry.bytes, 0);
-    let slotCount = slots.length;
+    let slotCount = slots.length - released;
     let stats = statfsSync(syncRoot);
     for (const candidate of candidates) {
       if (signal?.aborted || performance.now() >= deadline || report.removed >= 4) {
