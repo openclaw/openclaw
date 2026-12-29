@@ -432,6 +432,30 @@ describe("Gateway computer service", () => {
     expect(startHost).not.toHaveBeenCalled();
   });
 
+  it("offers only local revocation with an external endpoint and reports uncertain cleanup", async () => {
+    selectInteractive();
+    using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockResolvedValue(false);
+    const status = async () =>
+      (await f.service.status({ probe: false, includeDesktop: true })).desktop;
+    await withEnvAsync({ OPENCLAW_CUA_DRIVER_ENDPOINT: "fixture" }, async () => {
+      expect((await status())?.actions).toEqual(["off"]);
+      f.config.desktop = undefined;
+      f.config.plugins = undefined;
+      expect((await status())?.actions).toEqual([]);
+      stored.mockResolvedValueOnce(true);
+      expect((await status())?.actions).toEqual(["off"]);
+      f.config.desktop = { computer: "off" };
+      stored.mockRejectedValueOnce(new Error("private"));
+      expect(await status()).toMatchObject({ approval: "unknown", actions: [] });
+      expect(await status()).toMatchObject({ approval: "missing", actions: [] });
+      await withEnvAsync({ OPENCLAW_CONFIG_READONLY: "1" }, async () => {
+        selectInteractive();
+        expect((await status())?.actions).toEqual([]);
+      });
+    });
+    expect(startHost).not.toHaveBeenCalled();
+  });
+
   it("keeps live manual availability separate from saved Off and rejects stale source reads", async () => {
     const { resolveConfigPath } = await import("../../config/paths.js");
     selectInteractive();

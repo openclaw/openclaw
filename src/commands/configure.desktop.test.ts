@@ -801,6 +801,29 @@ it("offers a versioned recovery command from a disposable CLI", async () => {
   });
 });
 
+it.each([true, false])(
+  "revokes only the local grant with an external driver (restored=%s)",
+  async (restored) => {
+    await fixture(activeVision, async ({ attempt, read, check, restore }) => {
+      check.mockResolvedValueOnce(checked);
+      await attempt(["test"]);
+      const approved = await read();
+      if (restored) {
+        await restore(active);
+      }
+      vi.stubEnv("OPENCLAW_CUA_DRIVER_ENDPOINT", "fixture");
+      const prompts = await attempt(["off"]);
+      expect(prompts.note).toHaveBeenCalledWith(
+        "Cleared the previous local approval. The external driver is unchanged.",
+        expect.any(String),
+      );
+      expect((await read()).desktop?.computer).toBe(restored ? undefined : "off");
+      expect(await hasComputerConsent(approved.desktop!.computer!)).toBe(false);
+      expect(check).toHaveBeenCalledOnce();
+    });
+  },
+);
+
 it("revokes the previous approval even after restoring manual provider settings", async () => {
   await fixture(activeVision, async ({ attempt, read, check, restore }) => {
     check.mockResolvedValueOnce(checked);
@@ -836,6 +859,10 @@ it.each([
       using save = vi.spyOn(shared, "writeWizardConfigFile");
       const prompts = await attempt(["off"], undefined, choose);
       expect(prompts.select).toHaveBeenCalledWith(off);
+      expect(prompts.note).toHaveBeenCalledWith(
+        "Cleared the previous desktop approval.",
+        expect.any(String),
+      );
       expect(save).not.toHaveBeenCalled();
       expect(await read()).toEqual(restored);
       expect(choose).not.toHaveBeenCalled();

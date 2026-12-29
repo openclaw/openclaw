@@ -329,13 +329,26 @@ export async function setupGatewayDesktop(params: {
     return config;
   }
   const managed = hasManagedComputerOverride(config);
+  const manual = Boolean(process.env.OPENCLAW_CUA_DRIVER_ENDPOINT);
   const managedOnly = managed && (!selection || selection === "off");
   let retryOff = false;
-  if (manage && (selection === "off" || (!selection && (managed || enabled !== true)))) {
+  if (manage && (selection === "off" || (!selection && (manual || managed || enabled !== true)))) {
     const { hasStoredComputerConsent } = await import("../gateway/desktop/computer-consent.js");
     retryOff = await hasStoredComputerConsent(params.configPath);
   }
-  if (managedOnly) {
+  if (manual) {
+    await prompter.note(
+      "A manual driver is configured. Clearing local approval does not stop the external driver.",
+      title,
+    );
+    if (
+      !manage ||
+      (params.action && params.action !== "off") ||
+      (!retryOff && (!selection || selection === "off"))
+    ) {
+      return config;
+    }
+  } else if (managedOnly) {
     if (manage) {
       await prompter.note(
         "This Gateway uses a managed desktop. It has not been switched to your signed-in desktop.",
@@ -362,9 +375,11 @@ export async function setupGatewayDesktop(params: {
     retryOff || (selection !== "off" && (enabled === true || selection !== undefined));
   const offOption = {
     value: "off",
-    label: retryOff
-      ? "Finish clearing the previous desktop approval"
-      : "Turn off Gateway desktop control",
+    label: manual
+      ? "Revoke local desktop access"
+      : retryOff
+        ? "Finish clearing the previous desktop approval"
+        : "Turn off Gateway desktop control",
   };
   const requested = params.action;
   if (requested === "off" && !canTurnOff) {
@@ -376,7 +391,9 @@ export async function setupGatewayDesktop(params: {
     ? await prompter.select({
         message:
           requested === "off"
-            ? "Turn off Gateway desktop control on this computer?"
+            ? manual || retryOff
+              ? "Clear the previous approval for this computer’s signed-in desktop?"
+              : "Turn off Gateway desktop control on this computer?"
             : requested === "repair"
               ? "Repair the signed desktop helper and test access? The previous helper will be kept."
               : requested === "test"
@@ -399,25 +416,27 @@ export async function setupGatewayDesktop(params: {
         ],
       })
     : await prompter.select({
-        message: managedOnly
-          ? "Clear the previous approval for this computer’s signed-in desktop?"
-          : managing
-            ? "How should this Gateway use the signed-in desktop?"
-            : "Allow OpenClaw to see and control this computer?",
+        message:
+          manual || managedOnly
+            ? "Clear the previous approval for this computer’s signed-in desktop?"
+            : managing
+              ? "How should this Gateway use the signed-in desktop?"
+              : "Allow OpenClaw to see and control this computer?",
         initialValue: "skip",
-        options: managedOnly
-          ? [{ value: "skip", label: "Keep current settings" }, offOption]
-          : managing
-            ? [
-                { value: "skip", label: "Keep current settings" },
-                { value: "test", label: `Allow and test the signed-in desktop on ${host}` },
-                offOption,
-              ]
-            : [
-                { value: "skip", label: "Skip for now" },
-                { value: "allow", label: `Allow and test on ${host}` },
-                ...(canTurnOff ? [offOption] : []),
-              ],
+        options:
+          manual || managedOnly
+            ? [{ value: "skip", label: "Keep current settings" }, offOption]
+            : managing
+              ? [
+                  { value: "skip", label: "Keep current settings" },
+                  { value: "test", label: `Allow and test the signed-in desktop on ${host}` },
+                  offOption,
+                ]
+              : [
+                  { value: "skip", label: "Skip for now" },
+                  { value: "allow", label: `Allow and test on ${host}` },
+                  ...(canTurnOff ? [offOption] : []),
+                ],
       });
   if (requested && choice !== requestedChoice) {
     return config;
@@ -434,6 +453,17 @@ export async function setupGatewayDesktop(params: {
   const { current, effects, save } = target;
   if (off) {
     const saved = await save(current, null, retryOff);
+    if (manual) {
+      await prompter.note(
+        "Cleared the previous local approval. The external driver is unchanged.",
+        title,
+      );
+      return saved;
+    }
+    if (retryOff && !selection && !managed) {
+      await prompter.note("Cleared the previous desktop approval.", title);
+      return saved;
+    }
     if (managedOnly) {
       await prompter.note(
         "Cleared the previous local approval. The managed desktop is unchanged.",

@@ -66,8 +66,8 @@ export async function readDesktopSetupStatus(
               ? "manual"
               : "none";
   let approval: GatewayDesktopStatus["approval"] = "unknown";
-  const writable = !resolveIsConfigReadOnly() && !manual && config.gateway?.mode !== "remote";
-  let canTurnOff = selection === "on" || (selection === "unset" && enabled && !managed);
+  const writable = !resolveIsConfigReadOnly() && config.gateway?.mode !== "remote";
+  let canTurnOff = selection === "on" || (selection === "unset" && enabled && !managed && !manual);
   try {
     const consent = await import("./computer-consent.js");
     signal?.throwIfAborted();
@@ -96,12 +96,22 @@ export async function readDesktopSetupStatus(
     signal?.throwIfAborted();
   }
   const lastTest = facts.read(config, path);
-  if (approval === "unknown" && lastTest?.outcome === "failed" && lastTest.step === "approval") {
+  if (
+    selection === "on" &&
+    approval === "unknown" &&
+    lastTest?.outcome === "failed" &&
+    lastTest.step === "approval"
+  ) {
     approval = "missing";
   }
   const ids: DesktopPermissionId[] = ["accessibility", "screenRecording", "eventPosting"];
   const actions: GatewayDesktopStatus["actions"] = [];
-  if (!managed && !manual && config.gateway?.mode !== "remote") {
+  if (
+    !managed &&
+    !manual &&
+    config.gateway?.mode !== "remote" &&
+    (selection === "on" || approval !== "unknown")
+  ) {
     if (selection === "on" && approval !== "missing" && enabled) {
       actions.push("test");
       if (process.platform === "darwin" && writable && approval === "valid") {
