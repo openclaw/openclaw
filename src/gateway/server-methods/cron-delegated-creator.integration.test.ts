@@ -110,8 +110,6 @@ it.each([
   },
 );
 
-const refusal = "OpenClaw did not save this automation. This turn does not carry your confirmed access.";
-
 async function withUnconfirmedTurn(
   fixture: ReturnType<typeof createCronFixture>,
   run: (tools: Awaited<ReturnType<typeof createCreatorTransportTools>>) => Promise<void>,
@@ -145,11 +143,10 @@ async function withUnconfirmedTurn(
   );
 }
 
-it("asks for the person's own chat when a turn does not carry their access", async () => {
+it("saves a new automation with the access its turn is known to have", async () => {
   const fixture = createCronFixture(undefined, config);
   await withUnconfirmedTurn(fixture, async (tools) => {
-    await expect(
-      tools.invoke(AUTOMATIONS_TOOL_NAME, {
+    await tools.invoke(AUTOMATIONS_TOOL_NAME, {
         action: "add",
         job: {
           name: "Unconfirmed cron",
@@ -159,8 +156,9 @@ it("asks for the person's own chat when a turn does not carry their access", asy
           payload: { kind: "agentTurn", message: "Check status" },
           delivery: { mode: "none" },
         },
-      }),
-    ).rejects.toThrow(refusal);
+      });
   });
-  expect(await fixture.read()).toEqual([]);
+  expect(await fixture.read()).toMatchObject([
+    { ownerProfileId: "causal-human", scopeLimit: ["operator.cron"] },
+  ]);
 });

@@ -1411,7 +1411,7 @@ it.each([
 });
 
 it.each(["no person", "another person"])(
-  "saves no new task and keeps the stored one when the run has %s",
+  "keeps the access of the owner's automation when the run has %s",
   async (kind) => {
     const other =
       kind === "another person"
@@ -1426,19 +1426,26 @@ it.each(["no person", "another person"])(
         : undefined;
     onTestFinished(() => other?.release());
     const profileId = ensureProfileForEmail("telegram-person@example.test").id;
-    const stored = await fixture.context.cron.add(
-      {
-        name: "Stored check",
-        enabled: false,
-        agentId: "main",
-        schedule: { kind: "every", everyMs: 60_000 },
-        sessionTarget: "isolated",
-        wakeMode: "now",
-        payload: { kind: "agentTurn", message: "Original" },
-        delivery: { mode: "none" },
-      },
-      { saver: { profileId } },
-    );
+    const store = (name: string, saver: { profileId: string; scopeLimit?: string[] }) =>
+      fixture.context.cron.add(
+        {
+          name,
+          enabled: false,
+          agentId: "main",
+          schedule: { kind: "every", everyMs: 60_000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          payload: { kind: "agentTurn", message: "Original" },
+          delivery: { mode: "none" },
+          owner: { agentId: "main", sessionKey: SESSION, accountId: "default" },
+        },
+        { saver },
+      );
+    const stored = await store("Stored check", { profileId });
+    const limited = await store("Limited check", { profileId, scopeLimit: ["operator.write"] });
+    const foreign = await store("Foreign check", {
+      profileId: ensureProfileForEmail("automation-owner@example.test").id,
+    });
     const creator = expectDefined(
       createReplyCronAuthorityFactory(
         {},
@@ -1465,14 +1472,15 @@ it.each(["no person", "another person"])(
             senderIsOwner: false,
             turnSourceChannel: "telegram",
           });
-          await expect(
-            addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" }),
-          ).rejects.toThrow("This turn does not carry your confirmed access");
-          const update = (job: Record<string, unknown>) =>
-            tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId: stored.id, job });
-          await expect(
-            update({ payload: { kind: "agentTurn", message: "Changed" } }),
-          ).rejects.toThrow("This turn does not carry your confirmed access");
+          await addJob(tools, "Garden check", { enabled: false, sessionTarget: "isolated" });
+          const update = (job: Record<string, unknown>, jobId = stored.id) =>
+            tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId, job });
+          const changed = { payload: { kind: "agentTurn", message: "Changed" } };
+          await update(changed);
+          await update(changed, limited.id);
+          await expect(update(changed, foreign.id)).rejects.toThrow(
+            "owner or an administrator can change it",
+          );
           await update({ schedule: { kind: "every", everyMs: 7_200_000 } });
           await update({ name: "Renamed check" });
           await update({ enabled: true });
@@ -1480,18 +1488,24 @@ it.each(["no person", "another person"])(
       }),
       other?.authority,
     );
-    const jobs = await fixture.read();
-    expect(jobs).toMatchObject([
-      {
-        id: stored.id,
-        name: "Renamed check",
-        enabled: true,
-        ownerProfileId: profileId,
-        schedule: { everyMs: 7_200_000 },
-        payload: { message: "Original" },
-      },
-    ]);
-    expect(jobs[0]).not.toHaveProperty("scopeLimit");
+    const jobs = Object.fromEntries((await fixture.read()).map((job) => [job.name, job]));
+    expect(jobs["Renamed check"]).toMatchObject({
+      id: stored.id,
+      enabled: true,
+      ownerProfileId: profileId,
+      schedule: { everyMs: 7_200_000 },
+      payload: { message: "Changed" },
+    });
+    expect(jobs["Renamed check"]).not.toHaveProperty("scopeLimit");
+    expect(jobs["Limited check"]).toMatchObject({
+      payload: { message: "Changed" },
+      scopeLimit: ["operator.write"],
+    });
+    expect(jobs["Foreign check"]).toMatchObject({ payload: { message: "Original" } });
+    expect(jobs["Garden check"]).toMatchObject({
+      ownerProfileId: profileId,
+      scopeLimit: ["operator.cron"],
+    });
   },
 );
 

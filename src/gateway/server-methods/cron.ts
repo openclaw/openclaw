@@ -574,6 +574,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           context,
           hasCurrentClientAuthority,
           callerScope,
+          currentJob,
           unchanged: !taskChanged && !requiresStreamExec,
           executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
         },

@@ -50,7 +50,7 @@ import {
 } from "../../sessions/agent-harness-session-key.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { readGatewayDeviceSourceAuthority } from "../device-revocation.js";
-import { OperatorRefusalError, operatorRefusalText } from "../operator-refusal.js";
+import { operatorRefusalText } from "../operator-refusal.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
@@ -299,7 +299,7 @@ function resolveCronSaver(
   client: GatewayRequestHandlerOptions["client"],
   authority: AdmittedRunOperatorAuthority | undefined,
   callerScope: CronCallerScope | undefined,
-  unchanged: boolean | undefined,
+  currentJob: CronStoredJob | undefined,
 ): CronSaver | undefined {
   const admitted = authority ?? client?.internal?.scheduledRequesterCeiling;
   const profileId =
@@ -310,14 +310,16 @@ function resolveCronSaver(
   if (!profileId) {
     return undefined;
   }
-  const scopes = callerScope?.personalProfileId
+  const known = callerScope?.personalProfileId
     ? callerScope.personalScopes
     : (admitted?.scopes ?? (callerScope ? undefined : client?.connect?.scopes));
-  if (callerScope && !callerScope.manageAll && !scopes && !unchanged) {
-    throw new OperatorRefusalError("automation-access-unrecorded", {
-      action: "save this automation",
-    });
-  }
+  const scopes =
+    known ??
+    (!callerScope || callerScope.manageAll
+      ? undefined
+      : currentJob?.ownerProfileId === profileId
+        ? currentJob.scopeLimit
+        : ["operator.cron"]);
   return {
     profileId,
     ...(scopes && !operatorScopeSatisfied("operator.admin", scopes)
@@ -332,6 +334,7 @@ export async function captureCronCreatorSession(
   caller: Pick<GatewayRequestHandlerOptions, "client" | "context" | "hasCurrentClientAuthority"> & {
     callerScope?: CronCallerScope;
     executionParent?: CronStoredJob["owner"];
+    currentJob?: CronStoredJob;
     unchanged?: boolean;
   },
   cfg: OpenClawConfig,
@@ -411,7 +414,7 @@ export async function captureCronCreatorSession(
         client,
         operatorAuthority,
         caller.callerScope ?? creatorScope,
-        caller.unchanged,
+        caller.currentJob,
       ),
       admin: operatorAuthority?.grant.owner === true,
       operatorAuthority,

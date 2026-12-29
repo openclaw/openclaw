@@ -159,10 +159,6 @@ const refusalCauses = {
     why: "The automation's human owner could not be checked because the profile catalog is not ready.",
     nextStep: "Retry when the Gateway is ready.",
   },
-  "automation-access-unrecorded": {
-    why: "This turn does not carry your confirmed access.",
-    nextStep: "Ask for it in your own chat, or make the change on the Automations page.",
-  },
   "automation-owner-removed": {
     why: "The automation's human owner no longer exists.",
     nextStep:
