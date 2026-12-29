@@ -13,7 +13,7 @@ import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { registerOpenClawStatePathAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import {
-  captureOpenClawStateReadContext,
+  captureOpenClawStateReadWorkerContext,
   captureOpenClawStateWorkerContext,
 } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -42,7 +42,7 @@ type RuntimeSlot = {
 };
 type EngineId = SandboxContainerEngine["id"];
 
-function createLifetime({ admission }: Pick<OpenClawStateWorkerContext, "admission">) {
+function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const key = admission.identity.canonicalPath;
   const work = new GatewayRetainedWorkScope();
   const slots = new Map<string, RuntimeSlot>();
@@ -53,6 +53,7 @@ function createLifetime({ admission }: Pick<OpenClawStateWorkerContext, "admissi
   let workspaceCheck:
     | {
         engines: readonly EngineId[];
+        initiatorSignal?: AbortSignal;
         privatePrune: Promise<true | { error: unknown } | undefined>;
         result: Promise<{ error: unknown } | undefined>;
         assertCurrent: () => void;
@@ -239,6 +240,7 @@ function createLifetime({ admission }: Pick<OpenClawStateWorkerContext, "admissi
           });
           workspaceCheck = {
             engines: [...engines],
+            initiatorSignal: gatewayOwned ? undefined : signal,
             privatePrune: privatePrune.promise,
             result,
             assertCurrent: assertCheckCurrent,
@@ -270,8 +272,17 @@ function createLifetime({ admission }: Pick<OpenClawStateWorkerContext, "admissi
         } catch (error) {
           signal?.throwIfAborted();
           assertCurrent();
+          const ownerRequired = hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED");
+          if (
+            !ownerRequired &&
+            check.initiatorSignal?.aborted &&
+            workspaceSelection === selection
+          ) {
+            admission.assertCurrent();
+            continue;
+          }
           check.assertCurrent();
-          if (maintenance || hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
+          if (maintenance || ownerRequired) {
             throw error;
           }
           const { SandboxWorkspaceRecoveryError } = await import("./provisioning-error.js");
@@ -439,7 +450,7 @@ function createLifetime({ admission }: Pick<OpenClawStateWorkerContext, "admissi
   return owner;
 }
 
-function lifetime(context: Pick<OpenClawStateWorkerContext, "admission">) {
+function lifetime(context: OpenClawStateWorkerContext) {
   const key = context.admission.identity.canonicalPath;
   let owner = lifetimes.get(key);
   if (!owner) {
@@ -475,7 +486,7 @@ export function prepareSandboxWorkspaceAdmission(
   signal?: AbortSignal,
   maintenance = false,
 ): Promise<boolean | "pending"> {
-  const context = captureOpenClawStateReadContext();
+  const context = captureOpenClawStateReadWorkerContext();
   context.admission.assertCurrent();
   return lifetime(context).prepareWorkspaces(config, assertCurrent, signal, maintenance);
 }

@@ -505,9 +505,14 @@ it.each(["docker", "podman"] as const)(
   },
 );
 
-it.each([false, true])(
-  "isolates a concurrent unavailable engine with a previous registration=%s",
-  async (previous) => {
+it.each([
+  { previous: false, cancel: false },
+  { previous: true, cancel: false },
+  { previous: false, cancel: true },
+  { previous: true, cancel: true },
+])(
+  "isolates an unavailable engine with previous=$previous and first request canceled=$cancel",
+  async ({ previous, cancel }) => {
     listed = false;
     if (previous) {
       await updateRegistry({
@@ -524,12 +529,18 @@ it.each([false, true])(
     vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
       if (engine.id === "podman") {
         await inventory.hold();
+        options?.assertCurrent?.();
         throw new Error("Podman unavailable");
       }
       return original(engine, args, options);
     });
     const selected = resolveSandboxWorkspaceAdmissionConfig(config);
-    const first = prepareSandboxWorkspaceAdmission({ ...selected, engines: ["podman"] }, () => {});
+    const request = new AbortController();
+    const first = prepareSandboxWorkspaceAdmission(
+      { ...selected, engines: ["podman"] },
+      () => {},
+      request.signal,
+    );
     try {
       await inventory.waitForEntry(first, "Podman inventory did not start");
       const healthy = prepareSandboxWorkspaceAdmission(
@@ -537,9 +548,15 @@ it.each([false, true])(
         () => {},
       );
       const outcomes = Promise.allSettled([first, healthy]);
+      if (cancel) {
+        request.abort();
+      }
       inventory.release();
       const [podman, docker] = await outcomes;
       expect(podman.status).toBe("rejected");
+      if (cancel) {
+        expect(podman).toMatchObject({ reason: { name: "AbortError" } });
+      }
       if (previous) {
         expect(docker.status).toBe("rejected");
       } else {
