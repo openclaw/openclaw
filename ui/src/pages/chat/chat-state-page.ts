@@ -381,8 +381,8 @@ export function createPageState(
       moveQueuedChatMessage(state, id, targetId);
     }
   };
-  state.editQueuedChatMessage = (id) => {
-    if (beginQueuedMessageEdit(state, id) === "unavailable") {
+  state.editQueuedChatMessage = (id, source) => {
+    if (beginQueuedMessageEdit(state, id, source) === "unavailable") {
       setChatError(state, QUEUED_MESSAGE_EDIT_CONFLICT_ERROR);
     } else {
       for (const key of ["lastError", "chatError"] as const) {

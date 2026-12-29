@@ -15,6 +15,7 @@ import {
   releaseDisplacedChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import {
   anyChatOutboxPaneMatches,
   readQueuedMessageById,
@@ -122,19 +123,58 @@ export function isQueuedMessageBeingEdited(
   });
 }
 
+function isEditableQueuedItem(item: ChatQueueItem): boolean {
+  return (
+    isMovableChatQueueItem(item) &&
+    !item.localCommandName &&
+    !item.attachmentStorageError &&
+    !item.attachments?.some((attachment) => !getChatAttachmentDataUrl(attachment))
+  );
+}
+
+function isEditableFailedMessage(host: QueuedMessageEditHost, item: ChatQueueItem): boolean {
+  return (
+    item.sendState === "failed" &&
+    item.sendAttempts === 0 &&
+    item.sendRequestStartedAtMs === undefined &&
+    item.retryLifecycleRevision === undefined &&
+    !item.retryAbortedAttempt &&
+    !item.workContextUnavailable &&
+    !item.widgetPrompt &&
+    item.text.trim().length > 0 &&
+    shouldRenderQueuedSendInThread(item) &&
+    !chatOutboxOwner(host).hasVolatile(host, item.id)
+  );
+}
+
+export function editableFailedMessageIds(host: QueuedMessageEditHost): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (currentQueuedMessageEditOwner(host)) {
+    for (const item of host.chatQueue) {
+      if (
+        isEditableFailedMessage(host, item) &&
+        isEditableQueuedItem(item) &&
+        !isQueuedMessageBeingEdited(host, item.id)
+      ) {
+        ids.add(item.id);
+      }
+    }
+  }
+  return ids;
+}
+
 export function beginQueuedMessageEdit(
   host: QueuedMessageEditHost,
   id: string,
+  source?: "transcript",
 ): QueuedMessageEditResult {
   const owner = currentQueuedMessageEditOwner(host);
   const item = locateVisibleQueuedMessage(host, id)?.item;
   if (
     !owner ||
     !item ||
-    !isMovableChatQueueItem(item) ||
-    Boolean(item.attachmentStorageError) ||
-    Boolean(item.attachments?.some((attachment) => !getChatAttachmentDataUrl(attachment))) ||
-    item.localCommandName ||
+    !isEditableQueuedItem(item) ||
+    (source === "transcript" && !isEditableFailedMessage(host, item)) ||
     activeQueuedMessageEdit(host) ||
     isQueuedMessageBeingEdited(host, id)
   ) {

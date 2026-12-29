@@ -1,6 +1,16 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
+export function chatQueueRetryPositions(queue: readonly ChatQueueItem[]) {
+  const positions = new Map<string, number>();
+  for (const item of queue) {
+    if (item.sendState === "failed" || item.sendState === "held") {
+      positions.set(item.id, positions.size + 1);
+    }
+  }
+  return positions;
+}
+
 export function isChatSendReconnecting(
   state: ChatQueueItem["sendState"],
   connected: boolean | undefined,

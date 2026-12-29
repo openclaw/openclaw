@@ -234,6 +234,9 @@ const catalog = {
       notSent: "Not sent",
       retry: "Retry",
       retryQueuedMessage: "Retry queued message",
+      retryQueuedMessageAt: "{action} {position} of {count}",
+      edit: "Edit",
+      editUnsentMessage: "Edit unsent message",
       discard: "Discard",
       discardPendingMessage:
         "Discard this local copy. This does not cancel a message already received by the Gateway.",

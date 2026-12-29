@@ -23,6 +23,7 @@ import {
   runPaneHeaderAction,
 } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
+import { queued } from "./chat-thread-fixtures.test-support.ts";
 import {
   openNativeMenu,
   renderPaneHeaderInto,
@@ -110,6 +111,31 @@ async function createHeaderDraftPane(row: GatewaySessionRow) {
 }
 
 describe("chat pane session access", () => {
+  it("offers transcript editing only for intact, unattempted messages with write access", () => {
+    const { pane, state } = createTestChatPane();
+    const unsent = { sendAttempts: 0, sendSubmittedAtMs: 1 };
+    state.chatQueue = [
+      queued("attempted", "Already tried", 1, "failed", { ...unsent, sendAttempts: 1 }),
+      queued("held", "Check delivery", 2, "held", unsent),
+      queued("missing", "File missing", 3, "failed", {
+        ...unsent,
+        attachmentStorageError: "missing",
+      }),
+      queued("empty", "", 4, "failed", {
+        ...unsent,
+        attachments: [{ id: "file", mimeType: "text/plain", dataUrl: "data:,notes" }],
+      }),
+      queued("ready", "Correct this", 5, "failed", unsent),
+      queued("unknown", "Missing attempt count", 6, "failed", { sendSubmittedAtMs: 1 }),
+      queued("started", "Request started", 7, "failed", { ...unsent, sendRequestStartedAtMs: 2 }),
+    ];
+    const controls = () => pane.render().layout!.primary.chat.failedMessageEdit;
+    pane.context.gateway.snapshot.hello = hello("operator.write", ["chat.send"]);
+    expect(controls()?.ids).toEqual(new Set(["ready"]));
+    pane.context.gateway.snapshot.hello = hello("operator.read", ["chat.send"]);
+    expect(controls()).toBeUndefined();
+  });
+
   it.each([
     {
       scope: "operator.read",

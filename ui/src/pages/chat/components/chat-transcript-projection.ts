@@ -15,6 +15,7 @@ import { indexContextGrowth } from "../chat-context-growth.ts";
 import { createPendingSteerLookup } from "../chat-pending-input-display.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
+import { chatQueueRetryPositions } from "../chat-send-presentation.ts";
 import { indexRecordedSubagentStopNames } from "../chat-subagent-history.ts";
 import { groupReadsHandoffRoster, projectSubagentStatus } from "../chat-subagent-wait.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
@@ -366,6 +367,7 @@ export function projectChatTranscript(
       : undefined;
   const startupLabel =
     recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
+  const retryPositions = props.failedMessageEdit ? chatQueueRetryPositions(props.queue) : undefined;
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
     branding: props.branding,
@@ -435,6 +437,8 @@ export function projectChatTranscript(
       userAvatar: props.userAvatar ?? null,
       channelAvatar: props.channelAvatar,
       onRetryQueuedMessage: actions.onRetryQueuedMessage,
+      failedMessageEdit: props.failedMessageEdit,
+      retryPositions,
       connected: props.connected,
       onDiscardQueuedMessage: actions.onDiscardQueuedMessage,
       queuedMessageAction: props.queuedMessageAction,
@@ -543,6 +547,9 @@ export function projectChatTranscript(
     props.onReact,
     Boolean(props.asyncQuestions?.submit),
     Boolean(props.onRetryQueuedMessage),
+    props.failedMessageEdit?.onEdit,
+    ...(props.failedMessageEdit?.ids ?? []),
+    ...(retryPositions?.keys() ?? []),
     Boolean(props.onSteerNow),
     props.connected,
     Boolean(props.onDiscardQueuedMessage),

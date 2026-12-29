@@ -595,6 +595,15 @@ it("refuses to edit an attempted pending row", () => {
   expect(beginEdit(host as never, "queued-1")).toBe("unavailable");
 });
 
+it("rejects a stale transcript Edit after Retry returns the message to the queue", () => {
+  const { host } = queueHost([{ sendState: "failed", sendAttempts: 0, sendSubmittedAtMs: 1 }]);
+  expect(
+    updateQueuedMessage(host, "queued-1", (item) => ({ ...item, sendState: "waiting-idle" })),
+  ).not.toBeNull();
+  expect(beginEdit(host, "queued-1", "transcript")).toBe("unavailable");
+  expect(beginEdit(host, "queued-1")).toBe("started");
+});
+
 it("keeps captured edit custody when main defaults change", async () => {
   const agentsList = makeBootRoster() satisfies AgentsListResult;
   const { host, sendRequest } = sendFixture([{}], { agentsList });

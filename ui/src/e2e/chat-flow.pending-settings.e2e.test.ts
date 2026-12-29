@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
-import { sendMessage } from "./chat-flow-fixtures.test-support.ts";
+import { composer, sendMessage } from "./chat-flow-fixtures.test-support.ts";
 import {
   newChatPage,
   thinkingLevels,
@@ -17,37 +17,82 @@ const suite = createChatFlowE2eSuite();
 const rosterMatch = { includeGlobal: true };
 const sessionKey = "agent:main:session-a";
 
-suite.define(() => {
-  it("keeps send pending until reasoning and speed patches finish", async () => {
-    const page = await newChatPage(suite);
-    const roster = chatSessionListResponse();
-    const gateway = await installMockGateway(page, {
-      methodResponses: {
-        "sessions.list": {
-          ...roster,
-          count: 1,
-          sessions: [{ ...roster.sessions[0], fastMode: false, thinkingLevel: "high" }],
-          defaults: {
-            ...roster.defaults,
-            thinkingDefault: "high",
-            thinkingLevels: thinkingLevels("off", "low", "medium", "high"),
-          },
+async function changeReasoning() {
+  const page = await newChatPage(suite);
+  const roster = chatSessionListResponse();
+  const gateway = await installMockGateway(page, {
+    methodResponses: {
+      "sessions.list": {
+        ...roster,
+        count: 1,
+        sessions: [{ ...roster.sessions[0], fastMode: false, thinkingLevel: "high" }],
+        defaults: {
+          ...roster.defaults,
+          thinkingDefault: "high",
+          thinkingLevels: thinkingLevels("off", "low", "medium", "high"),
         },
       },
-      sessionKey,
+    },
+    sessionKey,
+  });
+
+  await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+
+  const main = page.getByRole("main");
+  await main.locator('[data-chat-thinking-select="true"]').click();
+  await gateway.deferNext("sessions.patch");
+  const thinkingSlider = main.locator('[data-chat-thinking-slider="true"]');
+  await expect.poll(() => thinkingSlider.isVisible()).toBe(true);
+  await thinkingSlider.press("ArrowLeft");
+  const firstPatch = await gateway.waitForRequest("sessions.patch");
+  expect(requireRecord(firstPatch.params).thinkingLevel).toBe("medium");
+  return { page, gateway, main };
+}
+
+suite.define(() => {
+  it("edits an unsent message once without replacing a newer draft", async () => {
+    const { page, gateway, main } = await changeReasoning();
+    await page.keyboard.press("Escape");
+    const original = "Send the notes on Thursday";
+    const newer = "Draft the follow-up email";
+    await sendMessage(page, original);
+    const outgoing = main.locator(".chat-group.user", { hasText: original });
+    await outgoing.waitFor();
+    await composer(page).fill(newer);
+    await gateway.rejectDeferred("sessions.patch", {
+      code: "INVALID_REQUEST",
+      message: "Could not save the reasoning level",
     });
+    await outgoing.getByText("Not sent", { exact: true }).waitFor();
+    await outgoing.getByRole("button", { name: "Retry queued message" }).waitFor();
+    await outgoing.getByRole("button", { name: "Discard", exact: true }).waitFor();
+    const edit = outgoing.getByRole("button", { name: "Edit unsent message" });
+    const editor = main.getByRole("textbox", { name: "Edit queued message" });
+    await edit.click();
+    expect(await editor.inputValue()).toBe(original);
+    await editor.fill("Not this version");
+    await main.getByRole("button", { name: "Cancel editing and keep the queued message" }).click();
+    await edit.click();
+    expect(await editor.inputValue()).toBe(original);
+    expect(await composer(page).inputValue()).toBe(newer);
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
-    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+    const message = "Send the notes on Friday";
+    await editor.fill(message);
+    await main
+      .locator("[data-chat-queue-item]")
+      .getByRole("button", { name: "Send message" })
+      .click();
+    const request = await gateway.waitForRequest("chat.send");
+    expect(request.params).toMatchObject({ message, sessionKey });
+    await outgoing.waitFor({ state: "detached" });
+    await editor.waitFor({ state: "detached" });
+    expect(await composer(page).inputValue()).toBe(newer);
+    await expectRequestCountStable(gateway, "chat.send", 1);
+  });
 
-    const main = page.getByRole("main");
-    await main.locator('[data-chat-thinking-select="true"]').click();
-    await gateway.deferNext("sessions.patch");
-    const thinkingSlider = main.locator('[data-chat-thinking-slider="true"]');
-    await expect.poll(() => thinkingSlider.isVisible()).toBe(true);
-    await thinkingSlider.press("ArrowLeft");
-    const firstPatch = await gateway.waitForRequest("sessions.patch");
-    expect(requireRecord(firstPatch.params).thinkingLevel).toBe("medium");
-
+  it("keeps send pending until reasoning and speed patches finish", async () => {
+    const { page, gateway, main } = await changeReasoning();
     await gateway.deferNext("sessions.patch");
     await main.locator('[data-chat-speed-option="on"]').click();
     await expectRequestCountStable(gateway, "sessions.patch", 1);

@@ -29,6 +29,7 @@ import { projectChatFields } from "./chat-field-projection.ts";
 import { getAcceptedChatHistorySession, isChatSessionProvenAbsent } from "./chat-history-state.ts";
 import { ChatPaneModelControl } from "./chat-pane-model-control.tsx";
 import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
+import { shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import { switchChatModel, switchChatSetting } from "./chat-session.ts";
 import { patchChatSessionSettings } from "./chat-settings-patches.ts";
@@ -45,7 +46,7 @@ import {
   renderChatModelAccountControl,
 } from "./components/chat-model-account-control.ts";
 import type { ChatPermissionPickerProps } from "./components/chat-permission-picker.tsx";
-import { activeQueuedMessageEdit } from "./queued-message-edit.ts";
+import { activeQueuedMessageEdit, editableFailedMessageIds } from "./queued-message-edit.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 
 registerModelControlsEnglish();
@@ -74,17 +75,30 @@ const permissionSelections = new WeakMap<ChatPageHost, Map<string, PermissionSel
 export function createChatPaneQueuedEditProps(
   state: ChatPageHost,
   sessionParticipationBlocked: boolean,
-): NonNullable<ChatProps["queuedEdit"]> {
+  canEditFailed: boolean,
+): Pick<ChatProps, "queuedEdit" | "failedMessageEdit"> {
   const edit = activeQueuedMessageEdit(state);
+  const blocked =
+    sessionParticipationBlocked ||
+    (!canEditFailed &&
+      edit?.source.sendState === "failed" &&
+      shouldRenderQueuedSendInThread(edit.source));
+  const ids =
+    canEditFailed && !blocked && !edit && state.chatQueue.length
+      ? editableFailedMessageIds(state)
+      : undefined;
   return {
-    editingId: edit?.id ?? null,
-    editingText: edit?.draftText,
-    editingMentions: edit?.mentions,
-    source: edit?.source,
-    onEdit: sessionParticipationBlocked ? undefined : state.editQueuedChatMessage,
-    onEditChange: sessionParticipationBlocked ? undefined : state.updateQueuedChatMessageEdit,
-    onEditSubmit: sessionParticipationBlocked ? undefined : state.submitQueuedChatMessageEdit,
-    onCancel: state.cancelQueuedChatMessageEdit,
+    failedMessageEdit: ids?.size ? { ids, onEdit: state.editQueuedChatMessage } : undefined,
+    queuedEdit: {
+      editingId: edit?.id ?? null,
+      editingText: edit?.draftText,
+      editingMentions: edit?.mentions,
+      source: edit?.source,
+      onEdit: blocked ? undefined : state.editQueuedChatMessage,
+      onEditChange: blocked ? undefined : state.updateQueuedChatMessageEdit,
+      onEditSubmit: blocked ? undefined : state.submitQueuedChatMessageEdit,
+      onCancel: state.cancelQueuedChatMessageEdit,
+    },
   };
 }
 
