@@ -239,7 +239,7 @@ it.each([
   { policy: "missing", toolsAllowProvenance: unknownOrigin },
   { policy: "account without provenance", scheduledToolPolicy: accountPolicy },
 ])(
-  "keeps a local operator's old agent job working across a Telegram owner's edit: $policy policy",
+  "keeps a local operator's old agent job working across an edit from Telegram: $policy policy",
   async ({ policy: _policy, ...tools }) => {
     await withOpenClawTestState(
       { scenario: "minimal", prepareProfileCatalog: true },
@@ -309,12 +309,21 @@ it.each([
             toolsAllowProvenance: tools.toolsAllowProvenance,
           });
 
-          const respond = await updateFromTelegram(context, {
-            profileId: telegramProfileId,
-            accountId: "default",
-            id,
-            patch: { payload: { kind: "agentTurn", message: "Write a shorter report" } },
+          const editFromTelegram = (editorProfileId: string) =>
+            updateFromTelegram(context, {
+              profileId: editorProfileId,
+              accountId: "default",
+              id,
+              patch: { payload: { kind: "agentTurn", message: "Write a shorter report" } },
+            });
+          const refused = await editFromTelegram(telegramProfileId);
+          expect(refused.mock.calls[0]?.[0]).toBe(false);
+          expect(refused.mock.calls[0]?.[2]).toMatchObject({
+            message: expect.stringContaining("take ownership of it on the Automations page first"),
           });
+          expect((cron.getJob(id) as CronStoredJob).payload).toEqual(row.payload);
+
+          const respond = await editFromTelegram(profileId);
           expect(respond.mock.calls[0]?.[2]).toBeUndefined();
           expect(respond.mock.calls[0]?.[0]).toBe(true);
 
