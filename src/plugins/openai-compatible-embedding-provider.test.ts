@@ -312,6 +312,17 @@ it("keeps the released index key for a fragment base URL with a trailing slash",
   });
 });
 
+it("keeps the released index key for a query base URL with a trailing slash", async () => {
+  const server = await startEmbeddingServer();
+  const baseUrl = `${server.baseUrl}?tenant=a/`;
+  const { provider, runtime } = await providerAt(baseUrl);
+  await expect(provider.embed("hello")).resolves.toEqual([0.1, 0.2, 0.3]);
+  expect(server.requests[0]?.url).toBe("/v1/embeddings?tenant=a");
+  expect(runtime?.cacheKeyData).toMatchObject({
+    baseUrl: `${server.baseUrl}?tenant=a`,
+  });
+});
+
 it("strips one routing prefix from a nested qualified model", async () => {
   const { runtime } = await providerAt("http://127.0.0.1:9934/v1", {
     provider: "box",
@@ -571,7 +582,7 @@ it("keeps configured provider credentials when effective embedding destinations 
     token: "provider-key",
     respond: () => vectors([1, 2, 3]),
   });
-  const providerBaseUrl = `${server.baseUrl}/?tenant=a/`;
+  const providerBaseUrl = `${server.baseUrl}/?tenant=a`;
   const remoteBaseUrl = `${server.baseUrl}?tenant=a/`;
   const { provider } = await createProvider({
     provider: "custom",
@@ -594,7 +605,7 @@ it("keeps configured provider credentials when effective embedding destinations 
 
   await expect(provider.embed("hello")).resolves.toEqual([1, 2, 3]);
   expect(server.requests).toHaveLength(1);
-  expect(server.requests[0]?.url).toBe("/v1/embeddings?tenant=a/");
+  expect(server.requests[0]?.url).toBe("/v1/embeddings?tenant=a");
   expect(server.requests[0]?.headers.authorization).toBe("Bearer provider-key");
   expect(server.requests[0]?.headers["x-provider-route"]).toBe("provider");
 });
@@ -660,4 +671,33 @@ it("preserves an explicit qualified model when the configured entry has a differ
   expect(server.requests).toHaveLength(1);
   expect(server.requests[0]?.url).toBe("/v1/embeddings");
   expect(server.requests[0]?.headers.authorization).toBe("Bearer provider-key");
+});
+
+it("preserves a saved model namespace through a case-variant provider flag", async () => {
+  const server = await startEmbeddingServer({
+    token: "provider-key",
+    respond: ({ body }) => {
+      expect(body.model).toBe("Embedding/bge-m3");
+      return vectors([1, 2, 3]);
+    },
+  });
+  const { provider } = await createProvider({
+    provider: "Embedding",
+    config: {
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: server.baseUrl,
+            apiKey: "provider-key",
+            models: [],
+          },
+        },
+      },
+    },
+    model: "Embedding/Embedding/bge-m3",
+  });
+
+  await expect(provider.embed("hello")).resolves.toEqual([1, 2, 3]);
+  expect(server.requests).toHaveLength(1);
 });

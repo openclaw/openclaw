@@ -764,7 +764,7 @@ describe("memory search config", () => {
     });
   });
 
-  it("keeps inherited memory credentials when a fragment and trailing slash preserve the same tenant query", () => {
+  it("drops inherited memory credentials when a fragment and trailing query slash select different destinations", () => {
     const cfg = asConfig({
       memory: {
         search: {
@@ -801,11 +801,10 @@ describe("memory search config", () => {
       },
     });
 
-    expect(resolveMemorySearchConfigForProvider(cfg, "main", "embedding")?.remote).toMatchObject({
-      baseUrl: "https://provider.example/v1?tenant=a/",
-      apiKey: "shared-owner-key",
-      headers: { "X-Default": "on" },
-    });
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "embedding");
+    expect(resolved?.remote?.baseUrl).toBe("https://provider.example/v1?tenant=a/");
+    expect(resolved?.remote?.apiKey).toBeUndefined();
+    expect(resolved?.remote?.headers).toBeUndefined();
   });
 
   it("drops inherited memory credentials when final embedding tenant queries differ", () => {
@@ -828,7 +827,7 @@ describe("memory search config", () => {
             memory: {
               search: {
                 provider: "embedding",
-                remote: { baseUrl: "https://provider.example/v1?tenant=a" },
+                remote: { baseUrl: "https://provider.example/v1?tenant=b" },
               },
             },
           },
@@ -846,7 +845,7 @@ describe("memory search config", () => {
     });
 
     const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "embedding");
-    expect(resolved?.remote?.baseUrl).toBe("https://provider.example/v1?tenant=a");
+    expect(resolved?.remote?.baseUrl).toBe("https://provider.example/v1?tenant=b");
     expect(resolved?.remote?.apiKey).toBeUndefined();
     expect(resolved?.remote?.headers).toBeUndefined();
   });
@@ -874,6 +873,33 @@ describe("memory search config", () => {
     expect(resolveMemorySearchConfigForProvider(cfg, "main", "embedding")).toMatchObject({
       provider: "Embedding",
       model: "bge-m3",
+      outputDimensionality: 4,
+    });
+  });
+
+  it("keeps the saved wire model when the requested provider differs only by case", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          provider: "embedding",
+          model: "Embedding/bge-m3",
+          outputDimensionality: 4,
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "Embedding")).toMatchObject({
+      provider: "embedding",
+      model: "Embedding/Embedding/bge-m3",
       outputDimensionality: 4,
     });
   });
@@ -1006,6 +1032,7 @@ describe("memory search config", () => {
   });
 
   it("does not merge global generic-provider defaults into a different requested generic route", () => {
+    clearEmbeddingProviders();
     const cfg = asConfig({
       memory: {
         search: {
@@ -1225,6 +1252,58 @@ describe("memory search config", () => {
       },
       models: {
         providers: {
+          box: {
+            api: "openai-completions",
+            baseUrl: "https://box.example/v1",
+            apiKey: "box-owned-key",
+            models: [],
+          },
+        },
+      },
+    });
+
+    const normal = resolveMemorySearchConfig(cfg, "main");
+    const providerOnly = resolveMemorySearchConfigForProvider(cfg, "main", "box");
+    expect(normal?.remote).toMatchObject(remote);
+    expect(providerOnly?.remote).toEqual(normal?.remote);
+    expect(providerOnly).toMatchObject({
+      provider: "box",
+      model: "box-owned-model",
+    });
+  });
+
+  it("retains the inherited shared router when a native adapter owns the shared route", () => {
+    const remote = {
+      baseUrl: "https://router.example/v1",
+      apiKey: "router-owned-key",
+      headers: { "X-Router": "owner" },
+    };
+    const cfg = asConfig({
+      memory: {
+        search: {
+          enabled: true,
+          provider: "openai",
+          model: "shared-model",
+          remote,
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: { provider: "box", model: "box-owned-model" },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          openai: {
+            api: "openai-completions",
+            baseUrl: "https://openai-inference.example/v1",
+            models: [],
+          },
           box: {
             api: "openai-completions",
             baseUrl: "https://box.example/v1",

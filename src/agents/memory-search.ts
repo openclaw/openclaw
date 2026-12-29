@@ -1,6 +1,9 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { resolveEmbeddingDestinationKey } from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
+import {
+  normalizeEmbeddingBaseUrl,
+  resolveEmbeddingDestinationKey,
+} from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   normalizeConfiguredMemoryExtraPaths,
@@ -322,8 +325,12 @@ function produceMemorySearchConfig(
       overrideRemote?.baseUrl !== undefined ? overrideRemote.baseUrl : inheritedRemote?.baseUrl;
     const selectedBaseUrl =
       normalizeOptionalString(remoteBaseUrl) ?? resolveConfiguredProviderBaseUrl(provider, cfg);
-    const defaultDestination = resolveEmbeddingDestinationKey(defaultBaseUrl);
-    const selectedDestination = resolveEmbeddingDestinationKey(selectedBaseUrl);
+    const defaultDestination = resolveEmbeddingDestinationKey(
+      defaultBaseUrl === undefined ? undefined : normalizeEmbeddingBaseUrl(defaultBaseUrl),
+    );
+    const selectedDestination = resolveEmbeddingDestinationKey(
+      selectedBaseUrl === undefined ? undefined : normalizeEmbeddingBaseUrl(selectedBaseUrl),
+    );
     inheritedRemote =
       defaultDestination !== undefined && selectedDestination === defaultDestination
         ? candidateInheritedRemote
@@ -451,8 +458,8 @@ export function resolveMemorySearchConfigForProvider(
     overrides?.provider !== undefined && !sameProviderRoute(memoryProvider, defaultProvider, cfg);
   const keepsInheritedSharedRouter =
     usesSeparateProviderDefaults &&
-    resolveConfiguredOpenAICompatibleProvider({ config: cfg, provider: defaultProvider }) ===
-      undefined &&
+    getConfiguredMemoryEmbeddingProvider(defaultProvider, cfg)?.id !==
+      OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID &&
     overrides?.remote?.baseUrl === undefined &&
     normalizeOptionalString(defaults?.remote?.baseUrl) !== undefined;
   const memoryConfig =
@@ -494,25 +501,22 @@ function normalizeInheritedEmbeddingModel(
       .filter((prefix): prefix is string => Boolean(prefix))
       .map((prefix) => `${prefix}/`),
   );
-  if ([...adapterPrefixes].some((prefix) => trimmed.startsWith(prefix))) {
-    return trimmed;
-  }
-  const prefixes = new Set(
+  const savedPrefixes = new Set(
     [savedProvider, normalizeProviderId(savedProvider), OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID]
       .filter((prefix): prefix is string => Boolean(prefix))
       .map((prefix) => `${prefix}/`),
   );
-  for (const prefix of prefixes) {
-    if (!trimmed.startsWith(prefix)) {
-      continue;
+  let wireModel = trimmed;
+  for (const prefix of savedPrefixes) {
+    if (wireModel.startsWith(prefix)) {
+      wireModel = wireModel.slice(prefix.length);
+      break;
     }
-    const remainder = trimmed.slice(prefix.length);
-    if ([...adapterPrefixes].some((adapterPrefix) => remainder.startsWith(adapterPrefix))) {
-      return `${requestedProvider.trim()}/${remainder}`;
-    }
-    return remainder;
   }
-  return trimmed;
+  if ([...adapterPrefixes].some((adapterPrefix) => wireModel.startsWith(adapterPrefix))) {
+    return `${requestedProvider.trim()}/${wireModel}`;
+  }
+  return wireModel;
 }
 
 export function resolveMemorySearchConfig(

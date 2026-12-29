@@ -1,3 +1,7 @@
+export function normalizeEmbeddingBaseUrl(baseUrl: string): string {
+  return baseUrl.replace(/\/+$/u, "");
+}
+
 export function normalizeEmbeddingDestinationKey(baseUrl: string): string | undefined {
   const parsed = URL.parse(baseUrl);
   if (!parsed) {

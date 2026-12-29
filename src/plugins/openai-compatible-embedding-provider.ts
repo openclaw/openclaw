@@ -5,7 +5,10 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { extractEmbeddingUsage } from "../../packages/llm-core/src/usage-cost.js";
 import { resolveAzureApiVersionRequestTarget } from "../../packages/memory-host-sdk/src/host/azure-api-version-request.js";
-import { resolveEmbeddingDestinationKey } from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
+import {
+  normalizeEmbeddingBaseUrl,
+  resolveEmbeddingDestinationKey,
+} from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
 import { readEmbeddingVectors } from "../../packages/memory-host-sdk/src/host/embedding-vectors.js";
 import {
   addEmbeddingErrorContext,
@@ -72,10 +75,7 @@ function normalizeBaseUrl(value: string | undefined): string {
       "openai-compatible embeddings: missing remote.baseUrl. Set it to your OpenAI-compatible embeddings server, for example http://127.0.0.1:11434/v1.",
     );
   }
-  if (baseUrl.includes("?") && !baseUrl.includes("#")) {
-    return baseUrl;
-  }
-  return baseUrl.replace(/\/+$/u, "");
+  return normalizeEmbeddingBaseUrl(baseUrl);
 }
 
 function normalizeModel(value: string | undefined, providerId: string | undefined): string {
