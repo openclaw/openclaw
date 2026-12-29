@@ -265,10 +265,10 @@ it("hands off durable notes once on resume without replaying transient context",
   expect(JSON.stringify(nextRequest?.params)).not.toContain("Imported durable result");
 });
 
-it.each(["listed", "unlisted", "unavailable", "completed"] as const)(
+it.each(["listed", "half listed", "unlisted", "unavailable", "completed"] as const)(
   "sends missed messages again unless Codex already has them (%s)",
   async (outcome) => {
-    const { params, target } = await createDurableParams(`missed-${outcome}`);
+    const { params, target } = await createDurableParams(`missed-${outcome.replace(" ", "-")}`);
     const threadId = "thread-existing";
     const now = Date.now();
     await writeCodexAppServerBinding(params.sessionFile, {
@@ -289,7 +289,7 @@ it.each(["listed", "unlisted", "unavailable", "completed"] as const)(
         role: "user" as const,
         content,
         timestamp: now - 9_000 + index,
-        idempotencyKey: `key-${index}`,
+        idempotencyKey: index === 0 ? "key-0\nkey-4" : `key-${index}`,
       };
       SessionManager.open(target).appendMessage(message);
     }
@@ -301,18 +301,20 @@ it.each(["listed", "unlisted", "unavailable", "completed"] as const)(
         clientId,
       })),
     });
+    let lists = 0;
     const { harness } = createDurableHarness(
       threadId,
       true,
       () => "thread-1",
       () => {
-        if (outcome === "unavailable") {
+        lists += 1;
+        if (outcome === "unavailable" || (outcome === "half listed" && lists === 2)) {
           throw new Error("history unavailable");
         }
         return {
           data: [
-            outcome === "listed"
-              ? turn("key-0", "openclaw:turn-before:steer:1\nkey-1\nkey-2")
+            outcome === "listed" || outcome === "half listed"
+              ? turn('"key-0\\nkey-4"', 'openclaw:turn-before:steer:1\n"key-1"\n"key-2"')
               : turn(null),
           ],
         };
@@ -331,10 +333,9 @@ it.each(["listed", "unlisted", "unavailable", "completed"] as const)(
     const sent = Object.fromEntries(
       [...new Set(texts)].map((text) => [text, input.split(`\\n${text}\\n`).length - 1]),
     );
-    const lists = harness.requests.filter((item) => item.method === "thread/turns/list");
-    expect({ sent, asked: lists.length > 0 }).toEqual({
+    expect({ sent, asked: lists > 0 }).toEqual({
       sent:
-        outcome === "listed"
+        outcome === "listed" || outcome === "half listed"
           ? { ACCEPTED: 0, STEERED: 0, SAME_TEXT: 1, NEVER_ACCEPTED: 1 }
           : outcome === "completed"
             ? { ACCEPTED: 0, STEERED: 0, SAME_TEXT: 0, NEVER_ACCEPTED: 0 }

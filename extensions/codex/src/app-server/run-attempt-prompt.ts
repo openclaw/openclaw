@@ -570,7 +570,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       return false;
     }
     await applyContinuityProjection(
-      await omitCodexAcceptedMessages(newerVisibleMessages, binding.threadId, client),
+      await omitCodexAcceptedMessages(newerVisibleMessages, binding.threadId, connection, client),
     );
     return true;
   };

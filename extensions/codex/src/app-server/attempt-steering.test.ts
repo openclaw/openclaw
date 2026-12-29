@@ -170,7 +170,7 @@ describe("Codex app-server steering queue", () => {
         const request = JSON.parse(harness.writes[0]!);
         expect(request.params).toMatchObject({
           expectedTurnId: "turn-1",
-          clientUserMessageId: "openclaw:turn-1:steer:1\nsurvivor-key",
+          clientUserMessageId: 'openclaw:turn-1:steer:1\n"survivor-key"',
         });
         confirm(queue, harness.writes[0]!, "survivor");
         await survivor;

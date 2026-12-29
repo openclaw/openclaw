@@ -378,9 +378,10 @@ export function createCodexSteeringQueue(params: {
         assertCurrent: () => {
           assertActive();
           liveItems = liveItems.filter(isCurrent);
-          const keys = liveItems.flatMap(
-            (item) => item.userTurnTranscriptRecorder?.message?.idempotencyKey ?? [],
-          );
+          const keys = liveItems.flatMap((item) => {
+            const key = item.userTurnTranscriptRecorder?.message?.idempotencyKey;
+            return key ? JSON.stringify(key) : [];
+          });
           dispatchedBatches.delete(request.clientUserMessageId);
           request.clientUserMessageId = clientUserMessageId = [steerId, ...keys].join("\n");
           request.input = liveItems.flatMap((item) => {

@@ -152,6 +152,7 @@ export function selectCodexStaleBindingDelta(
 export async function omitCodexAcceptedMessages(
   messages: AgentMessage[],
   threadId: string,
+  connection: { appServer: { requestTimeoutMs: number }; runAbortController: AbortController },
   client?: Pick<CodexAppServerClient, "request">,
 ) {
   const readKey = (message: AgentMessage) =>
@@ -159,18 +160,14 @@ export async function omitCodexAcceptedMessages(
   if (!client || !messages.some(readKey)) {
     return messages;
   }
-  const list = (itemsView: "summary" | "full", limit: number) =>
-    client.request(
-      "thread/turns/list",
-      { threadId, sortDirection: "desc", itemsView, limit },
-      { timeoutMs: 1_000 },
-    );
-  const pages = await Promise.all([list("summary", 100), list("full", 5)]).catch(() => []);
-  const items = pages.flatMap(({ data }) => data.flatMap((turn) => turn.items));
-  const accepted = new Set(
-    items.flatMap(({ type, clientId }) =>
-      type === "userMessage" && typeof clientId === "string" ? clientId.split("\n") : [],
-    ),
-  );
-  return messages.filter((message) => !accepted.has(readKey(message)));
+  const { signal } = connection.runAbortController;
+  const options = { timeoutMs: connection.appServer.requestTimeoutMs, signal };
+  const list = async (itemsView: "summary" | "full", limit: number) => {
+    const query = { threadId, sortDirection: "desc", itemsView, limit } as const;
+    const page = await client.request("thread/turns/list", query, options).catch(() => undefined);
+    return page?.data.flatMap((turn) => turn.items) ?? [];
+  };
+  const items = (await Promise.all([list("summary", 100), list("full", 5)])).flat();
+  const accepted = new Set(items.flatMap(({ clientId }) => String(clientId).split("\n")));
+  return messages.filter((message) => !accepted.has(JSON.stringify(readKey(message))));
 }

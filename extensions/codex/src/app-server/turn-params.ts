@@ -162,9 +162,10 @@ export async function buildTurnStartParams(
   const audio = await params.hostCapabilities.prepareInputAudio?.();
   const prompt = options.promptText ?? params.prompt;
   const cyberAccessProgram = resolveCodexCyberAccessProgram(params);
+  const messageKey = params.userTurnTranscriptRecorder?.message?.idempotencyKey;
   return {
     threadId: options.threadId,
-    clientUserMessageId: params.userTurnTranscriptRecorder?.message?.idempotencyKey ?? null,
+    clientUserMessageId: messageKey ? JSON.stringify(messageKey) : null,
     ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
     ...(params.trigger ? { turnTrigger: params.trigger } : {}),
     input: [
