@@ -186,7 +186,10 @@ export async function removeSandboxRuntimeGeneration(params: {
   );
 }
 
-export async function removeSandboxContainer(containerName: string): Promise<void> {
+export async function removeSandboxContainer(
+  containerName: string,
+  assertCurrent?: () => void,
+): Promise<void> {
   const config = getRuntimeConfig();
   const registry = await readRegistry();
   const entry = registry.entries.find((item) => item.containerName === containerName);
@@ -198,14 +201,17 @@ export async function removeSandboxContainer(containerName: string): Promise<voi
         `Sandbox backend "${backendId}" is unavailable; enable its plugin before removing this runtime.`,
       );
     }
+    assertCurrent?.();
     await removeSandboxRegistryRuntime(
       entry,
-      (current) =>
-        manager.removeRuntime({
+      (current) => {
+        assertCurrent?.();
+        return manager.removeRuntime({
           entry: current,
           config,
           agentId: resolveSandboxAgentId(current.sessionKey),
-        }),
+        });
+      },
       { reserveRuntime: usesSandboxRuntimeReservations(backendId) },
     );
     return;

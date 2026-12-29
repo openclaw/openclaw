@@ -230,6 +230,7 @@ export function beginSessionControllerSourceInjection(
     input.injection = undefined;
     input.phase = phase;
     if (!consumed && pending.withdrawal.signal.aborted) {
+      input.injectionWithdrawn = true;
       input.steer = undefined;
       input.steerNow = undefined;
     }
@@ -335,12 +336,7 @@ export function updateSessionControllerSourcePolicy(
   requestedPolicy: QueueSettings,
 ): void {
   const assertConfigurable = () => {
-    if (
-      input.phase === "consumed" ||
-      input.retirementRequested ||
-      input.injection ||
-      input.withdrawalHolds
-    ) {
+    if (input.phase === "consumed" || input.retirementRequested || input.injection) {
       throw new Error("Source policy is no longer configurable");
     }
     input.abortSignal.throwIfAborted();
@@ -379,7 +375,10 @@ export function trackSessionControllerSourceWork(
     }
   };
   void work.then(settled, (error: unknown) => {
-    input.custody.failure ??= error;
+    const { custody } = input;
+    if (custody.failure === undefined || custody.failure === custody.retryFailure) {
+      custody.failure = error;
+    }
     settled();
   });
 }
@@ -588,6 +587,12 @@ export function captureSessionControllerSourceSettlement(
   return input.settlement.promise;
 }
 
+function clearReturnedClaimFailure(custody: SessionControllerSourceCustody) {
+  if (custody.retryFailure !== undefined && custody.failure === custody.retryFailure) {
+    custody.failure = undefined;
+  }
+}
+
 export function holdSessionControllerSourceWithdrawal(
   input: SessionControllerInput,
 ): SessionControllerWithdrawalHold {
@@ -624,6 +629,7 @@ export function holdSessionControllerSourceWithdrawal(
     if (released || input.cancelling) {
       return false;
     }
+    clearReturnedClaimFailure(input.custody);
     markSessionControllerInputRetiring(input);
     input.cancelling = true;
     try {
@@ -697,6 +703,9 @@ export function completeSessionControllerSourceLifecycle(
     return;
   }
   state.completed = true;
+  if (typeof disposition === "object" && disposition.reason === "queue-cap-old") {
+    clearReturnedClaimFailure(state);
+  }
   state.stopHeartbeat?.();
   const finish = (): void | Promise<void> => {
     const settle = () => run.turnAdoptionLifecycle?.onSettled?.();

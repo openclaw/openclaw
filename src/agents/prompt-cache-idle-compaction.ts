@@ -1,3 +1,4 @@
+import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { iterateSessionContextEntries } from "../../packages/agent-core/src/harness/session/session.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.types.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
@@ -17,6 +18,26 @@ import type { SessionEntry, SessionManager } from "./sessions/session-manager.js
 
 /** From this prompt size a cold return costs enough to compact it. */
 export const IDLE_COMPACTION_MIN_PROMPT_TOKENS = 150_000;
+
+const EARLY_SUMMARY_LEAD_TOKENS = 60_000;
+
+export function resolveCompactionTrigger(contextWindow: number, reserveTokens = 0): number {
+  return Math.max(
+    1,
+    resolveCompactionThreshold({
+      contextWindowTokens: contextWindow,
+      reserveTokensFloor: reserveTokens,
+    }),
+  );
+}
+
+export function resolveEarlySummaryLead(contextWindow: number): number {
+  return Math.min(EARLY_SUMMARY_LEAD_TOKENS, Math.floor(contextWindow * 0.15));
+}
+
+export function coversCompactionTrigger(idle: PromptCacheIdleCompaction, trigger: number): boolean {
+  return idle.result.tokensBefore >= trigger / 2;
+}
 
 /** Settings under which no held idle summary may be read, applied or kept. */
 export function isIdleSummaryDisabled(config: OpenClawConfig | undefined): boolean {

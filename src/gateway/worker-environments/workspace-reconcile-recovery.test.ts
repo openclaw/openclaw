@@ -13,6 +13,7 @@ import {
   type WorkerWorkspaceManifest,
   type WorkerWorkspaceManifestEntry,
 } from "./workspace-manifest.js";
+import { removeCutOffWorkspaceFile } from "./workspace-reconcile-fs.js";
 import {
   assertWorkspaceMatchesManifest,
   MAX_RECONCILIATION_FILE_BYTES,
@@ -323,10 +324,8 @@ describe("worker workspace reconciliation recovery", () => {
     await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
 
     await fs.rm(path.join(local, "file.txt"));
-    await expect(
-      recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! }),
-    ).rejects.toThrow("workspace changed while cloud recovery was pending");
-    await expect(fs.access(path.join(local, "file.txt"))).rejects.toThrow();
+    await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
+    await expect(fs.readFile(path.join(local, "file.txt"), "utf8")).resolves.toBe("base");
   });
 
   it.each([
@@ -366,6 +365,119 @@ describe("worker workspace reconciliation recovery", () => {
     await recoverWorkerWorkspaceReconciliation({ root: local, journal });
     await expectWorkspaceFiles(local, baseFiles);
     await expect(fs.access(path.join(local, "added.pdf"))).rejects.toThrow();
+  });
+
+  it("moves a shorter file at a path the save added aside and keeps its bytes, but refuses an existing one", async () => {
+    await gitInit(local);
+    await writeWorkspaceFiles(local, { "kept.txt": "base kept" });
+    const base = await manifestFor(local);
+    await writeWorkspaceFiles(staged, {
+      "kept.txt": "new kept, much longer",
+      "added.bin": "new file, much longer",
+    });
+    const journal = await applyForRecovery(base);
+    await fs.writeFile(path.join(local, "added.bin"), "own edit");
+
+    await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
+    await expect(fs.readFile(path.join(local, "kept.txt"), "utf8")).resolves.toBe("base kept");
+    await expect(fs.access(path.join(local, "added.bin"))).rejects.toThrow();
+    const preserved = (await fs.readdir(local)).find((name) =>
+      name.startsWith("added.bin.openclaw-cut-off-"),
+    );
+    expect(preserved).toBeDefined();
+    await expect(fs.readFile(path.join(local, preserved!), "utf8")).resolves.toBe("own edit");
+    await fs.rm(path.join(local, preserved!));
+
+    await applyForRecovery(base);
+    await fs.writeFile(path.join(local, "kept.txt"), "new kept");
+    await expect(
+      recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! }),
+    ).rejects.toThrow("workspace changed while cloud recovery was pending: kept.txt");
+  });
+
+  it("finishes the undo when the shorter file is in a folder the save added", async () => {
+    await gitInit(local);
+    await writeWorkspaceFiles(local, { "kept/base.txt": "base" });
+    const base = await manifestFor(local);
+    await writeWorkspaceFiles(staged, {
+      "kept/base.txt": "base",
+      "new/inner/added.bin": "new file, much longer",
+    });
+    const journal = await applyForRecovery(base);
+    await fs.writeFile(path.join(local, "new", "inner", "added.bin"), "own edit");
+
+    await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
+    await expect(fs.access(path.join(local, "new"))).rejects.toThrow();
+    const preserved = (await fs.readdir(local)).find((name) =>
+      name.startsWith("added.bin.openclaw-cut-off-"),
+    );
+    expect(preserved).toBeDefined();
+    await expect(fs.readFile(path.join(local, preserved!), "utf8")).resolves.toBe("own edit");
+    await expectWorkspaceFiles(local, { "kept/base.txt": "base" });
+  });
+
+  it.each(["before", "after"])("keeps a file shortened %s the save writes it", async (moment) => {
+    await gitInit(local);
+    await writeWorkspaceFiles(local, { "b.txt": "old b" });
+    const base = await manifestFor(local);
+    await writeWorkspaceFiles(staged, { "b.txt": "new b, much longer" });
+    const abort = vi.fn();
+    const shorten = () => fs.writeFile(path.join(local, "b.txt"), "new b,");
+
+    await expect(
+      applyWorkspace({
+        root: local,
+        stagingRoot: staged,
+        base,
+        current: await manifestFor(staged),
+        begin: moment === "before" ? shorten : undefined,
+        abort,
+        publishAcceptedManifest: async () => {
+          await shorten();
+          throw new Error("publication failed");
+        },
+      }),
+    ).rejects.toThrow("rollback needs recovery");
+
+    expect(abort).not.toHaveBeenCalled();
+    await expectWorkspaceFiles(local, { "b.txt": "new b," });
+  });
+
+  it("removes only the cut-off file that Git names, and nothing for an unknown message", async () => {
+    const files = { "a.txt": "new a", "b.txt": "new b" };
+    await writeWorkspaceFiles(local, files);
+    await writeWorkspaceFiles(staged, { "a.txt": "new a, longer", "b.txt": "new b, longer" });
+    const { entries: appliedEntries } = await manifestFor(staged);
+    const removeAfter = (message: string) =>
+      removeCutOffWorkspaceFile({
+        root: local,
+        stagingRoot: staged,
+        appliedEntries,
+        error: new Error(message),
+      });
+
+    await removeAfter("Fehler: Fehler beim Schreiben nach 'b.txt'");
+    await expectWorkspaceFiles(local, files);
+
+    await removeAfter("error: failed to write to 'b.txt': No space left on device");
+    await expectWorkspaceFiles(local, { "a.txt": "new a" });
+    await expect(fs.access(path.join(local, "b.txt"))).rejects.toThrow();
+  });
+
+  it("leaves a file alone when Git names a longer file that starts with its name", async () => {
+    const files = { notes: "new n", "notes' draft.txt": "new d" };
+    await writeWorkspaceFiles(local, files);
+    await writeWorkspaceFiles(staged, { notes: "new n, longer", "notes' draft.txt": "other d" });
+    const { entries: appliedEntries } = await manifestFor(staged);
+
+    await removeCutOffWorkspaceFile({
+      root: local,
+      stagingRoot: staged,
+      appliedEntries,
+      error: new Error("error: failed to write to 'notes' draft.txt': No space left on device"),
+    });
+
+    await expectWorkspaceFiles(local, files);
   });
 
   it("ignores derived paths in a journal created before the exclusion", async () => {

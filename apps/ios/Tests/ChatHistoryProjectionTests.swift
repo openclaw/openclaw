@@ -485,6 +485,109 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(transcript.toolItems(in: work.messages, live: []).count, 8)
     }
 
+    func testToolsGroupAfterNarrationWhenANestedTurnEndsWithoutAReply() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Check the trail map.","__openclaw":{"runId":"r",
+           "senderIdentity":{"type":"profile","id":"alex"},"senderName":"Alex"}},
+          {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
+           "__openclaw":{"id":"narration","runId":"r"},"content":[
+            {"type":"text","text":"I’ll stop the watcher first."},
+            {"type":"thinking","thinking":"The map may be stale."},
+            {"type":"toolCall","id":"stop","name":"process","arguments":{"action":"kill","sessionId":"sample"}},
+            {"type":"toolCall","id":"wait","name":"exec","arguments":{"command":"sleep 1"}}]},
+          {"role":"toolResult","toolCallId":"stop","toolName":"process","content":"Stopped","__openclaw":{"runId":"r"}},
+          {"role":"toolResult","toolCallId":"wait","toolName":"exec","content":"Done","__openclaw":{"runId":"r"}},
+          {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
+           "__openclaw":{"runId":"r"},"content":[
+            {"type":"thinking","thinking":""},{"type":"text","text":"<think>List the sections.</think>"},
+            {"type":"toolCall","id":"view","name":"exec","arguments":{"command":"ls"}}]},
+          {"role":"toolResult","toolCallId":"view","toolName":"exec","content":"Done","__openclaw":{"runId":"r"}},
+          {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
+           "__openclaw":{"runId":"r"},"content":[
+            {"type":"toolCall","id":"outer","name":"dispatch_action","arguments":{"id":"sessions_send"}}]},
+          {"role":"custom","customType":"openclaw.nested-tool.v1","display":true,"__openclaw":{"runId":"r"},"content":[
+            {"type":"toolCall","id":"send","name":"sessions_send","parentToolCallId":"outer",
+             "arguments":{"message":"Checked"}},
+            {"type":"toolResult","toolCallId":"send","toolName":"sessions_send","parentToolCallId":"outer",
+             "isError":false,"content":[{"type":"text","text":"Sent"}]}]},
+          {"role":"toolResult","toolCallId":"outer","toolName":"dispatch_action","content":"Sent",
+           "__openclaw":{"runId":"r"}},
+          {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
+           "__openclaw":{"runId":"r"},"content":[
+            {"type":"toolCall","id":"card","name":"progress_card","arguments":{"markdown":"Checked"}}]},
+          {"role":"toolResult","toolCallId":"card","toolName":"progress_card","content":"Saved",
+           "__openclaw":{"runId":"r"}},
+          {"role":"user","content":"Is it ready?","__openclaw":{"runId":"next","replyToId":"narration",
+           "replyToPreview":{"text":"I’ll stop the watcher first.","senderLabel":"Assistant"},
+           "senderIdentity":{"type":"profile","id":"blair"},"senderName":"Blair"}}
+        ]
+        """#.utf8))
+        model.replaceMessages(history.flatMap(\.ingestedMessages))
+
+        let transcript = self.checked(self.inputs(model))
+        XCTAssertEqual(transcript.rows.map { row in
+            row.workMessage.map { ChatMessageVisibleText.visibleText(in: $0) } ?? "[activity]"
+        }, ["Check the trail map.", "I’ll stop the watcher first.", "[activity]", "Is it ready?"])
+        let narration = try XCTUnwrap(transcript.rows.dropFirst().first?.workMessage)
+        XCTAssertEqual(
+            transcript.replyLines[narration.presentationID],
+            ChatReplyLine(name: "Alex", targetID: transcript.rows.first?.workMessage?.presentationID))
+        let question = try XCTUnwrap(transcript.rows.last?.workMessage)
+        let original = try XCTUnwrap(transcript.replyLines[question.presentationID]?.targetID)
+        XCTAssertEqual(
+            ChatReplyAttribution.displayedRow(for: original, in: transcript.rows), narration.presentationID)
+        guard case let .completedWork(work)? = transcript.rows.dropFirst(2).first else {
+            return XCTFail("Expected one activity group after the narration")
+        }
+        XCTAssertTrue(work.isActivityRun)
+        XCTAssertEqual(
+            transcript.toolItems(in: work.messages, live: []).map(\.id),
+            ["stop", "wait", "view", "send"])
+        func steps(_ options: OpenClawChatDisplayOptions) -> [String] {
+            ChatToolGroupSheet(
+                selection: .work(work), focusedCallID: nil, liveTools: [], displayOptions: options, openChat: { _ in })
+                .steps.map { step in
+                    switch step {
+                    case let .note(_, text): text
+                    case let .tool(_, tool): tool.item.id
+                    }
+                }
+        }
+        XCTAssertEqual(
+            steps(.assistantTrace),
+            ["The map may be stale.", "stop", "wait", "List the sections.", "view", "send"])
+        XCTAssertEqual(steps(.toolActivity), ["stop", "wait", "view", "send"])
+    }
+
+    func testRepliesReachMediaSplitFromItsTools() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Make a diagram.","__openclaw":{"id":"request","runId":"r"}},
+          {"role":"assistant","provider":"anthropic","model":"sample","__openclaw":{"id":"diagram","runId":"r",
+           "replyToId":"request","replyToPreview":{"text":"Make a diagram.","senderLabel":"Alex"}},"content":[
+            {"type":"image","mimeType":"image/png","url":"https://example.test/diagram.png"},
+            {"type":"toolCall","id":"notes","name":"read","arguments":{"path":"notes.txt"}},
+            {"type":"tool_result","id":"notes","name":"read","text":"Done"}]},
+          {"role":"user","content":"Keep it.","__openclaw":{"runId":"next","replyToId":"diagram",
+           "replyToPreview":{"text":"Diagram","senderLabel":"Assistant"}}}
+        ]
+        """#.utf8))
+        model.replaceMessages(history)
+        let transcript = self.checked(self.inputs(model))
+        XCTAssertEqual(transcript.rows.count, 4)
+        let media = try XCTUnwrap(transcript.rows.dropFirst().first?.workMessage)
+        XCTAssertEqual(media.content.map(\.type), ["image"])
+        XCTAssertEqual(transcript.replyLines[media.presentationID]?.name, "Alex")
+        let question = try XCTUnwrap(transcript.rows.last?.workMessage)
+        let original = try XCTUnwrap(transcript.replyLines[question.presentationID]?.targetID)
+        XCTAssertEqual(ChatReplyAttribution.displayedRow(for: original, in: transcript.rows), media.presentationID)
+    }
+
     func testNestedToolStretchesStayGroupedWhenReplyTextStreams() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "nested-tool-stretches", withExtension: "json"))
         let wire = try JSONDecoder().decode([AnyCodable].self, from: Data(contentsOf: url))

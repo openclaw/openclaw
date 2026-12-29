@@ -120,6 +120,12 @@ export function readChatCommandTargetAccess(
   return access.allowed ? { allowed: true } : access;
 }
 
+export function localSlashCommandKeepsDraftInput(name: string): boolean {
+  return ["help", "usage", "think", "fast", "verbose", "agents", "export-session", "fork"].includes(
+    name,
+  );
+}
+
 export function shouldQueueLocalSlashCommand(name: string): boolean {
   return !["stop", "export-session", "steer", "redirect", "new", "fork"].includes(name);
 }

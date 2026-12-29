@@ -175,6 +175,9 @@ async function dispatchSlackMessageWithSetup(
         text: formatSlackGroupThreadReply(payload.text ?? "", info.participant),
       };
     }
+    if (await progress.adoptProgressDraft(incomingPayload, info)) {
+      return { visibleReplySent: true };
+    }
     if (
       info.kind === "final" &&
       slackStreaming.mode === "progress" &&
@@ -474,6 +477,8 @@ async function dispatchSlackMessageWithSetup(
         onReplyPending: progress.onReplyPending,
         onQueuedFollowupAdmitted: progress.onQueuedFollowupAdmitted,
         onQueuedFollowupSettled: progress.onQueuedFollowupSettled,
+        adoptQueuedFollowupProgressDraft: (payload, adopt) =>
+          progress.adoptProgressDraft(payload, { kind: "final", adoptProgressDraft: adopt }),
         onReasoningStream: async (payload) => {
           const visible = await progress.pushReasoningProgress(payload);
           if (statusReactionsEnabled) {

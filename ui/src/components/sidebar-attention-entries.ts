@@ -42,13 +42,20 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system" | "approvals">
   detail: string;
   meta?: { context?: string; status: string };
   arrivedAtMs?: number;
+  v2?: boolean;
   action:
     | { kind: "navigate"; routeId: NavigationRouteId; search?: string; hash?: string }
     | { kind: "askCustodian"; alert: CustodianAlert }
     | { kind: "gatewayHealth"; facts: string[]; canOpenChat: boolean; repair?: boolean }
     | { kind: "openClawIdRecovery"; label: string }
     | { kind: "openClawIdStandby" }
-    | { kind: "openClawIdBrowserApproval"; remote: boolean; enrollment?: boolean; label: string };
+    | {
+        kind: "openClawIdBrowserApproval";
+        remote: boolean;
+        enrollment?: boolean;
+        operationId?: string;
+        label: string;
+      };
   inlineAction?: { label: string; routeId: "model-providers"; agentId: string | null };
   signature: string;
 };
