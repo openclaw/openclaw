@@ -12,7 +12,10 @@ import {
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { registerOpenClawStatePathAsyncResource } from "../../state/openclaw-state-db-cache.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import {
+  captureOpenClawStateReadContext,
+  captureOpenClawStateWorkerContext,
+} from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import type { SandboxWorkspaceAdmissionConfig } from "./config.js";
@@ -39,7 +42,7 @@ type RuntimeSlot = {
 };
 type EngineId = SandboxContainerEngine["id"];
 
-function createLifetime({ admission }: OpenClawStateWorkerContext) {
+function createLifetime({ admission }: Pick<OpenClawStateWorkerContext, "admission">) {
   const key = admission.identity.canonicalPath;
   const work = new GatewayRetainedWorkScope();
   const slots = new Map<string, RuntimeSlot>();
@@ -49,6 +52,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   let workspaceSelection = "";
   let workspaceCheck:
     | {
+        engines: readonly EngineId[];
         privatePrune: Promise<true | { error: unknown } | undefined>;
         result: Promise<{ error: unknown } | undefined>;
         assertCurrent: () => void;
@@ -234,6 +238,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
             workspaceCheck = undefined;
           });
           workspaceCheck = {
+            engines: [...engines],
             privatePrune: privatePrune.promise,
             result,
             assertCurrent: assertCheckCurrent,
@@ -279,6 +284,9 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         }
         assertCurrent();
         if (failure) {
+          if (check.engines.some((engine) => !engines.includes(engine))) {
+            continue;
+          }
           if (maintenance) {
             return "pending";
           }
@@ -431,7 +439,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   return owner;
 }
 
-function lifetime(context: OpenClawStateWorkerContext) {
+function lifetime(context: Pick<OpenClawStateWorkerContext, "admission">) {
   const key = context.admission.identity.canonicalPath;
   let owner = lifetimes.get(key);
   if (!owner) {
@@ -467,7 +475,7 @@ export function prepareSandboxWorkspaceAdmission(
   signal?: AbortSignal,
   maintenance = false,
 ): Promise<boolean | "pending"> {
-  const context = captureOpenClawStateWorkerContext();
+  const context = captureOpenClawStateReadContext();
   context.admission.assertCurrent();
   return lifetime(context).prepareWorkspaces(config, assertCurrent, signal, maintenance);
 }

@@ -505,6 +505,52 @@ it.each(["docker", "podman"] as const)(
   },
 );
 
+it.each([false, true])(
+  "isolates a concurrent unavailable engine with a previous registration=%s",
+  async (previous) => {
+    listed = false;
+    if (previous) {
+      await updateRegistry({
+        ...legacy(),
+        backendId: "podman",
+        backendTarget: {
+          key: "socket:previous",
+          globalArgs: ["--url", "unix:///tmp/previous.sock"],
+        },
+      });
+    }
+    const inventory = createEnteredGate();
+    const original = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.id === "podman") {
+        await inventory.hold();
+        throw new Error("Podman unavailable");
+      }
+      return original(engine, args, options);
+    });
+    const selected = resolveSandboxWorkspaceAdmissionConfig(config);
+    const first = prepareSandboxWorkspaceAdmission({ ...selected, engines: ["podman"] }, () => {});
+    try {
+      await inventory.waitForEntry(first, "Podman inventory did not start");
+      const healthy = prepareSandboxWorkspaceAdmission(
+        { ...selected, engines: ["docker"] },
+        () => {},
+      );
+      const outcomes = Promise.allSettled([first, healthy]);
+      inventory.release();
+      const [podman, docker] = await outcomes;
+      expect(podman.status).toBe("rejected");
+      if (previous) {
+        expect(docker.status).toBe("rejected");
+      } else {
+        expect(docker).toEqual({ status: "fulfilled", value: true });
+      }
+    } finally {
+      inventory.release();
+    }
+  },
+);
+
 it("ignores an independent Gateway, and rechecks when either owned prefix changes", async () => {
   const inventory = "independent-shared";
   const original = vi.mocked(execContainer).getMockImplementation()!;
