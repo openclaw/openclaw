@@ -28,7 +28,7 @@ import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
 import { persistInlineAuthFailure } from "./inline-usage.js";
-import { isSettledOAuthRefreshFailure } from "./oauth-refresh-failure.js";
+import { isSettledOAuthRefreshFailure, OAuthRefreshOwnerError } from "./oauth-refresh-failure.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
 import { serializeAuthProfileCredential } from "./persisted-credential.js";
@@ -377,20 +377,26 @@ async function runWhamHalfOpenReprobe(params: {
   expectedProfile: OAuthCredential;
   startedAt: number;
 }): Promise<WhamReprobeResult> {
-  let expectedProfile = params.expectedProfile;
-  if (!isFutureDateTimestampMs(expectedProfile.expires)) {
+  const resolveProbeCredential = async (forceRefresh: boolean) => {
     const { resolveApiKeyForProfile } = await import("./oauth.js");
     const resolved = await resolveApiKeyForProfile({
       store: params.store,
       profileId: params.profileId,
       agentDir: params.agentDir,
       cfg: params.cfg,
+      forceRefresh,
       allowProfileFallback: false,
     });
-    if (!shouldProbeWhamForFailure(resolved?.credential, "rate_limit")) {
-      return { requiresAuthPreparation: true };
-    }
-    expectedProfile = resolved.credential;
+    return shouldProbeWhamForFailure(resolved?.credential, "rate_limit")
+      ? resolved.credential
+      : undefined;
+  };
+  const alreadyRefreshed = !isFutureDateTimestampMs(params.expectedProfile.expires);
+  const expectedProfile = alreadyRefreshed
+    ? await resolveProbeCredential(false)
+    : params.expectedProfile;
+  if (!expectedProfile) {
+    return { requiresAuthPreparation: true };
   }
   let didClaim = false;
   const claimed = await updateOwnedAuthProfileUsage(params.store, params.profileId, {
@@ -423,7 +429,35 @@ async function runWhamHalfOpenReprobe(params: {
   if (!didClaim || !claimedStats) {
     return undefined;
   }
-  const result = await probeWhamForCooldown(expectedProfile, params.profileId);
+  let probedProfile = expectedProfile;
+  let result = await probeWhamForCooldown(probedProfile, params.profileId);
+  if (result.cooldownClassification === "wham_token_expired") {
+    // Don't refresh again after local expiry recovery or an in-flight credential rotation.
+    if (
+      alreadyRefreshed ||
+      !isSameWhamCredential(expectedProfile, params.store.profiles[params.profileId])
+    ) {
+      return undefined;
+    }
+    let refreshed: OAuthCredential | undefined;
+    try {
+      refreshed = await resolveProbeCredential(true);
+    } catch (error) {
+      // Only the owning process may refresh; keep the block and let fallback continue.
+      if (error instanceof OAuthRefreshOwnerError) {
+        return undefined;
+      }
+      throw error;
+    }
+    if (!refreshed) {
+      return { requiresAuthPreparation: true };
+    }
+    if (refreshed.access === expectedProfile.access) {
+      return undefined;
+    }
+    probedProfile = refreshed;
+    result = await probeWhamForCooldown(probedProfile, params.profileId);
+  }
   if (!result.available && !result.blockedUntil) {
     return undefined;
   }
@@ -435,7 +469,7 @@ async function runWhamHalfOpenReprobe(params: {
       if (
         !currentStats ||
         currentStats.blockedReason !== "subscription_limit" ||
-        !isSameWhamCredential(expectedProfile, currentProfile)
+        !isSameWhamCredential(probedProfile, currentProfile)
       ) {
         return false;
       }

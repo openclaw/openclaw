@@ -10,6 +10,7 @@ import {
 import {
   markOAuthRefreshFailureSettled,
   OAuthRefreshFailureError,
+  OAuthRefreshOwnerError,
 } from "./oauth-refresh-failure.js";
 import { createFailedOAuthRefreshFence, createOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import * as oauth from "./oauth.js";
@@ -398,6 +399,122 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
         expect(store.usageStats?.[codexId]?.blockedReason).toBe("subscription_limit");
         expect(store.usageStats?.[codexId]?.blockedUntil).toBeGreaterThan(now);
       }
+    },
+  );
+
+  it.each([
+    ["available", undefined],
+    ["limited", testNow + 3_600_000],
+    ["second 401", testNow + 86_400_000],
+    ["rotated", testNow + 86_400_000],
+  ] as const)(
+    "shares one forced refresh after WHAM rejects an unexpired token (%s)",
+    async (outcome, blockedUntil) => {
+      const store = codexStore(blockedStats(testNow));
+      const profile = oauthProfile(store);
+      const refreshed = { ...profile, access: "renewed" };
+      mockLockedUpdatesForStore(store);
+      mockWhamResponse(401);
+      resolveApiKeyForProfileMock.mockImplementationOnce(async () => {
+        store.profiles[codexId] = refreshed;
+        return resolvedCredential(refreshed);
+      });
+      fetchMock.mockImplementationOnce(async () => {
+        if (outcome === "rotated") {
+          store.profiles[codexId] = { ...refreshed, access: "newer" };
+        }
+        return outcome === "second 401"
+          ? new Response(null, { status: 401 })
+          : Response.json(
+              outcome === "limited"
+                ? whamResponse(true, whamWindow(100, 3600))
+                : whamResponse(false),
+            );
+      });
+
+      await atTime(testNow, async () => {
+        await Promise.all([reprobe(store), reprobe(store)]);
+      });
+      expect(resolveApiKeyForProfileMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          profileId: codexId,
+          forceRefresh: true,
+          allowProfileFallback: false,
+        }),
+      );
+      expect(fetchMock.mock.calls.map(([, init]) => init.headers.Authorization)).toEqual([
+        `Bearer ${profile.access}`,
+        "Bearer renewed",
+      ]);
+      const stats = store.usageStats?.[codexId];
+      expect(stats?.lastProbeAt).toBe(testNow);
+      expect(stats?.blockedReason).toBe(outcome === "available" ? undefined : "subscription_limit");
+      expect(stats?.blockedUntil).toBe(blockedUntil);
+      if (outcome === "rotated") {
+        expect(oauthProfile(store).access).toBe("newer");
+      }
+    },
+  );
+
+  it("does not refresh twice when WHAM rejects the token renewed after local expiry", async () => {
+    const { store, refreshed } = expiredQuota(testNow);
+    mockLockedUpdatesForStore(store);
+    resolveApiKeyForProfileMock.mockImplementationOnce(async () => {
+      store.profiles[codexId] = refreshed;
+      return resolvedCredential(refreshed);
+    });
+    mockWhamResponse(401);
+
+    await atTime(testNow, async () => {
+      await reprobe(store);
+    });
+    expect(resolveApiKeyForProfileMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ profileId: codexId, forceRefresh: false }),
+    );
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0]?.[1].headers.Authorization).toBe("Bearer refreshed-access");
+    expect(store.usageStats?.[codexId]).toEqual({ ...blockedStats(testNow), lastProbeAt: testNow });
+  });
+
+  it.each([
+    ["invalid_grant", 1],
+    ["owned by another process", 1],
+    ["unchanged", 1],
+    ["403", 0],
+    ["replaced before refresh", 0],
+  ] as const)(
+    "keeps the subscription block and five-minute backoff after %s",
+    async (outcome, refreshCalls) => {
+      const store = codexStore(blockedStats(testNow));
+      mockLockedUpdatesForStore(store);
+      fetchMock.mockImplementationOnce(async () => {
+        if (outcome === "replaced before refresh") {
+          store.profiles[codexId] = { ...oauthProfile(store), access: "replacement" };
+        }
+        return new Response(null, { status: outcome === "403" ? 403 : 401 });
+      });
+      if (outcome === "invalid_grant") {
+        const failure = new OAuthRefreshFailureError({ provider: "openai", message: outcome });
+        markOAuthRefreshFailureSettled(failure);
+        resolveApiKeyForProfileMock.mockRejectedValueOnce(failure);
+      } else if (outcome === "owned by another process") {
+        resolveApiKeyForProfileMock.mockRejectedValueOnce(
+          new OAuthRefreshOwnerError({ provider: "openai", profileId: codexId, message: outcome }),
+        );
+      } else if (outcome === "unchanged") {
+        resolveApiKeyForProfileMock.mockResolvedValueOnce(resolvedCredential(oauthProfile(store)));
+      }
+      const result = await reprobe(store, { now: testNow });
+      expect(result).toEqual(
+        outcome === "invalid_grant" ? { requiresAuthPreparation: true } : undefined,
+      );
+      await reprobe(store, { now: testNow + 299_999 });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(resolveApiKeyForProfileMock).toHaveBeenCalledTimes(refreshCalls);
+      expect(store.usageStats?.[codexId]).toEqual({
+        ...blockedStats(testNow),
+        lastProbeAt: testNow,
+      });
     },
   );
 
