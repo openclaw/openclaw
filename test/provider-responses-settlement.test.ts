@@ -1151,9 +1151,14 @@ it.each([...crossSlotOrders, ...toolSettlement])(
 );
 
 it.each(
-  ["append", "append explicit", "echo", "kind change"].flatMap((mode) =>
-    [false, true].map((projected) => ({ mode, projected })),
-  ),
+  [
+    "append",
+    "append explicit",
+    "echo",
+    "empty initial",
+    "kind change",
+    "kind change indexed",
+  ].flatMap((mode) => [false, true].map((projected) => ({ mode, projected }))),
 )("Responses rendered part identity: $mode projected=$projected", async ({ mode, projected }) => {
   const start = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
@@ -1162,12 +1167,15 @@ it.each(
   const block = (text: string) => ({ type: "output_text", text, annotations: [] });
   const item = { id: "msg", type: "message", role: "assistant" };
   const append = mode.startsWith("append");
-  const echo = mode === "echo";
-  const initial = append
-    ? [block("Hello ")]
-    : echo
-      ? [block("discard"), block("answer")]
-      : [block("answer")];
+  const empty = mode === "empty initial";
+  const echo = mode === "echo" || empty;
+  const initial = empty
+    ? []
+    : append
+      ? [block("Hello ")]
+      : echo
+        ? [block("discard"), block("answer")]
+        : [block("answer")];
   const final = {
     ...item,
     content: append
@@ -1196,9 +1204,25 @@ it.each(
     if (!append) {
       yield { type: "response.output_text.done", output_index: 0, item_id: "msg", text: "answer" };
     }
-    if (mode === "kind change") {
+    if (empty) {
       clock.mockReturnValue(start + 60);
-      yield { type: "response.refusal.delta", output_index: 0, item_id: "msg", delta: "refused" };
+      yield {
+        type: "response.output_text.done",
+        output_index: 0,
+        item_id: "msg",
+        content_index: 0,
+        text: "discard",
+      };
+    }
+    if (mode.startsWith("kind change")) {
+      clock.mockReturnValue(start + 60);
+      yield {
+        type: "response.refusal.delta",
+        output_index: 0,
+        item_id: "msg",
+        delta: "refused",
+        ...(mode.endsWith("indexed") ? { content_index: 0 } : {}),
+      };
     }
     clock.mockReturnValue(start + 100);
     yield {
@@ -1227,7 +1251,11 @@ it.each(
   const expected = append ? "Hello world" : echo ? "answer" : "answerrefused";
   expect(delivered).toEqual([expected]);
   expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
-  expect(await exportedTiming()).toEqual({ bound: 20, first: undefined, generation: undefined });
+  expect(await exportedTiming()).toEqual({
+    bound: empty ? 40 : 20,
+    first: undefined,
+    generation: undefined,
+  });
 });
 
 it.each(

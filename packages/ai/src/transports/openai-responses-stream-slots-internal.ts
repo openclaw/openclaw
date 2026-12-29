@@ -849,7 +849,17 @@ export function createResponsesOutputTracker(
         return;
       }
       const history = byItem.get(item);
-      if (!history?.current) {
+      if (!history) {
+        return;
+      }
+      const index = event.content_index ?? (created ? count - 1 : lastTextIndex(item, count));
+      if (!Number.isSafeInteger(index) || index < 0) {
+        return;
+      }
+      if (created) {
+        history.lastIndex = index;
+      }
+      if (!history.current || !event.delta) {
         return;
       }
       const { entries } = history;
@@ -880,18 +890,14 @@ export function createResponsesOutputTracker(
         const { first, uncertain } = firstVisibleSnapshot(entries, previews);
         owner.previewAt = first?.timestamp ?? uncertain?.timestamp ?? null;
       }
-      const index = event.content_index ?? (created ? count - 1 : lastTextIndex(item, count));
-      if (!Number.isSafeInteger(index) || index < 0 || !event.delta) {
-        return;
-      }
-      if (created) {
-        history.lastIndex = index;
-      }
       const refusal = event.type === "response.refusal.delta";
       const current = history.current.get(index);
       if (current && current.refusal === refusal) {
         current.text += event.delta;
       } else {
+        if (current) {
+          (history.priorParts ??= []).push(current);
+        }
         history.current.set(index, { index, refusal, text: event.delta });
       }
     },
@@ -911,8 +917,14 @@ export function createResponsesOutputTracker(
       ) {
         return;
       }
-      if (update && update.text && content.length && !byItem.has(item)) {
-        byItem.set(item, { entries: [], current: new Map(content.map(sourcePart).entries()) });
+      if (update && !update.revision && !update.text && !byItem.has(item)) {
+        byItem.set(item, { entries: [], lastIndex: update.index });
+        return;
+      }
+      if (update && update.text && content.length && !byItem.get(item)?.current) {
+        const pending: SnapshotHistory = byItem.get(item) ?? { entries: [] };
+        pending.current = new Map(content.map(sourcePart).entries());
+        byItem.set(item, pending);
       }
       if (update?.revision && update.text === "") {
         const history = byItem.get(item);
@@ -1020,6 +1032,9 @@ export function createResponsesOutputTracker(
       }
       const { entries } = history;
       byItem.delete(item);
+      if (!entries.length) {
+        return;
+      }
       const sameMessage = sameIdentity(item.id, completed.id);
       if (typeof content !== "string" && "arguments" in content) {
         if (
