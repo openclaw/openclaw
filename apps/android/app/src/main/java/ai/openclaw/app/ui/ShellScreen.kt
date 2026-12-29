@@ -133,6 +133,7 @@ fun ShellScreen(
   OpenClawSystemBarAppearance(lightAppearance = !shellDark)
   ClawDesignTheme(dark = shellDark, family = appearanceThemeFamily, accentArgb = appearanceAccentArgb ?: gatewayAccentArgb) {
     val nav = rememberSaveable(saver = ShellNavigation.Saver) { ShellNavigation() }
+    val collapsedSessionKeysState = rememberCollapsedSessionKeys(viewModel)
     var commandOpen by rememberSaveable { mutableStateOf(false) }
     var conversationScreenWasActive by rememberSaveable { mutableStateOf(false) }
     val pendingTrust by viewModel.pendingGatewayTrust.collectAsState()
@@ -335,6 +336,7 @@ fun ShellScreen(
                 showSidebarButton = !permanentSidebar,
                 onOpenSidebar = openSidebar,
                 onOpenChat = { nav.selectTab(Tab.Chat) },
+                collapsedSessionKeysState = collapsedSessionKeysState,
               )
             }
 

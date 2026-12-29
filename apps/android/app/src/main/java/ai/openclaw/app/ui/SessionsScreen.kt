@@ -65,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -106,6 +107,7 @@ internal fun SessionsScreen(
   showSidebarButton: Boolean,
   onOpenSidebar: () -> Unit,
   onOpenChat: () -> Unit,
+  collapsedSessionKeysState: MutableState<Set<String>> = rememberCollapsedSessionKeys(viewModel),
 ) {
   val sessions by viewModel.chatSessions.collectAsState()
   val chatSessionKey by viewModel.chatSessionKey.collectAsState()
@@ -119,10 +121,7 @@ internal fun SessionsScreen(
   val layoutDescription = if (compactLayout) nativeString("Layout: Compact") else nativeString("Layout: Detailed")
   var recentFirst by rememberSaveable { mutableStateOf(true) }
   var sessionStatusNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-  var collapsedSessionKeys by
-    rememberSaveable(activeGatewayStableId, stateSaver = CollapsedSessionKeysSaver) {
-      mutableStateOf<Set<String>>(emptySet())
-    }
+  var collapsedSessionKeys by collapsedSessionKeysState
   var sortMenuExpanded by remember { mutableStateOf(false) }
   var renameSessionTarget by
     rememberSaveable(stateSaver = SessionActionTargetSaver) { mutableStateOf<SessionActionTarget?>(null) }
@@ -1364,6 +1363,14 @@ internal data class SessionTreeSection(
   val entries: List<SessionTreeEntry>,
   val isCategory: Boolean = false,
 )
+
+@Composable
+internal fun rememberCollapsedSessionKeys(viewModel: MainViewModel): MutableState<Set<String>> {
+  val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
+  return key(activeGatewayStableId) {
+    rememberSaveable(stateSaver = CollapsedSessionKeysSaver) { mutableStateOf(emptySet()) }
+  }
+}
 
 private val CollapsedSessionKeysSaver =
   Saver<Set<String>, ArrayList<String>>(
