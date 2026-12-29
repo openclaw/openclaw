@@ -70,13 +70,13 @@ describe("groupHistoryScope readNewerCaption", () => {
       [{ entry: row, senderIds: [jid] }],
       { id: "B", rawBody: "second", body: "second", sender: { jid } },
     );
-    const { retainedEntry, readNewerCaption } = scope.replyTarget!;
-    expect(readNewerCaption()).toBeUndefined();
+    const target = scope.replyTarget!;
+    expect(target.readNewerCaption()).toBeUndefined();
     const window = new AbortController();
-    scope.retainQueuedRows(() => [history, retainedEntry], window.signal);
+    scope.retainQueuedRows(() => [history, target.retainedEntry], window.signal);
     await editGroupHistory(histories, "group", { messageId: "B", sender: { jid } }, null);
     window.abort();
-    return readNewerCaption();
+    return target.readNewerCaption();
   }
 
   it("keeps the forwarded marker on the surviving forwarded texts after the quoted one is withdrawn", async () => {
