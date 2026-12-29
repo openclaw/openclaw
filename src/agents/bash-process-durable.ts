@@ -210,6 +210,7 @@ const ordinaryExitWakeRecorder = {
       maxOutputChars: session.maxOutputChars,
       notifyOnExit: true,
       notifyOnExitEmptySuccess: session.notifyOnExitEmptySuccess,
+      execDelivery: session.execDelivery,
       operatorSource: captureExecRequesterSource(session.notifySessionTarget),
     };
     ordinaryRecords.set(session, record);
@@ -332,7 +333,7 @@ export async function initializeDurableProcesses(
   try {
     await restoreDurableProcesses(current, options.crashWindows);
   } catch (error) {
-    failRestoringServices(error);
+    failRestoringServices(error, options.observationSignal?.aborted);
     throw error;
   }
 }
@@ -463,7 +464,7 @@ async function restoreDurableProcesses(
         restoredResult.resolve();
       });
     }
-    if (!record.operatorSource) {
+    if (!record.operatorSource || record.operatorSource.kind === "unavailable") {
       session.unitWithoutRequester = record.unitName;
     }
   }
@@ -558,6 +559,7 @@ export async function startDurableExecProcess(
     notifyOnExit: notification.notifyOnExit ?? session.notifyOnExit,
     notifyOnExitEmptySuccess:
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
+    execDelivery: session.execDelivery,
     // A record without this field is from a version that didn't always save who asked.
     operatorSource: notification.operatorSource ??
       captureExecRequesterSource(session.notifySessionTarget) ?? {

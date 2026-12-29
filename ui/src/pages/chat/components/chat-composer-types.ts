@@ -156,6 +156,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   gatewayQuestionSources?: ReadonlyMap<string, string>;
   stream: string | null;
   queue: ChatQueueItem[];
+  outboxAdvancing?: boolean;
   draft: string;
   draftSource?: ComposerDraftSource;
   composerPredictions?: {

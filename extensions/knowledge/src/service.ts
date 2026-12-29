@@ -420,10 +420,45 @@ export function createKnowledgeService(
           });
         }
         const listed = context.tool.toolBindings?.knowledge_plan_conversations;
-        const sources =
+        const submitted =
           typeof listed === "function"
             ? input.sources.filter((row) => listed(row.sessionKey, row.updatedAt) === true)
             : input.sources;
+        const carryover = context.tool.toolBindings?.knowledge_conversation_carryover;
+        const rawCarryover: unknown = typeof carryover === "function" ? carryover() : undefined;
+        const seen = new Set(submitted.map((row) => row.sessionKey));
+        const extra: { sessionKey: string; updatedAt: number }[] = [];
+        if (Array.isArray(rawCarryover)) {
+          for (const row of rawCarryover) {
+            if (
+              typeof row === "object" &&
+              row !== null &&
+              "sessionKey" in row &&
+              "updatedAt" in row &&
+              typeof row.sessionKey === "string" &&
+              row.sessionKey.length > 0 &&
+              row.sessionKey.length <= 512 &&
+              /^\S+$/.test(row.sessionKey) &&
+              typeof row.updatedAt === "number" &&
+              Number.isSafeInteger(row.updatedAt) &&
+              row.updatedAt >= 0 &&
+              !seen.has(row.sessionKey)
+            ) {
+              seen.add(row.sessionKey);
+              extra.push({ sessionKey: row.sessionKey, updatedAt: row.updatedAt });
+            }
+          }
+        }
+        const remainingSlots = Math.max(0, 200 - submitted.length);
+        const cappedExtra =
+          remainingSlots > 0 && extra.length > 0
+            ? extra
+                .toSorted(
+                  (a, b) => b.updatedAt - a.updatedAt || a.sessionKey.localeCompare(b.sessionKey),
+                )
+                .slice(0, remainingSlots)
+            : [];
+        const sources = cappedExtra.length ? [...submitted, ...cappedExtra] : submitted;
         return call("planConversations")({ sources }, context);
       },
       finish_conversation: async (input, context) => {
@@ -433,11 +468,28 @@ export function createKnowledgeService(
         const window = context.tool.toolBindings?.knowledge_finish_conversation;
         const observed: unknown =
           typeof window === "function" ? window(input.sessionKey, input.through) : undefined;
+        const observedObject =
+          observed !== null && typeof observed === "object" ? observed : undefined;
+        const listedAt =
+          typeof observed === "number"
+            ? observed
+            : observedObject &&
+                "listedAt" in observedObject &&
+                typeof observedObject.listedAt === "number"
+              ? observedObject.listedAt
+              : undefined;
+        const truncatedCount =
+          observedObject &&
+          "truncatedCount" in observedObject &&
+          typeof observedObject.truncatedCount === "number"
+            ? observedObject.truncatedCount
+            : undefined;
         return {
           ...(await agentChange("finishConversation")(
             {
               input,
-              ...(typeof observed === "number" ? { listedAt: observed } : {}),
+              ...(listedAt !== undefined ? { listedAt } : {}),
+              ...(truncatedCount !== undefined ? { truncatedCount } : {}),
               recoverOnly: observed === "covered",
             },
             context,

@@ -14,6 +14,7 @@ import type { CronJob } from "../types.js";
 import { CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS } from "./active-run-cancellation.js";
 import { needsCronTimerMaintenance } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
+import { createRenewalNoticeMissHandler } from "./notification-dispatch.js";
 import { clearManualCronJobActive, maybeNotifyManualIsolatedSetupTimeout } from "./ops-shared.js";
 import { wakeCronRunQueues } from "./run-queue-wake.js";
 import {
@@ -230,6 +231,7 @@ export async function finalizeCompletedCronRunOutcomes(
                 preserveCadence: request.preserveCadence,
                 onExitWatcherCompletion: request.onExitWatcherCompletion,
                 scheduleOwnershipAtMs: request.scheduleOwnershipAtMs,
+                releasedRetryAtMs: request.releasedRetryAtMs,
                 runId: request.runId,
               },
             }),
@@ -383,6 +385,16 @@ export async function finalizeCompletedCronRunOutcomes(
         const quietTrigger = outcome.status === "ok" && outcome.triggerEval?.fired === false;
         if (!quietTrigger || outcome.request?.runId) {
           let eventContext = cronFailureNotificationEventContext(outcome.failureNotificationDetail);
+          if (plan.renewalOutcomeId) {
+            eventContext = {
+              ...eventContext,
+              onRenewalNoticeMissed: createRenewalNoticeMissHandler(
+                state,
+                plan.job,
+                plan.renewalOutcomeId,
+              ),
+            };
+          }
           if (quietTrigger) {
             eventContext = { ...eventContext, quietTrigger: true };
           }

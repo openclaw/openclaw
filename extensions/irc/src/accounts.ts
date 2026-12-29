@@ -46,7 +46,7 @@ const {
       (cfg.channels?.irc?.nick?.trim() || process.env.IRC_NICK?.trim()),
     ),
 });
-export { listIrcAccountIds, resolveDefaultIrcAccountId };
+export { listIrcAccountIds, mergeIrcAccountConfig, resolveDefaultIrcAccountId };
 
 function resolvePassword(accountId: string, merged: IrcAccountConfig) {
   const configPassword = resolveSecretInputString({

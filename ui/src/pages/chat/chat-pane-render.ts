@@ -36,6 +36,7 @@ import { bindChatGoalActions, chatGoalPending, submitChatGoalDraft } from "./cha
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
 import { chatHistoryRequests, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
+import { hasAdvancingChatQueue } from "./chat-outbox-drain.ts";
 import { ChatPaneLayoutRender } from "./chat-pane-layout-render.ts";
 import { synchronizeChatPanePublication, syncPublicationTasks } from "./chat-pane-publication.ts";
 import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
@@ -555,6 +556,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       modelCatalog: state.chatModelCatalog,
       modelSwitching: Boolean(state.chatModelSwitchPromises[state.sessionKey]),
       queue: state.chatQueue,
+      outboxAdvancing: state.chatQueue.length > 0 && hasAdvancingChatQueue(state),
       getQueue: () => state.chatQueue,
       realtimeTalkActive: state.realtimeTalk.snapshot.realtimeTalkActive,
       realtimeTalkStatus: state.realtimeTalk.snapshot.realtimeTalkStatus,

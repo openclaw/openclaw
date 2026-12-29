@@ -37,6 +37,12 @@ import {
   textToolResult,
 } from "./tool-result-facts.test-support.js";
 
+const logError = vi.hoisted(() => vi.fn());
+vi.mock("../../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../logger.js")>()),
+  logError,
+}));
+
 const call = { toolCallId: "call-1", toolName: "exec", threadId: "thread-1", turnId: "turn-1" };
 type Middleware = Parameters<typeof runAgentHarnessToolInvocation>[0]["applyMiddleware"];
 
@@ -342,34 +348,67 @@ it.each([false, true])(
   },
 );
 
-it("bounds the error text an adapter sends to the model", async () => {
-  const message = `FIRST-LINE\n${"error detail ".repeat(20_000)}\nLAST-LINE`;
-  const failure = await runAgentHarnessToolInvocation({
-    tool: {
-      name: "exec",
-      label: "exec",
-      description: "Execute a tool.",
-      parameters: Type.Object({}, { additionalProperties: true }),
-      execute: async () => {
-        throw new Error(message);
+it.each([4_000, 32_000, 1_000_000])(
+  "bounds model error text in a %s-token window",
+  async (window) => {
+    logError.mockClear();
+    const message = `FIRST-LINE\n${"error detail ".repeat(20_000)}\nLAST-LINE`;
+    const failure = await runAgentHarnessToolInvocation({
+      tool: {
+        name: "exec",
+        label: "exec",
+        description: "Execute a tool.",
+        parameters: Type.Object({}, { additionalProperties: true }),
+        execute: async () => {
+          throw new Error(message);
+        },
       },
+      call: { ...call, arguments: {} },
+      signal: new AbortController().signal,
+      boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
+      applyMiddleware: async (event) => event.result,
+      resultBound: { contextWindowTokens: window, spill: false },
+      onResult: () => {
+        throw new Error("expected the tool to fail");
+      },
+      onError: (bounded) => bounded,
+    });
+
+    expect(failure.message.length).toBeLessThanOrEqual(2_000);
+    expect(logError).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/^\[tools\] exec failed \(call call-1\): \d+ character error/u),
+    );
+    expect(toolResultFitsBudget(failure.message, resolveToolResultBudget(window))).toBe(true);
+    expect(failure.observerMessage.length).toBeGreaterThan(failure.message.length);
+    expect(failure.message).toContain("FIRST-LINE");
+    expect(failure.message).toContain("LAST-LINE");
+    expect(failure.message).toContain("[Shortened from");
+  },
+);
+
+it("shortens a returned error for the model but not for observers", async () => {
+  const text = `FIRST ${"server detail ".repeat(3_000)}LAST`;
+  const presentation = await runAgentHarnessToolInvocation({
+    tool: {
+      name: "docs",
+      label: "docs",
+      description: "Returns an error.",
+      parameters: Type.Object({}),
+      execute: async () => ({ content: [{ type: "text", text }], details: { status: "error" } }),
     },
-    call: { ...call, arguments: {} },
+    call: { ...call, toolName: "docs", arguments: {} },
     signal: new AbortController().signal,
     boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
     applyMiddleware: async (event) => event.result,
-    resultBound: { contextWindowTokens: 32_000, spill: false },
-    onResult: () => {
-      throw new Error("expected the tool to fail");
+    resultBound: { contextWindowTokens: 1_000_000, spill: false },
+    onResult: (result) => result,
+    onError: ({ error }) => {
+      throw error;
     },
-    onError: (bounded) => bounded,
   });
 
-  expect(failure.message.length).toBeLessThan(message.length);
-  expect(toolResultFitsBudget(failure.message, resolveToolResultBudget(32_000))).toBe(true);
-  expect(failure.message).toContain("FIRST-LINE");
-  expect(failure.message).toContain("LAST-LINE");
-  expect(failure.message).toContain("Incomplete result");
+  expect(JSON.stringify(presentation.result.content).length).toBeLessThanOrEqual(2_100);
+  expect(presentation.observerResult.content).toEqual([{ type: "text", text }]);
 });
 
 function invokeTool(

@@ -1,6 +1,7 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it } from "vitest";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
+import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
 import {
   resolveToolResultBudget,
   runWithToolResultDelivery,
@@ -542,4 +543,293 @@ it("keeps one message whole when only the model limit is exceeded", async () => 
     messages: [message],
     droppedMessages: false,
   });
+});
+
+it.each([0, 4])(
+  "advances conversation checkpoint past an oversized message after limit:1 maxChars:64000 retry (batch=%i)",
+  async (batch) => {
+    const key = "agent:main:oversized";
+    const prompt = [
+      "- Conversations: active only, from any time.",
+      ...(batch > 0 ? [`- Each run: learn up to ${batch} pending conversations.`] : []),
+      "Use knowledge_plan_conversations.",
+    ].join("\n");
+    const work = ConversationScribeWork.fromPrompt("agent:main:scribe", prompt)!;
+    work.observe(
+      "sessions_list",
+      { details: { sessions: [{ key, updatedAt: 3050 }], hasMore: false } },
+      false,
+    );
+    if (batch > 0) {
+      work.inventory();
+    }
+    work.observe(
+      "knowledge_plan_conversations",
+      {
+        details: {
+          pending: [key],
+          covered: [],
+          ...(batch > 0 ? { coveredCount: 0, remaining: 0 } : {}),
+        },
+      },
+      false,
+    );
+    const messages = [
+      { role: "user", timestamp: 1000, content: "older normal message" },
+      { role: "assistant", timestamp: 2000, content: "🦊".repeat(30_000) },
+      { role: "user", timestamp: 3000, content: "newest normal message" },
+    ];
+    const { tool } = historyFixture(
+      (request) => {
+        const { offset = 0, limit = 10 } = request.params as { offset?: number; limit?: number };
+        const end = Math.max(0, messages.length - offset);
+        const start = Math.max(0, end - limit);
+        return {
+          messages: messages.slice(start, end),
+          offset,
+          ...(start > 0 ? { nextOffset: messages.length - start } : {}),
+          hasMore: start > 0,
+          totalMessages: messages.length,
+        };
+      },
+      {
+        historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
+        recoveryExhausted: (sessionKey, offset) => work.recoveryExhausted(sessionKey, offset),
+      },
+    );
+
+    const first = await tool.execute("p0", {
+      sessionKey: key,
+      conversationOnly: true,
+      offset: 0,
+      limit: 1,
+    });
+    work.observe("sessions_history", first, false);
+    expect(readHistoryDetails(first)).toMatchObject({
+      contentTruncated: false,
+      hasMore: true,
+      nextOffset: 1,
+    });
+
+    const clipped = await tool.execute("p1", {
+      sessionKey: key,
+      conversationOnly: true,
+      offset: 1,
+      limit: 2,
+    });
+    work.observe("sessions_history", clipped, false);
+    expect(readHistoryDetails(clipped).contentTruncated).toBe(true);
+    expect(work.check()).toContain("offset 1");
+    expect(work.check()).toContain("maxChars: 64000");
+
+    const retry = await tool.execute("p1-retry", {
+      sessionKey: key,
+      conversationOnly: true,
+      offset: 1,
+      limit: 1,
+      maxChars: 64_000,
+    });
+    work.observe("sessions_history", retry, false);
+    expect(readHistoryDetails(retry)).toMatchObject({
+      contentTruncated: true,
+      hasMore: true,
+      nextOffset: 2,
+    });
+
+    const tail = await tool.execute("p2", {
+      sessionKey: key,
+      conversationOnly: true,
+      offset: 2,
+      limit: 1,
+    });
+    work.observe("sessions_history", tail, false);
+    expect(readHistoryDetails(tail)).toMatchObject({
+      contentTruncated: false,
+      hasMore: false,
+    });
+
+    expect(work.publicationWindow(key, 3000)).toEqual({ listedAt: 3050, truncatedCount: 1 });
+    expect(work.check()).toContain("knowledge_finish_conversation");
+    work.observe(
+      "knowledge_finish_conversation",
+      {
+        details: {
+          state: "published",
+          sessionKey: key,
+          through: 3000,
+          items: [{ key: "checkpoint" }],
+        },
+      },
+      false,
+    );
+    expect(work.check()).toBeUndefined();
+    if (batch > 0) {
+      expect(work.formatReport("Scribe status: on — 1 learned, 0 remaining")).toBe(
+        "Scribe status: on — 1 learned, 0 skipped, 0 incomplete, 0 remaining, 1 truncated",
+      );
+    }
+  },
+);
+
+it("keeps yesterday's unfinished conversations eligible after midnight for scheduled from-today scribes", () => {
+  const tz = "America/New_York";
+  const now = Date.parse("2026-12-29T00:05:00-05:00");
+  const yesterdayLate = Date.parse("2026-12-28T23:50:00-05:00");
+  const twoDaysAgo = Date.parse("2026-12-27T23:50:00-05:00");
+  const todayEarly = Date.parse("2026-12-29T00:01:00-05:00");
+
+  const scheduled = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    [
+      'Scheduled run of the Knowledge scribe "Learn from conversations".',
+      "- Conversations: active only, from today on (new conversations only).",
+      "Use knowledge_plan_conversations.",
+    ].join("\n"),
+    tz,
+    now,
+  )!;
+  scheduled.observe(
+    "sessions_list",
+    {
+      details: {
+        sessions: [
+          { key: "agent:main:two-days", updatedAt: twoDaysAgo },
+          { key: "agent:main:yesterday", updatedAt: yesterdayLate },
+          { key: "agent:main:today", updatedAt: todayEarly },
+        ],
+        hasMore: false,
+      },
+    },
+    false,
+  );
+  expect(scheduled.isListedAt("agent:main:two-days", twoDaysAgo)).toBe(false);
+  expect(scheduled.isListedAt("agent:main:yesterday", yesterdayLate)).toBe(true);
+  expect(scheduled.isListedAt("agent:main:today", todayEarly)).toBe(true);
+  expect(scheduled.carryoverSources()).toEqual([
+    { sessionKey: "agent:main:yesterday", updatedAt: yesterdayLate },
+  ]);
+  expect(
+    scheduledKnowledgeScribeBindings({
+      declarationKey: "knowledge:scribe:conversations",
+      createdAtMs: Date.parse("2026-12-29T09:00:00-05:00"),
+      payload: {
+        kind: "agentTurn",
+        message: "- Conversations: active only, from today on (new conversations only).",
+      },
+    }),
+  ).toEqual({
+    knowledge_scribe: "conversations",
+    knowledge_scribe_started_at: Date.parse("2026-12-29T09:00:00-05:00"),
+  });
+
+  const startedToday = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    [
+      'Scheduled run of the Knowledge scribe "Learn from conversations".',
+      "- Conversations: active only, from today on (new conversations only).",
+      "Use knowledge_plan_conversations.",
+    ].join("\n"),
+    tz,
+    Date.parse("2026-12-29T09:00:00-05:00"),
+    Date.parse("2026-12-29T09:00:00-05:00"),
+  )!;
+  startedToday.observe(
+    "sessions_list",
+    {
+      details: {
+        sessions: [
+          { key: "agent:main:yesterday", updatedAt: yesterdayLate },
+          { key: "agent:main:today", updatedAt: todayEarly },
+        ],
+        hasMore: false,
+      },
+    },
+    false,
+  );
+  expect(startedToday.isListedAt("agent:main:yesterday", yesterdayLate)).toBe(false);
+  expect(startedToday.isListedAt("agent:main:today", todayEarly)).toBe(true);
+  expect(startedToday.carryoverSources()).toEqual([]);
+
+  const onceStart = Date.parse("2026-12-28T23:58:00-05:00");
+  const once = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    [
+      'Run the Knowledge scribe "Learn from conversations" once, in this conversation.',
+      "- Runs once, now, in this turn. Nothing is scheduled.",
+      "- Conversations: active only, from today on (new conversations only).",
+      "Use knowledge_plan_conversations.",
+    ].join("\n"),
+    tz,
+    onceStart,
+  )!;
+  once.observe(
+    "sessions_list",
+    {
+      details: {
+        sessions: [
+          { key: "agent:main:two-days", updatedAt: twoDaysAgo },
+          { key: "agent:main:yesterday", updatedAt: yesterdayLate },
+          { key: "agent:main:next-day", updatedAt: todayEarly },
+        ],
+        hasMore: false,
+      },
+    },
+    false,
+  );
+  expect(once.isListedAt("agent:main:two-days", twoDaysAgo)).toBe(false);
+  expect(once.isListedAt("agent:main:yesterday", yesterdayLate)).toBe(true);
+  expect(once.isListedAt("agent:main:next-day", todayEarly)).toBe(false);
+
+  const newYearNow = Date.parse("2027-01-01T00:05:00-05:00");
+  const newYearsEve = Date.parse("2026-12-31T23:55:00-05:00");
+  const newYearScheduled = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    [
+      'Scheduled run of the Knowledge scribe "Learn from conversations".',
+      "- Conversations: active only, from today on (new conversations only).",
+      "Use knowledge_plan_conversations.",
+    ].join("\n"),
+    tz,
+    newYearNow,
+  )!;
+  newYearScheduled.observe(
+    "sessions_list",
+    { details: { sessions: [{ key: "agent:main:nye", updatedAt: newYearsEve }], hasMore: false } },
+    false,
+  );
+  expect(newYearScheduled.isListedAt("agent:main:nye", newYearsEve)).toBe(true);
+});
+
+it("filters invalid carryover sessionKeys without failing carryoverSources", () => {
+  const tz = "America/New_York";
+  const now = Date.parse("2026-12-29T00:05:00-05:00");
+  const yesterdayLate = Date.parse("2026-12-28T23:50:00-05:00");
+  const scheduled = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    [
+      'Scheduled run of the Knowledge scribe "Learn from conversations".',
+      "- Conversations: active only, from today on (new conversations only).",
+      "Use knowledge_plan_conversations.",
+    ].join("\n"),
+    tz,
+    now,
+  )!;
+  scheduled.observe(
+    "sessions_list",
+    {
+      details: {
+        sessions: [
+          { key: "agent:main:has space", updatedAt: yesterdayLate },
+          { key: `agent:main:${"x".repeat(512)}`, updatedAt: yesterdayLate },
+          { key: "", updatedAt: yesterdayLate },
+          { key: "agent:main:yesterday-ok", updatedAt: yesterdayLate },
+        ],
+        hasMore: false,
+      },
+    },
+    false,
+  );
+  expect(scheduled.carryoverSources()).toEqual([
+    { sessionKey: "agent:main:yesterday-ok", updatedAt: yesterdayLate },
+  ]);
 });

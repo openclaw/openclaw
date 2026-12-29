@@ -51,6 +51,10 @@ export function prepareAttemptCompletionCheck(
       attempt.sessionKey,
       attempt.prompt,
       attempt.config?.agents?.defaults?.userTimezone,
+      undefined,
+      typeof attempt.toolBindings?.knowledge_scribe_started_at === "number"
+        ? attempt.toolBindings.knowledge_scribe_started_at
+        : undefined,
     );
   }
   const observer = state.conversationScribe;

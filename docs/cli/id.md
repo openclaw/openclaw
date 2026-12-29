@@ -108,7 +108,7 @@ If a browser loses its saved keys, open the claw's address in it, choose
   At your device limit, remove it first.
 
 If someone else used your kit, removing the device isn't enough, because the kit still
-works:
+works. Open **Remote access → Something wrong?** for the steps, or:
 
 - **Members:** get a new kit or turn yours off, then remove the device, or ask the owner to do
   both.
@@ -135,6 +135,7 @@ A reset removes access for every OpenClaw ID device, including yours. All member
 5. Set up a device again with the new kit.
 6. Open **Automations**, review the paused ones, and choose **Turn all back on**.
    Other members must rejoin and review their own.
+7. After a theft, also [check commands that are still running](#check-commands-that-are-still-running).
 
 `--status` checks once. Running `reset` again follows the current request.
 `--cancel` works only before the reset starts to apply.
@@ -187,6 +188,28 @@ recovery kit. Run `openclaw id rebind` now. If that fails because your account i
 also compromised, link this computer again as a new claw. After any leak, also check
 **Your devices** and **People**.
 
+## Check commands that are still running
+
+When you reset or unlink a v2 claw, OpenClaw stops the background commands that remote access
+started. It can't always tell who started a command, for example when an automation started it
+and the Gateway has restarted since. It leaves those running, because they could be yours, and the
+Control UI shows how many there are. If it says that OpenClaw couldn't check, restart the Gateway
+first.
+
+Commands on paired computers and cloud workers aren't stopped selectively or counted. If you used
+any, check their chats too.
+
+To check them, open the Control UI on the computer that runs the claw:
+
+1. Above the session list, open **Filter & sort** and turn on **Show automation sessions**.
+2. In each recent chat, open the **Panels** icon at the top right, then
+   [**Processes**](/gateway/background-process#control-ui). If another tab opens instead, press
+   **+** next to it and choose **Processes**.
+3. Choose **Stop** next to anything you don't trust. On a computer, **Stop** appears when you point
+   at the command.
+
+The Gateway log also lists the counted commands, with the terminal command that stops each.
+
 ## Unlink
 
 On a v2 claw, choose **Unlink** in your OpenClaw ID account, sign in again, and
@@ -196,6 +219,7 @@ confirm the address. This works even if you lost the computer or the kit.
 All members, devices, and nodes lose access. Local data, settings, and automations
 stay, but automations that need remote access stop. You can set up remote access
 again with the same address; then invite people and pair nodes again.
+After a theft, also [check commands that are still running](#check-commands-that-are-still-running).
 
 ### Unlink a v1 claw
 

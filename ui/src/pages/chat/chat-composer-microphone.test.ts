@@ -18,6 +18,7 @@ import {
   resetComposerFixture,
   renderComposerInto,
 } from "./chat-composer.test-support.ts";
+import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { getChatComposerState as composer } from "./components/chat-composer-state.ts";
 import { installChatComposerPickerDismissal } from "./components/chat-picker-overlay.ts";
 import { ComposerMicrophoneOwner } from "./composer-microphone-picker.ts";
@@ -388,171 +389,180 @@ it.each([
   },
 );
 
-function scopedVoice() {
+const focus = () => Promise.resolve(window.dispatchEvent(new Event("focus")));
+const focusTwice = () => Promise.all([focus(), focus()]);
+const freeze = (offset = 0) => vi.spyOn(Date, "now").mockReturnValue(Date.now() + offset);
+
+function scopedVoice(split?: boolean, pending = false) {
   discover.mockResolvedValue(emptyDevices);
-  const { request } = catalogClient(true, true);
+  const { request } = catalogClient(true, true, split);
   const client = createTestGatewayClient(request);
   const auth = { role: "operator", scopes: ["operator.admin"], recoveryScope: "first" };
   vi.spyOn(client, "auth", "get").mockReturnValue(auth);
   const { gateway, emitEvent: emit, update } = createGatewayHarness(client);
-  const change = (agentId: string) => emit("chat.metadata.changed", { agentId, authChanged: true });
   const props = { gatewayClient: client, sessionKey: "agent:main:test", contextGateway: gateway };
-  const focus = () => Promise.resolve(window.dispatchEvent(new Event("focus")));
   const listen = vi.spyOn(gateway, "subscribeEvents");
   const methods = () => request.mock.calls.map(([method]) => method);
-  async function reconnect(v: Awaited<ReturnType<typeof mountPicker>>) {
-    for (const connected of [false, true]) {
-      update({ phase: connected ? "connected" : "reconnecting" });
-      v.draw({ connected: gateway.snapshot.phase === "connected" });
-      await expectEventually(() => v.props.connected, connected);
-    }
+  const change = (agentId?: string, modelCatalogChanged?: boolean) =>
+    emit("chat.metadata.changed", { authChanged: true, agentId, modelCatalogChanged });
+  const read = createDeferred<Awaited<ReturnType<typeof request>>>();
+  const hold = () => request.mockReturnValueOnce(read.promise);
+  const scope = { request, methods, emit, change, listen, update, hold, read };
+  if (pending) {
+    hold();
   }
-  return { props, request, methods, emit, change, listen, focus, update, reconnect };
+  async function mount(...[overrides, beforeDraw]: Parameters<typeof mountPicker>) {
+    const v = await mountPicker({ ...props, ...overrides }, beforeDraw);
+    const talk = () => v.all(`button[aria-label="${copy("realtimeTalkCapability")}"]`).length;
+    const state = () => [v.waveform(), request.mock.calls.length];
+    async function check(wave: number, calls: number, action?: Promise<unknown>) {
+      await action;
+      await expectEventually(() => [...state(), talk()], [wave, calls, wave]);
+    }
+    async function refocus(calls: number, wave?: number) {
+      await focus();
+      expect(state()).toEqual([wave ?? expect.any(Number), calls]);
+    }
+    async function reconnect() {
+      for (const connected of [false, true]) {
+        update({ phase: connected ? "connected" : "reconnecting" });
+        v.draw({ connected: gateway.snapshot.phase === "connected" });
+        await expectEventually(() => v.props.connected, connected);
+      }
+    }
+    return { ...scope, ...v, state, check, refocus, reconnect, talk };
+  }
+  return { ...scope, props, mount };
 }
 
 it.each(["submitting", "waiting-reconnect"] as const)("defers voice on %s", async (sendState) => {
-  const { props, focus, request, methods, change, reconnect } = scopedVoice();
-  const v = await mountPicker({ ...props, draft: "Ready to send" });
-  const item = { id: "first", text: v.props.draft, createdAt: 1 };
-  v.props.onSend = () => {
-    const sessionKey = sendState === "submitting" ? props.sessionKey : "agent:next:queued";
-    v.draw({ draft: "", sessionKey, queue: [{ ...item, sessionKey, sendState }] });
-  };
-  change("main");
-  await Promise.all([focus(), reconnect(v)]);
-  await focus();
-  expect(request).not.toHaveBeenCalled();
+  const v = await scopedVoice().mount({ draft: "Ready to send" });
+  const sessionKey = sendState === "submitting" ? v.props.sessionKey : "agent:next:queued";
+  const item = { id: "first", text: v.props.draft, createdAt: 1, sessionKey, sendState };
+  v.props.onSend = () => v.draw({ draft: "", sessionKey, queue: [item] });
+  v.change("main");
+  await Promise.all([focus(), v.reconnect()]);
+  await v.refocus(0);
   await v.open();
   await focus();
-  expect(methods()).toEqual(["talk.catalog", "talk.config"]);
+  expect(v.methods()).toEqual(["talk.catalog", "talk.config"]);
   await v.escape();
-  change(sendState === "submitting" ? "main" : "other");
+  v.change(sendState === "submitting" ? "main" : "other");
   button(v.root, t("chat.runControls.sendMessage")).click();
   await expectEventually(() => v.props.draft, "");
-  await focus();
-  expect(v.all(".chat-send-btn--talk-idle")).toHaveLength(0);
-  expect(request).toHaveBeenCalledTimes(2);
+  await v.refocus(2, 0);
+});
+
+it.each([
+  { text: "Review", sendState: "held" },
+  { text: "/compact", sendState: "failed", localCommandName: "compact" },
+  { text: "Offline", sendState: "failed", offlineTarget: "guarded" },
+] as const)("offers Talk when %o blocks an unpaused idle follow-up", async (blocker) => {
+  const { props, mount } = scopedVoice();
+  const { pane, state } = createTestChatPane({ client: props.gatewayClient });
+  const head = { id: "one", createdAt: 1, ...blocker };
+  state.chatQueue = [head, { id: "two", text: "Next", createdAt: 2, sendState: "waiting-idle" }];
+  const v = await mount(pane.render().layout!.primary.chat);
+  await v.check(1, 2);
+  expect(v.methods()).toEqual(["talk.catalog", "talk.config"]);
+  expect(v.props.pausedQueueIds?.size).toBe(0);
+  expect(state.chatQueue.map((row) => row.sendState)).toEqual([head.sendState, "waiting-idle"]);
 });
 
 it("rechecks Talk with only paused follow-ups and leaves them paused", async () => {
-  const { props, focus, request } = scopedVoice();
   const row = { id: "first", text: "Next", createdAt: 1, sendState: "waiting-idle" } as const;
   const queue = [row, { ...row, id: "second" }];
-  const v = await mountPicker({ ...props, queue, pausedQueueIds: new Set([row.id]) });
-  await focus();
-  expect(request).not.toHaveBeenCalled();
+  const v = await scopedVoice().mount({ queue, pausedQueueIds: new Set([row.id]) });
+  await v.refocus(0);
   v.draw({ pausedQueueIds: new Set([row.id, "second"]) });
-  await focus();
-  await expectEventually(() => v.waveform(), 1);
-  expect(request).toHaveBeenCalledTimes(2);
+  await v.check(1, 2, focus());
   expect(v.props.pausedQueueIds?.size).toBe(2);
 });
 
 it.each(["settled", "pending", "unavailable", "menu"])("mixed metadata: %s", async (reply) => {
-  const { props, request, emit, focus } = scopedVoice();
-  const read = createDeferred<Awaited<ReturnType<typeof request>>>();
   const pending = reply === "pending" || reply === "unavailable";
   const ready = reply === "settled" || reply === "pending";
-  if (pending) {
-    request.mockReturnValueOnce(read.promise);
-  }
-  const v = await mountPicker(props);
-  const state = () => [v.waveform(), request.mock.calls.length];
-  await expectEventually(state, [Number(!pending), 2]);
+  const v = await scopedVoice(undefined, pending).mount();
+  await v.check(Number(!pending), 2);
   if (reply === "menu") {
-    request.mockReturnValueOnce(read.promise);
-    await v.open();
-    await expectEventually(state, [1, 4]);
+    v.hold();
+    await v.check(1, 4, v.open());
     await v.escape();
   }
-  emit("chat.metadata.changed", { agentId: "main", authChanged: true, modelCatalogChanged: true });
-  read.resolve(await catalogClient(ready, true).request("talk.catalog"));
-  await read.promise;
-  await expectEventually(state, [Number(ready), reply === "menu" ? 4 : 2]);
-  request.mockImplementation(catalogClient(!ready, !ready).request);
-  await (reply === "pending" ? v.open() : focus());
-  await expectEventually(state, [Number(!ready), reply === "menu" ? 6 : 4]);
+  v.change("main", true);
+  v.read.resolve(await catalogClient(ready, true).request("talk.catalog"));
+  await v.read.promise;
+  const calls = reply === "menu" ? 4 : 2;
+  await v.check(Number(ready), calls);
+  v.request.mockImplementation(catalogClient(!ready, !ready).request);
+  await v.check(Number(!ready), calls + 2, reply === "pending" ? v.open() : focus());
 });
 
 it.each([false, true])("renews unavailable Talk on schedule (mixed: %s)", async (mixed) => {
-  const { props, request, focus, emit } = scopedVoice();
-  const start = Date.now();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
-  const v = await mountPicker(props);
-  const state = () => [v.waveform(), request.mock.calls.length];
-  await expectEventually(state, [1, 2]);
-  request.mockImplementation(catalogClient(false, true).request);
-  clock.mockReturnValue(start + 30_000);
-  await focus();
-  await expectEventually(state, [0, 4]);
+  const clock = freeze();
+  const v = await scopedVoice().mount();
+  await v.check(1, 2);
+  v.request.mockImplementation(catalogClient(false, true).request);
+  clock.mockReturnValue(Date.now() + 30_000);
+  await v.check(0, 4, focus());
   if (mixed) {
-    emit("chat.metadata.changed", { authChanged: true, modelCatalogChanged: true });
+    v.change(undefined, true);
   }
-  request.mockImplementation(catalogClient(true, true).request);
-  clock.mockReturnValue(start + 59_999);
-  await Promise.all([focus(), focus()]);
-  expect(state()).toEqual([0, 4]);
+  v.request.mockImplementation(catalogClient(true, true).request);
+  clock.mockReturnValue(Date.now() + 29_999);
+  await focusTwice();
+  expect(v.state()).toEqual([0, 4]);
   v.draw({ draft: "Notes" });
-  clock.mockReturnValue(start + 60_000);
-  await focus();
-  expect(state()).toEqual([0, 4]);
+  clock.mockReturnValue(Date.now() + 1);
+  await v.refocus(4, 0);
   v.draw({ draft: "" });
-  await Promise.all([focus(), focus()]);
-  await expectEventually(state, [1, 6]);
-  await focus();
-  expect(state()).toEqual([1, 6]);
+  await v.check(1, 6, focusTwice());
+  await v.refocus(6, 1);
 });
 
 it.each([true, false])("keeps a settled open menu quiet on focus (speech: %s)", async (speech) => {
-  const { props, request, emit, focus } = scopedVoice();
-  const v = await mountPicker(props);
+  const v = await scopedVoice().mount();
   await expectEventually(v.waveform, 1);
-  request.mockImplementation(catalogClient(false, true, speech).request);
-  await v.open();
-  await expectEventually(v.waveform, Number(speech));
+  v.request.mockImplementation(catalogClient(false, true, speech).request);
+  await v.check(Number(speech), 4, v.open());
   if (speech) {
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_001);
+    freeze(30_001);
   }
-  await focus();
+  await v.refocus(4);
   await v.expectOpen(true);
-  expect(request).toHaveBeenCalledTimes(4);
-  request.mockRejectedValueOnce(new Error("Offline"));
-  emit("config.changed", {});
-  await expectEventually(() => request.mock.calls.length, 6);
-  await focus();
-  await expectEventually(() => request.mock.calls.length, 8);
+  v.request.mockRejectedValueOnce(new Error("Offline"));
+  v.emit("config.changed", {});
+  await expectEventually(() => v.request.mock.calls.length, 6);
+  await v.check(Number(speech), 8, focus());
 });
 
 it("lets the microphone menu replace invalidated speech discovery", async () => {
-  const { props, request, methods, emit, focus } = scopedVoice();
+  const scope = scopedVoice();
   const speech = createDeferred<never>();
-  request
+  scope.request
     .mockImplementationOnce(catalogClient(false, true, true).request)
     .mockResolvedValueOnce({ config: { talk: { realtime: { mode: "stt-tts" } } } })
     .mockReturnValueOnce(speech.promise);
-  const v = await mountPicker(props);
-  await expectEventually(methods, ["talk.catalog", "talk.config", "tts.status"]);
+  const v = await scope.mount();
+  await expectEventually(v.methods, ["talk.catalog", "talk.config", "tts.status"]);
   onTestFinished(() => speech.reject(new Error("Retired")));
   v.draw({ draft: "Notes" });
   await focus();
-  emit("config.changed", {});
-  await focus();
-  expect(request).toHaveBeenCalledTimes(3);
-  const current = createDeferred<Awaited<ReturnType<typeof request>>>();
-  request.mockReturnValueOnce(current.promise);
-  await v.open();
-  await expectEventually(() => request.mock.calls.length, 5);
+  v.emit("config.changed", {});
+  await v.refocus(3);
+  v.hold();
+  await v.check(0, 5, v.open());
   await v.escape();
   await v.open();
-  expect(request).toHaveBeenCalledTimes(5);
-  current.resolve(await catalogClient(false, true).request("talk.catalog"));
+  expect(v.request).toHaveBeenCalledTimes(5);
+  v.read.resolve(await catalogClient(false, true).request("talk.catalog"));
   const row = () => v.root.querySelector('[data-chat-talk-capability="realtime"]')?.textContent;
   await waitForSolid(() => expect(row()).toContain(copy("realtimeTalkProviderUnavailable")));
   speech.reject(new Error("Retired"));
   await focus();
   expect(row()).toContain(copy("realtimeTalkProviderUnavailable"));
   expect(v.props.draft).toBe("Notes");
-  expect(request).toHaveBeenCalledTimes(5);
+  expect(v.request).toHaveBeenCalledTimes(5);
 });
 
 it("skips automatic voice discovery when the composer retires in the same update", async () => {
@@ -565,139 +575,113 @@ it("skips automatic voice discovery when the composer retires in the same update
 });
 
 it("drops Talk on a connected profile change without rereading on first identification", async () => {
-  const { props, request, update, focus } = scopedVoice();
-  const v = await mountPicker(props, (current) => {
+  const { props, mount, update } = scopedVoice();
+  const v = await mount({}, (current) => {
     current.gatewayScope = gatewayPresentationScope(props.contextGateway);
     current.userId = props.contextGateway.snapshot.selfUser?.identity?.id ?? null;
   });
-  const status = () => [v.waveform(), request.mock.calls.length];
   const identify = async (id: string | null) => {
     update({ selfUser: id ? { id, identity: { type: "profile", id }, name: id } : null });
     v.draw();
     await focus();
   };
-  await expectEventually(status, [1, 2]);
+  await v.check(1, 2);
   await identify("first");
-  expect(status()).toEqual([1, 2]);
-  request.mockImplementation(catalogClient(false, false).request);
-  await identify("second");
-  await expectEventually(status, [0, 4]);
+  expect(v.state()).toEqual([1, 2]);
+  v.request.mockImplementation(catalogClient(false, false).request);
+  await v.check(0, 4, identify("second"));
   v.draw({ draft: "Notes" });
-  request.mockImplementation(catalogClient(true, true).request);
+  v.request.mockImplementation(catalogClient(true, true).request);
   await identify(null);
-  expect(request).toHaveBeenCalledTimes(4);
+  expect(v.request).toHaveBeenCalledTimes(4);
   v.draw({ draft: "" });
-  await expectEventually(status, [1, 6]);
+  await v.check(1, 6);
 });
 
 it.each(["split", "realtime", "draft"])("renews aged Talk on idle return: %s", async (mode) => {
-  const { props, request, methods, focus } = scopedVoice();
-  const started = Date.now();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(started);
   const split = mode === "split" ? true : undefined;
-  const ready = catalogClient(true, true, split).request;
-  request.mockImplementation(ready);
-  const v = await mountPicker(props);
+  const clock = freeze();
+  const v = await scopedVoice(split).mount();
   await expectEventually(v.waveform, 1);
-  clock.mockReturnValue(started + 29_999);
+  clock.mockReturnValue(Date.now() + 29_999);
   if (!split) {
     v.draw({ sessionKey: "agent:main:second" });
   }
-  await focus();
-  expect(request).toHaveBeenCalledTimes(2);
+  await v.refocus(2);
   v.draw({ draft: "Notes" });
-  clock.mockReturnValue(started + 30_000);
+  clock.mockReturnValue(Date.now() + 1);
   await focus();
   v.draw({ draft: "" });
-  expect(request).toHaveBeenCalledTimes(2);
-  const pending = createDeferred<Awaited<ReturnType<typeof request>>>();
-  request.mockReturnValueOnce(pending.promise);
-  await Promise.all([focus(), focus()]);
+  expect(v.request).toHaveBeenCalledTimes(2);
+  v.hold();
+  await focusTwice();
   await focus();
-  expect(methods()).toEqual(["talk.catalog", "talk.config", "talk.catalog", "talk.config"]);
-  const unavailable = split
-    ? { transcription: { ready: false, source: "media-understanding", providers: [] } }
-    : { realtime: { ready: false, activeProvider: "voice", providers: [] } };
-  pending.resolve(Object.assign(await ready("talk.catalog"), unavailable));
+  expect(v.methods()).toEqual(["talk.catalog", "talk.config", "talk.catalog", "talk.config"]);
+  v.read.resolve(await coldCatalog(split, split ? "media-cli" : "realtime"));
   await expectEventually(v.waveform, 0);
   if (mode === "draft") {
     v.draw({ draft: "Follow up" });
-    await focus();
-    expect(request).toHaveBeenCalledTimes(4);
+    await v.refocus(4);
     v.draw({ draft: "" });
   } else {
     await focus();
   }
   await expectEventually(v.waveform, 1);
-  await focus();
-  expect(request).toHaveBeenCalledTimes(6);
+  await v.refocus(6);
 });
 
 it("does not offer expired Talk while checking another chat for the same agent", async () => {
-  const { props, request, focus } = scopedVoice();
-  const v = await mountPicker(props);
-  await expectEventually(v.waveform, 1);
-  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_001);
-  const pending = createDeferred<Awaited<ReturnType<typeof request>>>();
-  request.mockReturnValueOnce(pending.promise);
+  const v = await scopedVoice().mount();
+  await v.check(1, 2);
+  freeze(30_001);
+  v.hold();
   v.draw({ sessionKey: "agent:main:second" });
-  await expectEventually(() => [v.waveform(), request.mock.calls.length], [0, 4]);
-  expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "agent:main:second" });
-  await focus();
-  expect(request).toHaveBeenCalledTimes(4);
-  pending.resolve(await catalogClient(true, true).request("talk.catalog"));
+  await v.check(0, 4);
+  expect(v.request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "agent:main:second" });
+  await v.refocus(4);
+  v.read.resolve(await catalogClient(true, true).request("talk.catalog"));
   await expectEventually(v.waveform, 1);
 });
 
-it.each(["event", "reconnect", "media", "media-cli", "failed", "held"])(
-  "refreshes idle Talk on %s",
-  async (via) => {
-    const { props, request, change, focus, listen, reconnect } = scopedVoice();
-    const pending = createDeferred<Awaited<ReturnType<typeof request>>>();
-    request.mockReturnValueOnce(pending.promise);
-    const v = await mountPicker(props);
-    for (let i = 0; i < 17; i++) {
-      change("main");
-    }
-    pending.resolve(await catalogClient(false, false).request("talk.catalog"));
-    const waveform = () => v.all(`button[aria-label="${copy("realtimeTalkCapability")}"]`).length;
-    const check = (wave: number, calls: number) =>
-      expectEventually(() => [waveform(), request.mock.calls.length], [wave, calls]);
-    await check(1, 4);
-    expect(listen).toHaveBeenCalledOnce();
-    change("other");
-    await Promise.all([focus(), focus()]);
-    await check(1, 4);
-    const split = via === "reconnect" || via.startsWith("media") ? true : undefined;
-    if (via === "failed" || via === "held") {
-      const row = { id: via, text: "Retained message", createdAt: 1, sendState: via } as const;
-      v.props.queue = [row, { ...row, id: "cmd", text: "/compact", localCommandName: "compact" }];
-    }
-    for (const ready of [false, true]) {
-      request.mockImplementation(catalogClient(ready, ready, split).request);
-      await (via === "event" ? change("main") : reconnect(v));
-      await Promise.all([focus(), focus()]);
-      await check(Number(ready), ready ? 8 : 6);
-    }
-    const ready = catalogClient(true, true, split).request;
-    request.mockImplementationOnce(ready).mockRejectedValueOnce(new Error("Offline"));
-    await v.open();
-    await v.escape();
-    expect(waveform()).toBe(1);
-    expect(await composer(v.props.paneId).microphonePicker?.readDictationReady()).toBe(true);
-    expect(request).toHaveBeenCalledTimes(10);
-    const cold = via.startsWith("media")
-      ? {
-          ready: false,
-          source: "media-understanding",
-          providers: via === "media" ? [{ id: "voice", configured: false }] : [],
-        }
-      : { ready: false, activeProvider: "voice", providers: [] };
-    const mode = split ? "transcription" : "realtime";
-    request.mockResolvedValueOnce(Object.assign(await ready("talk.catalog"), { [mode]: cold }));
-    for (const available of [false, true]) {
-      await focus();
-      await check(Number(available), available ? 14 : 12);
-    }
-  },
-);
+async function coldCatalog(split: boolean | undefined, via: string) {
+  const providers = via === "media" ? [{ id: "voice", configured: false }] : [];
+  const media = via.startsWith("media");
+  const source = media ? { source: "media-understanding" } : { activeProvider: "voice" };
+  const ready = await catalogClient(true, true, split).request("talk.catalog");
+  const mode = split ? "transcription" : "realtime";
+  return Object.assign(ready, { [mode]: { ready: false, providers, ...source } });
+}
+
+const changes = ["event", "reconnect", "media", "media-cli", "failed", "held"];
+it.each(changes)("refreshes idle Talk on %s", async (via) => {
+  const v = await scopedVoice(undefined, true).mount();
+  for (let i = 0; i < 17; i++) {
+    v.change("main");
+  }
+  v.read.resolve(await catalogClient(false, false).request("talk.catalog"));
+  await v.check(1, 4);
+  expect(v.listen).toHaveBeenCalledOnce();
+  v.change("other");
+  await v.check(1, 4, focusTwice());
+  const split = via === "reconnect" || via.startsWith("media") ? true : undefined;
+  if (via === "failed" || via === "held") {
+    const row = { id: via, text: "Retained message", createdAt: 1, sendState: via } as const;
+    v.props.queue = [row, { ...row, id: "cmd", text: "/compact", localCommandName: "compact" }];
+  }
+  for (const ready of [false, true]) {
+    v.request.mockImplementation(catalogClient(ready, ready, split).request);
+    await (via === "event" ? v.change("main") : v.reconnect());
+    await v.check(Number(ready), ready ? 8 : 6, focusTwice());
+  }
+  const ready = catalogClient(true, true, split).request;
+  v.request.mockImplementationOnce(ready).mockRejectedValueOnce(new Error("Offline"));
+  await v.open();
+  await v.escape();
+  expect(v.talk()).toBe(1);
+  expect(await composer(v.props.paneId).microphonePicker?.readDictationReady()).toBe(true);
+  expect(v.request).toHaveBeenCalledTimes(10);
+  v.request.mockResolvedValueOnce(await coldCatalog(split, via));
+  for (const available of [false, true]) {
+    await v.check(Number(available), available ? 14 : 12, focus());
+  }
+});

@@ -58,7 +58,8 @@ owner's time zone).
    an authorized chat need not be linked to the dashboard profile. If `visibility.mode`
    is `self` or `tree`, report that limit with the final counts. Follow
    `nextOffset` and keep only rows whose `agentId` matches this agent and whose
-   activity is inside the prompt's window. Exclude this run, sessions whose
+   activity is inside the prompt's window (for scheduled `from today on` runs,
+   unfinished conversations from yesterday stay eligible across midnight). Exclude this run, sessions whose
    `displayName` or `label` starts with `Scribe · `.
    When `batchInventory: true` is returned, the run collects the eligible
    rows. Follow `nextOffset` to the end. Call `knowledge_plan_conversations`
@@ -97,11 +98,12 @@ owner's time zone).
    Discard the incomplete attempt and consume the replacement page and its
    continuation. The 80 KiB result budget still applies: an oversized placeholder
    or still-clipped message is not recovered by reducing the count again.
-   If that retry remains incomplete, leave the source's checkpoint unchanged,
-   count it as incomplete, and continue with the next pending source. Do not
-   publish lessons or a checkpoint for any part of that incomplete window, even
-   if newer messages are readable. Do not retry it again in this run. This is
-   not a failed step, but it is not a learned or missing conversation either.
+   After that targeted `limit: 1`, `maxChars: 64000` retry at the affected offset
+   still returns an oversized placeholder or clipped text, continue paging the
+   remaining offsets for that conversation so normal messages can be learned and
+   the checkpoint can advance with a recorded truncation note. If an offset fails
+   without that retry, leave the source's checkpoint unchanged, count it as
+   incomplete, and continue with the next pending source.
    If this key's entry in `previousCursors` has `recoverBoundary: true` and the
    complete read returns only the message at its saved `through` timestamp,
    call `knowledge_finish_conversation` with that `sessionKey`, the same `through`
@@ -109,10 +111,15 @@ owner's time zone).
    learn from that message again. Go directly to step 5. The cursor alone
    is not enough: an empty history is still a skip.
    Make required corrections and subject-page updates only after the entire new
-   window is readable. Never advance past a gap or unresolved write.
+   window is readable (aside from single-message offsets already retried at
+   `limit: 1`, `maxChars: 64000`). Never advance past an unretried gap or
+   unresolved write.
 4. **Publish the window.** Call `knowledge_finish_conversation` with the exact
    listed `sessionKey`, `through` (the last processed message timestamp in
-   milliseconds, not the session activity time), and `lessons`. Each lesson
+   milliseconds, not the session activity time), and `lessons`. A complete walk
+   that advanced past an exhausted `limit: 1`, `maxChars: 64000` offset still
+   calls `knowledge_finish_conversation` so readable messages publish and the
+   checkpoint records the truncation count. Each lesson
    has its exact supporting `excerpt`, claim `kind` and `text`; include its
    subject and dates when known. No new lessons after reading means an empty
    array. Never call it for an unread or missing source. A source whose complete
