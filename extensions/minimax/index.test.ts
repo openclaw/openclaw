@@ -1,4 +1,5 @@
 import { streamSimpleAnthropic } from "@openclaw/ai/internal/anthropic";
+import { createOpenClawTransportStreamFnForModel } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
@@ -590,6 +591,58 @@ describe("minimax provider hooks", () => {
       }
     },
   );
+
+  it("keeps the configured M3.1 output budget with managed adaptive thinking", async () => {
+    const model = { ...m31Model, maxTokens: 65_536 };
+    const ref = { provider: model.provider, modelId: model.id, model };
+    const extraParams = apiProvider.prepareExtraParams?.({ ...ref, extraParams: {} });
+    const transport = createOpenClawTransportStreamFnForModel(model);
+    if (!transport) {
+      throw new Error("Anthropic Messages transport is unavailable");
+    }
+    const wrapped = apiProvider.wrapStreamFn?.({
+      ...ref,
+      thinkingLevel: "max",
+      streamFn: transport,
+    });
+    if (!wrapped) {
+      throw new Error("MiniMax did not register its stream hook");
+    }
+    let payload: unknown;
+    const stream = await wrapped(
+      model,
+      { messages: [{ role: "user", content: "Hi", timestamp: 0 }] },
+      {
+        ...extraParams,
+        apiKey: "synthetic-minimax-key",
+        reasoning: "max",
+        onPayload: (value) => {
+          payload = value;
+          throw new Error("stop before network");
+        },
+      },
+    );
+    expect(await stream.result()).toMatchObject({ errorMessage: "stop before network" });
+    expect(payload).toMatchObject({
+      max_tokens: 65_536,
+      thinking: { type: "adaptive" },
+      output_config: { effort: "max" },
+    });
+    expect(payload).not.toHaveProperty("thinking.budget_tokens");
+    expect(
+      await apiProvider.resolveRequestOutputTokens?.(model, {
+        maxTokens: typeof extraParams?.maxTokens === "number" ? extraParams.maxTokens : undefined,
+        reasoning: "max",
+      }),
+    ).toBe(65_536);
+    expect(
+      await apiProvider.resolveRequestOutputTokens?.(
+        { ...m31Model, id: "MiniMax-M4" },
+        { reasoning: "max" },
+        48_384,
+      ),
+    ).toBeUndefined();
+  });
 
   it("uses the generated Flash fallback for policy and both request hooks", () => {
     using fallback = vi
