@@ -14,10 +14,21 @@ import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatTimelineTest {
+  @Test
+  fun toolPreambleDoesNotReplaceTheFinishedReply() {
+    val answer = "Take the train."
+    val preamble = textMessage("work", "assistant", "Checking trains.").copy(runId = "a", toolUse = true)
+    assertFalse(preamble.replacesPreview("a", answer))
+    assertTrue(preamble.copy(phase = "final_answer").replacesPreview("a", answer))
+    assertTrue(preamble.replacesPreview("a", "Checking trains."))
+    assertFalse(preamble.copy(phase = "commentary").replacesPreview("a", "Checking trains."))
+  }
+
   @Test
   fun restoredReplyStaysWithItsProgressWhenThePromptIsOutsideThePage() {
     val progress = textMessage("work", "assistant", "Checking trains").copy(phase = "commentary", runId = "run-a")
@@ -37,7 +48,12 @@ class ChatTimelineTest {
     assertEquals(expected, order(listOf(progress, next), prompt = next))
     val original = textMessage("a", "user", "Route").copy(runId = "run-a")
     assertEquals(listOf("message:a", "stream", "message:b", "thinking"), order(listOf(original, next)))
-    assertEquals(listOf("stream", "message:b", "thinking"), order(listOf(next)))
+    val page = prepareChatHistory(listOf(next), "agent:main:reader", mainSessionKey = "main")
+    val restoredPrompt = page.promptForReply("run-a", "run-a")
+    assertEquals(null, restoredPrompt)
+    assertEquals(listOf("stream", "message:b", "thinking"), order(listOf(next), restoredPrompt))
+    val old = textMessage("old", "assistant", "Earlier answer")
+    assertEquals(listOf("message:a", "message:old", "stream", "message:b", "thinking"), order(listOf(original.copy(runId = "old"), old, next)))
     assertEquals(listOf("stream", "thinking"), order(emptyList()))
   }
 

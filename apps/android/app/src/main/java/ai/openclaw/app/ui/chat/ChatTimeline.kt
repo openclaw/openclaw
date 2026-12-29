@@ -172,6 +172,15 @@ internal fun prepareChatHistory(
   )
 }
 
+internal fun PreparedChatHistory.promptForReply(
+  readerKey: String?,
+  runId: String?,
+): ChatMessage? =
+  rows.asReversed().firstNotNullOfOrNull { row ->
+    val message = (row as? ChatTimelineItem.Message)?.message
+    message?.takeIf { it.role == "user" && (it.id == readerKey || (runId != null && it.runId == runId)) }
+  }
+
 internal fun PreparedChatHistory.buildTimeline(
   pendingRunCount: Int,
   pendingToolCalls: List<ChatPendingToolCall>,
@@ -269,7 +278,7 @@ private fun List<ChatTimelineItem>.finishedReplyIndex(
     val message = (item as? ChatTimelineItem.Message)?.message
     if (message?.role == "user") {
       val sameSend = sendKey != null && message.idempotencyKey?.trim() == sendKey
-      if (prompt == null) fallback = index + 1
+      if (prompt == null && index == fallback) fallback = index + 1
       if (message.id == prompt?.id || sameSend) fallback = endOfTurn
     }
     if (item.startsTurn()) endOfTurn = index + 1

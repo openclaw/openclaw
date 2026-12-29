@@ -1037,6 +1037,9 @@ class ChatComposerLayoutTest {
   fun finishedReplySurvivesTheSavedPromptReplacingItsLocalRow() = checkFollowingReply(ReplyOverlap.Prompt)
 
   @Test
+  fun finishedReplySurvivesAToolPreamble() = checkFollowingReply(ReplyOverlap.ToolPreamble)
+
+  @Test
   fun savedReplyReplacesPreviewWhileTheFinalReadIsPending() = checkFollowingReply(ReplyOverlap.Saved)
 
   @Test
@@ -1045,13 +1048,14 @@ class ChatComposerLayoutTest {
   @Test
   fun finishedReplyLeavesTheHelperWaitVisible() = checkFollowingReply(ReplyOverlap.Helper)
 
-  private enum class ReplyOverlap { None, Blank, Prompt, Saved, FollowUp, Helper }
+  private enum class ReplyOverlap { None, Blank, Prompt, ToolPreamble, Saved, FollowUp, Helper }
 
   private fun checkFollowingReply(overlap: ReplyOverlap = ReplyOverlap.None) {
     selectReaderGateway()
     val prompt = "When is the last ferry?"
     val reply = "The last ferry leaves at sunset."
     val saved = "$reply Meet at pier four."
+    val cursor = overlap == ReplyOverlap.Prompt || overlap == ReplyOverlap.ToolPreamble
     val finished = AtomicReference<String?>()
     val delayed = CompletableDeferred<JsonObject>()
     val release = CompletableDeferred<Unit>()
@@ -1060,7 +1064,7 @@ class ChatComposerLayoutTest {
       historyReply = { history ->
         val run = finished.get()
         if (run == null) {
-          if (overlap == ReplyOverlap.Prompt) JsonObject(history + ("deltaCursor" to JsonPrimitive("reader-cursor"))) else history
+          if (cursor) JsonObject(history + ("deltaCursor" to JsonPrimitive("reader-cursor"))) else history
         } else {
           val turn =
             Json.parseToJsonElement(
@@ -1104,19 +1108,27 @@ class ChatComposerLayoutTest {
         preview.assertDoesNotExist()
       }
       try {
-        if (overlap == ReplyOverlap.Prompt) {
+        if (cursor) {
           val local = model.chatMessages.value.single { it.idempotencyKey == "$run:user" }
-          val message = """{"role":"user","idempotencyKey":"$run:user","content":"$prompt","__openclaw":{"id":"saved-prompt","runId":"$run"}}"""
+          val entryId = if (overlap == ReplyOverlap.Prompt) "saved-prompt" else "preamble"
+          val message =
+            if (overlap == ReplyOverlap.Prompt) {
+              """{"role":"user","idempotencyKey":"$run:user","content":"$prompt","__openclaw":{"id":"$entryId","runId":"$run"}}"""
+            } else {
+              """{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"Checking the timetable."}],"__openclaw":{"id":"$entryId","runId":"$run"}}"""
+            }
           withTranscriptHistory("""{"sessionId":"reader-history","kind":"delta","deltaCursor":"reader-next","messages":[]}""") {
             composeRule.runOnIdle {
-              controller.handleGatewayEvent("session.message", """{"sessionKey":"$session","agentId":"main","messageId":"saved-prompt","message":$message}""")
+              controller.handleGatewayEvent("session.message", """{"sessionKey":"$session","agentId":"main","messageId":"$entryId","message":$message}""")
             }
             composeRule.waitUntil(timeoutMillis = 5_000) {
-              composeRule.runOnIdle { model.chatMessages.value.any { it.entryId == "saved-prompt" } }
+              composeRule.runOnIdle { model.chatMessages.value.any { it.entryId == entryId } }
             }
           }
-          val canonical = model.chatMessages.value.single { it.idempotencyKey == local.idempotencyKey }
-          assertTrue("The saved prompt replaced the local row", canonical.id != local.id)
+          if (overlap == ReplyOverlap.Prompt) {
+            val canonical = model.chatMessages.value.single { it.idempotencyKey == local.idempotencyKey }
+            assertTrue("The saved prompt replaced the local row", canonical.id != local.id)
+          }
           preview.assertIsDisplayed()
         }
         composeRule.runOnIdle {
@@ -1128,7 +1140,7 @@ class ChatComposerLayoutTest {
         }
         composeRule.mainClock.advanceTimeBy(3_000)
         when (overlap) {
-          ReplyOverlap.None, ReplyOverlap.Blank, ReplyOverlap.Prompt -> {
+          ReplyOverlap.None, ReplyOverlap.Blank, ReplyOverlap.Prompt, ReplyOverlap.ToolPreamble -> {
             preview.assertIsDisplayed()
           }
 
@@ -1145,6 +1157,19 @@ class ChatComposerLayoutTest {
             preview.assertIsDisplayed()
             assertReaderMessageVisible("You", next)
             assertTrue("The first answer must stay above the follow-up", readerMarkerBounds(reply).bottom <= readerMarkerBounds(next, "You").top)
+            composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, nextRun, 1, "", "")) }
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+              composeRule.runOnIdle {
+                val update = model.chatStreamingAssistant.value
+                update != null && update.owner?.runId == nextRun && update.text.isBlank()
+              }
+            }
+            preview.assertIsDisplayed()
+            assertTrue("A blank update must not move the first answer", readerMarkerBounds(reply).bottom <= readerMarkerBounds(next, "You").top)
+            val second = "At the ticket office."
+            composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, nextRun, 2, second, second)) }
+            composeRule.onNodeWithText(second, useUnmergedTree = true).assertIsDisplayed()
+            preview.assertDoesNotExist()
           }
 
           ReplyOverlap.Saved -> {

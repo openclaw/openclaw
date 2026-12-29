@@ -34,6 +34,16 @@ import kotlin.math.roundToInt
 
 private const val REPLY_HANDOFF_TIMEOUT_MS = 2_000L
 
+internal fun ChatMessage.replacesPreview(
+  replyRunId: String,
+  preview: String,
+): Boolean {
+  if (role != "assistant" || runId != replyRunId || isSyntheticDisplay || isForwardedBoundary() || phase == "commentary") return false
+  if (phase == "final_answer") return true
+  if (content.any { it.toolActivity != null }) return false
+  return !toolUse || content.singleOrNull()?.text?.trim() == preview.trim()
+}
+
 internal class ChatReaderAnchors(
   val listState: LazyListState?,
 ) {
@@ -94,7 +104,7 @@ internal class ChatReaderAnchors(
     val paused = reading?.takeIf { it.point.row.key == chatTimelineItemKey(ChatTimelineItem.StreamingAssistant(last.text)) }
     if (paused == null && stream?.owner?.owner == owner && stream.readerKey == last.readerKey) return stream
     val refresh = refreshingReplies.firstOrNull { it.run == last.owner || (it.run.owner == owner && it.readerKey == last.readerKey) }
-    val awaitingHistory = refresh != null && stream == null
+    val awaitingHistory = refresh != null && live == null
     if ((paused == null && !awaitingHistory) || (stream != null && stream.owner?.owner != owner)) {
       SideEffect { held = live }
       return stream
@@ -103,7 +113,7 @@ internal class ChatReaderAnchors(
     val saved =
       history.rows.asReversed().firstNotNullOfOrNull { item ->
         val message = (item as? ChatTimelineItem.Message)?.message ?: return@firstNotNullOfOrNull null
-        item.takeIf { message.role == "assistant" && message.runId == run.runId && !message.isSyntheticDisplay && message.phase != "commentary" }
+        item.takeIf { message.replacesPreview(run.runId, last.text) }
       }
     if (saved != null) {
       SideEffect {
