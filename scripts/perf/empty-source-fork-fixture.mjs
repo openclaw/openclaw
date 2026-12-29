@@ -15,9 +15,9 @@ See scripts/perf/README.md for the macOS sequential-fork measurement. Use a new
 output directory for each trial. The successor should offer the first commit,
 fetch only the new commit and preserve HEAD.`;
 
-let args;
+let parsed;
 try {
-  args = parseArgs({
+  parsed = parseArgs({
     allowPositionals: true,
     options: { history: { type: "string" }, help: { type: "boolean", short: "h" } },
   });
@@ -25,7 +25,7 @@ try {
   console.error(error.message, "\n" + usage);
   process.exit(2);
 }
-const { positionals, values } = args;
+const { positionals, values } = parsed;
 if (values.help) {
   console.log(usage);
   process.exit(0);
