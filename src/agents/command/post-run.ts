@@ -458,7 +458,10 @@ export async function finalizeEmbeddedAgentCommand(params: {
         throwAgentRunRestartAbortReason(params.opts.abortSignal?.reason);
         throwAgentRunRestartAbortReason(error);
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
-        if (maintenance.signal.aborted) {
+        if (!maintenance.signal.aborted && !pendingFinalDeliveryMarker.hasSendableFinalPayload) {
+          throw error;
+        }
+        if (maintenance.signal.aborted || params.opts.deliver !== true) {
           params.opts.abortSignal?.throwIfAborted();
           const currentEntry = await resolveFreshSessionEntryForDelivery?.();
           params.opts.abortSignal?.throwIfAborted();
@@ -467,12 +470,6 @@ export async function finalizeEmbeddedAgentCommand(params: {
             throw error;
           }
           sessionEntry = currentEntry;
-        } else if (
-          params.opts.deliver !== true ||
-          !pendingFinalDeliveryMarker.pendingFinalDeliveryMarkerPersisted ||
-          !pendingFinalDeliveryMarker.hasSendableFinalPayload
-        ) {
-          throw error;
         }
         log.warn(
           `Post-turn transcript compaction failed for ${sessionKey ?? sessionId}; continuing final delivery: ${formatErrorMessage(error)}`,

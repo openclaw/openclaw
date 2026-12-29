@@ -544,11 +544,7 @@ describe("agentCommand compaction transcript rotation", () => {
       const result = await runBootOnce({ cfg, deps: {}, workspaceDir });
 
       expect(state.runCliTurnCompactionLifecycleMock).toHaveBeenCalledOnce();
-      expect(result).toEqual(
-        completion === "maintenance-error"
-          ? { status: "failed", reason: `agent run failed: ${COMPACTION_ERROR}` }
-          : { status: "ran" },
-      );
+      expect(result).toEqual({ status: "ran" });
       const entry = loadSessionEntry({ sessionKey: bootSessionKey, storePath });
       if (completion === "replacement") {
         expect(entry?.sessionId).toBe("operator-replacement");
@@ -603,6 +599,57 @@ describe("agentCommand compaction transcript rotation", () => {
     const storedEntryAfterDelivery = findStoredSessionEntry(sessionKey);
     expect(storedEntryAfterDelivery?.pendingFinalDelivery).toBeUndefined();
   });
+
+  it.each([true, false])(
+    "returns a finished CLI answer when post-turn compaction fails (deliver: %s)",
+    async (deliver) => {
+      const { sessionId, sessionKey, text } = prepareReply(
+        `finished-answer-deliver-${deliver}`,
+        "the finished answer",
+      );
+      state.runCliTurnCompactionLifecycleMock.mockRejectedValueOnce(new Error(COMPACTION_ERROR));
+
+      await agentCommand({ ...discordTurn(sessionId, sessionKey), deliver });
+
+      expect(state.runCliTurnCompactionLifecycleMock).toHaveBeenCalledOnce();
+      expect(state.deliverAgentCommandResultMock).toHaveBeenCalledOnce();
+      expect(state.deliverAgentCommandResultMock).toHaveBeenCalledWith(
+        expect.objectContaining({ payloads: [{ text }] }),
+      );
+      expect(readLifecyclePhases()).not.toContain("error");
+    },
+  );
+
+  it.each(["replaced session", "Stop"] as const)(
+    "keeps the failure for an undelivered answer after %s",
+    async (cause) => {
+      const { sessionId, sessionKey } = prepareReply("undelivered-interrupted", "the old answer");
+      const storePath = requireStorePath();
+      const controller = new AbortController();
+      const stopped = new Error("stopped by the user");
+      state.runCliTurnCompactionLifecycleMock.mockImplementationOnce(async () => {
+        if (cause === "Stop") {
+          controller.abort(stopped);
+        } else {
+          await replaceSessionEntry(
+            { sessionKey, storePath },
+            { sessionId: "replacement-session", updatedAt: Date.now() },
+          );
+        }
+        throw new Error(COMPACTION_ERROR);
+      });
+
+      await expect(
+        agentCommand({
+          ...discordTurn(sessionId, sessionKey),
+          deliver: false,
+          abortSignal: controller.signal,
+        }),
+      ).rejects.toThrow(cause === "Stop" ? stopped.message : COMPACTION_ERROR);
+
+      expect(state.deliverAgentCommandResultMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("excludes hidden reasoning from the pending final persisted before compaction", async () => {
     const sessionId = "reasoning-filter-compaction-failure";
