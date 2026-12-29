@@ -618,8 +618,8 @@ it("rejects bounded cleanup across opaque hydration-boundary rows", async () => 
 it("trims a bounded reply when the row before the window is a pending result", async () => {
   const { dir, scope, openWindow } = await createSessionScope("bounded-pending-result");
   const seed = SessionManager.open(scope, dir);
-  const user = seed.appendMessage(makeUserMessage("Continue", 1));
-  const result = seed.appendMessage(
+  const user = await seed.appendMessageAsync(makeUserMessage("Continue", 1));
+  const result = await seed.appendMessageAsync(
     Object.assign(buildAssistantMessage("Finding"), {
       provider: "openclaw",
       model: "automation-result",
@@ -627,7 +627,7 @@ it("trims a bounded reply when the row before the window is a pending result", a
       openclawModelPlacement: "pending" as const,
     }),
   );
-  seed.appendMessage(buildAssistantMessage("remove"));
+  await seed.appendMessageAsync(buildAssistantMessage("remove"));
   await reconcile(scope);
 
   expect(
