@@ -3152,7 +3152,7 @@ class NodeRuntime internal constructor(
           if (!probe.matchesPin(connection.tls?.expectedFingerprint)) return@collectLatest
           launchGatewayLifecycle {
             if (rediscoveredRetry() != retry) return@launchGatewayLifecycle
-            connectWithAuth(candidate, resolveGatewayConnectAuth(candidate)) { connectedEndpoint = candidate }
+            connectWithAuth(candidate, connection.auth) { connectedEndpoint = candidate }
           }
         }
       }
@@ -3783,7 +3783,7 @@ class NodeRuntime internal constructor(
 
   private fun rediscoveredGateway(endpoint: GatewayEndpoint): GatewayEndpoint? {
     val display = gatewayConnectionDisplay.value
-    if (display.isConnected || display.nodeConnected) return null
+    if (display.isConnected || display.nodeConnected || operatorSession.isReady() || nodeSession.isReady()) return null
     val discovered = gateways.value.firstOrNull { it.stableId == endpoint.stableId } ?: return null
     if (discovered.host == endpoint.host || discovered.port != endpoint.port) return null
     val entry = prefs.gatewayRegistry.activeEntry() ?: return null
@@ -3806,7 +3806,6 @@ class NodeRuntime internal constructor(
     val connection = activeGatewayConnection ?: return null
     if (connection.attempt == null || connection.attempt !== acceptedConnectAttempt.value || connection.bootstrapHandoff?.completed == false) return null
     val candidate = rediscoveredGateway(connectedEndpoint ?: return null) ?: return null
-    if (operatorSession.isReady() || nodeSession.isReady()) return null
     synchronized(gatewayStatusLock) {
       if (operatorConnected || _nodeConnected.value || operatorConnectionProblem?.pauseReconnect == true || nodeConnectionProblem?.pauseReconnect == true) return null
     }
