@@ -69,6 +69,7 @@ export type GatewayClientInfo = {
 };
 
 export const LONG_OPERATION_RECEIPTS = "long-operation-receipts-v1";
+export const TTS_SPEAK_RECEIPTS = "tts-speak-receipts-v1";
 export const OPTIONAL_AUTH_ACCOUNT_NAME_CAP = "optional-auth-account-name";
 
 export const GATEWAY_CLIENT_CAPS = {
@@ -91,6 +92,7 @@ export const GATEWAY_CLIENT_CAPS = {
   INLINE_WIDGETS: "inline-widgets",
   INVITE_PENDING_PROFILES: "invite-pending-profiles",
   LONG_OPERATION_RECEIPTS,
+  TTS_SPEAK_RECEIPTS,
   MODEL_CATALOG_REFRESH_WAIT: "model-catalog-refresh-wait",
   MODEL_CATALOG_SNAPSHOT: "model-catalog-snapshot",
   MODEL_SELECTION_POLICY: "model-selection-policy",
