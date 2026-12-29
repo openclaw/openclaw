@@ -347,12 +347,15 @@ export function projectProviderError(
       snapshot = providerErrorRedactor?.(localSnapshot) ?? localSnapshot;
     } catch {}
     const { projection, failure } = buildProjection(snapshot, signal);
-    const retryAfterSeconds = resolveProviderErrorRetrySeconds(
-      error,
-      Date.now(),
-      (text) => retryTimingText(text, failure.rejection),
-      timingBody,
-    );
+    const hasRetryTiming = retryAfterMsOverride !== undefined && projection.stopReason === "error";
+    const retryAfterSeconds = hasRetryTiming
+      ? undefined
+      : resolveProviderErrorRetrySeconds(
+          error,
+          Date.now(),
+          (text) => retryTimingText(text, failure.rejection),
+          timingBody,
+        );
     if (ownedErrorCode) {
       projection.errorCode = ownedErrorCode;
     } else if (ownedErrorCodes.has(projection.errorCode ?? "")) {
@@ -373,7 +376,8 @@ export function projectProviderError(
           ? message
           : truncateField(message, limit - PROVIDER_TRUNCATION_SUFFIX.length)) + suffix;
     }
-    if (projection.stopReason === "error" && retryAfterMsOverride !== undefined) {
+    if (hasRetryTiming) {
+      failure.retryTimingResolved = true;
       projection.retryAfterMs = Number.isSafeInteger(retryAfterMsOverride)
         ? retryAfterMsOverride
         : null;

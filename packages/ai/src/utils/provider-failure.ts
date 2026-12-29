@@ -718,6 +718,7 @@ export type ApiRejection = {
   status?: number;
   errorCode?: string;
   errorType?: string;
+  retryTimingResolved?: boolean;
   proxy?: ProxyDiagnostic & {
     status: number;
     details?: readonly (string | ProxyDiagnostic)[];
@@ -808,6 +809,7 @@ export function rememberProviderFailure(
   // Tie replay to the whole failure so it preserves those headers too.
   const selected = Object.freeze({
     message: target.errorMessage,
+    ...(failure.retryTimingResolved && { retryTimingResolved: true }),
     ...(failure.proxy && {
       proxy: Object.freeze({
         ...failure.proxy,

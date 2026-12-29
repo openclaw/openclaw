@@ -18,7 +18,7 @@ import {
 } from "../infra/request-header-secrets.js";
 import {
   parseRetryAfterHeaderSeconds,
-  resolveHttpResponseRetryFloorSeconds,
+  resolveHttpResponseRetryAdvice,
 } from "../infra/retry-after.js";
 import { redactSensitiveText, redactToolPayloadText } from "../logging/redact.js";
 import type { ModelProviderRequestTransportOverrides } from "./provider-request-config.types.js";
@@ -290,13 +290,17 @@ async function extractProviderErrorInfo(
       ? redactProviderResponseErrorText(rawRequestId, options.requestHeaders)
       : rawRequestId;
   const rawBody = trimToUndefined(prefix?.text);
-  const retryAfterSeconds = options?.includeRetryFloor
-    ? resolveHttpResponseRetryFloorSeconds({
+  const retryAdvice = options?.includeRetryFloor
+    ? resolveHttpResponseRetryAdvice({
         headers: response.headers,
         status: response.status,
         bodyText: rawBody,
       })
+    : undefined;
+  const retryAfterSeconds = retryAdvice
+    ? retryAdvice.floorSeconds
     : parseRetryAfterHeaderSeconds(response.headers.get("Retry-After"));
+  const rejectionCode = retryAdvice?.parameterRejected ? "unknown_parameter" : undefined;
   const retryAfterMs =
     retryAfterSeconds === undefined ? undefined : Math.ceil(retryAfterSeconds * 1000);
   if (!rawBody) {
@@ -312,7 +316,7 @@ async function extractProviderErrorInfo(
     const metadata = resolveProviderErrorPayloadMetadata(JSON.parse(safeBody));
     return {
       detail: (metadata.detail && redactSensitiveText(metadata.detail)) || body,
-      code: metadata.code,
+      code: rejectionCode ?? metadata.code,
       type: metadata.type,
       retryAfterMs,
       body,
@@ -322,6 +326,7 @@ async function extractProviderErrorInfo(
     return {
       detail: body,
       body,
+      code: rejectionCode,
       requestId,
       retryAfterMs,
     };

@@ -23,6 +23,7 @@ import { addSession, deleteSession, markExited } from "../../bash-process-regist
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
+import { createProviderHttpError } from "../../provider-http-errors.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import {
   buildEmbeddedRunnerAssistant,
@@ -713,6 +714,69 @@ describe("recoverEmbeddedRunAttempt", () => {
           replaySafe,
         }),
       ).rejects.toThrow("overflow compaction requested");
+    },
+  );
+
+  const rejectedParameter = {
+    code: "unknown_parameter",
+    error: "validation failed",
+    received: { retryDelay: "75s" },
+  };
+  const busy = { message: "Resource exhausted" };
+  it.each([
+    ["direct rejection", JSON.stringify({ error: rejectedParameter }), false],
+    ["status-prefixed rejection", "503: " + JSON.stringify(rejectedParameter), false],
+    [
+      "serialized error",
+      JSON.stringify({ ...busy, error: "503: " + JSON.stringify(rejectedParameter) }),
+      false,
+    ],
+    [
+      "serialized errorBody",
+      JSON.stringify({ ...busy, errorBody: "503: " + JSON.stringify(rejectedParameter) }),
+      false,
+    ],
+    [
+      "serialized wrapper with a transient final attempt",
+      JSON.stringify({
+        error: JSON.stringify({ ...rejectedParameter, attempts: [{ status: 503, details: busy }] }),
+      }),
+      true,
+    ],
+    [
+      "competing responses",
+      JSON.stringify([
+        {
+          ...busy,
+          details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+        },
+        busy,
+      ]),
+      true,
+    ],
+    ["ordinary overload", JSON.stringify(busy), true],
+  ] as const)(
+    "schedules managed Vertex recovery from the selected response for %s",
+    async (_label, body, retry) => {
+      const error = await createProviderHttpError(
+        new Response(body, { status: 503, headers: { "retry-after": "2" } }),
+        "Google Vertex AI API error",
+        { includeRetryFloor: true },
+      );
+      const assistant = buildEmbeddedRunnerAssistant(
+        projectProviderError(error, undefined, error.retryAfterMs),
+      );
+      const fixture = await recoverAfterTransportDrop({ assistant });
+      expect(error.retryAfterMs).toBe(2000);
+      if (retry) {
+        expect(fixture.recovery.action).toBe("retry");
+        expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2000, undefined);
+        expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+      } else {
+        expect(fixture.recovery.action).toBe("proceed");
+        expect(sleepWithAbort).not.toHaveBeenCalled();
+        expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+      }
     },
   );
 

@@ -1,3 +1,4 @@
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -8,7 +9,11 @@ import {
   timingDetails,
   withoutRejectedInput,
 } from "../utils/provider-failure.js";
-import { createProviderAttemptSelector, ownDataValue } from "./provider-attempt.js";
+import {
+  createProviderAttemptSelector,
+  lastProviderAttempt,
+  ownDataValue,
+} from "./provider-attempt.js";
 
 const HTTP_DATE_MONTH_INDEX = new Map(
   ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(
@@ -441,16 +446,46 @@ export function resolveHttpResponseRetryFloorSeconds(params: HttpRetryInput): nu
   return resolveHttpResponseRetryAdvice(params).floorSeconds;
 }
 
+function normalizeHttpRetryRecord(
+  value: unknown,
+  remaining: number,
+): Record<string, unknown> | undefined {
+  const record = asOptionalRecord(timingDetails(value));
+  if (!record || remaining <= 0) {
+    return undefined;
+  }
+  const normalized = { ...record };
+  for (const key of ["error", "body", "errorBody"]) {
+    const field = timingDetails(record[key]);
+    if (Array.isArray(field)) {
+      delete normalized[key];
+    } else if (asOptionalRecord(field)) {
+      normalized[key] = normalizeHttpRetryRecord(field, remaining - 1);
+    }
+  }
+  if (Array.isArray(record.attempts)) {
+    const attempt = asOptionalRecord(lastProviderAttempt(record.attempts));
+    const details = attempt && timingDetails(attempt.details);
+    normalized.attempts = attempt
+      ? [
+          {
+            ...attempt,
+            details: asOptionalRecord(details)
+              ? normalizeHttpRetryRecord(details, remaining - 1)
+              : details,
+          },
+        ]
+      : [];
+  }
+  return normalized;
+}
+
 export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
   const nowMs = params.nowMs ?? Date.now();
   const headerTiming = parseRetryAfterHeadersTiming(params.headers, nowMs, params.status);
-  let body: unknown;
-  try {
-    body = params.bodyText ? JSON.parse(params.bodyText) : undefined;
-  } catch {
-    body = undefined;
-  }
-  body = timingDetails(body);
+  const rawBody = params.bodyText ?? "";
+  const decoded = timingDetails(safeParseJson(rawBody) ?? rawBody);
+  const body = normalizeHttpRetryRecord(decoded, 12);
   const records: Record<string, unknown>[] = [];
   let parameterRejected = false;
   let hasHistory = false;
@@ -494,7 +529,10 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     return maxDefined(parseRetryTextFloorSeconds(text, nowMs), googleRetryDelayTextSeconds(text));
   };
   const filter = (text: string) => withoutRejectedInput(text, { timing: true });
-  const fallback = !hasHistory && !records.some((record) => typeof record?.message === "string");
+  const fallback =
+    !Array.isArray(decoded) &&
+    !hasHistory &&
+    !records.some((record) => typeof record?.message === "string");
   const floorSeconds = maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
     nestedRetryInfoSeconds(body),

@@ -370,8 +370,39 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     },
   };
   const busyAttempt = { details: { error: { message: "Resource exhausted" } } };
+  const rawRejection = new Response("503: " + JSON.stringify(rejectedAttempt.details), {
+    status: 503,
+    headers: { "retry-after": "2", "content-type": "application/json" },
+  });
   it.each<{ body: unknown; header: string; expected: number; status?: number; rejected?: boolean }>(
     [
+      {
+        body: rawRejection,
+        status: 503,
+        header: "2",
+        expected: 2000,
+        rejected: true,
+      },
+      {
+        body: {
+          error: JSON.stringify({ ...rejectedAttempt.details.error, attempts: [busyAttempt] }),
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
+      {
+        body: [
+          {
+            message: "Resource exhausted",
+            details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+          },
+          { message: "Resource exhausted" },
+        ],
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
       ...["body", "errorBody", "error"].flatMap((field) => [
         {
           body: { message: "Resource exhausted", [field]: JSON.stringify(attempt("12s").details) },
@@ -537,7 +568,9 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         guardedFetch.mockReset().mockImplementation(async () => {
           sentAt.push(Date.now() - started);
           return sentAt.length === 1
-            ? Response.json(body, { status, headers: { "retry-after": header } })
+            ? body instanceof Response
+              ? body.clone()
+              : Response.json(body, { status, headers: { "retry-after": header } })
             : response([terminal]);
         });
         const stream = await createGoogleVertexTransportStreamFn()(
