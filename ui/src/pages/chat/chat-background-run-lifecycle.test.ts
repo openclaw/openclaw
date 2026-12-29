@@ -429,12 +429,16 @@ describe("self-woken continuation projection", () => {
 
   it("keeps a background wake in the answered block from its first live event", () => {
     const sessionKey = "agent:main:dashboard:live-wake";
-    const blocks = (messages: unknown[], stream: string | null) => {
+    const liveFrames = (
+      messages: unknown[],
+      stream: string | null,
+      runId: string | null = "late",
+    ) => {
       const items = buildChatItems(
         createProps({
           sessionKey,
           messages,
-          runId: "late",
+          runId,
           soleActiveRunId: "late",
           liveContinuation: { runId: "late", source: "exec" },
           stream,
@@ -447,17 +451,24 @@ describe("self-woken continuation projection", () => {
         projectTranscriptChain(items, {
           sessionKey,
           messages,
-          activeRunId: "late",
+          activeRunId: runId,
           activeRunIds: ["late"],
           runWorking: true,
           searchActive: false,
         }),
-      ).map(({ key }) => key);
+      );
     };
+    const blocks = (...input: Parameters<typeof liveFrames>) =>
+      liveFrames(...input).map(({ key }) => key);
     const saved = [...answeredTurn(), wake("exec", 3, "late"), result(4, "late")];
     const [block] = blocks(saved, null);
     expect(blocks(answeredTurn(), null)).toEqual([block]);
     expect(blocks(answeredTurn(), "Command finished.")).toEqual([block]);
+    for (const stream of [null, "Command finished."]) {
+      expect(liveFrames(answeredTurn(), stream, null)).toMatchObject([
+        { key: block, runId: "late", outcome: { kind: "active" } },
+      ]);
+    }
     expect(blocks(saved, "Command finished.")).toEqual([block]);
 
     const steered = [

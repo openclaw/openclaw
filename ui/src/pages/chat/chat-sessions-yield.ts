@@ -387,6 +387,7 @@ type LiveWake = { liveContinuation?: ChatRunContinuation | null; soleActiveRunId
 function projectContinuations(items: ChatItem[], live: LiveWake = {}): ChatItem[] {
   let continued: string | undefined | null = null;
   let wake = live.liveContinuation;
+  const wakeRunId = wake?.runId === live.soleActiveRunId ? wake?.runId : undefined;
   let answered = false;
   const opensLiveWake = (item: ChatItem) => {
     const starts = chatItemStartsUserTurn(item);
@@ -394,7 +395,7 @@ function projectContinuations(items: ChatItem[], live: LiveWake = {}): ChatItem[
       item.kind === "message"
         ? transcriptRunId(item.message)
         : item.kind === "stream" || item.kind === "reading-indicator"
-          ? (item.runId ?? live.soleActiveRunId)
+          ? item.runId
           : undefined;
     const reached = !starts && runId !== undefined && runId === wake?.runId;
     const opens =
@@ -407,7 +408,11 @@ function projectContinuations(items: ChatItem[], live: LiveWake = {}): ChatItem[
     answered = starts ? false : answered || item.kind === "message";
     return opens;
   };
-  return items.flatMap<ChatItem>((item) => {
+  return items.flatMap<ChatItem>((source) => {
+    const item =
+      wakeRunId && (source.kind === "stream" || source.kind === "reading-indicator")
+        ? { ...source, runId: source.runId ?? wakeRunId }
+        : source;
     if (opensLiveWake(item)) {
       return [projectedContinuationBoundary(item.key, 0), item];
     }
