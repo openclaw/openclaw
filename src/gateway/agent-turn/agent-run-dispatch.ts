@@ -517,7 +517,16 @@ export function dispatchAgentRunFromGateway(params: {
       const aborted =
         controllerAbortCommitted ||
         isGatewayAgentAbortRejection(abortCause, params.abortController.signal);
-      const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, cause);
+      const deadlineError =
+        !controllerAbortCommitted &&
+        !params.abortController.signal.aborted &&
+        isAgentRunDeadlineError(abortCause)
+          ? abortCause
+          : undefined;
+      const stopped = aborted && !deadlineError;
+      const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, cause, {
+        message: deadlineError?.message,
+      });
       const watchdogStop = readWatchdogStop() ?? readSessionWatchdogStopMessage(cause);
       const renderedErr = watchdogStop ?? error.message;
       const stopReason = aborted
@@ -552,11 +561,7 @@ export function dispatchAgentRunFromGateway(params: {
       const payload = {
         runId: params.runId,
         status: responseStatus,
-        summary: isAgentRunDeadlineError(abortCause)
-          ? abortCause.message
-          : aborted
-            ? "aborted"
-            : renderedErr,
+        summary: stopped ? "aborted" : renderedErr,
         ...(watchdogStop ? { error: watchdogStop } : {}),
         ...(aborted
           ? {
@@ -571,9 +576,9 @@ export function dispatchAgentRunFromGateway(params: {
       const persistTerminalDedupe = (settlementPersisted: boolean) => {
         publishReplay({
           ts: Date.now(),
-          ok: aborted && settlementPersisted,
+          ok: stopped && settlementPersisted,
           payload,
-          ...(aborted ? {} : { error }),
+          ...(stopped ? {} : { error }),
         });
       };
       const settled = await settle({
@@ -582,10 +587,10 @@ export function dispatchAgentRunFromGateway(params: {
       });
       persistTerminalDedupe(settled);
       await cleanupRunOwner();
-      const responseError = aborted && settled ? undefined : error;
-      params.io.emitFinal([aborted && settled, projectInputOutcome(payload), responseError], {
+      const responseError = stopped && settled ? undefined : error;
+      params.io.emitFinal([stopped && settled, projectInputOutcome(payload), responseError], {
         runId: params.runId,
-        ...diagnostics.errorMeta(responseError?.message, !aborted),
+        ...diagnostics.errorMeta(responseError?.message, !stopped),
       });
       return { terminalOutcome, settled };
     });

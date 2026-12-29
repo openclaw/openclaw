@@ -296,10 +296,6 @@ A `started` response means that the Gateway accepted the message. The reply may
 come later. `timeoutMs` inside the JSON for `sessions.send` and `chat.send` limits
 how long the agent may run; `--timeout` limits how long the CLI waits.
 
-With `--expect-final`, an agent run that reaches its time limit still ends with
-exit code 0. In scripts, treat the task as complete only when `status` in the
-response is `ok`.
-
 Subagent shells cannot call `sessions.send`, `sessions.steer`, or `chat.send` from
 the CLI. Agents use the
 [`sessions_send` tool](/concepts/session-tool#sending-cross-session-messages)

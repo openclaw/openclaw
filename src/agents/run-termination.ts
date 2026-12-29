@@ -82,7 +82,11 @@ export function createAgentRunDeadlineError(): DOMException {
 }
 
 export function isAgentRunDeadlineError(value: unknown): value is DOMException {
-  return isSignalTimeoutReason(value) && asOptionalRecord(value)?.abortCause === "timeout";
+  return (
+    value instanceof DOMException &&
+    isSignalTimeoutReason(value) &&
+    asOptionalRecord(value)?.abortCause === "timeout"
+  );
 }
 
 export function readAgentRunAbortCause(reason: unknown): ChatAbortDiagnosticReason {
