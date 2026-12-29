@@ -302,7 +302,7 @@ When another model takes over a conversation, OpenClaw sends it a shortened view
 | `agents.defaults.contextHandoff.maxBytes`             | Unset                                                                                  | Fixed limit such as `"256kb"`. `0` removes the limit, and with `windowShare` unset turns shortening off. |
 | `agents.defaults.compaction.maxActiveTranscriptBytes` |                                                                                        | A lower value shortens the view further.                                                                 |
 
-- The view always includes the current request, the latest compaction summary, the first and latest user messages, the latest reply, and the latest tool call.
+- The view keeps the current request. Within the history limit, it prioritizes the latest compaction summary, the first and latest user messages, waiting results such as subagent reports, the latest reply, and the latest tool call.
 - After a fallback, it includes the tool calls already made for the request, so the new model does not repeat them.
 - Tool results over 4,000 characters are cut to a short note. The model can read the rest with `sessions_history` or `sessions_search`.
 

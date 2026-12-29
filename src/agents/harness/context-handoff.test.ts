@@ -163,6 +163,13 @@ const toolResult = (toolCallId: string, text: string): AgentMessage => ({
   content: [{ type: "text", text }],
   timestamp: clock++,
 });
+const customRow = (customType: string, content: string): AgentMessage => ({
+  role: "custom",
+  customType,
+  content,
+  display: false,
+  timestamp: clock++,
+});
 const exchange = (route: string, index: number, size = 3_000): AgentMessage[] => [
   userTurn(`question ${index}`),
   reply(route, `answer ${index} ${"a".repeat(size)}`),
@@ -1013,4 +1020,125 @@ it("never gives a quoted scheduler notice the latest user pin under a tight cap"
   const kept = text(switched?.messages ?? []);
   expect(kept).toContain("GOAL: keep the fleet healthy");
   expect(kept).toContain("LATEST REQUEST");
+});
+
+it.each([
+  ["subagent-completion", true],
+  ["sessions-send-child-message", true],
+  ["openclaw.system-note", true],
+  ["cloud-workspace-recovery-failed", true],
+  ["example-plugin.unknown-row", true],
+  ["openclaw:turn-aborted", false],
+  ["openclaw.sessions_yield", false],
+  ["openclaw:shell-approval-outcome", false],
+])("keeps a saved %s row without the oversized reply before it: %s", (customType, kept) => {
+  const messages = [
+    userTurn("start"),
+    reply("openai/gpt-5", `OVERSIZED ${"a".repeat(30_000)}`),
+    customRow(customType, "ROW TEXT"),
+    userTurn("what happened?"),
+  ];
+  const sent = JSON.stringify(viewOf(messages, "google/gemini-3", 3)?.messages);
+  expect(sent).not.toContain("OVERSIZED");
+  expect(sent.includes("ROW TEXT")).toBe(kept);
+});
+
+it("keeps rows waiting for an answer when the reply before them fits only alone", () => {
+  const messages = [
+    userTurn("start"),
+    reply("openai/gpt-5", `LONG REPLY ${"a".repeat(13_000)}`),
+    customRow("subagent-completion", `FIRST REPORT ${"r".repeat(3_500)}`),
+    customRow("subagent-completion", `SECOND REPORT ${"r".repeat(3_500)}`),
+    userTurn("what happened?"),
+  ];
+  const sent = JSON.stringify(viewOf(messages, "google/gemini-3", 4)?.messages);
+  expect(sent).toContain("FIRST REPORT");
+  expect(sent).toContain("SECOND REPORT");
+  expect(sent).not.toContain("LONG REPLY");
+});
+
+it("keeps a saved row without the oversized user message before it", () => {
+  const messages = [
+    userTurn("start"),
+    reply("openai/gpt-5", "started"),
+    userTurn(`OVERSIZED ${"q".repeat(30_000)}`),
+    customRow("openclaw.runtime-context", "OVERSIZED CONTEXT"),
+    customRow("subagent-completion", "REPORT"),
+    userTurn("what happened?"),
+  ];
+  const sent = JSON.stringify(viewOf(messages, "google/gemini-3", 5)?.messages);
+  expect(sent).not.toContain("OVERSIZED");
+  expect(sent).toContain("REPORT");
+});
+
+it.each([
+  ["between a scheduler notice and its answer", true],
+  ["after an unanswered scheduler notice", false],
+])("keeps a saved row %s", (_place, answered) => {
+  const long = reply("openai/gpt-5", `LONG REPLY ${"a".repeat(16_000)}`);
+  const notice = {
+    ...reply("openclaw/delivery-mirror", `PAUSED JOB ${"n".repeat(4_000)}`),
+    openclawDeliveryMirror: { kind: "plugin-notice", pluginId: "cron", type: "system-notice" },
+  };
+  const rows = [notice, customRow("subagent-completion", `REPORT ${"r".repeat(3_500)}`)];
+  const history = [
+    ...projectTranscriptForModel(
+      [
+        userTurn("start"),
+        ...(answered ? [reply("openai/gpt-5", "started"), ...rows] : [long, ...rows]),
+        ...(answered ? [userTurn("Fix it"), long] : []),
+      ],
+      userTurn("next"),
+    ),
+  ];
+  const sent = JSON.stringify(viewOf(history, "google/gemini-3")?.messages);
+  expect(sent).toContain("Scheduler notice shown to the user");
+  expect(sent).toContain("REPORT");
+  expect(sent.includes("Fix it")).toBe(answered);
+  expect(sent).not.toContain("LONG REPLY");
+});
+
+it("keeps the latest reply ahead of a row it already answered", () => {
+  const messages = [
+    userTurn("start"),
+    reply("openai/gpt-5", "started"),
+    customRow("subagent-completion", `REPORT ${"r".repeat(7_500)}`),
+    userTurn("what happened?"),
+    reply("openai/gpt-5", `LONG REPLY ${"a".repeat(13_000)}`),
+    userTurn("next"),
+  ];
+  const sent = JSON.stringify(viewOf(messages, "google/gemini-3", 5)?.messages);
+  expect(sent).toContain("LONG REPLY");
+  expect(sent).not.toContain("REPORT");
+});
+
+it("keeps a normal message's saved context in that message's group", () => {
+  const messages = [
+    userTurn("first"),
+    reply("openai/gpt-5", "short"),
+    userTurn(`EARLIER ${"q".repeat(30_000)}`),
+    customRow("openclaw.runtime-context", "EARLIER CONTEXT"),
+    reply("openai/gpt-5", "done"),
+    userTurn("latest"),
+    customRow("openclaw.runtime-context", "LATEST CONTEXT"),
+    reply("openai/gpt-5", "done again"),
+    userTurn("next"),
+  ];
+  const sent = JSON.stringify(viewOf(messages, "google/gemini-3", 8)?.messages);
+  expect(sent).not.toContain("EARLIER");
+  expect(sent).toContain("LATEST CONTEXT");
+});
+
+it("sends a mid-turn message together with the context saved just before it", () => {
+  const messages = [
+    userTurn("start"),
+    reply("openai/gpt-5", `OVERSIZED ${"a".repeat(30_000)}`),
+    customRow("openclaw.runtime-context", "STEERING CONTEXT"),
+    userTurn("STEERED MESSAGE"),
+    reply("openai/gpt-5", "done"),
+    userTurn("next"),
+  ];
+  const sent = JSON.stringify(viewOf(messages, "google/gemini-3", 5)?.messages);
+  expect(sent).toContain("STEERED MESSAGE");
+  expect(sent).toContain("STEERING CONTEXT");
 });
