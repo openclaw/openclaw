@@ -94,6 +94,7 @@ export async function resolveGatewayRequesterToolPolicies(
             ? "never"
             : "always"
           : "when-sender-id",
+      scheduledOwnerSender: params.scheduledToolPolicy?.ownerSender,
       groupPolicySessionKey: params.scheduledToolPolicy?.ownerSessionKey,
       requireConfiguredGroupAccount: params.scheduledToolPolicy?.mode === "account",
     }),

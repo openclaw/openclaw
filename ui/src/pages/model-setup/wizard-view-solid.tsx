@@ -82,20 +82,13 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
   const copy = () => WIZARD_COPY[props.mode];
   const canCancel = () => displayPhase() === "starting" || displayPhase() === "step";
   const stepState = () => (props.state.phase === "step" ? props.state : undefined);
-  const stepHasPrimary = () => {
+  const stepOffersCancel = () => {
     const current = stepState();
     if (!current) {
       return false;
     }
-    const { type, options } = current.step;
-    return (
-      type === "confirm" ||
-      type === "multiselect" ||
-      type === "note" ||
-      type === "action" ||
-      type === "text" ||
-      (type === "select" && (options?.length ?? 0) <= 2)
-    );
+    const { type } = current.step;
+    return type === "multiselect" || type === "note" || type === "action" || type === "text";
   };
   const retainedStep = createMemo(
     (previous: ReturnType<typeof stepState>) => stepState() ?? previous,
@@ -138,7 +131,6 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
           class={[
             "oc-dialog model-setup-wizard",
             {
-              "model-setup-wizard--auth": props.mode === "auth",
               "model-setup-wizard--done": displayPhase() === "done",
               "model-setup-wizard--sign-in": signInStep(),
             },
@@ -301,7 +293,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                             }
                             leadingAction={
                               (signInStep() && !state().externalAuthInput) ||
-                              !stepHasPrimary() ? undefined : (
+                              !stepOffersCancel() ? undefined : (
                                 <button type="button" class="btn" onClick={() => props.onCancel()}>
                                   {t("common.cancel")}
                                 </button>

@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import { resolveAssistantTextInput } from "../../gateway/agent-event-assistant-text.js";
@@ -434,14 +435,17 @@ it.each([
   expect(spawnInput.input).toMatch(/(?<!\\)@\S+\.png/);
 });
 
+const forkTempDirs = useAutoCleanupTempDirTracker(afterEach);
+
 it.each([
-  { savedFile: "available", attached: "1" },
-  { savedFile: "missing", attached: "none" },
+  { savedFile: "available", attached: "1", transport: "file references" },
+  { savedFile: "missing", attached: "none", transport: "file references" },
+  { savedFile: "available", attached: "1", transport: "an input session" },
+  { savedFile: "missing", attached: "none", transport: "an input session" },
 ])(
-  "sends recovered fork screenshots and the new attachment as Gemini file references when the saved file is $savedFile",
-  async ({ savedFile, attached }) => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw gemini-fork-"));
-    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+  "sends recovered fork screenshots and the new attachment to Gemini as $transport when the saved file is $savedFile",
+  async ({ savedFile, attached, transport }) => {
+    const dir = forkTempDirs.make("openclaw gemini-fork-");
     vi.stubEnv("OPENCLAW_STATE_DIR", dir);
     const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
     const current = createSolidPngBuffer(1, 1, { r: 0, g: 200, b: 0 });
@@ -470,11 +474,27 @@ it.each([
     ];
     context.openClawHistoryPrompt = history?.openClawHistoryPrompt;
     context.historyImages = history?.historyImages;
+    let session: { prompt: string; images: readonly { data: string }[] } | undefined;
+    if (transport === "an input session") {
+      context.backendResolved.openInputSession = (input) => {
+        session = input;
+        return undefined;
+      };
+    }
     mockOutput(["done"]);
     await executePreparedCliRun(context, undefined, {
       forkImages: history?.historyImages,
       ...(history?.historyImages?.length && { promptImages: context.params.images }),
     });
+    const expectedImages = savedFile === "available" ? [png, current] : [current];
+    if (transport === "an input session") {
+      assert(session);
+      expect(session.prompt).toContain("[Screenshot 1]");
+      expect(session.prompt).toContain(`Attached screenshots in order: ${attached}.`);
+      expect(session.images.map((image) => Buffer.from(image.data, "base64"))).toEqual(
+        expectedImages,
+      );
+    }
     const spawnInput = requireSupervisorSpawnInput();
     assert("input" in spawnInput);
     const prompt = spawnInput.input ?? "";
@@ -483,9 +503,7 @@ it.each([
     const references = [...prompt.matchAll(/(?<!\\)@((?:\\.|\S)+\.png)/gu)].flatMap(([, file]) =>
       file ? [file.replace(/\\(.)/gu, "$1")] : [],
     );
-    expect(await Promise.all(references.map((file) => fs.readFile(file)))).toEqual(
-      savedFile === "available" ? [png, current] : [current],
-    );
+    expect(await Promise.all(references.map((file) => fs.readFile(file)))).toEqual(expectedImages);
   },
 );
 
