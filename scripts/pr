@@ -2080,7 +2080,7 @@ Usage:
 
 Required commands: git, gh, jq, rg (ripgrep), pnpm, node.
 workspace, dependency-cache-recover, dependency-cache-retire, and dependency-hold-release do not require gh, jq, rg, pnpm, or installed Node packages.
-dependency-hold-release needs ps and lsof.
+dependency-hold-release needs ps and lsof; dependency-cache-retire also needs them on macOS.
 When macOS blocks ps, PR operation locks require Python 3 with ctypes on PATH.
 USAGE
 }

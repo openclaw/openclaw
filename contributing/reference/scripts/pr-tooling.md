@@ -993,12 +993,40 @@ after verifying removal. Both modes skip ordinary collection and dependency
 installation. Apply requires Python with descriptor-relative removal support
 and refuses to cross a mount boundary.
 
-An interruption after detach can leave an `operator-retired-<SHA256>` directory
-that ordinary collection ignores. Keep the plan and seal. After verifying the
-original stage and current holds, the same sealed plan can resume its removal.
-A stale plan refuses when the installation has been reused or recreated. The
-command refuses a hot ledger journal so normal owner recovery can resolve it
-first.
+The private `operator-retired-<SHA256>` stage is derived from the canonical plan
+fields, independently of the reviewed JSON's whitespace and property order. If
+detach is interrupted before the SQLite deletion commits, an ordinary hold or
+collection restores only the identical settled installation with no holds or
+transitions. Collection preserves that restored key for the rest of that sweep
+without changing the four-newest ranking. A successful direct or combined hold
+advances its last-use sequence and invalidates the old retirement plan. Dry run
+does not restore directories.
+
+Once the installation-row deletion commits, ordinary collection neither restores
+nor drains the operator stage. Keep the plan and seal. The same sealed plan can
+resume only while the exact stage remains and the original key has not been
+republished or recreated. A replacement path, hold, changed identity or ambiguous
+state retains both paths for reconciliation. A failed fresh removal census also
+retains the committed stage and plan. The command refuses a hot ledger journal
+so normal owner recovery can resolve it first. Device-number adoption still
+requires its complete namespace preimage. An unresolved operator stage blocks
+that recovery and needs separate reviewed reconciliation.
+
+On macOS, this selected operation requires a complete observable census of the
+private cache owner's UID. It checks PID and microsecond birth identity using the
+public `PROC_PIDTBSDINFO` ABI before and after a NUL-framed `lsof` census. Every
+observed process must have complete owned file records, including cwd and mapped
+files. Diagnostics, missing or unresolved records, denied access, unknown record
+types, timeouts, census limits and process churn refuse the operation. Disappearance
+alone is not treated as verified exit. The checks run before detach and again
+before removal.
+
+This is a bounded private-user snapshot, not a host-wide or atomic process fence.
+It does not establish the absence of references held by other UIDs or privileged
+processes, or prevent a new consumer after the observation. Confirm quiescence
+for the selected installation, including delegated consumers, before applying the
+plan. An unobservable host stays refused. No override converts partial evidence
+into retirement authority.
 
 ## Recover a retained dependency projection
 

@@ -1,5 +1,6 @@
 """Kernel leases and bounded retirement for the PR dependency lifetime owner."""
 
+import ctypes
 import datetime
 import errno
 import fcntl
@@ -90,36 +91,162 @@ def linux_scan(targets):
     return processes, references
 
 
-def darwin_scan(targets):
+class DarwinBsdInfo(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint32) for name in
+                ("flags", "status", "xstatus", "pid", "ppid", "uid")] + [
+        ("unused", ctypes.c_ubyte * 96),
+        ("start_sec", ctypes.c_uint64), ("start_usec", ctypes.c_uint64),
+    ]
+
+
+def darwin_incarnation(pid):
+    if ctypes.sizeof(DarwinBsdInfo) != 136:
+        raise ValueError("unsupported-process-identity-ABI")
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    query = lib.proc_pidinfo
+    query.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    query.restype = ctypes.c_int
+    info = DarwinBsdInfo()
+    ctypes.set_errno(0)
+    size = query(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info))
+    if (size != 136 or ctypes.get_errno() != 0 or info.pid != pid
+            or info.uid != os.getuid() or info.status not in (1, 2, 3, 4)
+            or not 0 < info.start_sec <= 253402300799 or info.start_usec >= 1000000):
+        raise ValueError("unobservable-process-incarnation")
+    return (info.start_sec, info.start_usec)
+
+
+def darwin_scan(targets, strict=False):
     env = {**os.environ, "LC_ALL": "C", "TZ": "UTC0"}
     lifetime_fds = ((7,) if env.get("OPENCLAW_PR_LIFETIME_FILE") else ()) + tuple(
         item["fd"] for item in json.loads(env.get("OPENCLAW_PR_LIFETIME_ANCESTORS", "[]")))
-    census = subprocess.run(["ps", "-axo", "pid=,uid=,lstart="], capture_output=True,
-                            text=True, check=True, timeout=15, env=env, pass_fds=lifetime_fds)
-    processes = {}
-    for line in census.stdout.splitlines():
-        pid, uid, started = line.split(None, 2)
-        if int(uid) == os.getuid():
+
+    def run(args):
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=env, pass_fds=lifetime_fds) as child:
+            try:
+                stdout, stderr = child.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.communicate()
+                raise
+            if child.returncode != 0 or (strict and (stderr or len(stdout) > 16 * 1024 * 1024)):
+                raise ValueError("incomplete-process-census")
+            return stdout.decode("utf8"), child.pid
+
+    def processes():
+        output, census_pid = run(["ps", "-axo", "pid=,uid=,lstart="])
+        result = {}
+        identities = {}
+        for line in output.splitlines():
+            pid, uid, started = line.split(None, 2)
+            if not pid.isascii() or not pid.isdecimal() or not 0 < int(pid) <= 0x7FFFFFFF or not re.fullmatch(r"-?[0-9]+", uid):
+                raise ValueError("malformed-process-census")
+            if int(uid) != os.getuid() or (strict and int(pid) == census_pid):
+                continue
             birth = datetime.datetime.strptime(started.strip(), "%a %b %d %H:%M:%S %Y")
-            processes[int(pid)] = birth.replace(tzinfo=datetime.timezone.utc).timestamp() * 1000
-    if os.getpid() not in processes:
-        raise ValueError("incomplete-process-census")
-    files = subprocess.run(["lsof", "-nP", "-Fpn"], capture_output=True,
-                           text=True, check=True, timeout=15, pass_fds=lifetime_fds)
-    if not files.stdout:
-        raise ValueError("incomplete-file-census")
+            if strict and int(pid) in result:
+                raise ValueError("duplicate-process-census")
+            started_ms = birth.replace(tzinfo=datetime.timezone.utc).timestamp() * 1000
+            if strict:
+                incarnation = darwin_incarnation(int(pid))
+                if incarnation[0] * 1000 != started_ms:
+                    raise ValueError("changed-process-incarnation")
+                identities[int(pid)] = incarnation
+            result[int(pid)] = started_ms
+        if os.getpid() not in result or (strict and len(result) > 32768):
+            raise ValueError("incomplete-process-census")
+        return result, identities
+
+    before = processes()
+    if not strict:
+        output, _ = run(["lsof", "-nP", "-Fpn"])
+        if not output:
+            raise ValueError("incomplete-file-census")
+        return before[0], {target for line in output.splitlines() if line.startswith("n")
+                        for target in targets if reference(line[1:], target)}
+    output, census_pid = run(["lsof", "-nP", "+w", "-u", str(os.getuid()), "-F0pufnt"])
+    observed, references = darwin_files(output, targets)
+    observed.discard(census_pid)
+    after = processes()
+    if before != after or observed != set(before[0]):
+        raise ValueError("changed-or-incomplete-process-census")
+    return before[0], references
+
+
+def darwin_files(output, targets):
+    if not output or not output.endswith("\0\n"):
+        raise ValueError("malformed-file-census")
+    processes = set()
     references = set()
-    for line in files.stdout.splitlines():
-        if line.startswith("n"):
-            references.update(target for target in targets if reference(line[1:], target))
+    pid = None
+    uid = None
+    file = {}
+    cwd = False
+    mapped = False
+    filesystem = {"REG", "DIR", "CHR", "BLK", "FIFO", "LINK"}
+    other = {"IPv4", "IPv6", "unix", "PIPE", "KQUEUE", "PSXSEM", "PSXSHM", "systm", "NDRV", "VSOCK"}
+
+    def finish_file():
+        nonlocal cwd, mapped
+        if not file:
+            return
+        if set(file) != {"f", "t", "n"} or uid != os.getuid():
+            raise ValueError("incomplete-file-record")
+        fd, kind, name = file["f"], file["t"], file["n"]
+        if not (fd.isascii() and fd.isdecimal()) and fd not in {"cwd", "rtd", "txt", "mem"}:
+            raise ValueError("unobservable-file-record")
+        if kind not in filesystem | other or not name:
+            raise ValueError("unobservable-file-record")
+        if kind in filesystem or fd in {"cwd", "rtd", "txt", "mem"}:
+            if (not name.startswith("/") or kind not in filesystem
+                    or re.search(r"\((?:[^)]*?(?:denied|error|unknown|unavailable|cannot|can't|stat:|readlink:|revoked))", name, re.I)):
+                raise ValueError("unresolved-file-record")
+            references.update(target for target in targets if reference(name, target))
+        cwd |= fd == "cwd" and kind == "DIR"
+        mapped |= fd in {"txt", "mem"} and kind == "REG"
+
+    def finish_process():
+        finish_file()
+        if pid is not None and (uid != os.getuid() or not cwd or not mapped):
+            raise ValueError("incomplete-process-files")
+
+    for raw in output.split("\0"):
+        field = raw.removeprefix("\n")
+        if not field:
+            continue
+        tag, value = field[0], field[1:]
+        if tag == "p":
+            finish_process()
+            if not value.isascii() or not value.isdecimal() or not 0 < int(value) <= 0x7FFFFFFF or int(value) in processes:
+                raise ValueError("malformed-file-process")
+            pid = int(value)
+            processes.add(pid)
+            if len(processes) > 32768:
+                raise ValueError("file-census-budget")
+            uid, file, cwd, mapped = None, {}, False, False
+        elif tag == "u":
+            if pid is None or uid is not None or file or not value.isascii() or not value.isdecimal():
+                raise ValueError("malformed-file-owner")
+            uid = int(value)
+        elif tag == "f":
+            finish_file()
+            file = {"f": value}
+        elif tag in {"t", "n"}:
+            if not file or tag in file:
+                raise ValueError("malformed-file-record")
+            file[tag] = value
+        else:
+            raise ValueError("unexpected-file-field")
+    finish_process()
     return processes, references
 
 
-def process_scan(targets):
+def process_scan(targets, strict=False):
     if sys.platform == "linux":
         return linux_scan(targets)
     if sys.platform == "darwin":
-        return darwin_scan(targets)
+        return darwin_scan(targets, strict)
     raise ValueError("unsupported-process-census")
 
 
@@ -300,7 +427,7 @@ def batch(request):
     scan = None
     if targets:
         try:
-            scan = process_scan(targets)
+            scan = process_scan(targets, strict=any(item.get("settledInstallation") for item in candidates))
         except (OSError, ValueError, StopIteration, IndexError, subprocess.SubprocessError):
             pass
     results = []

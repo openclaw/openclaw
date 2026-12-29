@@ -23,6 +23,124 @@ def identity(path):
     return {key: str(getattr(value, "st_" + key)) for key in ("dev", "ino", "uid", "mode")}
 
 
+class DarwinCensusTests(unittest.TestCase):
+    def record(self, pid=None, name="/fixture/file"):
+        return (f"p{pid or os.getpid()}\0u{os.getuid()}\0\n"
+                "fcwd\0tDIR\0n/fixture\0\n"
+                f"ftxt\0tREG\0n{name}\0\n")
+
+    def test_requires_complete_nul_framed_owned_file_and_mapping_records(self):
+        valid = self.record()
+        self.assertEqual(OWNER.darwin_files(valid, {"/fixture"}), ({os.getpid()}, {"/fixture"}))
+        for output in ("", valid.rstrip("\0\n"), valid.replace("fcwd\0tDIR\0n/fixture\0\n", ""),
+                       valid.replace("ftxt", "fNOFD"), valid.replace("tREG", "tunknown"),
+                       valid.replace("n/fixture/file", "n/fixture/file (stat: Permission denied)"),
+                       valid.replace("n/fixture/file", "nunknown"), valid.replace("tREG\0", ""),
+                       valid.replace(f"u{os.getuid()}", f"u{os.getuid() + 1}"),
+                       valid + valid, valid.replace("tREG\0", "tREG\0tREG\0")):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                OWNER.darwin_files(output, {"/fixture"})
+
+    def scan(self, *, stderr=b"", files=None, after=None, births=None, timeout=False, foreign=False):
+        started = "Fri Jan 15 08:00:00 2027"
+        line = f"{os.getpid()} {os.getuid()} {started}\n".encode()
+        if foreign:
+            line += f"1 -2 {started}\n".encode()
+        replies = [(line, b""), ((self.record() if files is None else files).encode(), stderr),
+                   (line if after is None else after, b"")]
+        children = []
+        def launch(*args, **kwargs):
+            child = mock.MagicMock()
+            child.__enter__.return_value = child
+            child.pid = 2147483647
+            child.returncode = 0
+            child.communicate.return_value = replies[len(children)]
+            if timeout and len(children) == 1:
+                child.communicate.side_effect = [subprocess.TimeoutExpired("lsof", 15), (b"", b"")]
+            children.append(child)
+            return child
+        with mock.patch.object(OWNER.subprocess, "Popen", side_effect=launch), \
+                mock.patch.object(OWNER, "darwin_incarnation", side_effect=births or [(1800000000, 10)] * 2):
+            try:
+                return OWNER.darwin_scan({"/fixture"}, strict=True)
+            finally:
+                if timeout:
+                    children[1].kill.assert_called_once()
+                    self.assertEqual(children[1].communicate.call_count, 2)
+
+    def test_complete_selected_census_and_ambiguous_observations(self):
+        self.assertEqual(self.scan()[1], {"/fixture"})
+        self.assertEqual(self.scan(foreign=True)[1], {"/fixture"})
+        for kwargs in ({"stderr": b"lsof: warning"}, {"files": "p1\0\n"},
+                       {"after": b""}, {"after": b"malformed\n"},
+                       {"births": [(1800000000, 10), (1800000000, 11)]},
+                       {"births": [ValueError("unobservable-process-incarnation")]}, {"timeout": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises((ValueError, subprocess.TimeoutExpired)):
+                self.scan(**kwargs)
+
+    def test_selected_census_refuses_output_budget_exhaustion(self):
+        with self.assertRaises(ValueError):
+            self.scan(files="x" * (16 * 1024 * 1024 + 1))
+
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin native file census")
+    def test_native_cwd_descriptor_and_closed_descriptor_mapping(self):
+        with tempfile.TemporaryDirectory(prefix="pr-retirement-holder-") as root:
+            directory = Path(root).resolve()
+            opened, mapped = directory / "opened", directory / "mapped"
+            opened.write_bytes(b"x" * 4096)
+            mapped.write_bytes(b"x" * 4096)
+            code = """import os, sys, mmap, ctypes
+os.chdir(sys.argv[1])
+held = open('opened', 'rb')
+fd = os.open('mapped', os.O_RDONLY)
+lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
+lib.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int64]
+lib.mmap.restype = ctypes.c_void_p
+lib.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+lib.munmap.restype = ctypes.c_int
+region = lib.mmap(None, 4096, mmap.PROT_READ, mmap.MAP_PRIVATE, fd, 0)
+assert region != ctypes.c_void_p(-1).value
+os.close(fd)
+print(os.getpid(), flush=True)
+sys.stdin.buffer.read(1)
+assert lib.munmap(region, 4096) == 0
+held.close()
+"""
+            child = subprocess.Popen([sys.executable, "-I", "-B", "-c", code, str(directory)],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     text=True)
+            try:
+                self.assertEqual(int(child.stdout.readline()), child.pid)
+                first = OWNER.darwin_incarnation(child.pid)
+                result = subprocess.run(["/usr/sbin/lsof", "-nP", "+w", "-a", "-u", str(os.getuid()),
+                                         "-p", str(child.pid), "-F0pufnt"], capture_output=True,
+                                        text=True, timeout=15, check=True)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(first, OWNER.darwin_incarnation(child.pid))
+                targets = {str(directory), str(opened), str(mapped)}
+                pids, references = OWNER.darwin_files(result.stdout, targets)
+                self.assertEqual(pids, {child.pid})
+                self.assertEqual(references, targets)
+                records = result.stdout.split("\nf")
+                self.assertTrue(any(record.startswith("txt\0") and f"n{mapped}\0" in record for record in records))
+                self.assertFalse(any(record[:1].isdigit() and f"n{mapped}\0" in record for record in records))
+                candidate = {"id": "fixture", "path": str(directory), "identity": identity(directory),
+                             "targets": [str(directory)], "settledInstallation": True}
+                self.assertEqual(OWNER.retire(candidate, ({child.pid: first[0] * 1000}, references),
+                                             time.time())["reason"], "process-references")
+                self.assertTrue(opened.exists())
+                self.assertTrue(mapped.exists())
+            finally:
+                child.stdin.close()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=5)
+                child.stdout.close()
+                child.stderr.close()
+
+
 class RetirementTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="pr-lifetime-process-")
@@ -69,6 +187,29 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(self.retire()["state"], "retired")
         self.assertEqual((outside / "keep").read_text(), "untouched")
         self.assertEqual(self.retire()["state"], "retired")
+
+    def test_selected_operation_requires_strict_complete_census(self):
+        self.candidate.pop("lease")
+        self.candidate["settledInstallation"] = True
+        with mock.patch.object(OWNER, "process_scan", side_effect=ValueError("unobservable")) as scan:
+            result = OWNER.batch({"candidates": [self.candidate], "limit": 1})
+        scan.assert_called_once_with({str(self.anchor)}, strict=True)
+        self.assertEqual(result["results"][0]["reason"], "process-census-unavailable")
+        self.assertTrue(self.anchor.exists())
+
+    def test_settled_check_only_then_descriptor_removal_preserves_neighbor(self):
+        self.candidate.pop("lease")
+        self.candidate.update(settledInstallation=True, checkOnly=True)
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "keep").write_text("untouched")
+        (self.anchor / "alias").symlink_to(outside, target_is_directory=True)
+        self.assertEqual(self.retire(({}, set()))["state"], "verified")
+        self.assertTrue(self.anchor.exists())
+        self.candidate["checkOnly"] = False
+        self.assertEqual(self.retire(({}, set()))["state"], "retired")
+        self.assertFalse(self.anchor.exists())
+        self.assertEqual((outside / "keep").read_text(), "untouched")
 
     def test_settled_installation_does_not_enter_mount_opened_after_preflight(self):
         self.candidate.pop("lease")
