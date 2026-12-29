@@ -1172,15 +1172,14 @@ describe("CronService failure alerts", () => {
         expect(cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
           "not-delivered",
         );
-        const expected =
-          deliveryFailure
-            ? "Automation “watcher” finished, but OpenClaw couldn’t deliver the result.\nCheck automation history for details."
-            : [
-                'Automation "watcher" failed',
-                ...(webhook
-                  ? ["Cause: automation script failed internally", sideEffectGuidance]
-                  : ["Check automation history for details."]),
-              ].join("\n");
+        const expected = deliveryFailure
+          ? "Automation “watcher” finished, but OpenClaw couldn’t deliver the result.\nCheck automation history for details."
+          : [
+              'Automation "watcher" failed',
+              ...(webhook
+                ? ["Cause: automation script failed internally", sideEffectGuidance]
+                : ["Check automation history for details."]),
+            ].join("\n");
         expect(enqueueSessionEvent).toHaveBeenCalledWith(
           `${expected}\nThe failure alert couldn't be sent.`,
           expect.objectContaining({
