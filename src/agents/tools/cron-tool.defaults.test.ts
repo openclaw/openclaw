@@ -138,6 +138,28 @@ it.each(["add", "update"] as const)(
   },
 );
 
+it.each(["add", "update"] as const)(
+  "requires creator authority on %s when a missing native name selects a plugin",
+  async (action) => {
+    if (action === "update") {
+      callGatewayMock.mockResolvedValueOnce(job(["read"]));
+    }
+    await expect(
+      executeCron(
+        { action, id: "routine", job: job(["process"]) },
+        {
+          creatorToolAllowlist: [{ name: "notes_lookup", pluginId: "process" }],
+          creatorToolAllowlistCaptureRef: {},
+        },
+      ),
+    ).rejects.toThrow("Configured MCP authority is unavailable");
+    expect(callGatewayMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: `cron.${action}` }),
+      expect.anything(),
+    );
+  },
+);
+
 it.each([
   { tools: undefined, requested: ["process"] },
   { tools: ["read"], requested: ["read", "notes__read"] },

@@ -278,16 +278,21 @@ function explicitFiniteToolsNeedResolution(
   if (creatorToolAllowlist === undefined) {
     return true;
   }
+  const creatorTools = normalizeCronCreatorToolsAllow(creatorToolAllowlist);
   const creatorNames = new Set(
-    normalizeCronCreatorToolsAllow(creatorToolAllowlist).flatMap((tool) =>
-      tool.aliasName ? [tool.name, tool.aliasName] : [tool.name],
-    ),
+    creatorTools.flatMap((tool) => (tool.aliasName ? [tool.name, tool.aliasName] : [tool.name])),
   );
-  // Deferred MCP discovery cannot supply a missing canonical core tool; let
-  // the normal capper reject that native selector precisely below.
   return expandToolGroups(
     toolsAllow.filter((entry): entry is string => typeof entry === "string"),
-  ).some((name) => !creatorNames.has(name) && !NATIVE_CRON_CREATOR_CAPABILITIES.has(name));
+  ).some((name) => {
+    if (creatorNames.has(name)) {
+      return false;
+    }
+    return (
+      !NATIVE_CRON_CREATOR_CAPABILITIES.has(name) ||
+      creatorTools.some((tool) => tool.pluginId === name)
+    );
+  });
 }
 
 /** Resolve the requested selection before deciding which creator authority is needed. */
