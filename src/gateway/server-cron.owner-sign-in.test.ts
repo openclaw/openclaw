@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../test/helpers/cron/service-regression-fixtures.js";
@@ -188,7 +188,7 @@ it.each([true, false])(
           const ended = state.path("watched-ended");
           const command = await state.writeText(
             "watched.mjs",
-            `import { existsSync, writeFileSync } from "node:fs";
+            `import { existsSync, rmSync, writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(started)}, "");
 while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setTimeout(done, 20));
 writeFileSync(${JSON.stringify(ended)}, "");
@@ -270,5 +270,112 @@ it.each([false, true])(
       executionStarted: false,
       failureNotificationDetail: { kind: "human-owner-unavailable", catalogUnavailable: retry },
     });
+  },
+);
+
+it.each(["isolated turn", "session turn", "condition"] as const)(
+  "keeps a recurring %s on and says why once after its owner's role changes",
+  async (kind) => {
+    try {
+      await withOpenClawTestState(
+        { scenario: "minimal", prepareProfileCatalog: true },
+        async (state) => {
+          const alice = ensureProfileForEmail("alice@example.test");
+          let cfg: OpenClawConfig;
+          const allow = (scopes: string[]) => {
+            cfg = {
+              agents: { entries: { main: { workspace: state.workspaceDir } } },
+              cron: { triggers: { enabled: true } },
+              gateway: {
+                auth: {
+                  mode: "trusted-proxy",
+                  trustedProxy: {
+                    userHeader: "x-forwarded-user",
+                    allowUsers: ["alice@example.test"],
+                  },
+                },
+                roles: {
+                  default: "member",
+                  definitions: { member: { agents: "*", scopes, sessions: { others: "none" } } },
+                },
+              },
+            } as OpenClawConfig;
+            setRuntimeConfigSnapshot(cfg);
+            return cfg;
+          };
+          const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+          context.resolveGatewayContext = () => context;
+          const { cron } = buildGatewayCronService({
+            cfg: allow(["operator.read", "operator.write"]),
+            storePath: state.path("cron", "jobs.json"),
+            scheduler: createTestGatewayScheduler(),
+            deps: createDefaultDeps(),
+            broadcast: vi.fn(),
+            resolveGatewayContext: () => context,
+          });
+          context.cron = cron;
+          const sessionKey = "agent:main:garden";
+          await replaceSessionEntry({ sessionKey }, { sessionId: "garden", updatedAt: 1 });
+          const written = state.path("written.txt");
+          try {
+            const job = await cron.add(
+              {
+                name: "Garden",
+                enabled: true,
+                agentId: "main",
+                schedule: { kind: "every", everyMs: 3_600_000 },
+                sessionTarget: kind === "session turn" ? `session:${sessionKey}` : "isolated",
+                wakeMode: "now",
+                delivery: { mode: "none" },
+                failureAlert: { channel: "telegram", to: "42" },
+                payload: { kind: "agentTurn", message: "Check the garden.", toolsAllow: ["write"] },
+                ...(kind === "condition"
+                  ? {
+                      trigger: {
+                        script: `await write({ path: ${JSON.stringify(written)}, content: "x" }); return { fire: false };`,
+                      },
+                    }
+                  : {}),
+              },
+              {
+                saver: {
+                  profileId: alice.id,
+                  scopeLimit: ["operator.read", "operator.write"],
+                },
+              },
+            );
+            const run = async () => {
+              await cron.run(job.id, "force");
+              return expectDefined(await cron.readJob(job.id), "saved automation");
+            };
+            if (kind === "condition") {
+              expect((await run()).state.lastError).toBeUndefined();
+              expect(existsSync(written)).toBe(true);
+              rmSync(written);
+            }
+            allow(kind === "condition" ? ["operator.read", "operator.cron"] : ["operator.read"]);
+            const first = await run();
+            const second = await run();
+            for (const refused of [first, second]) {
+              expect(refused).toMatchObject({
+                enabled: true,
+                state: {
+                  lastStatus: "error",
+                  lastError: expect.stringMatching(/role/i),
+                  nextRunAtMs: expect.any(Number),
+                },
+              });
+            }
+            expect(first.state.lastFailureAlertAtMs).toEqual(expect.any(Number));
+            expect(second.state.lastFailureAlertAtMs).toBe(first.state.lastFailureAlertAtMs);
+            expect(existsSync(written)).toBe(false);
+          } finally {
+            await cron.stopAndDrain?.();
+          }
+        },
+      );
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
   },
 );
