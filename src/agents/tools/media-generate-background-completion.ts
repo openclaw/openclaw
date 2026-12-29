@@ -12,6 +12,7 @@ import {
 import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import type { AgentRunRequest } from "../../gateway/server-methods/agent-request-types.js";
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
+import type { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { readLocalFileSafely } from "../../infra/fs-safe.js";
 import { stageQueuePayloadMedia } from "../../infra/outbound/delivery-queue-media-spool.js";
@@ -48,6 +49,7 @@ import {
 } from "../media-generation-activity.js";
 import type { RequesterOrigin } from "../requester-origin.js";
 import { deliverSubagentAnnouncement } from "../subagents/announce/subagent-announce-delivery.js";
+import type { SubagentAnnounceDeliveryResult } from "../subagents/announce/subagent-announce-dispatch.js";
 import {
   resolveBoundCompletionOrigin,
   resolveGeneratedMediaSessionDeliveryRoute,
@@ -74,6 +76,7 @@ export type MediaGenerationTaskHandle = {
   requesterTranscript?: SessionTranscriptTargetBinding & { lifecycleRevision: string | null };
   requesterSettlement?: Promise<void>;
   resolveGatewayContext?: GatewayContextResolver;
+  requester?: Awaited<ReturnType<typeof captureOperatorToolGatewayContinuationContext>>;
   taskLabel: string;
 };
 
@@ -575,7 +578,35 @@ async function wakeMediaGenerationTaskCompletionOnce(
   }
   const completionOrigin = threadOrigin ?? handle.requesterOrigin;
   const sourceSessionKey = `${params.toolName}:${handle.taskId}`;
+  const requester = handle.requester;
   const announcement = {
+    ...(requester
+      ? {
+          runTurn: async (
+            run: () => Promise<SubagentAnnounceDeliveryResult>,
+            filesSent: boolean,
+          ) => {
+            let failure: unknown;
+            try {
+              const result = await requester.runWithRequester(run, handle.requesterAgentId);
+              if (!filesSent || result.delivered || result.path === "queued") {
+                return result;
+              }
+              failure = result.error;
+            } catch (error) {
+              if (!filesSent) {
+                throw error;
+              }
+              failure = error;
+            }
+            log.warn("Generated media was sent, but the reply to it did not run", {
+              taskId: handle.taskId,
+              error: failure,
+            });
+            return { delivered: true, path: "none" as const };
+          },
+        }
+      : {}),
     isSourceSessionAdmissionAllowed: isSourceCurrent,
     isSourceSessionEffectsAllowed: isSourceCurrent,
     requesterSessionKey: handle.requesterSessionKey,

@@ -29,7 +29,9 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { hasPendingGeneratedMediaTaskForSessionKey } from "../media-generation-activity.js";
+import { prepareOperatorModelPolicy } from "../operator-model-policy.js";
 import { createRequesterTranscriptWriter } from "../test-helpers/requester-transcript-writer.test-support.js";
 
 const subagentAnnounceDeliveryMocks = vi.hoisted(() => ({
@@ -68,10 +70,14 @@ vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
   },
 }));
 
+import type { deliverSubagentAnnouncement } from "../subagents/announce/subagent-announce-delivery.js";
+import type { SubagentAnnounceDeliveryResult } from "../subagents/announce/subagent-announce-dispatch.js";
+import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   createDefaultMediaGenerateBackgroundScheduler,
   createMediaGenerationTaskLifecycle,
   scheduleMediaGenerationTaskCompletion,
+  type MediaGenerationTaskHandle,
 } from "./media-generate-background-shared.js";
 
 function expectCall(mock: unknown, fields: Record<string, unknown>) {
@@ -195,6 +201,31 @@ describe("media generation detachment admission", () => {
     });
     expect(handle?.detach).toBe(detach);
   });
+});
+
+it.each([true, false])("needs a Gateway to start a job for an operator: %s", async (operator) => {
+  const lifecycle = createImageMediaLifecycle();
+  const started = withGatewayToolCallerIdentity(
+    {
+      agentId: "main",
+      sessionKey: "agent:main:media",
+      operatorAuthority: operator
+        ? createTestOperatorAuthority({
+            profileId: "requester",
+            scopes: ["operator.admin"],
+            gatewayAccessGrant: null,
+            modelPolicy: prepareOperatorModelPolicy({ cfg: {}, policy: {} }),
+          })
+        : undefined,
+    },
+    () => lifecycle.createTaskRun({ sessionKey: "agent:main:media", prompt: "proof image" }),
+  );
+  if (operator) {
+    await expect(started).rejects.toThrow("Generation did not start");
+  } else {
+    expect(await started).toMatchObject({ requester: undefined });
+  }
+  expect(detachedTaskRuntimeMocks.createOperation).toHaveBeenCalledTimes(operator ? 0 : 1);
 });
 
 describe("scheduleMediaGenerationTaskCompletion", () => {
@@ -657,6 +688,44 @@ describe("createMediaGenerationTaskLifecycle", () => {
           statusLabel: "completed successfully",
           result: "generated",
           mediaUrls,
+        }),
+      ).resolves.toEqual({ status: outcome });
+    },
+  );
+
+  it.each([
+    { suffix: "before-start", filesSent: true, admitted: false, outcome: "delivered" },
+    { suffix: "during-start", filesSent: true, admitted: true, outcome: "delivered" },
+    { suffix: "files-not-sent", filesSent: false, admitted: true, outcome: "permanent_failure" },
+  ] as const)(
+    "reports a refused reply turn as delivered only after its files were sent: $suffix",
+    async ({ suffix, filesSent, admitted, outcome }) => {
+      const refused = { delivered: false, path: "none", error: "access ended" };
+      const requester: Pick<
+        NonNullable<MediaGenerationTaskHandle["requester"]>,
+        "release" | "runWithRequester"
+      > = {
+        release: () => {},
+        runWithRequester: async (run) => {
+          if (!admitted) {
+            throw new Error("access ended");
+          }
+          return await run();
+        },
+      };
+      subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mockImplementationOnce(
+        async ({ runTurn }: Parameters<typeof deliverSubagentAnnouncement>[0]) =>
+          await runTurn?.(async () => refused as SubagentAnnounceDeliveryResult, filesSent),
+      );
+      await expect(
+        createImageMediaLifecycle().wakeTaskCompletion({
+          handle: imageHandle(suffix, {
+            requester: requester as MediaGenerationTaskHandle["requester"],
+          }),
+          status: "ok",
+          statusLabel: "finished",
+          result: "generated",
+          mediaUrls: ["/tmp/proof.png"],
         }),
       ).resolves.toEqual({ status: outcome });
     },
