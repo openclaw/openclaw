@@ -1,8 +1,11 @@
 import { expect, it, onTestFinished } from "vitest";
+import { assertRunModelAllowed } from "../agents/admitted-run-context.js";
+import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { admitScheduledOccurrence } from "../cron/execution-context-admission.js";
+import { readSignedInRequester } from "../cron/execution-context-registry.js";
 import { RUN_KEY, scheduledTestJob } from "../cron/execution-context-run.test-support.js";
 import { CronService } from "../cron/service.js";
 import { createNoopLogger } from "../cron/service.test-harness.js";
@@ -13,6 +16,7 @@ import {
 } from "../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { resolveOperatorScopedToolDenylist } from "../security/dangerous-tools.js";
 import { runCronHostCommand } from "./cron-host-process.js";
 import { admitCronHostRun } from "./cron-owner-admission.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
@@ -142,6 +146,79 @@ it.each([
           });
         expect((await mintRun(script())).status).toBe("ready");
         expect((await mintRun(script(true))).status).toBe("fail");
+      }
+    });
+  },
+);
+
+it.each([
+  ["signed in", { kind: "gateway" }, true],
+  ["saved without a sign-in", { kind: "gateway", unsigned: true }, false],
+  ["older, without a sign-in", undefined, false],
+] as const)(
+  "uses the owner's role for models, publishing and projects: %s",
+  async (_name, accessSource, signedIn) => {
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const options = { scenario: "minimal", prepareProfileCatalog: true } as const;
+    await withOpenClawTestState(options, async () => {
+      const cfg: OpenClawConfig = {
+        gateway: {
+          roles: {
+            default: "writer",
+            definitions: {
+              writer: {
+                ...role(["operator.write", "operator.cron"]),
+                modelPolicy: { allow: ["openai/allowed"] },
+              },
+            },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const owner = await ensureCanonicalUserProfileForEmail("model-limit@example.test");
+      const job = scheduledTestJob({
+        schedule: { kind: "every", everyMs: 60_000 },
+        payload: agentTurn,
+        ownerProfileId: owner.id,
+        accessSource,
+      });
+      const occurrence = await admitScheduledOccurrence({
+        cfg,
+        job,
+        agentId: "main",
+        trigger: "cron",
+      });
+      const minted = await occurrence.mint({
+        cfg,
+        agentId: "main",
+        runId: "run-1",
+        runSessionKey: RUN_KEY,
+        toolsAllow: ["*"],
+      });
+      try {
+        expect(minted.result.status).toBe("ready");
+        const operationalRunInstance = createOperationalRunInstanceRef("run-1");
+        minted.bind(operationalRunInstance, () => {});
+        const run = { operationalRunInstance };
+        const requester = readSignedInRequester(run);
+        expect(requester?.requesterAccess?.profileId).toBe(signedIn ? owner.id : undefined);
+        expect(resolveOperatorScopedToolDenylist(false, requester?.requesterCeiling)).toEqual(
+          signedIn ? [] : ["session_project"],
+        );
+        const admission = { admittedRunContext: run } as Parameters<
+          typeof assertRunModelAllowed
+        >[0];
+        const use = (model: string) => () =>
+          assertRunModelAllowed(admission, { provider: "openai", model });
+        expect(use("allowed")).not.toThrow();
+        if (signedIn) {
+          expect(use("other")).toThrow("Your operator role cannot use this model");
+        } else {
+          expect(use("other")).not.toThrow();
+        }
+      } finally {
+        minted.release();
+        occurrence.release();
       }
     });
   },

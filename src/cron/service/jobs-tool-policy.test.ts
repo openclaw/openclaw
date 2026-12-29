@@ -166,6 +166,28 @@ it("changes an older automation's sign-in record only for a new owner or an Open
   expect(edited({ profileId: "bob" }, "bob")).toEqual({ kind: "gateway" });
 });
 
+it("records whether the last change to the task came with a sign-in", () => {
+  const save = (unsigned: boolean, previousJob?: CronStoredJob, edit = "return 1") => {
+    const job: CronStoredJob = {
+      ...structuredClone(previousJob ?? toolJob(["read"])),
+      payload: { kind: "script", script: edit, toolsAllow: ["read"] },
+    };
+    applyCronSaver({ job, previousJob, saver: { profileId: "alice", unsigned } });
+    return job;
+  };
+  const signed = save(false);
+  const unsigned = save(true);
+  expect(signed.accessSource).toEqual({ kind: "gateway" });
+  expect(unsigned.accessSource).toEqual({ kind: "gateway", unsigned: true });
+  expect(save(true, signed).accessSource).toEqual({ kind: "gateway" });
+  expect(save(true, signed, "return 2").accessSource).toEqual({ kind: "gateway", unsigned: true });
+  expect(save(false, unsigned, "return 2").accessSource).toEqual({ kind: "gateway" });
+
+  const { accessSource: _accessSource, ...older } = signed;
+  expect(save(true, older, "return 2").accessSource).toBeUndefined();
+  expect(save(false, older, "return 2").accessSource).toEqual({ kind: "gateway" });
+});
+
 it("keeps a guest's automation within the invitation it was saved under", () => {
   const invitation = (
     tools: string[],
