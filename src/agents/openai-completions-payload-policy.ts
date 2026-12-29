@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { isProxy } from "node:util/types";
-import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-body";
 import type { TransportStream } from "@openclaw/ai/transports";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -221,13 +220,10 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     if (!configuredChatTemplateKwargs && !extraBody && !stripStore) {
       return streamFn(model, context, options);
     }
-    // A callback may edit nested settings and return a replacement. Reuse the
-    // same private copy for both passes without mutating the next request.
-    const mutable = hasMutableModelPayloadHook(options?.onPayload);
     const clearsEffort = extraBody?.reasoning_effort === null;
     const bodyOwnsTemplate = extraBody && Object.hasOwn(extraBody, "chat_template_kwargs");
-    const requestBody = extraBody && mutable ? { ...extraBody } : extraBody;
-    if (requestBody && mutable) {
+    const requestBody = extraBody ? { ...extraBody } : undefined;
+    if (requestBody) {
       for (const key of ["thinking", "reasoning", "chat_template_kwargs"]) {
         const setting = asOptionalRecord(requestBody[key]);
         if (setting && isPlainData(setting)) {
@@ -236,8 +232,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       }
     }
     const template = bodyOwnsTemplate ? undefined : configuredChatTemplateKwargs;
-    const requestTemplate =
-      template && mutable && isPlainData(template) ? copySettings(template) : template;
+    const requestTemplate = template && isPlainData(template) ? copySettings(template) : template;
     const localThinking = requestBody?.thinking;
     const requestOptions =
       localThinking !== extraBody?.thinking

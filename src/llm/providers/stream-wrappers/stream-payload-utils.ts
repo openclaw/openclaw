@@ -26,8 +26,6 @@ export function wrapProviderPayloadHook(
 
 export const REASONING_GENERATION_KEYS = ["enabled", "effort", "max_tokens"] as const;
 
-// Plugins compare the configured switch by identity. Keep its request-local
-// counterpart on stream options, never on the provider's wire payload.
 export const requestThinking = Symbol.for("openclaw.requestThinking");
 const copiedEffortClears = Symbol.for("openclaw.copiedEffortClears");
 type CopyObserver = {

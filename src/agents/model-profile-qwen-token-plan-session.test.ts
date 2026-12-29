@@ -438,6 +438,53 @@ it.each([
   },
 );
 
+it.each(["extra_body", "chat_template_kwargs"])(
+  "isolates a provider-installed hook after an explicit clear via %s",
+  async (source) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      provider: "qwen",
+      id: "qwen4-max",
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+      compat: binaryTemplate,
+    });
+    const template = { enable_thinking: true };
+    const settings =
+      source === "extra_body"
+        ? { extra_body: { ...clearEffort, chat_template_kwargs: template } }
+        : { extra_body: clearEffort, chat_template_kwargs: template };
+    const transport = createOpenAICompletionsTransportStreamFn();
+    let edit = true;
+    const providerStream: StreamFn = (model, context, options) =>
+      transport(model, context, {
+        ...options,
+        async onPayload(input, target) {
+          const payload = (await options?.onPayload?.(input, target)) ?? input;
+          assert(payload && typeof payload === "object" && "chat_template_kwargs" in payload);
+          const current = payload.chat_template_kwargs;
+          assert(current && typeof current === "object");
+          if (edit) {
+            Object.assign(current, { enable_thinking: false });
+          }
+          return payload;
+        },
+      });
+    const stream = createOpenAICompletionsPayloadPolicyWrapper(providerStream, [settings]);
+    const completion = captureCompletion(model, "high");
+    expect(await completion.send(stream)).toMatchObject({
+      ...clearEffort,
+      chat_template_kwargs: { enable_thinking: false },
+    });
+    edit = false;
+    expect(template.enable_thinking).toBe(true);
+    expect(await completion.send(stream)).toMatchObject({
+      ...clearEffort,
+      chat_template_kwargs: { enable_thinking: true },
+    });
+  },
+);
+
 it.each([
   { provider: "xiaomi", id: "mimo-v2.5" },
   { provider: "zai", id: "glm-5.2" },
@@ -464,7 +511,10 @@ it.each([
         Object.assign(current, { exclude: true });
         return copy ? { ...input } : undefined;
       });
-      expect(edited).toHaveProperty("thinking.options.note", "edited");
+      expect(edited).toMatchObject({
+        thinking: { type: "disabled", options: { note: "edited" } },
+        reasoning: { exclude: true },
+      });
       expect(thinking).toEqual({ type: "enabled", options: { note: "original" } });
       expect(reasoning.exclude).toBe(false);
       expect(await completion.send(stream)).toEqual(original);
