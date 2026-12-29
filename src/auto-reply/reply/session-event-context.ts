@@ -31,6 +31,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { transferRequesterProfile } from "../requester-profile.js";
+import { bindRequesterProfile } from "../requester-profile.js";
 import type { MsgContext } from "../templating.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { captureSessionEventConfigPolicy } from "./session-event-policy.js";
@@ -44,7 +45,6 @@ import {
   readSessionEventTargetScheduledRequester,
   resolveSessionEventKey,
 } from "./session-event-target.js";
-import { bindRequesterProfile } from "../requester-profile.js";
 import { setChannelSourceTurnId } from "./source-turn-id.js";
 
 function prepareSessionEventInput(text: string, options: SessionEventOptions) {

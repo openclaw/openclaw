@@ -147,16 +147,16 @@ it("saves a new automation with the access its turn is known to have", async () 
   const fixture = createCronFixture(undefined, config);
   await withUnconfirmedTurn(fixture, async (tools) => {
     await tools.invoke(AUTOMATIONS_TOOL_NAME, {
-        action: "add",
-        job: {
-          name: "Unconfirmed cron",
-          enabled: false,
-          schedule: { kind: "every", everyMs: 60_000 },
-          sessionTarget: "current",
-          payload: { kind: "agentTurn", message: "Check status" },
-          delivery: { mode: "none" },
-        },
-      });
+      action: "add",
+      job: {
+        name: "Unconfirmed cron",
+        enabled: false,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "current",
+        payload: { kind: "agentTurn", message: "Check status" },
+        delivery: { mode: "none" },
+      },
+    });
   });
   expect(await fixture.read()).toMatchObject([
     { ownerProfileId: "causal-human", scopeLimit: ["operator.cron"] },
