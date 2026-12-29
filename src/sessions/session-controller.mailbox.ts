@@ -31,6 +31,7 @@ import {
   publishSessionControllerTurn,
   retireSessionControllerInput,
   settleSessionControllerSourceInjectionOrder,
+  wakeSessionControllerMailbox,
 } from "./session-controller.mailbox-source.js";
 import {
   claimSessionControllerTask,
@@ -44,7 +45,11 @@ import {
   findSessionControllerEntry,
   sessionControllers,
 } from "./session-controller.state.js";
-import { rpcSourcesByOwner } from "./session-controller.storage.js";
+import {
+  indexProtocolInput,
+  rpcSourcesByOwner,
+  sessionControllerEntriesByAlias,
+} from "./session-controller.storage.js";
 import { captureSessionTarget, type SessionTarget } from "./session-controller.target.js";
 
 export {
@@ -122,6 +127,12 @@ export function getExistingSessionControllerMailbox(key: string, target?: Sessio
     entry.mailbox ? [entry.mailbox] : [],
   );
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function wakeSessionControllerMailboxes(key: string) {
+  for (const { mailbox } of sessionControllerEntriesByAlias.get(key.trim()) ?? []) {
+    mailbox?.wake();
+  }
 }
 
 export function hasQueuedSessionControllerTurn(key: string, target: SessionTarget): boolean {
@@ -375,6 +386,7 @@ function reserveOrJoinSessionControllerSource(
   };
   bindGatewayContextResolver(input, getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext);
   mailbox.entries.push(input);
+  indexProtocolInput(input);
   notifyGatewayWorkMetricsChanged(mailbox.owner.aliases);
   if (params.policy.mode === "interrupt") {
     mailbox.priority = input;
@@ -394,6 +406,9 @@ function reserveOrJoinSessionControllerSource(
     abort();
   } else {
     signal.addEventListener("abort", abort, { once: true });
+  }
+  if (mailbox.stalled) {
+    wakeSessionControllerMailbox(mailbox);
   }
   return { input, created: true };
 }
@@ -426,6 +441,7 @@ export function adoptSessionControllerSource(
   assertAdoptable();
   input.target = params.target;
   input.protocolRunId = params.protocolRunId;
+  indexProtocolInput(input);
   input.sourceAdapter = params.adapter;
   input.custody.rpcAdopted = true;
   const signals = [params.adapter.signal, params.adapter.authority?.signal].filter(
@@ -574,4 +590,7 @@ export function retargetSessionControllerSource(
     next.priority = input;
   }
   previous.wake();
+  if (next.stalled) {
+    wakeSessionControllerMailbox(next);
+  }
 }

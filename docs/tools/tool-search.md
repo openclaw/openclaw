@@ -41,6 +41,24 @@ Other runtimes:
 
 Client-provided tools can only be found by search.
 
+OpenClaw applies the `web_search` and native Ollama defaults above only while
+`tools.toolSearch` is unset. An explicit `tools.toolSearch` setting takes precedence:
+`true` restores normal deferral, an object applies its mode and selectors, and `false`
+presents admitted tools directly. To keep `web_search` direct with an explicit setting,
+exclude it:
+
+```json
+{
+  "tools": {
+    "toolSearch": {
+      "exclude": [{ "source": "openclaw", "name": "web_search" }]
+    }
+  }
+}
+```
+
+Setting `exclude` also turns off [plugin loading hints](#plugin-tools-that-stay-loaded).
+
 The optional [usage-ranked tool index](/concepts/experimental-features#usage-ranked-tool-index)
 can prioritize frequently and recently used tools in both directories. It is off by
 default and does not rank search results or change permissions.

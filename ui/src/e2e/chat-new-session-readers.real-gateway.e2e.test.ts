@@ -8,6 +8,7 @@ import type {
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
 import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
@@ -72,7 +73,9 @@ suite.define(() => {
             let historyHold: Promise<void> | undefined;
             await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
               const server = socket.connectToServer();
+              const observedFrames = new ControlUiWebSocketFrames();
               socket.onMessage((message) => {
+                observedFrames.sent(message);
                 const frame: GatewayFrame = JSON.parse(String(message));
                 if (frame.type === "req") {
                   if (frame.method === "chat.send") {
@@ -83,13 +86,20 @@ suite.define(() => {
                 server.send(message);
               });
               server.onMessage(async (message) => {
-                const frame: GatewayFrame = JSON.parse(String(message));
-                const request = frame.type === "res" ? pending.get(frame.id) : undefined;
-                if (frame.type === "res" && request) {
-                  responses.push({ method: request.method, response: frame });
-                  if (historyHold && request.method === "sessions.messages.subscribe") {
-                    await historyHold;
+                const observed = observedFrames.received(message);
+                const request = observed?.responseId ? pending.get(observed.responseId) : undefined;
+                const hold =
+                  request?.method === "sessions.messages.subscribe" ? historyHold : undefined;
+                if (observed?.complete) {
+                  const frame: GatewayFrame = JSON.parse(observed.text);
+                  if (frame.type === "res" && request) {
+                    responses.push({ method: request.method, response: frame });
                   }
+                }
+                // Hold every part on the same promise, so a later reply cannot
+                // overtake a partially delivered subscription response.
+                if (hold) {
+                  await hold;
                 }
                 socket.send(message);
               });

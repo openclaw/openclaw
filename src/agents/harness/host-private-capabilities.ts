@@ -1,3 +1,4 @@
+import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type {
   PreparedSessionEntryWorkerRead,
@@ -615,6 +616,60 @@ const scheduledToolProjectionCapabilities = new WeakMap<
     create: AgentHarnessScheduledToolProjectionFactory;
   }>
 >();
+type RecordingClip = Parameters<
+  NonNullable<import("../sessions/tools/read.js").ReadToolOptions["onReadAudio"]>
+>[0];
+const recordingReaders = new WeakMap<
+  AgentHarnessHostCapabilities,
+  { enabled: boolean; remaining: number; take: (marker: object) => RecordingClip | undefined }
+>();
+
+export function createHarnessRecordingReader(assertActive: () => void) {
+  const clips = new WeakMap<object, RecordingClip>();
+  const reader = {
+    enabled: true,
+    remaining: MAX_AUDIO_BYTES,
+    take(marker: object) {
+      assertActive();
+      const clip = clips.get(marker);
+      if (clip) {
+        clips.delete(marker);
+        reader.remaining += clip.data.length;
+      }
+      return clip;
+    },
+  };
+  const capture = (clip: RecordingClip) => {
+    assertActive();
+    if (clip.data.length > reader.remaining) {
+      return {
+        type: "text" as const,
+        text: "Audio omitted: recording limit reached. Read a shorter clip in a new turn.",
+      };
+    }
+    reader.remaining -= clip.data.length;
+    const marker = Object.freeze({
+      type: "text" as const,
+      text: `Audio file (${clip.mimeType}, ${clip.data.length} bytes). Audio omitted on replay; read the file again if needed.`,
+    });
+    clips.set(marker, clip);
+    return marker;
+  };
+  return {
+    capture: Object.assign(capture, {
+      available: () => reader.enabled,
+      remainingBytes: () => reader.remaining,
+    }),
+    bind(host: AgentHarnessHostCapabilities) {
+      recordingReaders.set(host, reader);
+    },
+  };
+}
+
+export function resolveHarnessRecordingReader(host: AgentHarnessHostCapabilities) {
+  return recordingReaders.get(host);
+}
+
 const ttsProvenanceTransferCapabilities = new WeakMap<
   AgentHarnessHostCapabilities,
   Readonly<{ ownerPluginId: string; transfer: AgentHarnessTtsProvenanceTransfer }>

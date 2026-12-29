@@ -660,6 +660,7 @@ export const talkClientHandlers: GatewayRequestHandlers = {
         const result = await controlTalkAgentRun({
           sessionKey: target.canonicalKey,
           runTarget,
+          fromChatWindow: true,
           getToolAuthorityOverlayAsync: () =>
             prepareTalkClientControlAuthority({
               config: context.getRuntimeConfig(),

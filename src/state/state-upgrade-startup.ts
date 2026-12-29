@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { parseConfigJson5 } from "../config/io.read-helpers.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import type { ConfigFileSnapshot } from "../config/types.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
@@ -21,6 +22,7 @@ export async function upgradeStateOnGatewayStart(
   env: NodeJS.ProcessEnv,
   admits: (start: { configExists: boolean; mode: string | undefined }) => boolean,
   deferRecoveryCleanup?: Parameters<typeof upgradeStateDirectory>[0]["deferRecoveryCleanup"],
+  configRepairSource?: ConfigFileSnapshot,
 ): Promise<StateUpgradeResult | undefined> {
   try {
     await measureStateUpgradeStep("replay", () =>
@@ -68,6 +70,7 @@ export async function upgradeStateOnGatewayStart(
           deferRecoveryCleanup,
           skipCorruptAgentStores: !releaseTrial,
           retainedRecoveryIntegrityCheck: "quick",
+          configRepairSource,
         }),
       ),
     );

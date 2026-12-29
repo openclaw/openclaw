@@ -10,7 +10,13 @@ import { getActiveRuntimeWebToolsMetadataFromState } from "../../secrets/runtime
 import { isTtsProviderConfiguredAsync, resolveTtsConfig } from "../../tts/tts.js";
 import { isWebFetchProviderConfigured, listWebFetchProviders } from "../../web-fetch/runtime.js";
 
-export type ProviderSlotPlan = { guidance: string; apply?: (draft: OpenClawConfig) => void };
+export type ProviderSlotPlan = {
+  slot: string;
+  guidance: string;
+  notice?: string;
+  kept?: true;
+  apply?: (draft: OpenClawConfig) => void;
+};
 
 const MEDIA_SLOTS = [
   ["image", "imageGenerationProviders"],
@@ -26,9 +32,11 @@ function displayList(values: readonly string[]): string {
   return values.slice(0, 3).map(displayRef).join(", ") + (values.length > 3 ? ", …" : "");
 }
 
+export const PROVIDER_SLOT_CHANGED = "Provider settings changed during installation.";
+
 export function assertProviderSlotUnchanged(unchanged: boolean): void {
   if (!unchanged) {
-    throw new Error("Provider settings changed during installation.");
+    throw new Error(PROVIDER_SLOT_CHANGED);
   }
 }
 
@@ -44,9 +52,9 @@ export async function planInstalledProviderSlots(params: {
   config: OpenClawConfig;
   pluginId: string;
   metadata: PluginMetadataSnapshot;
-  agentDir?: string;
+  agentDirs?: readonly (string | undefined)[];
 }): Promise<ProviderSlotPlan[]> {
-  const { config, pluginId, agentDir } = params;
+  const { config, pluginId, agentDirs = [undefined] } = params;
   const contracts = params.metadata.byPluginId.get(pluginId)?.contracts;
   if (!contracts || !isInstalledPluginEnabled(params.metadata.index, pluginId, config)) {
     return [];
@@ -61,25 +69,51 @@ export async function planInstalledProviderSlots(params: {
     const path = `agents.defaults.mediaModels.${kind}`;
     const primary = resolveAgentModelPrimaryValue(config.agents?.defaults?.mediaModels?.[kind]);
     if (primary && ids.includes(parseProviderModelRef(primary)?.provider ?? "")) {
-      plans.push({ guidance: `${tool} already defaults to ${displayRef(primary)}.` });
+      plans.push({
+        slot: kind,
+        kept: true,
+        guidance: `${tool} already defaults to ${displayRef(primary)}.`,
+      });
       continue;
     }
     const providers = listPluginProviders(key, config, ids);
-    const [ready] = await resolveCapabilityModelCandidatesAsync({
-      cfg: config,
-      modelConfig: undefined,
-      parseModelRef: parseGenerationModelRef,
-      agentDir,
-      listProviders: () => providers,
-    });
+    const [first = [], ...rest] = await Promise.all(
+      agentDirs.map((agentDir) =>
+        resolveCapabilityModelCandidatesAsync({
+          cfg: config,
+          modelConfig: undefined,
+          parseModelRef: parseGenerationModelRef,
+          agentDir,
+          listProviders: () => providers,
+        }),
+      ),
+    );
+    const ready = first.find((candidate) =>
+      rest.every((list) =>
+        list.some(
+          (other) => other.provider === candidate.provider && other.model === candidate.model,
+        ),
+      ),
+    );
+    if (!ready && [first, ...rest].some((list) => list.length)) {
+      plans.push({
+        slot: kind,
+        guidance: `${tool} provider ${displayList(ids)} is not ready for every agent. ${path} is unchanged.`,
+        notice: `${tool} was not changed because ${displayList(ids)} is not ready for every agent. To use it, finish its setup for each agent, then set ${path}.`,
+      });
+      continue;
+    }
     if (!ready) {
       plans.push({
+        slot: kind,
         guidance: `${tool} provider ${displayList(ids)} needs setup before it can be the default. ${path} is unchanged.`,
+        notice: `${tool} was not changed because ${displayList(ids)} needs setup. Finish the plugin's setup, then set ${path}.`,
       });
       continue;
     }
     const ref = `${ready.provider}/${ready.model}`;
     plans.push({
+      slot: kind,
       guidance: primary
         ? `${tool} now defaults to ${displayRef(ref)} instead of ${displayRef(primary)}. To switch back, set the ${path} primary to ${displayRef(primary)}.`
         : `${tool} now defaults to ${displayRef(ref)} (${path}).`,
@@ -98,7 +132,11 @@ export async function planInstalledProviderSlots(params: {
     const overrides =
       "Preferences or personas can still override it; /tts status shows the effective setting.";
     if (current && ids.includes(current)) {
-      plans.push({ guidance: `Text-to-speech already uses ${displayRef(current)}.` });
+      plans.push({
+        slot: "speech",
+        kept: true,
+        guidance: `Text-to-speech already uses ${displayRef(current)}.`,
+      });
     } else {
       const tts = resolveTtsConfig(config);
       const providers = listPluginProviders("speechProviders", config, ids);
@@ -109,6 +147,7 @@ export async function planInstalledProviderSlots(params: {
       plans.push(
         next
           ? {
+              slot: "speech",
               guidance: current
                 ? `Text-to-speech now uses ${displayRef(next)} instead of ${displayRef(current)}. To switch back, set tts.provider to ${displayRef(current)}. ${overrides}`
                 : `Text-to-speech now uses ${displayRef(next)} (tts.provider). ${overrides}`,
@@ -119,7 +158,9 @@ export async function planInstalledProviderSlots(params: {
               },
             }
           : {
+              slot: "speech",
               guidance: `Text-to-speech provider ${displayList(ids)} needs setup before it can be the default. tts.provider is unchanged.`,
+              notice: `Text-to-speech was not changed because ${displayList(ids)} needs setup. Finish the plugin's setup, then set tts.provider.`,
             },
       );
     }
@@ -133,18 +174,25 @@ export async function planInstalledProviderSlots(params: {
         provider.pluginId === pluginId && isWebFetchProviderConfigured({ provider, config }),
     );
     if (fetch?.enabled === false) {
-      plans.push({ guidance: "web_fetch is disabled. Leave it off." });
+      plans.push({ slot: "fetch", guidance: "web_fetch is disabled. Leave it off." });
     } else if (current && ids.includes(current.trim().toLowerCase())) {
-      plans.push({ guidance: `web_fetch already falls back to ${displayRef(current)}.` });
+      plans.push({
+        slot: "fetch",
+        kept: true,
+        guidance: `web_fetch already falls back to ${displayRef(current)}.`,
+      });
     } else if (!ready) {
       plans.push({
+        slot: "fetch",
         guidance: `web_fetch provider ${displayList(ids)} needs setup before it can be the fallback. tools.web.fetch.provider is unchanged.`,
+        notice: `web_fetch was not changed because ${displayList(ids)} needs setup. Finish the plugin's setup, then set tools.web.fetch.provider.`,
       });
     } else {
       const runtime = getActiveRuntimeWebToolsMetadataFromState()?.fetch;
       const detected =
         runtime?.providerSource === "auto-detect" ? runtime.selectedProvider : undefined;
       plans.push({
+        slot: "fetch",
         guidance: current
           ? `web_fetch now falls back to ${displayRef(ready.id)} instead of ${displayRef(current)}. To switch back, set tools.web.fetch.provider to ${displayRef(current)}.`
           : detected && detected !== ready.id

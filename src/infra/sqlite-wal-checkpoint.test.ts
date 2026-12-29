@@ -155,13 +155,18 @@ it("recycles an oversized completed WAL during admitted periodic maintenance wit
 
 it("keeps a completed checkpoint successful when file-size observation fails", () => {
   const onCheckpointError = vi.fn();
-  const { writer, maintenance } = fixture({ onCheckpointError }, {});
+  const { writer, maintenance, databasePath } = fixture({ onCheckpointError }, {});
   writer.exec("CREATE TABLE events (value TEXT); INSERT INTO events VALUES ('committed');");
   const failure = new Error("file-size observation unavailable");
-  vi.spyOn(fs, "statSync").mockImplementationOnce(() => {
-    throw failure;
+  const stat = fs.statSync;
+  const observation = vi.spyOn(fs, "statSync").mockImplementation((pathname, options) => {
+    if (pathname === databasePath && options === undefined) {
+      throw failure;
+    }
+    return stat(pathname, options);
   });
   expect(maintenance.checkpoint()).toBe(true);
+  observation.mockRestore();
   expect(maintenance.health).toMatchObject({
     state: "complete",
     warning: false,

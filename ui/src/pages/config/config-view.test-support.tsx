@@ -153,6 +153,7 @@ export const baseProps = () => ({
   hiddenSessionCatalogIds: new Set<string>(),
   hiddenSessionCatalogLabels: { read: () => new Map<string, string>(), scope: null },
   setSessionCatalogHidden: vi.fn(),
+  openGitHubLinksExternally: false,
   openLinksExternally: false,
   lobsterPetVisits: true,
   lobsterPetSounds: false,

@@ -132,16 +132,24 @@ Connect. The preflight validates group ownership and external-testing status,
 and required beta contact and review information before archiving. It does not capture store screenshots, stage listing metadata, select
 an App Store build, or submit a public App Store version for App Review.
 
-The planner allocates builds within the current gateway's TestFlight train using
-Apple's upload history, independently of whether an App Store draft is editable.
-It preserves pending beta reviews and defers a new same-train upload while one
-is pending. An unchanged source SHA is skipped only when its build is awaiting
+Apple reviews the first external build of each version. Later builds of an approved
+version normally reach testers without another review. The planner therefore keeps
+uploading to the newest approved version without a pending review until its App Store release closes it, even
+when the root package version is newer. The app and TestFlight show that approved
+version; the build number and Git commit identify the source.
+
+When an App Store release will close the approved version, the planner submits one
+build of the current gateway version for beta review. It continues with the approved
+version while that review is pending. If no approved version remains open, the planner
+defers uploads until Apple approves the version already in review. An unchanged source SHA is skipped only when its build is awaiting
 review or available to testers and the group, notes, and automatic notification
 settings are verified. Each skip or deferral records its reason in
-`testflight-result.json`.
+`testflight-result.json` and shows a warning on the workflow run.
 
-If the same source already has a build selected by the App Store draft, is ready
-for beta submission, and has no beta notes, TestFlight reuses it. The attempt saves
+If the planned version already has a build from the same source that is selected by
+the App Store draft, is ready for beta submission, and has no beta notes, TestFlight
+reuses it. An approved older version instead gets its own build, which skips that
+review. The attempt saves
 a TestFlight plan and new beta notes, then stages that exact build without another
 archive or upload. Builds with existing beta notes require their saved recovery
 artifacts so a partial distribution cannot silently regenerate its notes.

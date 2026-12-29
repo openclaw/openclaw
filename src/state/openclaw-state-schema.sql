@@ -1762,9 +1762,6 @@ CREATE INDEX IF NOT EXISTS idx_meeting_transcript_sessions_started
 CREATE INDEX IF NOT EXISTS idx_meeting_transcript_sessions_chronology
   ON meeting_transcript_sessions(started_at_ms DESC, session_id ASC, started_at ASC);
 
-CREATE INDEX IF NOT EXISTS idx_meeting_transcript_sessions_id
-  ON meeting_transcript_sessions(session_id, started_at DESC);
-
 CREATE INDEX IF NOT EXISTS idx_meeting_transcript_sessions_slug
   ON meeting_transcript_sessions(session_slug, started_at DESC);
 

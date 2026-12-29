@@ -298,6 +298,7 @@ export async function prepareResult(
   opts: UpdateCommandOptions,
   reportHints: {
     nextAction?: string;
+    printedWarning?: string;
     record?: UpdateRunRecord;
     readHistory?: boolean;
   } = {},
@@ -354,7 +355,9 @@ export async function prepareResult(
       ),
     );
     for (const warning of updateRunWarningMessages(summary.steps)) {
-      defaultRuntime.log(`Warning: ${warning}`);
+      if (warning !== reportHints.printedWarning) {
+        defaultRuntime.log(`Warning: ${warning}`);
+      }
     }
     for (const owed of reportedRun ? listUpdateOwedSteps(reportedRun) : []) {
       defaultRuntime.log(`Warning: ${formatUpdateOwedStep(owed)}`);

@@ -398,6 +398,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
           provider,
           modelId,
           profileIds: params.profileCandidates.filter((id): id is string => Boolean(id)),
+          authAliasLookupParams: { config: params.config, workspaceDir: params.workspaceDir },
         })
       : failoverParams.error instanceof Error
         ? failoverParams.error
@@ -506,7 +507,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
         authorization.assertCurrent();
       }
       applyPreparedRuntimeRequestOverrides(runtimeModel, preparedAuth);
-      if (preparedAuth?.apiKey) {
+      if (preparedAuth?.apiKey && preparedAuth.exchanged !== false) {
         clearRuntimeAuthRefreshTimer();
         params.authStorage.setRuntimeApiKey(runtimeModel.provider, preparedAuth.apiKey);
         state.runtimeAuthState = {

@@ -5,6 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { resolveMobileBuildEnv } from "./lib/ios-mobilebuildmcp.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
@@ -20,9 +21,11 @@ const { values } = parseArgs({
     },
   },
 });
+const mobileBuildEnv = resolveMobileBuildEnv();
 const profile = values.profile;
 const app = path.resolve(values.app);
 let createdUdid: string | undefined;
+let setupCode = "";
 
 function fail(message: string): never {
   if (createdUdid) {
@@ -32,15 +35,49 @@ function fail(message: string): never {
   process.exit(1);
 }
 
+function stepError(text: string): string | undefined {
+  try {
+    const output: unknown = JSON.parse(text);
+    if (
+      output &&
+      typeof output === "object" &&
+      "error" in output &&
+      typeof output.error === "string"
+    ) {
+      return output.error.trim().split("\n")[0];
+    }
+  } catch {
+    return text.match(/^(?:❌ |Error: )(.+)$/m)?.[1];
+  }
+  return undefined;
+}
+
 function run(command: string, args: string[], step?: string): string {
   const result = spawnSync(command, args, {
     cwd: repoRoot,
+    env: command === "mobilebuildmcp" ? mobileBuildEnv : undefined,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
   if (result.error || result.status !== 0) {
-    const detail = step ? ` at ${step}` : `:\n${result.stderr || result.stdout || result.error}`;
-    fail(`${command} ${args.slice(0, 2).join(" ")} failed${detail}`);
+    let detail: string | undefined = result.stderr || result.stdout;
+    if (step) {
+      detail =
+        command === "node"
+          ? result.stderr?.trim().split("\n")[0]
+          : stepError(result.stdout ?? "") || stepError(result.stderr ?? "");
+    }
+    const cause = result.error?.message || detail || `exit ${result.status ?? result.signal}`;
+    const safeCause = setupCode ? cause.replaceAll(setupCode, "[redacted]") : cause;
+    const prefix =
+      mobileBuildEnv === process.env ? "" : 'TMPDIR="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" ';
+    const recovery =
+      command === "mobilebuildmcp" && safeCause.startsWith("Daemon auto-start failed")
+        ? `\nTry: ${prefix}mobilebuildmcp daemon start`
+        : "";
+    fail(
+      `${command} ${args.slice(0, 2).join(" ")} failed${step ? ` at ${step}` : ""}: ${safeCause}${recovery}`,
+    );
   }
   return result.stdout;
 }
@@ -109,12 +146,10 @@ if (!(await waitForGateway(port))) {
       `node scripts/run-node.mjs --profile ${profile} gateway --bind loopback`,
   );
 }
-const setupCode = openclaw(
-  ["qr", "--setup-code-only", "--url", `ws://127.0.0.1:${port}`],
-  "setup code",
-)
-  .split("\n")
-  .at(-1);
+setupCode =
+  openclaw(["qr", "--setup-code-only", "--url", `ws://127.0.0.1:${port}`], "setup code")
+    .split("\n")
+    .at(-1) ?? "";
 if (!setupCode) {
   fail(`could not create a setup code for profile ${profile}.`);
 }

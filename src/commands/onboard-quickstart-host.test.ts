@@ -318,6 +318,22 @@ it("npx foreground summary formats both background and reopen commands", async (
   );
 });
 
+it.each(["durable", "npx"] as const)(
+  "%s foreground summary preserves explicit default profile in install hint",
+  async (kind) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "default");
+    const cli = kind === "npx" ? `npx openclaw@${VERSION}` : "openclaw";
+    const log = await captureSummary({
+      kind,
+      tuiCommand: cli,
+      dashboardCommand: `${cli} dashboard`,
+    });
+    expect(log).toHaveBeenCalledWith(
+      `To keep the Gateway running in the background later: ${cli} --profile default gateway install`,
+    );
+  },
+);
+
 it.each([
   [
     "durable",

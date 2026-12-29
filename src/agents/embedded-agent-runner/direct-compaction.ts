@@ -53,8 +53,6 @@ export async function compactEmbeddedAgentSessionDirectOnce(
         throw err;
       }
       return preparation.value.fail(formatErrorMessage(err), err);
-    } finally {
-      cleanup?.restoreSkillEnvironment();
     }
   };
   void trackOwner(async () => {

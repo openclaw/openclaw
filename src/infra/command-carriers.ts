@@ -270,14 +270,14 @@ function resolveEnvCarriedArgv(argv: string[], depth = 0): string[] | null {
   return parsed ? (parsed.splitArgv ?? argv.slice(parsed.commandIndex)) : null;
 }
 
-function resolveCommandBuiltinCarriedArgv(argv: string[]): string[] | null {
-  for (let index = 1; index < argv.length; index += 1) {
+export function resolveCommandBuiltinTargetIndex(argv: string[], from: number): number | null {
+  for (let index = from + 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (token === "--") {
-      return argv.slice(index + 1);
+      return index + 1;
     }
     if (!token.startsWith("-")) {
-      return argv.slice(index);
+      return index;
     }
     const normalized = parseInlineOptionToken(token).name;
     if (!COMMAND_EXECUTING_OPTIONS.has(normalized)) {
@@ -287,7 +287,7 @@ function resolveCommandBuiltinCarriedArgv(argv: string[]): string[] | null {
   return null;
 }
 
-function resolveOptionCarrierArgv(argv: string[]): string[] | null {
+export function resolveOptionCarrier(argv: string[]) {
   const executable = normalizeExecutableToken(argv[0] ?? "");
   const profile: readonly [ReadonlySet<string>, ReadonlySet<string>, ReadonlySet<string>?] | null =
     executable === "sudo"
@@ -301,12 +301,15 @@ function resolveOptionCarrierArgv(argv: string[]): string[] | null {
     return null;
   }
   const [standaloneOptions, optionsWithValue, nonExecutingOptions] = profile;
+  let clearsEnvironment = false;
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (token === "--" || !token.startsWith("-")) {
       const commandArgv = argv.slice(token === "--" ? index + 1 : index);
       if (executable !== "sudo") {
-        return executable === "exec" || commandArgv.length > 0 ? commandArgv : null;
+        return executable === "exec" || commandArgv.length > 0
+          ? { argv: commandArgv, clearsEnvironment }
+          : null;
       }
       let assignmentIndex = 0;
       while (
@@ -315,7 +318,9 @@ function resolveOptionCarrierArgv(argv: string[]): string[] | null {
       ) {
         assignmentIndex += 1;
       }
-      return assignmentIndex < commandArgv.length ? commandArgv.slice(assignmentIndex) : null;
+      return assignmentIndex < commandArgv.length
+        ? { argv: commandArgv.slice(assignmentIndex), clearsEnvironment }
+        : null;
     }
     const option = parseCarrierOptionToken(
       token,
@@ -326,6 +331,7 @@ function resolveOptionCarrierArgv(argv: string[]): string[] | null {
     if (!option) {
       return null;
     }
+    clearsEnvironment ||= executable === "exec" && option.some((entry) => entry.name === "-c");
     if (option.some((entry) => optionsWithValue.has(entry.name) && !entry.hasInlineValue)) {
       index += 1;
     }
@@ -339,12 +345,14 @@ export function resolveCarrierCommandArgv(argv: string[]): string[] | null {
     case "env":
       return resolveEnvCarriedArgv(argv);
     case "command":
-    case "builtin":
-      return resolveCommandBuiltinCarriedArgv(argv);
+    case "builtin": {
+      const index = resolveCommandBuiltinTargetIndex(argv, 0);
+      return index === null ? null : argv.slice(index);
+    }
     case "sudo":
     case "doas":
     case "exec":
-      return resolveOptionCarrierArgv(argv);
+      return resolveOptionCarrier(argv)?.argv ?? null;
     default:
       return null;
   }

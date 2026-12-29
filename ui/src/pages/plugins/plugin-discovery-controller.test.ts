@@ -295,7 +295,7 @@ it("counts only settled manual searches across refresh, filters and connection i
     items: [entry(1)],
     nextCursor: "unsupported-search-page",
   }));
-  await discovery.select({ intent: "official", category: null });
+  await discovery.select({ intent: "trending", category: null });
   request.mockClear();
   discovery.updateQuery("m");
   expect(read().intent).toBe("all");
@@ -328,7 +328,7 @@ it("counts only settled manual searches across refresh, filters and connection i
   await discovery.refresh();
   await discovery.select({ intent: "all", category: "memory" });
   await vi.advanceTimersByTimeAsync(0);
-  await discovery.select({ intent: "official", category: null });
+  await discovery.select({ intent: "trending", category: null });
   await vi.advanceTimersByTimeAsync(0);
   await settleQuery(discovery, "");
   for (const [, params] of request.mock.calls) {
@@ -348,6 +348,35 @@ it("counts only settled manual searches across refresh, filters and connection i
   discovery.disconnect();
   await vi.advanceTimersByTimeAsync(250);
   expect(request).not.toHaveBeenCalled();
+});
+
+it("keeps the Official filter and its category while searching", async () => {
+  vi.useFakeTimers();
+  const { discovery, request, read } = setup([], async () => ({ items: [entry(1)] }));
+  await discovery.select({ intent: "official", category: "web", capabilities: "web-fetch" });
+  request.mockClear();
+
+  await settleQuery(discovery, "reader");
+
+  expect(read()).toMatchObject({ intent: "official", category: "web", capabilities: "web-fetch" });
+  expect(request).toHaveBeenCalledExactlyOnceWith(
+    "plugins.catalog.browse",
+    {
+      intent: "official",
+      category: "web",
+      capabilities: "web-fetch",
+      query: "reader",
+      pageSize: 100,
+      searchSource: "openclaw-control-ui",
+    },
+    expect.anything(),
+  );
+
+  await discovery.select({ intent: "official", category: "web" });
+  request.mockClear();
+  await settleQuery(discovery, "readers");
+  expect(read()).toMatchObject({ intent: "official", category: "web" });
+  expect(request.mock.lastCall?.[1]).toMatchObject({ intent: "official", category: "web" });
 });
 
 it("restores the loaded overview immediately when clearing search and retires late results", async () => {
@@ -472,6 +501,25 @@ it("keeps capability and category filters when searching", async () => {
     searchSource: "openclaw-control-ui",
     pageSize: 100,
   });
+});
+
+it("keeps Official category pins ahead of downloads across pages", async () => {
+  const pin = entry(1, { official: true, categoryRanks: { web: 0 }, downloads: 1 });
+  const popular = entry(2, { official: true, downloads: 100 });
+  const more = entry(3, { official: true, downloads: 200 });
+  const { discovery, read, request } = setup([
+    { items: [popular, pin], nextCursor: "curated-next" },
+    { items: [more] },
+  ]);
+  await discovery.select({ intent: "official", category: "web" });
+  expect(read().result?.items).toEqual([pin, popular]);
+  await discovery.loadMore();
+  expect(request.mock.lastCall?.[1]).toMatchObject({
+    intent: "official",
+    category: "web",
+    cursor: "curated-next",
+  });
+  expect(read().result?.items).toEqual([pin, more, popular]);
 });
 
 it("loads bounded pages only on expansion and preserves category pin ordering", async () => {

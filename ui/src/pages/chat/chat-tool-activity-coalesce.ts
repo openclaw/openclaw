@@ -566,29 +566,40 @@ export function coalesceToolActivityMessages(
       return;
     }
     const inputs: unknown[] = [turnKey];
+    const others: ChatItem[] = [];
     let owner: object | undefined;
     for (const item of turn) {
-      const message = item.kind === "message" ? asRecord(item.message) : null;
-      if (item.kind !== "message" || !message || message["__openclawToolStreamLive"] === true) {
+      inputs.push(item.kind);
+      if (item.kind !== "message") {
+        others.push(item);
+        continue;
+      }
+      const message = asRecord(item.message);
+      if (!message || message["__openclawToolStreamLive"] === true) {
         result.push(...coalesceTurn(turn, turnKey));
         return;
       }
       owner ??= message;
-      inputs.push(item.kind, item.key, message, item.startsTurn);
+      inputs.push(item.key, message, item.startsTurn);
       inputs.push(message.content);
       if (Array.isArray(message.content)) {
         inputs.push(...message.content);
       }
     }
-    const cached = turnsByOwner.get(owner!);
+    if (!owner) {
+      result.push(...turn);
+      return;
+    }
+    const cached = turnsByOwner.get(owner);
     const entry =
       cached?.inputs.length === inputs.length &&
       inputs.every((input, index) => input === cached.inputs[index])
         ? cached
         : { inputs, items: coalesceTurn(turn, turnKey).map((item) => Object.assign({}, item)) };
-    turnsByOwner.set(owner!, entry);
+    turnsByOwner.set(owner, entry);
+    let other = 0;
     for (const item of entry.items) {
-      result.push({ ...item });
+      result.push(item.kind === "message" ? { ...item } : others[other++]!);
     }
   };
   let turn: ChatItem[] = [];
@@ -627,7 +638,7 @@ export function carryMovedDisclosures(
     explicit: boolean,
   ) => void,
 ): void {
-  if (!previous) {
+  if (!previous || [...previous.keys()].every((id) => current.has(id))) {
     return;
   }
   const { expanded, explicit } = state;

@@ -633,7 +633,14 @@ export async function prepareNodeHostRuntime(params?: {
                 signal: controller.signal,
                 pluginCommandIo,
                 localMcp,
-                flushPluginCommandIo: framedIo?.drain,
+                ...(framedIo && progress
+                  ? {
+                      flushPluginCommandIo: async () => {
+                        await framedIo.drain();
+                        await progress.flush();
+                      },
+                    }
+                  : {}),
                 canReportAbortedFailure: (error) =>
                   controller.signal.aborted &&
                   error === active.framedFailure &&
@@ -719,8 +726,11 @@ export async function prepareNodeHostRuntime(params?: {
         localAgentSessionConfig: () =>
           resolvePluginNodeHost().readsLocalAgentSessions ? config : undefined,
         resumeAfterUpdate: updatePause.resumeAfterUpdate,
-        updateGatewayConnection(connection?: typeof gatewayConnection) {
+        updateGatewayConnection(connection?: NodeWorkerTransferGateway & { bootId?: string }) {
           gatewayConnection = connection;
+          if (connection && workerWorkspace) {
+            workerWorkspace.quiescence.gatewayBootId = connection.bootId;
+          }
         },
         close(): Promise<void> {
           if (closePromise) {

@@ -165,6 +165,49 @@ describe("whole-archive credential relocation", () => {
     );
   });
 
+  it("binds restored credentials when the restore target is reached through a symlink", async () => {
+    await withOpenClawTestState(
+      { layout: "split", scenario: "external-service", label: "credential-alias-restore" },
+      async (state) => {
+        const identity = createIdentity(state.env, 23);
+        const sharedPath = state.statePath("state", "openclaw.sqlite");
+        fs.mkdirSync(path.dirname(sharedPath), { recursive: true, mode: 0o700 });
+        {
+          using source = openNodeSqliteDatabase(sharedPath);
+          runSqliteImmediateTransactionSync(source, () => {
+            executeCanonicalStateSchema(source, { includeVersionLazyAdditiveTables: true });
+            writeCurrentStateSchemaMetadata(source, 23);
+            bindFreshClientCredentialStore(source, { path: sharedPath, env: state.env });
+          });
+        }
+        const archive = await createBackupArchive({
+          output: state.path("alias.tar.gz"),
+          includeWorkspace: false,
+        });
+        fs.mkdirSync(state.path("real"), { mode: 0o700 });
+        fs.symlinkSync(state.path("real"), state.path("alias"));
+        const target = path.join(state.path("alias"), "restored");
+        await backupRestoreCommand(createTestRuntime(), {
+          archive: archive.archivePath,
+          target,
+        });
+        const restoredStateDir = path.join(
+          target,
+          buildBackupArchivePath(archive.archiveRoot, state.stateDir),
+        );
+        expect(
+          runClientCredentialOperation(
+            { ...state.env, OPENCLAW_STATE_DIR: restoredStateDir },
+            { kind: "identity.read", identity_key: "primary" },
+          ),
+        ).toMatchObject({
+          kind: "identity",
+          identity: { device_id: identity.deviceId, private_key_pem: identity.privateKeyPem },
+        });
+      },
+    );
+  });
+
   it.each([false, true])(
     "keeps old exports fenced and rebinds local companions without PostgreSQL contact (companion=%s)",
     async (companion) => {

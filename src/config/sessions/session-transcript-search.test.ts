@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -32,6 +33,7 @@ import {
 import { createSessionTranscriptFtsInserter } from "./session-transcript-fts.js";
 import {
   listSessionsNeedingTranscriptIndexReconcile,
+  markSessionTranscriptIndexDirtyInTransaction,
   SYNC_REBUILD_MAX_BYTES,
 } from "./session-transcript-index.js";
 import {
@@ -46,7 +48,7 @@ import {
   searchSessionTranscriptsFiltered,
   searchSessionTranscriptsReadOnlySync,
 } from "./session-transcript-search.worker.js";
-import { messageEvent } from "./transcript-message.test-support.js";
+import { messageEvent, timedMessageEvent } from "./transcript-message.test-support.js";
 
 vi.mock("../config.js", async () => ({
   ...(await vi.importActual<typeof import("../config.js")>("../config.js")),
@@ -150,6 +152,7 @@ describe("searchSessionTranscripts", () => {
           { type: "text", text: "Found the marker beside beta.toml in 西東京市." },
           { type: "text", text: "An unrelated visit to 大阪府庁." },
           { type: "text", text: "明日はＪＲ東日本の運行を確認します" },
+          { type: "text", text: `${"context ".repeat(80)}İ🚉\u0000生成ａｉ活用の事例です` },
         ],
       },
     });
@@ -160,6 +163,12 @@ describe("searchSessionTranscripts", () => {
       ["東京 阪府", [1, 2]],
       ["parser 東京 阪府", [0, 1, 2]],
       ["ＪＲ東日本", [3]],
+      ["ｊＲ東日本", [3]],
+      ["ＡＩ活用", [4]],
+      ["Ａｉ活用", [4]],
+      ["ａｉ活用", [4]],
+      ["ＡＩ活用 ｊＲ東日本", [3, 4]],
+      ["ＡＩ活用 ｊＲ大阪", undefined],
     ] as const) {
       const { hits } = searchSessionTranscripts({
         ...scope,
@@ -167,7 +176,10 @@ describe("searchSessionTranscripts", () => {
         match: "prefix",
         includeMatchLines: true,
       });
-      expect(hits[0]?.matchLines).toEqual(expected);
+      expect(hits.map((hit) => hit.matchLines)).toEqual(expected ? [expected] : []);
+      if (expected && query.includes("活用")) {
+        expect(hits[0]?.snippet).toContain("İ🚉 生成ａｉ活用の事例です");
+      }
     }
   });
 
@@ -237,6 +249,47 @@ describe("searchSessionTranscripts", () => {
     ]);
   });
 
+  it.each(["경비정산", "レポート", "café"])(
+    "finds %s in either Unicode form when the query is decomposed",
+    async (word) => {
+      const decomposed = word.normalize("NFD");
+      await appendUserMessage("composed", "agent:main:main", `Please review ${word}.pdf`);
+      await appendUserMessage("decomposed", "agent:main:other", `Saved ${decomposed}.pdf`);
+      const sessions = async (query: string) =>
+        (await searchSessionTranscriptsAsync({ agentId: "main", env: env(), query })).hits
+          .map((hit) => hit.sessionId)
+          .toSorted();
+      expect(await sessions(decomposed)).toEqual(["composed", "decomposed"]);
+      expect(await sessions(word)).toContain("composed");
+    },
+  );
+
+  it.each([
+    { name: "word", before: "", after: " 확인" },
+    { name: "interior", before: "내일", after: "합니다" },
+  ])(
+    "marks lines with either Unicode form of a decomposed $name query",
+    async ({ before, after }) => {
+      const composed = `${before}경비정산${after}`;
+      const scope = transcriptScope("lines", "agent:main:lines");
+      await appendTranscriptMessage(scope, {
+        message: {
+          role: "assistant",
+          content: [
+            { type: "text", text: composed.normalize("NFD") },
+            { type: "text", text: `${composed} ${composed}` },
+          ],
+        },
+      });
+      const { hits } = searchSessionTranscripts({
+        ...scope,
+        query: "경비정산".normalize("NFD"),
+        includeMatchLines: true,
+      });
+      expect(hits.map((hit) => hit.matchLines)).toEqual([[0, 1]]);
+    },
+  );
+
   it("keeps word matching and session filters when retrying CJK searches", async () => {
     await appendUserMessage("false-positive", "agent:main:main", "明天开会议 scattered");
     await appendUserMessage("match", "agent:main:other", "明天开会议 cat");
@@ -267,16 +320,22 @@ describe("searchSessionTranscripts", () => {
       }
       await appendTranscriptMessage(
         { agentId, env: env(), sessionId: "session-1", sessionKey, storePath },
-        { message: { role: "user", content: [{ type: "text", text: "readonly search needle" }] } },
+        {
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "readonly search needle 生成ａｉ活用の事例です" }],
+          },
+        },
       );
       const databasePath = storePath ?? resolveOpenClawAgentSqlitePath({ agentId, env: env() });
       await closeOpenClawAgentDatabasesAsync();
       closeOpenClawAgentDatabasesForTest();
 
-      expect(
-        searchSessionTranscriptsReadOnlySync({ agentId, env: env(), query: "needle", storePath })
-          .hits,
-      ).toEqual([expect.objectContaining({ sessionKey, sessionId: "session-1" })]);
+      for (const query of ["needle", "ＡＩ活用"]) {
+        expect(
+          searchSessionTranscriptsReadOnlySync({ agentId, env: env(), query, storePath }).hits,
+        ).toEqual([expect.objectContaining({ sessionKey, sessionId: "session-1" })]);
+      }
       expect(isOpenClawAgentDatabaseOpen(databasePath)).toBe(false);
     },
   );
@@ -499,6 +558,7 @@ describe("searchSessionTranscripts", () => {
     try {
       for (const options of [
         { limit: 3 },
+        { limit: 3, recentWindow: true },
         { limit: 25 },
         { limit: 25, order: "recent" },
         { limit: 3, sessionId: "permitted", role: "assistant" },
@@ -765,20 +825,52 @@ describe("searchSessionTranscripts", () => {
     });
   });
 
-  it("ranks and scans only the newest window of visible transcript rows", async () => {
-    const filler = "routine status update ".repeat(40);
+  it("applies one recent window to both Unicode forms of a decomposed query", async () => {
+    const word = "경비정산";
     await replaceTranscriptEvents(transcriptScope("archive", "agent:main:archive"), [
-      messageEvent("best", null, {
+      timedMessageEvent("composed", null, 1720000000000, {
         role: "user",
-        content: [{ type: "text", text: "needle needle 明天开会" }],
+        content: [{ type: "text", text: `older ${word} report` }],
       }),
     ] as unknown as TranscriptEvent[]);
     await replaceTranscriptEvents(
       transcriptScope("recent", "agent:main:recent"),
       Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
-        messageEvent(`m${index}`, index === 0 ? null : `m${index - 1}`, {
+        timedMessageEvent(`m${index}`, index === 0 ? null : `m${index - 1}`, 1720000000001, {
           role: "user",
-          content: [{ type: "text", text: `${filler} needle ${index}` }],
+          content: [{ type: "text", text: `newer ${word.normalize("NFD")} report ${index}` }],
+        }),
+      ) as unknown as TranscriptEvent[],
+    );
+    await waitForSearchReconcile("report");
+    const sessionKeys = ["agent:main:archive", "agent:main:recent"];
+
+    const result = search(word.normalize("NFD"), { limit: 25, sessionKeys, recentWindow: true });
+    expect(result.hits).toHaveLength(25);
+    expect(new Set(result.hits.map((hit) => hit.sessionKey))).toEqual(
+      new Set(["agent:main:recent"]),
+    );
+    expect(result.truncated).toBe(true);
+    expect(
+      search(word.normalize("NFD"), { sessionKeys: ["agent:main:archive"], recentWindow: true })
+        .hits,
+    ).toEqual([expect.objectContaining({ messageId: "composed" })]);
+  });
+
+  it("ranks and scans only the newest window of visible transcript rows", async () => {
+    const filler = "routine status update ".repeat(40);
+    await replaceTranscriptEvents(transcriptScope("archive", "agent:main:archive"), [
+      timedMessageEvent("best", null, 1720000000000, {
+        role: "user",
+        content: [{ type: "text", text: "needle needle 明天开会 京都駅 事前予約" }],
+      }),
+    ] as unknown as TranscriptEvent[]);
+    await replaceTranscriptEvents(
+      transcriptScope("recent", "agent:main:recent"),
+      Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
+        timedMessageEvent(`m${index}`, index === 0 ? null : `m${index - 1}`, 1720000000000, {
+          role: "user",
+          content: [{ type: "text", text: `${filler} needle 京都駅で 予約 ${index}` }],
         }),
       ) as unknown as TranscriptEvent[],
     );
@@ -794,9 +886,16 @@ describe("searchSessionTranscripts", () => {
       search("needl", { match: "prefix", sessionKeys: ["agent:main:archive"], recentWindow }).hits,
     ).toEqual([expect.objectContaining({ messageId: "best" })]);
 
-    const substring = search("开会", { sessionKeys, recentWindow });
+    const substring = search("开会", {
+      sessionKeys: [...sessionKeys, "agent:main:empty"],
+      recentWindow,
+    });
     expect(substring.hits).toEqual([]);
     expect(substring.truncated).toBe(true);
+    expect(substring.metadataSessionKeys?.toSorted()).toEqual([
+      "agent:main:archive",
+      "agent:main:recent",
+    ]);
     expect(search("开会", { sessionKeys: ["agent:main:archive"], recentWindow }).hits).toEqual([
       expect.objectContaining({ messageId: "best" }),
     ]);
@@ -810,18 +909,62 @@ describe("searchSessionTranscripts", () => {
     expect(search("needle 开会", { sessionKeys, recentWindow })).toEqual(
       expect.objectContaining({ hits: [], truncated: true }),
     );
+    const refined = search("京都駅 予約", { match: "prefix", limit: 1, sessionKeys, recentWindow });
+    expect(refined.hits[0]?.sessionKey).toBe("agent:main:recent");
+  });
+
+  it("keeps other matching chats visible when one chat repeats the term", async () => {
+    await replaceTranscriptEvents(transcriptScope("quiet", "agent:main:quiet"), [
+      messageEvent("quiet-hit", null, {
+        role: "user",
+        content: [
+          { type: "text", text: "please review ticket 741826 before the 明天开会 sync later" },
+        ],
+      }),
+    ] as unknown as TranscriptEvent[]);
+    await replaceTranscriptEvents(
+      transcriptScope("busy", "agent:main:busy"),
+      Array.from({ length: 30 }, (_, index) =>
+        messageEvent(`busy-${index}`, index === 0 ? null : `busy-${index - 1}`, {
+          role: "user",
+          content: [{ type: "text", text: `741826 明天开会 ${index}` }],
+        }),
+      ) as unknown as TranscriptEvent[],
+    );
+    await waitForSearchReconcile("741826");
+    const sessionKeys = ["agent:main:quiet", "agent:main:busy"];
+
+    for (const query of ["741826", "开会"]) {
+      const result = search(query, { match: "prefix", limit: 25, sessionKeys, recentWindow: true });
+      expect(result.hits).toHaveLength(25);
+      expect(result.truncated).toBe(true);
+      expect(result.hits.filter((hit) => hit.sessionKey === "agent:main:quiet")).toHaveLength(1);
+      expect(result.hits.map((hit) => hit.score)).toEqual(
+        result.hits.map((hit) => hit.score).toSorted((a, b) => b - a),
+      );
+    }
   });
 
   it("reaches an older substring match through an indexed word in the same conversation", async () => {
     await replaceTranscriptEvents(transcriptScope("chat", "agent:main:chat"), [
       messageEvent("best", null, {
         role: "user",
-        content: [{ type: "text", text: "projectalpha 明天开会" }],
+        content: [{ type: "text", text: "projectalpha 明天开会 京都駅 明日の切符を予約しました" }],
       }),
-      ...Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
+      ...Array.from({ length: 2 * SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
         messageEvent(`m${index}`, index === 0 ? "best" : `m${index - 1}`, {
           role: "user",
-          content: [{ type: "text", text: `routine status update ${index}` }],
+          content: [
+            {
+              type: "text",
+              text:
+                index === 0
+                  ? "京都駅で切符を予約しました"
+                  : index === SESSION_SEARCH_SCAN_WINDOW
+                    ? "京都駅で切符を 予約"
+                    : `予約 ${index}`,
+            },
+          ],
         }),
       ),
     ] as unknown as TranscriptEvent[]);
@@ -838,6 +981,26 @@ describe("searchSessionTranscripts", () => {
     expect(search("projectalpha 开会", { recentWindow }).hits).toEqual([
       expect.objectContaining({ messageId: "best" }),
     ]);
+    const refined = search("京都駅 予約", { match: "prefix", sessionKeys, recentWindow });
+    expect(refined.hits.map((hit) => hit.messageId).toSorted()).toEqual([
+      "best",
+      "m0",
+      `m${SESSION_SEARCH_SCAN_WINDOW}`,
+    ]);
+    for (const [query, maxLookups] of [
+      ["予約 予約 予約 京都駅 予約", 3],
+      ["予約 京都駅 明日 切符 駅 しました", 5],
+    ] as const) {
+      const reads = observeSqliteReadSql(StatementSync.prototype);
+      try {
+        const result = search(query, { match: "prefix", sessionKeys, recentWindow });
+        expect(result.hits.map((hit) => hit.messageId)).toContain("best");
+        const lookups = reads.queries.filter((sql) => /\bmatch\b/i.test(sql));
+        expect(lookups.length).toBeLessThanOrEqual(maxLookups);
+      } finally {
+        reads.restore();
+      }
+    }
   });
 
   it("rejects empty and oversized queries", () => {
@@ -908,6 +1071,10 @@ describe("searchSessionTranscripts", () => {
         content: [{ type: "text", text: "abandoned branch" }],
       }),
     ] as unknown as TranscriptEvent[]);
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, scope.sessionId),
+      { agentId: "main", env: env() },
+    );
     await appendTranscriptEvent(scope, {
       type: "leaf",
       id: "leaf-large",

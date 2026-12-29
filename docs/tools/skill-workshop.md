@@ -17,7 +17,8 @@ Learned skills are for recurring tasks. Facts about people or the world belong i
 [memory](/concepts/memory). Knowledge about one codebase belongs in that repository's docs or
 `AGENTS.md`.
 
-Learned skills belong to one agent. Skill allowlists do not hide them. To hide one, archive it.
+Learned skills belong to one agent. Skill allowlists and the per-session
+**Skills** switches do not hide them. To hide one, archive it.
 
 Skill Workshop is a bundled plugin and is on by default. To turn it off, set
 `plugins.entries.skill-workshop.enabled: false`. Learned skills then stop loading. A `plugins.allow`

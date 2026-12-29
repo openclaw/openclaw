@@ -2,10 +2,6 @@ import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Duplex } from "node:stream";
 import type { WebSocketServer } from "ws";
 import { getRuntimeConfig } from "../config/io.js";
-import {
-  createDiagnosticTraceContext,
-  runWithDiagnosticTraceContext,
-} from "../infra/diagnostic-trace-context.js";
 import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { isGatewaySuspendControlAvailable } from "../infra/gateway-suspend-coordinator.js";
 import { runHttpConnectionRequest } from "../infra/http-request-lifecycle.js";
@@ -18,7 +14,10 @@ import {
   NODE_DESKTOP_ATTACH_PATH,
   NODE_PORTAL_ATTACH_PATH,
 } from "../shared/node-desktop-stream.js";
-import { rejectWebSocketUpgrade } from "../shared/websocket-upgrade-reject.js";
+import {
+  markWebSocketUpgradeAccepted,
+  rejectWebSocketUpgrade,
+} from "../shared/websocket-upgrade-reject.js";
 import { AUTH_RATE_LIMIT_SCOPE_WORKER_ADMISSION, type AuthRateLimiter } from "./auth-rate-limit.js";
 import type { GatewayAuthResult, ResolvedGatewayAuth } from "./auth.js";
 import type { NodeDesktopStreamBroker } from "./desktop/node-stream-broker.js";
@@ -48,6 +47,7 @@ import {
   shouldEnforceDefaultPluginGatewayAuth,
   type ResolvePluginNodeCapabilityRoute,
 } from "./server-http-plugin-auth.js";
+import { runWithGatewayHttpTrace } from "./server-http-trace.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { rejectGatewayUpgradeServiceUnavailable } from "./server/http-work-admission.js";
 import type { PluginHttpUpgradeHandler } from "./server/plugins-http.js";
@@ -141,6 +141,7 @@ function handleBudgetedGatewayWebSocketUpgrade(params: {
       delete req.headers["sec-websocket-extensions"];
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
+      markWebSocketUpgradeAccepted(socket);
       const ingressSocket = ws as GatewayIngressWebSocket;
       ingressSocket["__openclawPreauthBudgetKey"] = preauthBudgetKey;
       params.prepareSocket?.(ingressSocket);
@@ -444,11 +445,7 @@ export function attachGatewayUpgradeHandler(opts: {
         throw new Error("gateway websocket upgrade failed");
       }
     };
-    await runHttpConnectionRequest(
-      req,
-      () => runWithDiagnosticTraceContext(createDiagnosticTraceContext(), handleUpgrade),
-      "upgrade",
-    ).catch((err: unknown) => {
+    const rejectFailedUpgrade = (err: unknown) => {
       const remoteAddress = (socket as { remoteAddress?: string }).remoteAddress ?? "unknown";
       const errorMessage = err instanceof Error ? err.message : String(err);
       log?.warn(`ws upgrade error from ${remoteAddress}: ${errorMessage}`);
@@ -456,7 +453,13 @@ export function attachGatewayUpgradeHandler(opts: {
         status: 503,
         headers: { "Cache-Control": "no-store", "Retry-After": "1" },
       });
-    });
+    };
+    await runHttpConnectionRequest(
+      req,
+      () =>
+        runWithGatewayHttpTrace(req, "upgrade", () => handleUpgrade().catch(rejectFailedUpgrade)),
+      "upgrade",
+    ).catch(rejectFailedUpgrade);
   };
   opts.httpServer.on("upgrade", (req, socket, head) => {
     void handle(req, socket, head);

@@ -3,6 +3,7 @@ import type { Static } from "typebox";
 import {
   acknowledgeInternalToolResult,
   attachInternalToolResultAcknowledgement,
+  attachInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
@@ -169,6 +170,10 @@ function resetPollRetrySuggestion(sessionId: string): void {
   } catch {}
 }
 
+function processStatus(session: ProcessSession) {
+  return isConfirmedRequestedStop(session) ? "completed" : (session.terminalStatus ?? "running");
+}
+
 function finishedSessionDetails(sessionId: string, finished: ProcessSession) {
   return {
     status:
@@ -291,6 +296,15 @@ export async function awaitRunJob(
   };
 }
 
+function processOutputResult(
+  session: Pick<ProcessSession, "mcpTask"> | undefined,
+  text: string,
+  details: Record<string, unknown>,
+): AgentToolResult<unknown> {
+  const result = textResult(text, details);
+  return session?.mcpTask ? attachInternalToolResultContentSource(result, "network") : result;
+}
+
 function finishedProcessResult(
   finished: ProcessSession,
   reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey"> | undefined,
@@ -298,7 +312,11 @@ function finishedProcessResult(
 ): AgentToolResult<unknown> {
   const { text, details, acknowledge } = collectFinishedProcess(finished, reader, pollScope);
   return attachInternalToolResultAcknowledgement(
-    textResult(text, { ...details, output: text, aggregated: finished.aggregated }),
+    processOutputResult(finished, text, {
+      ...details,
+      output: text,
+      aggregated: finished.aggregated,
+    }),
     acknowledge,
   );
 }
@@ -327,6 +345,42 @@ function assertSupportedProcessParams(args: unknown): void {
   if (isRecord(args) && Object.hasOwn(args, "timeoutMs")) {
     throw new ToolInputError('process parameter "timeoutMs" is unsupported; use "timeout" instead');
   }
+}
+
+async function findProcessesByShortId(
+  shortId: string,
+  scope: ReturnType<typeof createProcessToolScope>,
+  agentId: string | undefined,
+  assertCallerCurrent: () => void,
+): Promise<ProcessSession[]> {
+  const named = () =>
+    [...listRunningSessions(), ...listFinishedSessions()]
+      .filter((record) => record.id.startsWith(`${shortId}:`))
+      .toSorted(compareProcessSessionStartOrder);
+  const candidates = named();
+  const own = candidates.filter((record) => scope.isInScope(record));
+  if (
+    !candidates.some(
+      (record) => record.scopeKey && record.agentId === agentId && !own.includes(record),
+    )
+  ) {
+    return own;
+  }
+  try {
+    await scope.resolveAncestorScopes();
+    return named().filter((record) => scope.isInScope(record));
+  } catch {
+    assertCallerCurrent();
+    return own;
+  }
+}
+
+function shortProcessIdMessage(shortId: string, matches: readonly ProcessSession[]): string {
+  const commands = matches.map(
+    (record) =>
+      `${record.id} (${deriveSessionName(record.command) ?? "unnamed command"}), ${processStatus(record)}`,
+  );
+  return `${shortId} is not a full session ID. Matching command${matches.length > 1 ? "s" : ""}: ${commands.join("; ")}. Check that it is the one you mean, then retry with the full ID.`;
 }
 
 export function createProcessTool(
@@ -401,7 +455,7 @@ export function createProcessTool(
             Object.assign(
               {
                 sessionId: s.id,
-                status: isConfirmedRequestedStop(s) ? "completed" : (s.terminalStatus ?? "running"),
+                status: processStatus(s),
                 startedAt: s.startedAt,
                 runtimeMs: (s.endedAt ?? Date.now()) - s.startedAt,
                 cwd: s.cwd,
@@ -413,9 +467,7 @@ export function createProcessTool(
               s.endedAt !== undefined
                 ? {
                     ...finishedSessionDetails(s.id, s),
-                    status: isConfirmedRequestedStop(s)
-                      ? "completed"
-                      : (s.terminalStatus ?? "running"),
+                    status: processStatus(s),
                     endedAt: s.endedAt,
                   }
                 : Object.assign({ pid: s.pid ?? undefined }, describeRunningSession(s)),
@@ -442,10 +494,13 @@ export function createProcessTool(
         const followUp = sessions.some((s) => "followUp" in s)
           ? `\n\n${EXEC_MANUAL_COLLECTION_FOLLOW_UP}`
           : "";
-        return textResult((lines.join("\n") || "No running or recent sessions.") + followUp, {
-          status: "completed",
-          sessions,
-        });
+        return processOutputResult(
+          [...listRunningSessions(), ...listFinishedSessions()].find(
+            (record) => record.mcpTask && isInScope(record),
+          ),
+          (lines.join("\n") || "No running or recent sessions.") + followUp,
+          { status: "completed", sessions },
+        );
       }
 
       if (!params.sessionId) {
@@ -468,7 +523,17 @@ export function createProcessTool(
       const selected = session ?? finished;
       if (!selected) {
         resetPollRetrySuggestion(sessionId);
-        return failText(missingProcessMessage(sessionId));
+        const matches = await findProcessesByShortId(
+          sessionId,
+          scope,
+          defaults?.agentId,
+          assertCallerCurrent,
+        );
+        return failText(
+          matches.length > 0
+            ? shortProcessIdMessage(sessionId, matches)
+            : missingProcessMessage(sessionId),
+        );
       }
       if (selected.scopeKey && selected.agentId === defaults?.agentId && !isInScope(selected)) {
         await scope.resolveAncestorScopes();
@@ -562,7 +627,7 @@ export function createProcessTool(
               `\n\nProcess still running.${exitWakeHint}`) +
             (runtime.followUp ? `\n\n${runtime.followUp}` : "");
           return attachInternalToolResultAcknowledgement(
-            textResult(text, {
+            processOutputResult(scopedSession, text, {
               status: "running",
               sessionId,
               output: text,
@@ -604,7 +669,7 @@ export function createProcessTool(
               buildInputWaitHint(runtime.waitingForInput) +
               (runtime.followUp ? `\n\n${runtime.followUp}` : "")
             : appendExecTimeoutRetryGuidance(text, record.exitReason);
-          const result = textResult(output, {
+          const result = processOutputResult(record, output, {
             ...(runtime
               ? {
                   status: record.exited ? "completed" : "running",
@@ -620,11 +685,15 @@ export function createProcessTool(
             totalChars,
             truncated: record.truncated,
           });
-          return ended
-            ? attachInternalToolResultAcknowledgement(result, () =>
-                acknowledgeNotifyOnExitFrom(record, defaults),
-              )
-            : result;
+          if (!ended) {
+            return result;
+          }
+          const acknowledged = attachInternalToolResultAcknowledgement(result, () =>
+            acknowledgeNotifyOnExitFrom(record, defaults),
+          );
+          return record.finalizing
+            ? acknowledged
+            : markShellPollResult(acknowledged, record, toolCallId);
         }
 
         case "write":

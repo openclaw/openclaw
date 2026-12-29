@@ -2,6 +2,8 @@ import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
 import { StartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { encodePairingSetupCode } from "../../pairing/setup-code-payload.js";
+import { createProgramContext } from "../program/context.js";
+import { setProgramContext } from "../program/program-context.js";
 import { registerNodeCli } from "./register.js";
 
 const pairPin = "ab".repeat(32),
@@ -115,6 +117,20 @@ it.each([
   );
 });
 
+it("passes the shell's pre-.env CA to node install", async () => {
+  const program = new Command().exitOverride();
+  program.configureOutput({ writeErr: () => undefined, writeOut: () => undefined });
+  setProgramContext(
+    program,
+    createProgramContext({ runtimeRecoveryEnv: { NODE_EXTRA_CA_CERTS: "./shell-ca.pem" } }),
+  );
+  registerNodeCli(program);
+  await program.parseAsync(["node", "install"], { from: "user" });
+  expect(mocks.runNodeDaemonInstall).toHaveBeenLastCalledWith(
+    expect.objectContaining({ shellExtraCaCerts: "./shell-ca.pem" }),
+  );
+});
+
 it("rejects empty command ids instead of silently widening the surface", async () => {
   await expect(run("run --commands fixture.list,")).rejects.toThrow("non-empty command ids");
   expect(mocks.runNodeHost).not.toHaveBeenCalled();
@@ -180,6 +196,8 @@ it.each([
     "--no-tls cannot be combined with --tls-fingerprint",
   ],
   [["--tls-fingerprint", "sha256:abc123"], expect.stringContaining("Invalid TLS fingerprint")],
+  [["--pair", ""], "Invalid pairing setup code or URL."],
+  [["--pair-if-needed", ""], "Invalid pairing setup code or URL."],
   [["--pair", expiredCode], "Pairing setup code has expired."],
 ] as const)("rejects invalid connection flags %j before starting the host", async (args, error) => {
   await run("run", ...args);

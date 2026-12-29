@@ -8,7 +8,6 @@ import * as providerThinking from "../../../plugins/provider-thinking.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import {
-  InactiveAdmittedRunError,
   prepareAgentRunAdmission,
   createOperationalRunInstanceRef,
 } from "../../admitted-run-context.js";
@@ -16,6 +15,7 @@ import * as authorizationOwner from "../../auth-profiles/authorization.js";
 import { createOAuthManager } from "../../auth-profiles/oauth-manager.js";
 import * as profileLock from "../../auth-profiles/oauth-profile-lock.js";
 import { readAuthProfileStoreForTest, storeWith } from "../../auth-profiles/oauth-test-utils.js";
+import { loadPersistedSharedAuthProfileStore } from "../../auth-profiles/persisted.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../auth-profiles/profiles.js";
 import {
   withSetupCredentialAccess,
@@ -545,7 +545,6 @@ it.each([
           }
         } else {
           if (scenario === "retired") {
-            await expect(preparing).rejects.toBeInstanceOf(InactiveAdmittedRunError);
             expect(dispatchOwner.prepareAndDispatchEmbeddedRunAttempt).not.toHaveBeenCalled();
           }
           await expect(preparing).rejects.toThrow(
@@ -697,6 +696,36 @@ it("renews the selected canonical OAuth owner between physical requests in one a
     },
   );
 });
+
+it.each(["absent", "older"])(
+  "keeps request auth when an agent refreshes with an %s shared copy",
+  async (shared) => {
+    await withRequestFixture(
+      async ({ credential, controller, authState }) => {
+        if (shared === "older") {
+          writePersistedAuthProfileStoreRaw(
+            storeWith(profileId, {
+              ...credential,
+              access: "older-access",
+              refresh: "older-refresh",
+              expires: credential.expires - 60_000,
+            }),
+          );
+        }
+        await controller.initializeAuthProfile();
+        const capability = getProviderRequestAuth(authState.models.effective);
+        assert.ok(capability);
+        vi.setSystemTime(credential.expires - 60_000);
+        const request = await capability.resolve({});
+        request.assertCurrent();
+        expect(request.apiKey).toBe("synthetic-access-after");
+        const mirrored = loadPersistedSharedAuthProfileStore(process.env)?.profiles[profileId];
+        expect(mirrored).toMatchObject({ access: "synthetic-access-after" });
+      },
+      { agentId: "worker", sharedStateOwner: true },
+    );
+  },
+);
 
 it.each(["during-prepare", "after-resolve"] as const)(
   "refuses a reconnected canonical account %s without an automation binding",

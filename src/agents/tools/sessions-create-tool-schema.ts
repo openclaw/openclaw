@@ -19,18 +19,11 @@ export const SessionsCreateToolSchema = Type.Object(
         description: "Destination agent. Default: the requesting agent.",
       }),
     ),
-    cwd: Type.Optional(
-      Type.String({
-        minLength: 1,
-        description:
-          "Absolute Gateway working directory, subject to existing workspace permissions. Omitted uses destination defaults.",
-      }),
-    ),
     projectId: Type.Optional(
       Type.String({
         minLength: 1,
         description:
-          "Registered project ID from session_project list. The session works in its own new worktree of that project. Omit cwd.",
+          "Registered project ID from session_project list. The session works in its own new worktree of that project. Omitted uses destination defaults.",
       }),
     ),
     group: SessionsCreateParamsSchema.properties.category,

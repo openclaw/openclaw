@@ -213,6 +213,15 @@ export default {
     viewReplacement: "View replacement →",
     viewOriginal: "View original assertion",
     versions: "Versions",
+    restore: {
+      action: "Restore",
+      title: "Restore the {date} version?",
+      changed:
+        "Nothing was restored because this page just changed. Close this, then restore again to see what’s different now.",
+      failed: "Couldn’t restore this version. {reason}",
+      tooLong:
+        "Nothing was restored because this version is too long: {size} characters, and this page can have {limit}. Ask your agent to bring back only the parts you need.",
+    },
     correctionReason: "Correction reason: {reason}",
     notesChanged: "This record changed. Reopen it before reading more notes.",
     readMore: "Read more notes",
@@ -310,8 +319,6 @@ export default {
     notRecorded: "Not recorded",
     noCheckpoint: "No Git checkpoint recorded for this revision.",
     historyEntry: "Revision {revision} · {date} · {provenance}",
-    noHistory: "No saved history recorded.",
-    historyLimit: "Showing the latest 10 revisions.",
   },
   timeline: {
     loading: "Loading timeline…",

@@ -1,4 +1,4 @@
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { formatPluginPackagingRuntimeOutputRecoveryHint } from "../cli/config-recovery-hints.js";
 import { isJsonOutputModeActive } from "../cli/json-output-mode.js";
 import { exitCliAfterOutput } from "../cli/one-shot-exit.js";
@@ -84,9 +84,9 @@ async function validateConfigFileSnapshot(
         ? "Resolve the read error shown above, then retry."
         : isPluginPackagingRuntimeOutputInvalidConfigSnapshot(snapshot)
           ? `Fix: ${formatPluginPackagingRuntimeOutputRecoveryHint()}`
-          : `Fix: ${formatCliCommand("openclaw doctor --fix")}`,
+          : `Fix: ${formatRecoveryCommand("openclaw doctor --fix")}`,
     );
-    runtime.error(`Inspect: ${formatCliCommand("openclaw config validate")}`);
+    runtime.error(`Inspect: ${formatRecoveryCommand("openclaw config validate")}`);
     runtime.exit(1);
     return null;
   }

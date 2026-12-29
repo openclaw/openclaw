@@ -69,6 +69,7 @@ import type { HumanMentionAccess } from "./components/chat-composer-mention-menu
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
 import { retireChatPrivateDisplay } from "./history-merge.ts";
+import { rememberLinkFaviconSlots } from "./link-favicon-loader.ts";
 import { reconcileChatRunLifecycle, replayPendingChatAbort } from "./run-lifecycle.ts";
 import { cancelChatScroll } from "./scroll.ts";
 import {
@@ -233,13 +234,14 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     );
     const overlays = this.context.overlays;
     const snapshot = overlays?.snapshot;
-    const inlineApproval = visible
+    const { inlineApproval, hasOwnApproval } = visible
       ? currentInlineSessionApproval(state, agentId, snapshot?.approvalQueue, matchesConversation)
-      : null;
+      : { inlineApproval: null, hasOwnApproval: false };
     return {
       gatewayQuestionPrompts: this.questionProjection.prompts,
       gatewayQuestionSources: this.questionProjection.sources,
       inlineApproval,
+      hasOwnApproval,
       participantApproval: visible
         ? currentParticipantSessionApproval(
             state,
@@ -265,8 +267,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
           : undefined,
       onApprovalDecision:
         overlays && visible
-          ? (approvalId: string, decision: ExecApprovalDecision, ...note: [string?]) =>
-              overlays.decideApproval(decision, approvalId, inlineApproval ?? undefined, ...note)
+          ? (approvalId: string, decision: ExecApprovalDecision) =>
+              overlays.decideApproval(decision, approvalId, inlineApproval ?? undefined)
           : undefined,
     };
   }
@@ -293,6 +295,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     state.embedSandboxMode = config.embedSandboxMode;
     state.allowExternalEmbedUrls = config.allowExternalEmbedUrls;
     state.automaticallyFetchFavicons = config.automaticallyFetchFavicons;
+    state.linkFaviconSlots = rememberLinkFaviconSlots(config, state.resourceBasePath);
   }
 
   protected applyGatewaySnapshot(snapshot: ApplicationGatewaySnapshot) {
@@ -305,6 +308,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     const pairingOwnerChanged =
       this.pairingPresentationOwner !== undefined &&
       this.pairingPresentationOwner !== presentationOwner;
+    if (pairingOwnerChanged && this.sessionSnapshotStore) {
+      return;
+    }
     this.pairingPresentationOwner = presentationOwner;
     const readsAvailable = isGatewayAvailable(snapshot);
     const readsResumed = readsAvailable && !this.gatewayReadsAvailable;
@@ -418,6 +424,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
         state.guardianNotices = [];
         state.pendingHistoryNotice = null;
         state.chatContextHandoff = null;
+        state.chatRunContinuation = null;
         state.providerPolicyNotice = null;
         this.resetSessionPullRequests();
         this.resetOlderMessagesViewport();

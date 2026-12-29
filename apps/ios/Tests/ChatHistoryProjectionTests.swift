@@ -138,7 +138,17 @@ final class ChatHistoryProjectionTests: XCTestCase {
         let long = String(repeating: "Trail ", count: 600)
         XCTAssertEqual(
             ChatUserMessageDisclosurePolicy.forwardedPreview(long),
-            ChatUserMessageDisclosurePolicy.collapsedPreview(long))
+            String(long.prefix(700)).trimmingCharacters(in: .whitespaces))
+    }
+
+    func testLongUserMessageKeepsTheTextOfItsLastVisibleLine() {
+        XCTAssertNil(ChatUserMessageDisclosurePolicy.collapsedPreview(String(repeating: "a", count: 700)))
+        let long = String(repeating: "Trail ", count: 200) + "end"
+        XCTAssertEqual(ChatUserMessageDisclosurePolicy.collapsedPreview(long), long)
+        let list = (1...30).map { "- Stop \($0)" }
+        XCTAssertEqual(
+            ChatUserMessageDisclosurePolicy.collapsedPreview(list.joined(separator: "\n")),
+            list.prefix(13).joined(separator: "\n"))
     }
 
     func testWorkReplyClassificationPreservesVisibleText() {
@@ -397,6 +407,61 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertFalse(ChatHistoricalTextRowInputs.accepts(edited))
     }
 
+    func testReturningToCLIRunKeepsSavedNotesOutOfLiveReply() async throws {
+        let history = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
+        {"sessionKey":"main","messages":[
+          {"role":"user","content":"Check the trip"},
+          {"role":"assistant","content":[{"type":"text","text":"Checking trains. "}],
+           "__openclaw":{"runId":"route","importedFrom":"claude-cli"}},
+          {"role":"assistant","content":[{"type":"toolCall","id":"map","name":"read"}]},
+          {"role":"assistant","content":"Reading the map","__openclaw":{"runId":"route","importedFrom":"claude-cli"}}
+        ],"inFlightRun":{"runId":"route","text":"","textFromMessage":[1,3]}}
+        """#.utf8))
+        let text = "Checking trains. \n\nReading the map\n\nArriving at noon"
+        let decoded = await OpenClawChatViewModel.decodeMessages(history.messages ?? [])
+        enum HistoryArrival: CaseIterable { case cached, beforeReply, afterReply, afterTools, partialCache }
+        for arrival in HistoryArrival.allCases {
+            let model = self.model()
+            defer { model.detachTransport() }
+            if arrival == .cached { model.paintCachedTranscript(decoded, session: model.currentSessionSnapshot()) }
+            if arrival == .partialCache {
+                model.paintCachedTranscript(Array(decoded.prefix(2)), session: model.currentSessionSnapshot())
+            }
+            let request = model.beginHistoryRequest()
+            if arrival == .beforeReply {
+                model.applyInFlightRunSnapshot(history, for: request)
+            } else {
+                model.handleTransportEvent(.chat(.init(
+                    runId: "route", sessionKey: "main", state: "delta",
+                    message: .init(["role": "assistant", "content": text]), errorMessage: nil)))
+                if arrival == .cached { XCTAssertEqual(model.streamingAssistantText, "Arriving at noon") }
+            }
+            model.handleTransportEvent(.agent(.init(runId: "route", seq: 5, stream: "assistant", ts: 5, data: [
+                "itemId": .init("cli-assistant:route"), "text": .init(text),
+            ])))
+            if arrival == .afterTools || arrival == .partialCache {
+                model.handleTransportEvent(.agent(.init(runId: "route", seq: 6, stream: "tool", ts: 6, data: [
+                    "phase": .init("start"), "name": .init("read"), "toolCallId": .init("schedule"),
+                ])))
+                model.handleTransportEvent(.agent(.init(runId: "route", seq: 7, stream: "assistant", ts: 7, data: [
+                    "itemId": .init("cli-assistant:route"), "text": .init(text + "\n\nChecking fares"),
+                ])))
+                model.handleTransportEvent(.agent(.init(runId: "route", seq: 8, stream: "tool", ts: 8, data: [
+                    "phase": .init("start"), "name": .init("read"), "toolCallId": .init("fares"),
+                ])))
+                XCTAssertTrue(model.applyHistoryPayload(
+                    history, for: request, preservingOptimisticLocalMessages: false, decodedMessages: decoded))
+                XCTAssertEqual(
+                    model.transcriptMessages.filter { $0.role == "assistant" }.map(\.rawText).filter { !$0.isEmpty },
+                    ["Checking trains.", "Reading the map", "Arriving at noon", "Checking fares"])
+                continue
+            }
+            if arrival == .afterReply { model.applyInFlightRunSnapshot(history, for: request) }
+            model.flushPendingStreamingAssistantDisplay()
+            XCTAssertEqual(model.displayedStreamingAssistantText, "Arriving at noon")
+        }
+    }
+
     func testStreamingWordsStayInTailUntilToolSealsNarration() throws {
         let model = self.model()
         defer { model.detachTransport() }
@@ -473,6 +538,109 @@ final class ChatHistoryProjectionTests: XCTestCase {
         let answer = try XCTUnwrap(history.last)
         XCTAssertEqual(transcript.rows.map(\.id), [request.id, move.id, work.id, answer.id])
         XCTAssertEqual(transcript.toolItems(in: work.messages, live: []).count, 8)
+    }
+
+    func testToolsGroupAfterNarrationWhenANestedTurnEndsWithoutAReply() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Check the trail map.","__openclaw":{"runId":"r",
+           "senderIdentity":{"type":"profile","id":"alex"},"senderName":"Alex"}},
+          {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
+           "__openclaw":{"id":"narration","runId":"r"},"content":[
+            {"type":"text","text":"I’ll stop the watcher first."},
+            {"type":"thinking","thinking":"The map may be stale."},
+            {"type":"toolCall","id":"stop","name":"process","arguments":{"action":"kill","sessionId":"sample"}},
+            {"type":"toolCall","id":"wait","name":"exec","arguments":{"command":"sleep 1"}}]},
+          {"role":"toolResult","toolCallId":"stop","toolName":"process","content":"Stopped","__openclaw":{"runId":"r"}},
+          {"role":"toolResult","toolCallId":"wait","toolName":"exec","content":"Done","__openclaw":{"runId":"r"}},
+          {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
+           "__openclaw":{"runId":"r"},"content":[
+            {"type":"thinking","thinking":""},{"type":"text","text":"<think>List the sections.</think>"},
+            {"type":"toolCall","id":"view","name":"exec","arguments":{"command":"ls"}}]},
+          {"role":"toolResult","toolCallId":"view","toolName":"exec","content":"Done","__openclaw":{"runId":"r"}},
+          {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
+           "__openclaw":{"runId":"r"},"content":[
+            {"type":"toolCall","id":"outer","name":"dispatch_action","arguments":{"id":"sessions_send"}}]},
+          {"role":"custom","customType":"openclaw.nested-tool.v1","display":true,"__openclaw":{"runId":"r"},"content":[
+            {"type":"toolCall","id":"send","name":"sessions_send","parentToolCallId":"outer",
+             "arguments":{"message":"Checked"}},
+            {"type":"toolResult","toolCallId":"send","toolName":"sessions_send","parentToolCallId":"outer",
+             "isError":false,"content":[{"type":"text","text":"Sent"}]}]},
+          {"role":"toolResult","toolCallId":"outer","toolName":"dispatch_action","content":"Sent",
+           "__openclaw":{"runId":"r"}},
+          {"role":"assistant","provider":"anthropic","model":"sample","stopReason":"toolUse",
+           "__openclaw":{"runId":"r"},"content":[
+            {"type":"toolCall","id":"card","name":"progress_card","arguments":{"markdown":"Checked"}}]},
+          {"role":"toolResult","toolCallId":"card","toolName":"progress_card","content":"Saved",
+           "__openclaw":{"runId":"r"}},
+          {"role":"user","content":"Is it ready?","__openclaw":{"runId":"next","replyToId":"narration",
+           "replyToPreview":{"text":"I’ll stop the watcher first.","senderLabel":"Assistant"},
+           "senderIdentity":{"type":"profile","id":"blair"},"senderName":"Blair"}}
+        ]
+        """#.utf8))
+        model.replaceMessages(history.flatMap(\.ingestedMessages))
+
+        let transcript = self.checked(self.inputs(model))
+        XCTAssertEqual(transcript.rows.map { row in
+            row.workMessage.map { ChatMessageVisibleText.visibleText(in: $0) } ?? "[activity]"
+        }, ["Check the trail map.", "I’ll stop the watcher first.", "[activity]", "Is it ready?"])
+        let narration = try XCTUnwrap(transcript.rows.dropFirst().first?.workMessage)
+        XCTAssertEqual(
+            transcript.replyLines[narration.presentationID],
+            ChatReplyLine(name: "Alex", targetID: transcript.rows.first?.workMessage?.presentationID))
+        let question = try XCTUnwrap(transcript.rows.last?.workMessage)
+        let original = try XCTUnwrap(transcript.replyLines[question.presentationID]?.targetID)
+        XCTAssertEqual(
+            ChatReplyAttribution.displayedRow(for: original, in: transcript.rows), narration.presentationID)
+        guard case let .completedWork(work)? = transcript.rows.dropFirst(2).first else {
+            return XCTFail("Expected one activity group after the narration")
+        }
+        XCTAssertTrue(work.isActivityRun)
+        XCTAssertEqual(
+            transcript.toolItems(in: work.messages, live: []).map(\.id),
+            ["stop", "wait", "view", "send"])
+        func steps(_ options: OpenClawChatDisplayOptions) -> [String] {
+            ChatToolGroupSheet(
+                selection: .work(work), focusedCallID: nil, liveTools: [], displayOptions: options, openChat: { _ in })
+                .steps.map { step in
+                    switch step {
+                    case let .note(_, text): text
+                    case let .tool(_, tool): tool.item.id
+                    }
+                }
+        }
+        XCTAssertEqual(
+            steps(.assistantTrace),
+            ["The map may be stale.", "stop", "wait", "List the sections.", "view", "send"])
+        XCTAssertEqual(steps(.toolActivity), ["stop", "wait", "view", "send"])
+    }
+
+    func testRepliesReachMediaSplitFromItsTools() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"user","content":"Make a diagram.","__openclaw":{"id":"request","runId":"r"}},
+          {"role":"assistant","provider":"anthropic","model":"sample","__openclaw":{"id":"diagram","runId":"r",
+           "replyToId":"request","replyToPreview":{"text":"Make a diagram.","senderLabel":"Alex"}},"content":[
+            {"type":"image","mimeType":"image/png","url":"https://example.test/diagram.png"},
+            {"type":"toolCall","id":"notes","name":"read","arguments":{"path":"notes.txt"}},
+            {"type":"tool_result","id":"notes","name":"read","text":"Done"}]},
+          {"role":"user","content":"Keep it.","__openclaw":{"runId":"next","replyToId":"diagram",
+           "replyToPreview":{"text":"Diagram","senderLabel":"Assistant"}}}
+        ]
+        """#.utf8))
+        model.replaceMessages(history)
+        let transcript = self.checked(self.inputs(model))
+        XCTAssertEqual(transcript.rows.count, 4)
+        let media = try XCTUnwrap(transcript.rows.dropFirst().first?.workMessage)
+        XCTAssertEqual(media.content.map(\.type), ["image"])
+        XCTAssertEqual(transcript.replyLines[media.presentationID]?.name, "Alex")
+        let question = try XCTUnwrap(transcript.rows.last?.workMessage)
+        let original = try XCTUnwrap(transcript.replyLines[question.presentationID]?.targetID)
+        XCTAssertEqual(ChatReplyAttribution.displayedRow(for: original, in: transcript.rows), media.presentationID)
     }
 
     func testNestedToolStretchesStayGroupedWhenReplyTextStreams() async throws {
