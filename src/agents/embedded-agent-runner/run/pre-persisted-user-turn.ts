@@ -67,9 +67,18 @@ export type InitialUserTurnReplayPreparation = (
 type CurrentTurnReplayWitness = CurrentTurnReplaySelection & { anchor: TranscriptEntryAnchor };
 type InitialPersistedUserTurn = { anchor: TranscriptEntryAnchor | undefined };
 
+const OUT_OF_TURN_REPORT_CUSTOM_TYPES = new Set([
+  "subagent-completion",
+  "subagent-completion-notice",
+  "sessions-send-child-message",
+]);
+
 function isInterruptedTurnEntry(entry: SessionEntry, runId: string): boolean {
   if (entry.type === "custom_message") {
-    return entry.customType === "openclaw:turn-aborted";
+    return (
+      entry.customType === "openclaw:turn-aborted" ||
+      OUT_OF_TURN_REPORT_CUSTOM_TYPES.has(entry.customType)
+    );
   }
   if (entry.type !== "message") {
     return false;

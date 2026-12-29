@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
+import { appendSessionTranscriptReport } from "../../../config/sessions/session-accessor.js";
 import { loadTranscriptEventsSync } from "../../../config/sessions/session-accessor.sqlite-read.js";
 import * as transcriptReaders from "../../../config/sessions/session-transcript-execution-read.js";
 import { SessionTranscriptProjectionUnavailableError } from "../../../config/sessions/session-transcript-projection-error.js";
 import { SessionTranscriptReadFenceError } from "../../../config/sessions/session-transcript-read-fence-error.js";
 import { waitForSessionTranscriptProjection } from "../../../config/sessions/session-transcript-reconcile.js";
 import * as historyReaders from "../../../config/sessions/session-transcript-worker-readers.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import { SessionWorkStartChangedError } from "../../../config/sessions/work-start-error.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
@@ -23,6 +25,61 @@ import { cleanupEmbeddedAttemptResources } from "./attempt-subscription-cleanup.
 registerAgentSessionLoopTestLifecycle();
 
 describe("transcript replay cohorts", () => {
+  it.each([
+    "subagent-completion",
+    "subagent-completion-notice",
+    "sessions-send-child-message",
+  ] as const)("admits the persisted user once across a %s report", async (customType) => {
+    await withInterruptedTurn(
+      false,
+      async (fixture) => {
+        const notice = customType === "subagent-completion-notice";
+        const appendReport = async () => {
+          const appended = await runWithoutOwnedSessionTranscriptWrites(() =>
+            appendSessionTranscriptReport(fixture.target, {
+              kind: "custom",
+              customTypes: [customType],
+              selectReport: () => ({
+                customType,
+                content: "Helper report",
+                display: notice,
+                ...(notice ? { excludeFromContext: true } : {}),
+              }),
+            }),
+          );
+          expect(appended.ok).toBe(true);
+        };
+        if (notice) {
+          await appendReport();
+        }
+        const prepared = await fixture.prepare();
+        if (!notice) {
+          await appendReport();
+        }
+        const consume = await prepared.prepareInitialUserTurnReplay?.();
+        const admitted = vi.fn();
+        await consume!(admitted);
+        expect(admitted).toHaveBeenCalledOnce();
+        expect(await prepared.prepareInitialUserTurnReplay?.()).toBeUndefined();
+        expect(
+          prepared.sessionManager
+            .getBranch()
+            .filter((entry) => entry.type === "message" && entry.message.role === "user"),
+        ).toHaveLength(1);
+        expect(
+          loadTranscriptEventsSync(fixture.target).filter(
+            (event) =>
+              typeof event === "object" &&
+              event !== null &&
+              "customType" in event &&
+              event.customType === customType,
+          ),
+        ).toHaveLength(1);
+      },
+      { selectedOwner: true, interruptedTurn: false },
+    );
+  });
+
   it.each(["metadata", "new-user", "keeps-advancing"] as const)(
     "re-prepares initial admission once after concurrent %s",
     async (change) => {
