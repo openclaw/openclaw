@@ -28,11 +28,15 @@ fn generated_target<'a>(
         .strip_suffix(".AppImage")?
         .rsplit(' ')
         .next()?;
-    let suffix = image.strip_prefix(product)?;
-    let versioned = suffix
-        .strip_prefix(['-', '_'])
-        .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()));
-    (suffix.is_empty() || versioned).then_some(path)
+    if image == product {
+        return Some(path);
+    }
+    let version = image.strip_prefix(product)?.strip_prefix(['-', '_'])?;
+    let version = ["-amd64", "-arm64", "_amd64", "_arm64"]
+        .iter()
+        .find_map(|arch| version.strip_suffix(arch))
+        .unwrap_or(version);
+    crate::updater::calendar_release_key(version).map(|_| path)
 }
 
 #[cfg(target_os = "linux")]
@@ -70,6 +74,8 @@ pub(crate) fn register_linux(
     let product = &app.package_info().name;
     let generated = format!("{}-handler.desktop", name.to_string_lossy());
     let launcher = format!("{product}.desktop");
+    // Generic xdg-open really launches this selection, even when GIO
+    // reports our entry. Tauri would change the default for both.
     if !default.is_empty() && default != generated && default != launcher {
         return Ok(());
     }
@@ -101,8 +107,8 @@ pub(crate) fn register_linux(
         let appimage = app.env().appimage;
         let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
         if entry.value("Desktop Entry", "Name")?.as_str() != product
-            || !generated_target(&command, name, product, target)
-                .is_some_and(|old| !active || old != target)
+            || generated_target(&command, name, product, target)
+                .is_none_or(|old| active && old == target)
         {
             return Ok(());
         }
@@ -233,6 +239,8 @@ mod tests {
             "/opt/openclaw-desktop",
             "/opt/OpenClaw",
             "/opt/OpenClaw-2026.12.23-amd64.AppImage",
+            "/opt/OpenClaw-2026.12.23-1-arm64.AppImage",
+            "/opt/OpenClaw_2026.12.23-beta.1_amd64.AppImage",
             "/opt/Previous OpenClaw.AppImage",
             "/opt/My custom name",
         ] {
@@ -247,6 +255,8 @@ mod tests {
             "\"/opt/openclaw-wrapper\" %u",
             "\"/opt/LinkRouter.AppImage\" %u",
             "\"/opt/OpenClaw-wrapper.AppImage\" %u",
+            "\"/opt/OpenClaw-2fa-router.AppImage\" %u",
+            "\"/opt/OpenClaw-2026.12.23-wrapper.AppImage\" %u",
             "\"/opt/openclaw-desktop\" --preview %u",
             "\"/opt/launcher\" \"/opt/OpenClaw.AppImage\" %u",
             "\"openclaw-desktop\" %u",
