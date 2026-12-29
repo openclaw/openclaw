@@ -8,7 +8,7 @@ import { modelCatalogRef } from "./data.ts";
 import { buildLoginProviders, findFreeStart } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
-import { modelProvidersFirstRun, type ModelProvidersRouteData } from "./route.ts";
+import type { ModelProvidersRouteData } from "./route.ts";
 import {
   ModelProviders,
   renderModelProvidersPageShell as ModelProvidersPageShell,
@@ -216,7 +216,7 @@ function ModelProvidersPageBody(props: ModelProvidersPageProps) {
   // Until the loader answers, the URL decides. Starting as plain Settings would replace the page,
   // and drop what the person already chose, once the data arrives.
   const firstRun = createMemo(
-    () => props.routeData?.firstRun ?? modelProvidersFirstRun(window.location.search),
+    () => props.routeData?.firstRun ?? new URLSearchParams(window.location.search).has("firstRun"),
   );
   return (
     <Show when={firstRun()} fallback={<SettingsModelProviders {...props} />}>
