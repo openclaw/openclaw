@@ -386,7 +386,7 @@ export async function prepareAgentRunDispatch(
       }
       const entry: InternalSessionEntry | undefined = params.sessionEntry;
       if (trackTaskLaunches && entry?.sessionId === params.getAdmittedSessionId()) {
-        const binding = entry.subagentLaunchTurns?.find((turn) => turn.runId === params.runId);
+        const binding = entry.$subagentLaunchTurns?.find((turn) => turn.runId === params.runId);
         activeRunAbort.entry.adapter.subagentLaunchOrigin =
           binding?.origin ??
           binding?.restrictedOrigin ??

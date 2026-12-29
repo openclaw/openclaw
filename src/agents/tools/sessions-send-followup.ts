@@ -115,7 +115,7 @@ export async function dispatchSessionsSendFollowup(
     requesterSession?: { sessionId: string; storePath: string };
     targetStorePath?: string;
     targetSession?: AgentStepSession &
-      Pick<InternalSessionEntry, "label" | "subagentLaunchTurns" | "subagentTaskLaunches">;
+      Pick<InternalSessionEntry, "label" | "$subagentLaunchTurns" | "$subagentTaskLaunches">;
     withRequesterAuthority?: <T>(run: () => T) => T;
   },
 ) {
@@ -137,13 +137,17 @@ export async function dispatchSessionsSendFollowup(
   const startsChildTurn = options.ownChild && !("ok" in active);
   const registryTurn = startsChildTurn ? requesterTurn : undefined;
   const { agentId, canonicalKey: sessionKey } = params.sessionStoreTarget;
+  const sameSession =
+    options.requesterAgentId === agentId && options.requesterSessionKey === sessionKey;
+  const requiresTaskBinding =
+    (options.ownChild && options.nativeChild) || (options.nativePeer && sameSession);
   const peer =
     options.nativePeer &&
+    !sameSession &&
     options.requesterSession &&
     options.requesterTurnRunId &&
-    (options.requesterAgentId !== agentId || options.requesterSessionKey !== sessionKey) &&
-    (options.targetSession?.subagentLaunchTurns?.length ||
-      options.targetSession?.subagentTaskLaunches?.length)
+    (options.targetSession?.$subagentLaunchTurns?.length ||
+      options.targetSession?.$subagentTaskLaunches?.length)
       ? options.targetSession
       : undefined;
   let launch: Pick<SubagentRunRecord, "launchOrigin" | "restrictedLaunchOrigin"> | undefined;
@@ -152,12 +156,15 @@ export async function dispatchSessionsSendFollowup(
     !("ok" in active) &&
     !params.targetSessionEntry?.swarmCollector &&
     params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined &&
-    ((options.ownChild && options.nativeChild) || peer)
+    (requiresTaskBinding || peer)
   ) {
     const sender =
       options.requesterSession ?? (sameRequester ? replyContext.requesterSession : undefined);
+    const missingTask = sameSession
+      ? "Self-send requires its original task session."
+      : "Child followup requires its original task session.";
     if (!sender || !options.targetSession || !options.requesterTurnRunId) {
-      throw new Error("Child followup requires its original task session.");
+      throw new Error(missingTask);
     }
     const { bindContinuationTurn, prepareLaunchContinuation } =
       await import("../subagents/spawn/subagent-launch-budget.js");
@@ -181,8 +188,8 @@ export async function dispatchSessionsSendFollowup(
         ),
       sharedWith: peer ? { agentId, sessionKey, entry: peer } : undefined,
     });
-    if (prepared === undefined && options.ownChild) {
-      throw new Error("Child followup requires its original task session.");
+    if (prepared === undefined && requiresTaskBinding) {
+      throw new Error(missingTask);
     }
     if (prepared !== undefined) {
       params.assertSendCurrent?.();

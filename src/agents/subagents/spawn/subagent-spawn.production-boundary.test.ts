@@ -269,12 +269,17 @@ describe("recursive spawn production boundary", () => {
       failures.push(...(await closeBoundGateway(bound, runtime, parentChildId)));
       throwBoundFailures(failures);
     }
+    await expectFreshUserLaunch(parentSessionKey, 2, 3);
+  });
+
+  async function expectFreshUserLaunch(sessionKey: string, spent: number, calls: number) {
+    const failures: unknown[] = [];
     const next = await createSpawnBoundaryParent({
       stateDir: boundSpawnFixture.stateDir(),
-      parentSessionKey,
+      parentSessionKey: sessionKey,
       parentRunId: "next-user-turn",
       requesterOrigin: {
-        sessionKey: parentSessionKey,
+        sessionKey,
         messageProvider: "telegram",
         senderId: "456",
       },
@@ -292,11 +297,14 @@ describe("recursive spawn production boundary", () => {
         normalizeAcceptedSessionSpawnResult(result),
         "fresh receipt",
       ).runId;
-      await waitForEmbeddedRun(next, freshRunId, child.started, 3);
+      await waitForEmbeddedRun(next, freshRunId, child.started, calls);
       expect(
-        readSession(next)?.subagentTaskLaunches?.map((row) => [row.taskId, row.requests.length]),
+        readSession(next, sessionKey)?.$subagentTaskLaunches?.map((row) => [
+          row.taskId,
+          row.requests.length,
+        ]),
       ).toEqual([
-        [parentRunId, 2],
+        [parentRunId, spent],
         [next.parentRunId, 1],
       ]);
     } catch (error) {
@@ -306,7 +314,7 @@ describe("recursive spawn production boundary", () => {
       failures.push(...(await closeBoundGateway(next, fresh.runtime, freshRunId)));
       throwBoundFailures(failures);
     }
-  });
+  }
 
   async function createFollowupParent(limit = 3) {
     await boundSpawnFixture.configure((cfg) => ({
@@ -332,6 +340,7 @@ describe("recursive spawn production boundary", () => {
       Parameters<typeof runEmbeddedAgent>[0],
       "runId" | "sessionKey" | "sessionId" | "admittedRunContext" | "preparedRunAdmission"
     >,
+    callerOwnsCompletion = true,
   ) {
     const { createSessionsSendTool } = await import("../../tools/sessions-send-tool.js");
     const requester = source
@@ -363,7 +372,7 @@ describe("recursive spawn production boundary", () => {
             agentSessionKey: requester,
             agentSessionId: source ? source.sessionId : "parent-session",
             requesterTurnRunId: source ? source.runId : bound.parentRunId,
-            completionOwner: "caller",
+            completionOwner: callerOwnsCompletion ? "caller" : undefined,
             idempotencyKey: input,
             callGateway: callAgentToolGatewayRequest,
           }).execute("send", {
@@ -434,14 +443,14 @@ describe("recursive spawn production boundary", () => {
         await upsertSessionEntryCore(owner, {
           sessionId: owner.sessionId,
           updatedAt,
-          subagentTaskLaunches: launches,
+          $subagentTaskLaunches: launches,
         });
         if (kind !== "owned") {
           await upsertSessionEntryCore(sender, {
             sessionId: sender.sessionId,
             updatedAt,
             ...lineage,
-            subagentLaunchTurns: [{ runId: parentRunId, origin, updatedAt }],
+            $subagentLaunchTurns: [{ runId: parentRunId, origin, updatedAt }],
           });
         }
         const { prepareLaunchTurn, reserveTaskLaunch } =
@@ -462,11 +471,11 @@ describe("recursive spawn production boundary", () => {
           onTestFinished(() => releaseAgentRunContext(parentRunId, claim));
         }
         if (saturated !== "recipient") {
-          await upsertSessionEntryCore(sender, { subagentLaunchTurns: links });
+          await upsertSessionEntryCore(sender, { $subagentLaunchTurns: links });
           expect(
             await prepareLaunchTurn({ ...sender, runId: parentRunId }, predecessor),
           ).toBeUndefined();
-          expect(readSession(bound, sender.sessionKey)?.subagentLaunchHistoryPruned).toBe(
+          expect(readSession(bound, sender.sessionKey)?.$subagentLaunchHistoryPruned).toBe(
             "untracked-turn",
           );
         }
@@ -475,7 +484,7 @@ describe("recursive spawn production boundary", () => {
           sessionId: target.sessionId,
           updatedAt,
           ...lineage,
-          subagentLaunchTurns: targetLinks,
+          $subagentLaunchTurns: targetLinks,
         });
         const projection = await createSessionRowProjection({ cfg: bound.cfg, modelCatalog: [] });
         onTestFinished(() => projection.dispose());
@@ -512,8 +521,8 @@ describe("recursive spawn production boundary", () => {
         });
         if (kind === "resumed sibling" && saturated === "both") {
           const full = readSession(bound, target.sessionKey);
-          expect(full?.subagentLaunchHistoryPruned).toBe("untracked-turn");
-          expect(full?.subagentLaunchTurns).toEqual(targetLinks);
+          expect(full?.$subagentLaunchHistoryPruned).toBe("untracked-turn");
+          expect(full?.$subagentLaunchTurns).toEqual(targetLinks);
         }
         held.finish();
         await live.input.settlement.promise;
@@ -524,11 +533,11 @@ describe("recursive spawn production boundary", () => {
         expect(runEmbeddedAgent).toHaveBeenCalledOnce();
         const entry = readSession(bound, target.sessionKey);
         if (kind === "resumed sibling") {
-          const senderLinks = readSession(bound, sender.sessionKey)?.subagentLaunchTurns;
+          const senderLinks = readSession(bound, sender.sessionKey)?.$subagentLaunchTurns;
           expect(senderLinks?.find((link) => link.runId === parentRunId)?.origin).toEqual(origin);
           if (saturated === "sender") {
             expect(
-              entry?.subagentLaunchTurns?.find((link) => link.runId === input)?.origin,
+              entry?.$subagentLaunchTurns?.find((link) => link.runId === input)?.origin,
             ).toBeNull();
           }
           expect(
@@ -543,17 +552,17 @@ describe("recursive spawn production boundary", () => {
             error: expect.stringContaining("cannot safely track this continuation"),
           });
         }
-        expect(entry?.subagentLaunchTurns?.filter((link) => link.origin)).toEqual(targetLinks);
+        expect(entry?.$subagentLaunchTurns?.filter((link) => link.origin)).toEqual(targetLinks);
         if (saturated === "sender") {
-          expect(entry?.subagentLaunchHistoryPruned).toBeUndefined();
-          expect(entry?.subagentLaunchTurns).toHaveLength(2);
+          expect(entry?.$subagentLaunchHistoryPruned).toBeUndefined();
+          expect(entry?.$subagentLaunchTurns).toHaveLength(2);
         } else {
-          expect(entry?.subagentLaunchHistoryPruned).toBe("untracked-turn");
-          expect(entry?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+          expect(entry?.$subagentLaunchHistoryPruned).toBe("untracked-turn");
+          expect(entry?.$subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
         }
-        expect(entry?.subagentTaskLaunches).toBeUndefined();
+        expect(entry?.$subagentTaskLaunches).toBeUndefined();
         expect(await prepareLaunchTurn({ ...target, runId: links[0]!.runId })).toEqual(origin);
-        expect(readSession(bound, owner.sessionKey)?.subagentTaskLaunches).toEqual(launches);
+        expect(readSession(bound, owner.sessionKey)?.$subagentTaskLaunches).toEqual(launches);
         if (kind === "resumed sibling" && saturated === "both") {
           const fresh = holdModelRun(bound, "new follow-up");
           try {
@@ -644,7 +653,7 @@ describe("recursive spawn production boundary", () => {
         const other = await retain("older", "other");
         const peer = await retain("current", "peer");
         await retain("current", "last");
-        const charges = readSession(bound, parent.sessionKey)?.subagentTaskLaunches;
+        const charges = readSession(bound, parent.sessionKey)?.$subagentTaskLaunches;
         expect(charges?.map((row) => [row.taskId, row.requests.length])).toEqual([
           ["older", 2],
           ["current", 2],
@@ -655,9 +664,9 @@ describe("recursive spawn production boundary", () => {
             origin,
             updatedAt: Date.now(),
           }));
-        await upsertSessionEntryCore(parent, { subagentLaunchTurns: links(peer.origin) });
+        await upsertSessionEntryCore(parent, { $subagentLaunchTurns: links(peer.origin) });
         if (fullChild) {
-          await upsertSessionEntryCore(child.target, { subagentLaunchTurns: links(child.origin) });
+          await upsertSessionEntryCore(child.target, { $subagentLaunchTurns: links(child.origin) });
         }
         const claim = expectDefined(
           claimAgentRunContext(
@@ -669,7 +678,7 @@ describe("recursive spawn production boundary", () => {
         );
         onTestFinished(() => releaseAgentRunContext(parentRunId, claim));
         expect(await prepareLaunchTurn({ ...parent, runId: parentRunId })).toBeUndefined();
-        expect(readSession(bound, parent.sessionKey)?.subagentLaunchHistoryPruned).toBe(
+        expect(readSession(bound, parent.sessionKey)?.$subagentLaunchHistoryPruned).toBe(
           "untracked-turn",
         );
         const projection = await createSessionRowProjection({ cfg: bound.cfg, modelCatalog: [] });
@@ -691,11 +700,11 @@ describe("recursive spawn production boundary", () => {
         expect(await reserve(child.target, "relay", "helper")).toEqual(denied);
         const relayEntry = readSession(bound, child.target.sessionKey);
         if (fullChild) {
-          expect(relayEntry?.subagentLaunchHistoryPruned).toBe("untracked-turn");
-          expect(relayEntry?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+          expect(relayEntry?.$subagentLaunchHistoryPruned).toBe("untracked-turn");
+          expect(relayEntry?.$subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
         } else {
-          expect(relayEntry?.subagentLaunchHistoryPruned).toBeUndefined();
-          expect(relayEntry?.subagentLaunchTurns).toContainEqual(
+          expect(relayEntry?.$subagentLaunchHistoryPruned).toBeUndefined();
+          expect(relayEntry?.$subagentLaunchTurns).toContainEqual(
             expect.objectContaining({
               runId: "relay",
               origin: null,
@@ -734,7 +743,7 @@ describe("recursive spawn production boundary", () => {
             requesterTurnRunId: parentRunId,
           });
           expect(await reserve(child.target, resumed, "after-resume")).toEqual(denied);
-          expect(readSession(bound, child.target.sessionKey)?.subagentLaunchTurns).toHaveLength(
+          expect(readSession(bound, child.target.sessionKey)?.$subagentLaunchTurns).toHaveLength(
             DEDUPE_MAX,
           );
         }
@@ -750,7 +759,7 @@ describe("recursive spawn production boundary", () => {
           await reserve(peer.target, "to-current", "helper"),
           await reserve(other.target, "to-older", "helper"),
         ]).toMatchObject([denied, { origin: { ...other.target, taskId: "to-older" } }]);
-        expect(readSession(bound, peer.target.sessionKey)?.subagentTaskLaunches).toBeUndefined();
+        expect(readSession(bound, peer.target.sessionKey)?.$subagentTaskLaunches).toBeUndefined();
         if (path === "host resume") {
           const { prepareLaunchContinuation } = await import("./subagent-launch-budget.js");
           const entry = expectDefined(readSession(bound, child.target.sessionKey), "resumed child");
@@ -769,7 +778,7 @@ describe("recursive spawn production boundary", () => {
         }
         if (path === "idle return") {
           await idleRelay();
-          const turns = readSession(bound, child.target.sessionKey)?.subagentLaunchTurns;
+          const turns = readSession(bound, child.target.sessionKey)?.$subagentLaunchTurns;
           expect(
             turns?.map(({ runId, origin, restrictedOrigin }) => [runId, origin, restrictedOrigin]),
           ).toEqual([
@@ -790,13 +799,13 @@ describe("recursive spawn production boundary", () => {
             await waitForEmbeddedRun(bound, "back-to-child", back.started, 4);
             expect(await reserve(child.target, "back-to-child", "helper")).toEqual(denied);
             expect(
-              readSession(bound, child.target.sessionKey)?.subagentTaskLaunches,
+              readSession(bound, child.target.sessionKey)?.$subagentTaskLaunches,
             ).toBeUndefined();
           } finally {
             back.finish();
           }
         }
-        expect(readSession(bound, parent.sessionKey)?.subagentTaskLaunches).toEqual(charges);
+        expect(readSession(bound, parent.sessionKey)?.$subagentTaskLaunches).toEqual(charges);
       } catch (error) {
         failures.push(error);
       } finally {
@@ -805,6 +814,105 @@ describe("recursive spawn production boundary", () => {
         relay.finish();
         failures.push(...(await closeBoundGateway(bound, runtime, "relay")));
         throwBoundFailures(failures);
+      }
+    },
+  );
+
+  it.each(["spent", "unspent"] as const)(
+    "keeps the task on a no-wait native self-send (%s)",
+    async (budget) => {
+      const { reserveTaskLaunch } = await import("./subagent-launch-budget.js");
+      const { createSessionRowProjection } =
+        await import("../../../gateway/session-row-projection.js");
+      const { bindSessionRowProjection } =
+        await import("../../../gateway/session-row-projection-access.js");
+      const bound = await createFollowupParent(1);
+      const { runtime, context } = await createBoundGateway(bound);
+      const sessionKey = bound.parentSessionKey;
+      const input = `self-${budget}`;
+      const held = holdModelRun(bound, "received");
+      const failures: unknown[] = [];
+      const child = budget === "unspent" ? holdModelRun(bound, "child complete") : undefined;
+      try {
+        const projection = await createSessionRowProjection({ cfg: bound.cfg, modelCatalog: [] });
+        onTestFinished(() => projection.dispose());
+        bindSessionRowProjection(context, () => projection);
+        if (budget === "spent") {
+          const first = await reserveTaskLaunch({
+            agentId: "main",
+            sessionKey,
+            storePath: bound.storePath,
+            entry: readSession(bound, sessionKey),
+            turnId: parentRunId,
+            requestId: "first",
+            limit: 1,
+          });
+          if ("error" in first) {
+            throw new Error(first.error);
+          }
+          first.dispatch();
+          expect(first.origin.taskId).toBe(parentRunId);
+        }
+        const send = () => sendFollowup(bound, sessionKey, input, undefined, budget === "unspent");
+        const sent = await send();
+        if (budget === "unspent") {
+          expect((await send()).details).toMatchObject({ status: "accepted", runId: input });
+        }
+        expect(runEmbeddedAgent).not.toHaveBeenCalled();
+        bound.admission.close();
+        bound.parent.cleanup();
+        expect(sent.details).not.toHaveProperty("error");
+        expect(sent.details).toMatchObject({
+          status: "accepted",
+          runId: input,
+          targetDisposition: "queued",
+          delivery: { status: budget === "spent" ? "pending" : "skipped" },
+        });
+        await waitForEmbeddedRun(bound, input, held.started);
+        const live = expectDefined(getRpcSource(input), "admitted self-send");
+        const params = expectDefined(runEmbeddedAgent.mock.calls[0]?.[0], "self input");
+        expect(params).toMatchObject({ runId: input, sessionKey, sessionId: "parent-session" });
+        expect(live.adapter.questionRequester).toBeUndefined();
+        expect(subagentRuns.has(input)).toBe(false);
+        expect(live.adapter.subagentLaunchOrigin?.taskId).toBe(parentRunId);
+        const invoke = await childLauncher(bound, params);
+        if (child) {
+          const first = await invoke("first");
+          expect(first.details).toMatchObject({ status: "accepted" });
+          const { runId } = expectDefined(
+            normalizeAcceptedSessionSpawnResult(first),
+            "first launch",
+          );
+          await waitForEmbeddedRun(bound, runId, child.started, 2);
+          expect(subagentRuns.get(runId)?.launchOrigin?.taskId).toBe(parentRunId);
+          const launched = expectDefined(getRpcSource(runId), "launched child");
+          child.finish();
+          await launched.input.settlement.promise;
+        }
+        expect((await invoke("extra")).details).toMatchObject({
+          status: "forbidden",
+          error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+        });
+        held.finish();
+        await live.input.settlement.promise;
+        expect(runEmbeddedAgent).toHaveBeenCalledTimes(child ? 2 : 1);
+        const saved = readSession(bound, sessionKey);
+        expect(saved?.$subagentLaunchTurns).toMatchObject([
+          { runId: input, origin: { taskId: parentRunId } },
+        ]);
+        expect(saved?.$subagentTaskLaunches).toMatchObject([
+          { taskId: parentRunId, requests: [expect.any(String)] },
+        ]);
+      } catch (error) {
+        failures.push(error);
+      } finally {
+        child?.finish();
+        held.finish();
+        failures.push(...(await closeBoundGateway(bound, runtime, input)));
+        throwBoundFailures(failures);
+      }
+      if (budget === "spent") {
+        await expectFreshUserLaunch(sessionKey, 1, 2);
       }
     },
   );
@@ -841,7 +949,7 @@ describe("recursive spawn production boundary", () => {
     const held = holdModelRun(bound, "received");
     const failures: unknown[] = [];
     const receipts = () =>
-      readSession(bound, target.sessionKey)?.subagentTaskLaunches?.map((row) => [
+      readSession(bound, target.sessionKey)?.$subagentTaskLaunches?.map((row) => [
         row.taskId,
         row.requests.length,
       ]);
@@ -849,8 +957,8 @@ describe("recursive spawn production boundary", () => {
       await upsertSessionEntryCore(target, {
         sessionId: target.sessionId,
         updatedAt: Date.now(),
-        subagentLaunchHistoryPruned: true,
-        subagentTaskLaunches: [{ taskId: "earlier", updatedAt: Date.now(), requests: ["spent"] }],
+        $subagentLaunchHistoryPruned: true,
+        $subagentTaskLaunches: [{ taskId: "earlier", updatedAt: Date.now(), requests: ["spent"] }],
       });
       await upsertSessionEntryCore(child, {
         sessionId: child.sessionId,
@@ -1155,7 +1263,7 @@ describe("recursive spawn production boundary", () => {
       storePath: bound.storePath,
     };
     const read = () => readSession(bound, root.sessionKey);
-    const rows = () => read()?.subagentTaskLaunches;
+    const rows = () => read()?.$subagentTaskLaunches;
     const receipt = () => rows()?.find((row) => row.taskId === parentRunId);
     const fresh = (runId: string) => prepareLaunchTurn({ ...root, runId, userTurn: true });
     const pressure = async (batch: number) => {
@@ -1188,7 +1296,7 @@ describe("recursive spawn production boundary", () => {
       clock.mockImplementation(() => now() + 720_000);
       await pressure(2);
       expect.soft(receipt()?.requests).toEqual([]);
-      expect(read()?.subagentLaunchTurns).toContainEqual(
+      expect(read()?.$subagentLaunchTurns).toContainEqual(
         expect.objectContaining({ runId: resumed.runId, origin: original }),
       );
       const predecessor = await next.exit();
@@ -1214,7 +1322,7 @@ describe("recursive spawn production boundary", () => {
       await pressure(3);
       expect(receipt()).toBeUndefined();
       expect(rows()).toHaveLength(32);
-      expect(read()?.subagentLaunchTurns).toHaveLength(32);
+      expect(read()?.$subagentLaunchTurns).toHaveLength(32);
       const newTurn = "next-user-turn";
       await fresh(newTurn);
       expect(
@@ -1295,7 +1403,7 @@ describe("recursive spawn production boundary", () => {
           const other = { ...task, taskId: "other" };
           const updatedAt = Date.now();
           await upsertSessionEntryCore(requester, {
-            subagentLaunchTurns: Array.from({ length: DEDUPE_MAX - (full ? 1 : 2) }, (_, i) => ({
+            $subagentLaunchTurns: Array.from({ length: DEDUPE_MAX - (full ? 1 : 2) }, (_, i) => ({
               runId: "older-" + i,
               origin: other,
               updatedAt,
@@ -1307,7 +1415,7 @@ describe("recursive spawn production boundary", () => {
               {
                 sessionId: origin.taskId,
                 updatedAt,
-                subagentLaunchTurns: [{ runId: "initial", origin, updatedAt }],
+                $subagentLaunchTurns: [{ runId: "initial", origin, updatedAt }],
               },
             );
           }
@@ -1317,7 +1425,7 @@ describe("recursive spawn production boundary", () => {
           runId: parentRunId,
           restrictedOrigin: related,
         });
-        expect(read()?.subagentLaunchHistoryPruned).toBeUndefined();
+        expect(read()?.$subagentLaunchHistoryPruned).toBeUndefined();
         const denial = { error: expect.stringContaining("cannot safely track this continuation") };
         expect(await launch(parentRunId)).toEqual(denial);
         await upsertSessionEntryCore(
@@ -1335,7 +1443,7 @@ describe("recursive spawn production boundary", () => {
         const sent = await sendFollowup(bound, childKey, followup);
         expect(sent.details).toMatchObject({ status: "accepted", runId: followup });
         await waitForEmbeddedRun(bound, followup, child.started);
-        const binding = readSession(bound, childKey)?.subagentLaunchTurns?.find(
+        const binding = readSession(bound, childKey)?.$subagentLaunchTurns?.find(
           (row) => row.runId === followup,
         );
         expect(binding?.origin).toBeNull();
@@ -1376,18 +1484,18 @@ describe("recursive spawn production boundary", () => {
             .sourceTool,
         ).toBe(yielded ? "subagent_settle" : "subagent_announce");
         expect(await launch(wake.runId)).toEqual(denial);
-        const continuation = read()?.subagentLaunchTurns?.find((row) => row.runId === wake.runId);
+        const continuation = read()?.$subagentLaunchTurns?.find((row) => row.runId === wake.runId);
         if (full) {
           expect(continuation).toBeUndefined();
-          expect(read()?.subagentLaunchHistoryPruned).toBe("untracked-turn");
-          expect(read()?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+          expect(read()?.$subagentLaunchHistoryPruned).toBe("untracked-turn");
+          expect(read()?.$subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
         } else {
           expect(continuation?.origin).toBeNull();
           expect(continuation?.restrictedOrigin).toEqual(related);
         }
         let source: NonNullable<Parameters<typeof sendFollowup>[3]> = wake;
         if (waits) {
-          const links = read()?.subagentLaunchTurns;
+          const links = read()?.$subagentLaunchTurns;
           expect(links).toHaveLength(DEDUPE_MAX);
           expect(subagentRuns.has(wake.runId)).toBe(false);
           const live = expectDefined(getRpcSource(wake.runId), "live completion");
@@ -1419,8 +1527,8 @@ describe("recursive spawn production boundary", () => {
           source = resumed;
           expect(subagentRuns.has(first.runId)).toBe(false);
           expect(subagentRuns.has(resumed.runId)).toBe(false);
-          expect(read()?.subagentLaunchTurns).toEqual(links);
-          expect(read()?.subagentLaunchHistoryPruned).toBe("untracked-turn");
+          expect(read()?.$subagentLaunchTurns).toEqual(links);
+          expect(read()?.$subagentLaunchHistoryPruned).toBe("untracked-turn");
           expect(await launch(resumed.runId)).toEqual(denial);
         }
         if (full || waits) {
@@ -1459,7 +1567,7 @@ describe("recursive spawn production boundary", () => {
             denial,
             { origin: { sessionKey: peerKey("other"), taskId: "return-to-other" } },
           ]);
-          expect(readSession(bound, peerKey("task"))?.subagentLaunchTurns).toContainEqual(
+          expect(readSession(bound, peerKey("task"))?.$subagentLaunchTurns).toContainEqual(
             expect.objectContaining({
               runId: "return-to-task",
               origin: null,
@@ -1475,7 +1583,7 @@ describe("recursive spawn production boundary", () => {
           command = undefined;
           resumed = undefined;
         }
-        expect(read()?.subagentTaskLaunches).toBeUndefined();
+        expect(read()?.$subagentTaskLaunches).toBeUndefined();
         await prepareLaunchTurn({ ...requester, runId: "independent", userTurn: true });
         expect(await launch("independent")).toMatchObject({ origin: { taskId: "independent" } });
       } catch (error) {
@@ -1557,7 +1665,7 @@ describe("recursive spawn production boundary", () => {
     const failures: unknown[] = [];
     const readParent = () => readSession(bound, parentKey);
     const task = () =>
-      readParent()?.subagentTaskLaunches?.find((row) => row.taskId === parentRunId);
+      readParent()?.$subagentTaskLaunches?.find((row) => row.taskId === parentRunId);
     const pressure = async (batch: number, owner = parent) => {
       for (let i = 0; i < 32; i++) {
         await prepareLaunchTurn({ ...owner, runId: `new-${batch}-${i}`, userTurn: true });
@@ -1625,7 +1733,7 @@ describe("recursive spawn production boundary", () => {
         earlier.dispatch();
         const updatedAt = Date.now();
         await upsertSessionEntryCore(child, {
-          subagentLaunchTurns: Array.from({ length: DEDUPE_MAX }, (_, i) => ({
+          $subagentLaunchTurns: Array.from({ length: DEDUPE_MAX }, (_, i) => ({
             runId: "older-" + i,
             origin: earlier.origin,
             updatedAt,
@@ -1642,7 +1750,7 @@ describe("recursive spawn production boundary", () => {
             parentSessionId: parent.sessionId,
             spawnedBy: parentKey,
             spawnDepth: 1,
-            subagentLaunchTurns: [{ runId: target.sessionId, origin, updatedAt }],
+            $subagentLaunchTurns: [{ runId: target.sessionId, origin, updatedAt }],
           });
         }
       }
@@ -1737,10 +1845,10 @@ describe("recursive spawn production boundary", () => {
         const { DEDUPE_MAX } = await import("../../../gateway/server-constants.js");
         const current = () => readSession(bound, childKey);
         if (overflow) {
-          expect(current()?.subagentLaunchHistoryPruned).toBe("untracked-turn");
-          expect(current()?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+          expect(current()?.$subagentLaunchHistoryPruned).toBe("untracked-turn");
+          expect(current()?.$subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
         } else {
-          expect(current()?.subagentLaunchTurns).toContainEqual(
+          expect(current()?.$subagentLaunchTurns).toContainEqual(
             expect.objectContaining({ runId: followup, origin: first.origin }),
           );
           expect(task()?.requests).toEqual([]);
@@ -1788,13 +1896,13 @@ describe("recursive spawn production boundary", () => {
           using clock = vi.spyOn(Date, "now").mockReturnValue(now + DEDUPE_TTL_MS + 1);
           await pressure(1, foreign);
           expect(
-            loadSessionEntry(foreign)?.subagentTaskLaunches?.some(
+            loadSessionEntry(foreign)?.$subagentTaskLaunches?.some(
               (row) => row.taskId === parentRunId,
             ),
           ).toBe(false);
           await pressure(1);
           expect(
-            readParent()?.subagentTaskLaunches?.some((row) => row.taskId === "unrelated"),
+            readParent()?.$subagentTaskLaunches?.some((row) => row.taskId === "unrelated"),
           ).toBe(false);
           expect.soft(task()?.requests).toEqual([]);
           const resumed = await resumeCommand(bound, child, await cmd.exit(), "first-wake");
@@ -1821,7 +1929,7 @@ describe("recursive spawn production boundary", () => {
           clock.mockReturnValue(now + 3 * (DEDUPE_TTL_MS + 1));
           await pressure(3);
           expect(task()).toBeUndefined();
-          expect(readParent()?.subagentTaskLaunches).toHaveLength(32);
+          expect(readParent()?.$subagentTaskLaunches).toHaveLength(32);
           return;
         }
         let source = await resumeCommand(bound, child, await cmd.exit(), "pinned-exec-resume");
@@ -1832,13 +1940,13 @@ describe("recursive spawn production boundary", () => {
           source = await resumeCommand(bound, child, await cmd.exit(), id);
         }
         expect(subagentRuns.has(source.runId)).toBe(false);
-        expect(current()?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+        expect(current()?.$subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
         const denied = { error: expect.stringContaining("cannot safely track this continuation") };
         if (store) {
-          const links = expectDefined(current()?.subagentLaunchTurns, "full at wake");
+          const links = expectDefined(current()?.$subagentLaunchTurns, "full at wake");
           const updatedAt = Date.now() - DEDUPE_TTL_MS - 1;
           await upsertSessionEntryCore(child, {
-            subagentLaunchTurns: links.map(({ runId, origin }) => ({ runId, origin, updatedAt })),
+            $subagentLaunchTurns: links.map(({ runId, origin }) => ({ runId, origin, updatedAt })),
           });
         }
         if (store === "visible" || store === "native") {
@@ -1874,7 +1982,7 @@ describe("recursive spawn production boundary", () => {
           ).toEqual(denied);
         }
         if (store) {
-          const saved = current()?.subagentLaunchTurns?.find((row) => row.runId === source.runId);
+          const saved = current()?.$subagentLaunchTurns?.find((row) => row.runId === source.runId);
           expect.soft(saved).toMatchObject({ origin: null, restrictedOrigin: first.origin });
         }
         for (const [target, id, calls] of [
@@ -1927,7 +2035,7 @@ describe("recursive spawn production boundary", () => {
           };
           await upsertSessionEntryCore(foreign, {
             sessionId: child.sessionId,
-            subagentLaunchHistoryPruned: "untracked-turn",
+            $subagentLaunchHistoryPruned: "untracked-turn",
             updatedAt: Date.now(),
           });
           expect(
@@ -1939,7 +2047,7 @@ describe("recursive spawn production boundary", () => {
               requestId: "other-store",
             }),
           ).toEqual(denied);
-          const saved = loadSessionEntry(foreign)?.subagentLaunchTurns?.find(
+          const saved = loadSessionEntry(foreign)?.$subagentLaunchTurns?.find(
             (row) => row.runId === source.runId,
           );
           expect(saved?.origin).toBeNull();
@@ -1948,7 +2056,7 @@ describe("recursive spawn production boundary", () => {
         await cmd.settle();
         return;
       }
-      expect(readSession(bound, childKey)?.subagentLaunchTurns).toContainEqual(
+      expect(readSession(bound, childKey)?.$subagentLaunchTurns).toContainEqual(
         expect.objectContaining({ runId: followup, origin: first.origin }),
       );
       expect(task()?.requests).toHaveLength(1);
@@ -1974,7 +2082,7 @@ describe("recursive spawn production boundary", () => {
       expect(subagentRuns.has(followup)).toBe(false);
       clock.mockReturnValue(afterExpiry + DEDUPE_TTL_MS + 1);
       await pressure(2);
-      expect(readParent()?.subagentTaskLaunches).toHaveLength(32);
+      expect(readParent()?.$subagentTaskLaunches).toHaveLength(32);
       expect(task()).toBeUndefined();
       expect(await nested("late")).toEqual({ error: expect.stringContaining("could not verify") });
     } catch (error) {

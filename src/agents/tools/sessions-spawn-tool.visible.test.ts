@@ -573,8 +573,8 @@ describe("sessions_spawn visible work receipts", () => {
         );
         expect(prepare).not.toHaveBeenCalled();
         expect(hoisted.registerSubagentRunMock).not.toHaveBeenCalled();
-        expect(loadSessionEntry(source)?.subagentTaskLaunches).toBeUndefined();
-        expect(loadSessionEntry(target)?.subagentLaunchTurns).toBeUndefined();
+        expect(loadSessionEntry(source)?.$subagentTaskLaunches).toBeUndefined();
+        expect(loadSessionEntry(target)?.$subagentLaunchTurns).toBeUndefined();
       });
     },
   );

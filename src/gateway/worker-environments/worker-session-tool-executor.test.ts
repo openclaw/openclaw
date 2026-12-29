@@ -114,7 +114,7 @@ it.each([
       });
       const register = vi.spyOn(registry, "registerSubagentRun").mockResolvedValue(undefined);
       const requests = () =>
-        loadSessionEntry(sessionTarget)?.subagentTaskLaunches?.find((row) => row.taskId === runId)
+        loadSessionEntry(sessionTarget)?.$subagentTaskLaunches?.find((row) => row.taskId === runId)
           ?.requests;
       const holds: string[][] = [];
       const create = vi
@@ -169,7 +169,7 @@ it.each([
           observations.push({
             sessionKey: params.sessionKey,
             runId: params.idempotencyKey,
-            origin: child?.subagentLaunchTurns?.find((row) => row.runId === params.idempotencyKey)
+            origin: child?.$subagentLaunchTurns?.find((row) => row.runId === params.idempotencyKey)
               ?.origin,
             requests: requests(),
           });

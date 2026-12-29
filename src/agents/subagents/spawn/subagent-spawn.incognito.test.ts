@@ -209,9 +209,9 @@ it.each([false, true])(
       expect(await claim("extra")).toEqual({
         error: expect.stringContaining("maxLaunchesPerTask"),
       });
-      expect(owner.readSession(childKey, authority)?.entry?.subagentTaskLaunches).toBeUndefined();
+      expect(owner.readSession(childKey, authority)?.entry?.$subagentTaskLaunches).toBeUndefined();
       expect(
-        parent.readSession(parentKey, authority)?.entry?.subagentTaskLaunches?.[0]?.requests,
+        parent.readSession(parentKey, authority)?.entry?.$subagentTaskLaunches?.[0]?.requests,
       ).toHaveLength(2);
       await expect(
         patchSessionEntryCore({ agentId: parent.agentId, sessionKey: parentKey }, () => null),

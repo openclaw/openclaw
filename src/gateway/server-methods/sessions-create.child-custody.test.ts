@@ -521,9 +521,9 @@ describe("hosted creation transfers accepted child input", () => {
     const accepted = await fixture.send();
     expect(accepted.runStarted, accepted.runError?.message).toBe(true);
     expect(loadSessionEntry(fixture.scope())).toMatchObject({
-      subagentLaunchTurns: [{ origin, runId: accepted.runId }],
+      $subagentLaunchTurns: [{ origin, runId: accepted.runId }],
     });
-    expect(accepted.entry).not.toHaveProperty("subagentLaunchTurns");
+    expect(accepted.entry).not.toHaveProperty("$subagentLaunchTurns");
     expect(fixture.provider).not.toHaveBeenCalled();
     await fixture.finish();
     expect(fixture.provider).toHaveBeenCalledOnce();

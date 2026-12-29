@@ -177,7 +177,7 @@ describe("sessions_spawn terminal effects", () => {
         await sessions.upsertSessionEntryCore(parent, {
           sessionId: parent.sessionId,
           updatedAt: 1,
-          subagentTaskLaunches: launches,
+          $subagentTaskLaunches: launches,
         });
         const read = () => sessions.loadExactSessionEntryReadOnly(parent)?.entry;
         const before = read();
@@ -205,9 +205,9 @@ describe("sessions_spawn terminal effects", () => {
           expect(registerRun).not.toHaveBeenCalled();
           expect(sessions.listSessionEntriesReadOnly({ agentId: parent.agentId })).toHaveLength(1);
           const after = read();
-          expect(after?.subagentTaskLaunches).toEqual(launches);
+          expect(after?.$subagentTaskLaunches).toEqual(launches);
           if (bind) {
-            expect(after?.subagentLaunchTurns).toMatchObject([
+            expect(after?.$subagentLaunchTurns).toMatchObject([
               { runId, origin: { taskId: "root-turn" } },
             ]);
           } else {
@@ -229,11 +229,11 @@ describe("sessions_spawn terminal effects", () => {
       await sessions.upsertSessionEntryCore(parent, {
         sessionId: parent.sessionId,
         updatedAt: 1,
-        subagentTaskLaunches: launches,
+        $subagentTaskLaunches: launches,
       });
       const read = () => sessions.loadExactSessionEntryReadOnly(parent)?.entry;
       const before = structuredClone(read());
-      expect(before?.subagentTaskLaunches).toEqual(launches);
+      expect(before?.$subagentTaskLaunches).toEqual(launches);
       const patch = vi.spyOn(sessions, "patchSessionEntryCore");
       const rpc = vi
         .spyOn(gateway, "callGatewayTool")
@@ -291,9 +291,9 @@ describe("sessions_spawn terminal effects", () => {
       expect(accepted.details).toMatchObject({ status: "accepted", runId: child.runId });
       expect(registerRun).toHaveBeenCalledOnce();
       expect(rpc).not.toHaveBeenCalled();
-      expect(read()?.subagentTaskLaunches?.[0]?.requests).toHaveLength(1);
+      expect(read()?.$subagentTaskLaunches?.[0]?.requests).toHaveLength(1);
       expect(
-        sessions.loadExactSessionEntryReadOnly(target)?.entry.subagentLaunchTurns,
+        sessions.loadExactSessionEntryReadOnly(target)?.entry.$subagentLaunchTurns,
       ).toMatchObject([
         { runId: child.runId, origin: { taskId: runId, sessionKey: parent.sessionKey } },
       ]);

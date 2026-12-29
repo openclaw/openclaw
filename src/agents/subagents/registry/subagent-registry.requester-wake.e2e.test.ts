@@ -559,7 +559,7 @@ describe("requester settle wake product flow", () => {
     if (!wakeId) {
       throw new Error("Missing recovered requester wake");
     }
-    expect(readParent()?.subagentLaunchTurns).toContainEqual(
+    expect(readParent()?.$subagentLaunchTurns).toContainEqual(
       expect.objectContaining({ runId: wakeId, origin: launch.origin }),
     );
     expect(await reserve(wakeId, "next")).toMatchObject({

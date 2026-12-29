@@ -526,9 +526,9 @@ export type SubagentLaunchOrigin = {
 };
 
 export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
-  subagentTaskLaunches?: Array<{ taskId: string; updatedAt: number; requests: string[] }>;
-  subagentLaunchHistoryPruned?: true | "untracked-turn";
-  subagentLaunchTurns?: Array<{
+  $subagentTaskLaunches?: Array<{ taskId: string; updatedAt: number; requests: string[] }>;
+  $subagentLaunchHistoryPruned?: true | "untracked-turn";
+  $subagentLaunchTurns?: Array<{
     runId: string;
     updatedAt: number;
     origin: SubagentLaunchOrigin | null;

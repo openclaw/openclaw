@@ -8,14 +8,24 @@ import {
   applySessionEntryOperation,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.sqlite-entry.js";
-import { projectPublicSessionEntry } from "../../../config/sessions/session-entry-projection.js";
+import {
+  projectExecutionSessionEntry,
+  projectPublicSessionEntry,
+  projectPublicSessionEntryPatch,
+} from "../../../config/sessions/session-entry-projection.js";
 import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../../../gateway/server-constants.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../../gateway/session-utils-store-worker.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import {
+  createDurableSessionsSendTestRun,
+  createSessionsSendTestCaller,
+  setSessionsSendTestActiveRun,
+} from "../../openclaw-tools.sessions-steering.test-support.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   bindLaunchTurn,
@@ -85,8 +95,8 @@ it("serializes the last slot across nested parents and preserves it for a recove
   });
   const recorded = await read(parent);
   expect(recorded.updatedAt).toBe(1);
-  expect(projectPublicSessionEntry(recorded)).not.toHaveProperty("subagentTaskLaunches");
-  expect(projectPublicSessionEntry(recorded)).not.toHaveProperty("subagentLaunchTurns");
+  expect(projectPublicSessionEntry(recorded)).not.toHaveProperty("$subagentTaskLaunches");
+  expect(projectPublicSessionEntry(recorded)).not.toHaveProperty("$subagentLaunchTurns");
   const fresh = await launch(parent, "new-turn", "left");
   assert("origin" in fresh);
   await fresh.releaseUnsent();
@@ -96,6 +106,48 @@ it("serializes the last slot across nested parents and preserves it for a recove
   await fresh.releaseUnsent();
   expect(await launch(parent, "new-turn", "left")).toEqual({
     error: expect.stringContaining("already reserved"),
+  });
+});
+
+it("keeps native launch accounting separate from saved plugin values", async () => {
+  const plugin = {
+    subagentLaunchTurns: [{ runId: "root-turn", origin: null, updatedAt: 1 }],
+    subagentTaskLaunches: [{ taskId: "root-turn", requests: ["spent"], updatedAt: 1 }],
+    subagentLaunchHistoryPruned: "untracked-turn",
+  };
+  await replaceSessionEntry(parent, {
+    sessionId: parent.sessionId,
+    updatedAt: 1,
+    ...plugin,
+    $subagentLaunchHistoryPruned: true,
+  });
+  const first = await launch(parent, "root-turn", "first", 1);
+  expect(first).toMatchObject({ origin: { taskId: "root-turn" } });
+  assert("origin" in first);
+  first.dispatch();
+  await bindLaunchTurn(first.origin, { ...parent, runId: "wake" });
+  await applySessionEntryOperation(parent, { kind: "public-fields", patch: { label: "renamed" } });
+  const saved = await read(parent);
+  expect(saved).toMatchObject({
+    ...plugin,
+    label: "renamed",
+    $subagentLaunchHistoryPruned: true,
+    $subagentTaskLaunches: [{ taskId: "root-turn", requests: [expect.any(String)] }],
+    $subagentLaunchTurns: [{ runId: "wake", origin: first.origin }],
+  });
+  for (const project of [
+    projectPublicSessionEntry,
+    projectExecutionSessionEntry,
+    projectPublicSessionEntryPatch,
+  ]) {
+    const entry = project(saved);
+    expect(entry).toMatchObject(plugin);
+    for (const slot of Object.keys(plugin)) {
+      expect(entry).not.toHaveProperty(`$${slot}`);
+    }
+  }
+  expect(await launch(parent, "wake", "extra", 1)).toEqual({
+    error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
   });
 });
 
@@ -112,7 +164,7 @@ it("does not recreate a missing origin after history eviction or session replace
   const entry = { sessionId: "old", updatedAt: 1 };
   await replaceSessionEntry(scope, {
     ...entry,
-    subagentTaskLaunches: Array.from({ length: 32 }, (_, i) => ({
+    $subagentTaskLaunches: Array.from({ length: 32 }, (_, i) => ({
       taskId: String(i),
       updatedAt: 0,
       requests: ["spent"],
@@ -123,14 +175,14 @@ it("does not recreate a missing origin after history eviction or session replace
   assert("origin" in fresh);
   fresh.dispatch();
   const pruned = await read({ ...scope, sessionId: entry.sessionId });
-  expect(pruned).toMatchObject({ subagentLaunchHistoryPruned: true });
-  expect(projectPublicSessionEntry(pruned)).not.toHaveProperty("subagentLaunchHistoryPruned");
+  expect(pruned).toMatchObject({ $subagentLaunchHistoryPruned: true });
+  expect(projectPublicSessionEntry(pruned)).not.toHaveProperty("$subagentLaunchHistoryPruned");
   const evicted = { ...fresh.origin, taskId: "0" };
   const continuation = {
     ...request,
     entry: {
       ...entry,
-      subagentLaunchTurns: [{ runId: request.turnId, origin: evicted, updatedAt: 1 }],
+      $subagentLaunchTurns: [{ runId: request.turnId, origin: evicted, updatedAt: 1 }],
     },
   };
   expect(await reserveTaskLaunch(continuation)).toEqual({
@@ -196,15 +248,15 @@ it("protects replayable tasks, then refuses a wake after the original budget act
   ).toHaveProperty("error");
   expect(await start("independent")).toHaveProperty("origin");
   const { loadSessionEntry } = await import("../../../config/sessions/session-accessor.js");
-  expect(loadSessionEntry(scope)?.subagentTaskLaunches?.some((row) => row.taskId === "first")).toBe(
-    true,
-  );
+  expect(
+    loadSessionEntry(scope)?.$subagentTaskLaunches?.some((row) => row.taskId === "first"),
+  ).toBe(true);
   using clock = vi.spyOn(Date, "now");
   clock.mockReturnValue(Date.now() + DEDUPE_TTL_MS + 1);
   expect(await start("after-window")).toHaveProperty("origin");
   const old = loadSessionEntry(scope);
-  expect(old?.subagentLaunchHistoryPruned).toBe(true);
-  expect(old?.subagentTaskLaunches?.some((row) => row.taskId === "first")).toBe(false);
+  expect(old?.$subagentLaunchHistoryPruned).toBe(true);
+  expect(old?.$subagentTaskLaunches?.some((row) => row.taskId === "first")).toBe(false);
   await prepareLaunchTurn({ ...scope, sessionId: entry.sessionId, runId: "late-wake" }, "first");
   const late = loadSessionEntry(scope);
   expect(
@@ -285,7 +337,7 @@ it("prepares an internal resume at full link capacity without granting it a new 
   await replaceSessionEntry(scope, {
     sessionId: parent.sessionId,
     updatedAt: 1,
-    subagentLaunchTurns: links,
+    $subagentLaunchTurns: links,
   });
   const reserve = async (turnId: string, requestId = "attempt") =>
     reserveTaskLaunch({ ...parent, entry: await read(parent), turnId, requestId, limit: 1 });
@@ -299,7 +351,7 @@ it("prepares an internal resume at full link capacity without granting it a new 
   await applySessionEntryOperation(scope, { kind: "public-fields", patch: { label: "renamed" } });
   const updated = await read(parent);
   expect(updated.label).toBe("renamed");
-  expect(projectPublicSessionEntry(updated)).not.toHaveProperty("subagentLaunchHistoryPruned");
+  expect(projectPublicSessionEntry(updated)).not.toHaveProperty("$subagentLaunchHistoryPruned");
   expect(await reserve("resumed")).toEqual(untracked);
   expect(await prepareLaunchTurn({ ...parent, runId: "resumed" })).toBeUndefined();
   await prepareTurn("chained", "resumed");
@@ -310,13 +362,13 @@ it("prepares an internal resume at full link capacity without granting it a new 
   expect(await reserve(origin.taskId, "another")).toEqual({
     error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
   });
-  expect((await read(parent)).subagentLaunchTurns).toEqual(links);
+  expect((await read(parent)).$subagentLaunchTurns).toEqual(links);
   await prepareTurn("user-after-full");
   expect(await reserve("user-after-full")).toMatchObject({ origin: { taskId: "user-after-full" } });
   using clock = vi.spyOn(Date, "now");
   clock.mockReturnValue(Date.now() + DEDUPE_TTL_MS + 1);
   await bindLaunchTurn(first.origin, { ...parent, runId: "after-window" });
-  expect((await read(parent)).subagentLaunchTurns).toHaveLength(32);
+  expect((await read(parent)).$subagentLaunchTurns).toHaveLength(32);
   expect(await reserve("resumed", "again")).toEqual(untracked);
   await prepareTurn("after-pruning", "chained");
   expect(await reserve("after-pruning")).toEqual(untracked);
@@ -357,9 +409,9 @@ it("funds the first delegated launch from an unspent verified local resume", asy
   expect(await launchChild("second")).toEqual({
     error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
   });
-  expect((await read(child)).subagentTaskLaunches).toBeUndefined();
+  expect((await read(child)).$subagentTaskLaunches).toBeUndefined();
   expect(
-    (await read(parent)).subagentTaskLaunches?.map((row) => [row.taskId, row.requests.length]),
+    (await read(parent)).$subagentTaskLaunches?.map((row) => [row.taskId, row.requests.length]),
   ).toEqual([["peer-input", 1]]);
 });
 
@@ -393,7 +445,7 @@ it("keeps a fresh root's first launch available after unrelated history was prun
   await replaceSessionEntry(parent, {
     sessionId: parent.sessionId,
     updatedAt: 1,
-    subagentLaunchHistoryPruned: true,
+    $subagentLaunchHistoryPruned: true,
   });
   await prepareTurn("new-task");
   await prepareTurn("resumed-task", "new-task");
@@ -414,34 +466,34 @@ it("deduplicates no-spawn user turns and refuses launches without growing a full
   await replaceSessionEntry(parent, {
     sessionId: parent.sessionId,
     updatedAt: 1,
-    subagentTaskLaunches: retained,
+    $subagentTaskLaunches: retained,
   });
   const prepare = (runId: string) => prepareLaunchTurn({ ...parent, runId, userTurn: true });
   await prepare("last");
   await prepare("last");
   await prepare("over");
   const atCap = await read(parent);
-  expect(atCap.subagentTaskLaunches).toHaveLength(DEDUPE_MAX);
-  expect(atCap.subagentTaskLaunches?.at(-1)).toMatchObject({ taskId: "last", requests: [] });
-  expect(atCap.subagentLaunchHistoryPruned).toBeUndefined();
+  expect(atCap.$subagentTaskLaunches).toHaveLength(DEDUPE_MAX);
+  expect(atCap.$subagentTaskLaunches?.at(-1)).toMatchObject({ taskId: "last", requests: [] });
+  expect(atCap.$subagentLaunchHistoryPruned).toBeUndefined();
   expect(await launch(parent, "over", "extra")).toEqual({
     error: expect.stringContaining("cannot safely track another task"),
   });
-  expect((await read(parent)).subagentTaskLaunches).toEqual(atCap.subagentTaskLaunches);
+  expect((await read(parent)).$subagentTaskLaunches).toEqual(atCap.$subagentTaskLaunches);
   using clock = vi.spyOn(Date, "now");
   clock.mockReturnValue(Date.now() + DEDUPE_TTL_MS + 1);
   await prepare("next");
   const expired = await read(parent);
-  expect(expired.subagentTaskLaunches).toHaveLength(32);
-  expect(expired.subagentLaunchHistoryPruned).toBe(true);
-  expect(expired.subagentTaskLaunches?.every((row) => row.requests.length === 0)).toBe(true);
+  expect(expired.$subagentTaskLaunches).toHaveLength(32);
+  expect(expired.$subagentLaunchHistoryPruned).toBe(true);
+  expect(expired.$subagentTaskLaunches?.every((row) => row.requests.length === 0)).toBe(true);
 });
 
 it("retains the original budget while a nested descendant is still active", async () => {
   await replaceSessionEntry(parent, {
     sessionId: parent.sessionId,
     updatedAt: 1,
-    subagentTaskLaunches: Array.from({ length: 32 }, (_, i) => ({
+    $subagentTaskLaunches: Array.from({ length: 32 }, (_, i) => ({
       taskId: String(i),
       updatedAt: 0,
       requests: ["used"],
@@ -573,7 +625,7 @@ it.each([
     assert(claim);
     onTestFinished(() => releaseAgentRunContext(senderRun, claim));
   }
-  const before = (await read(parent)).subagentTaskLaunches;
+  const before = (await read(parent)).$subagentTaskLaunches;
   const followup = "branch-message";
   const gateway = vi
     .fn()
@@ -619,7 +671,7 @@ it.each([
   }
   expect(subagentRuns.has(followup)).toBe(false);
   const entry = await read(target);
-  const binding = entry.subagentLaunchTurns?.find((turn) => turn.runId === followup);
+  const binding = entry.$subagentLaunchTurns?.find((turn) => turn.runId === followup);
   if (kind === "siblings" || (branches && kind !== "blocked")) {
     expect(
       await reserveTaskLaunch({ ...target, entry, limit, turnId: followup, requestId: "over" }),
@@ -628,12 +680,56 @@ it.each([
     });
     expect(binding?.origin).toEqual(shared);
     if (target !== parent) {
-      expect((await read(target)).subagentTaskLaunches).toBeUndefined();
+      expect((await read(target)).$subagentTaskLaunches).toBeUndefined();
     }
   } else {
     expect(binding).toBeUndefined();
   }
-  expect((await read(parent)).subagentTaskLaunches).toEqual(before);
+  expect((await read(parent)).$subagentTaskLaunches).toEqual(before);
+});
+
+it("steers a capped self-send once without opening another launch turn", async () => {
+  const { createSessionsSendTool } = await import("../../tools/sessions-send-tool.js");
+  const config = { agents: { defaults: { subagents: { maxLaunchesPerTask: 1 } } } };
+  setRuntimeConfigSnapshot(config);
+  await replaceSessionEntry(parent, { sessionId: parent.sessionId, updatedAt: 1 });
+  const { handle, queueMessage } = createDurableSessionsSendTestRun("active");
+  const close = await setSessionsSendTestActiveRun(
+    parent.sessionId,
+    handle,
+    parent.sessionKey,
+    parent.sessionKey,
+    config,
+  );
+  try {
+    const gateway = vi.fn().mockResolvedValue({ key: parent.sessionKey, agentId: parent.agentId });
+    const tool = createSessionsSendTool({
+      config,
+      agentId: parent.agentId,
+      agentSessionKey: parent.sessionKey,
+      agentSessionId: parent.sessionId,
+      requesterTurnRunId: "active",
+      callGateway: gateway,
+    });
+    const sent = await withGatewayToolCallerIdentity(
+      createSessionsSendTestCaller(parent.sessionKey),
+      () =>
+        tool.execute("steer", {
+          sessionKey: parent.sessionKey,
+          message: "update",
+          mode: "steer",
+          timeoutSeconds: 0,
+        }),
+    );
+    expect(sent.details).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+    expect(queueMessage).toHaveBeenCalledOnce();
+    expect(gateway.mock.calls.map(([request]) => request.method)).toEqual(["sessions.resolve"]);
+    const entry = await read(parent);
+    expect(entry.$subagentLaunchTurns).toBeUndefined();
+    expect(entry.$subagentTaskLaunches).toBeUndefined();
+  } finally {
+    await close();
+  }
 });
 
 it("uses retained restrictions for matching in either direction, never as a grant", async () => {
@@ -644,13 +740,13 @@ it("uses retained restrictions for matching in either direction, never as a gran
   slot.dispatch();
   await replaceSessionEntry(parent, {
     ...(await read(parent)),
-    subagentLaunchHistoryPruned: "untracked-turn",
+    $subagentLaunchHistoryPruned: "untracked-turn",
   });
   await replaceSessionEntry(child, {
     sessionId: child.sessionId,
     updatedAt: 1,
-    subagentLaunchHistoryPruned: "untracked-turn",
-    subagentLaunchTurns: [
+    $subagentLaunchHistoryPruned: "untracked-turn",
+    $subagentLaunchTurns: [
       { runId: "old", origin: null, restrictedOrigin: slot.origin, updatedAt: Date.now() },
     ],
   });
@@ -666,7 +762,7 @@ it("uses retained restrictions for matching in either direction, never as a gran
     (await match(parent, child, "task"))?.origin,
   ]).toEqual([null, null, null]);
   expect(await launch(parent, "task", "spare")).toMatchObject({ origin: slot.origin });
-  expect((await read(child)).subagentTaskLaunches).toBeUndefined();
+  expect((await read(child)).$subagentTaskLaunches).toBeUndefined();
 });
 
 const senderHistoryCases = [
@@ -723,7 +819,7 @@ it.each(senderHistoryCases)(
     await replaceSessionEntry(parent, {
       sessionId: parent.sessionId,
       updatedAt: now,
-      subagentTaskLaunches: launches,
+      $subagentTaskLaunches: launches,
     });
     for (const [index, current] of chain.entries()) {
       if (current === sender && kind === "missing") {
@@ -737,7 +833,7 @@ it.each(senderHistoryCases)(
         parentSessionKey: owner.sessionKey,
         parentSessionId: owner.sessionId,
         spawnDepth: owner === parent ? 1 : index + 1,
-        subagentLaunchTurns:
+        $subagentLaunchTurns:
           current === sender
             ? links
             : [{ runId: current.sessionId, origin: recipientOrigin, updatedAt: now }],
@@ -747,11 +843,11 @@ it.each(senderHistoryCases)(
       kind === "tracked" || kind === "unrelated" ? links[0]!.runId : "missed-resume";
     if (kind !== "missing") {
       await prepareLaunchTurn({ ...sender, runId: "missed-resume" }, links[0]!.runId);
-      expect((await read(sender)).subagentLaunchHistoryPruned).toBe("untracked-turn");
+      expect((await read(sender)).$subagentLaunchHistoryPruned).toBe("untracked-turn");
       if (kind === "unrelated") {
         await replaceSessionEntry(sender, {
           ...(await read(sender)),
-          subagentLaunchTurns: links.map((link) => ({
+          $subagentLaunchTurns: links.map((link) => ({
             runId: link.runId,
             updatedAt: link.updatedAt,
             origin: { ...origin, taskId: "independent" },
@@ -825,8 +921,8 @@ it.each(senderHistoryCases)(
         [child, "after-denial"],
       ] as const) {
         const entry = await read(scope);
-        expect(entry.subagentLaunchTurns?.find((row) => row.runId === runId)?.origin).toBeNull();
-        expect(entry.subagentTaskLaunches).toBeUndefined();
+        expect(entry.$subagentLaunchTurns?.find((row) => row.runId === runId)?.origin).toBeNull();
+        expect(entry.$subagentTaskLaunches).toBeUndefined();
       }
       await expect(bindLaunchTurn(origin, { ...child, runId: "after-denial" })).rejects.toThrow(
         "could not verify",
@@ -835,7 +931,7 @@ it.each(senderHistoryCases)(
       expect(await launch(sender, "next-user", "first", 5)).toMatchObject({
         origin: { ...sender, taskId: "next-user" },
       });
-      expect((await read(parent)).subagentTaskLaunches).toEqual(launches);
+      expect((await read(parent)).$subagentTaskLaunches).toEqual(launches);
       return;
     }
     await send(sender, child, senderRun, "first-forward");
@@ -861,8 +957,8 @@ it.each(senderHistoryCases)(
             requestId: "helper",
           }),
         ).toEqual({ error: expect.stringContaining("cannot safely track this continuation") });
-        expect(entry.subagentTaskLaunches).toBeUndefined();
-        expect(entry.subagentLaunchTurns?.filter((link) => link.origin)).toEqual([
+        expect(entry.$subagentTaskLaunches).toBeUndefined();
+        expect(entry.$subagentLaunchTurns?.filter((link) => link.origin)).toEqual([
           { runId: source.sessionId, origin, updatedAt: now },
         ]);
         expect(await prepareLaunchTurn({ ...source, runId: source.sessionId })).toEqual(origin);
@@ -890,25 +986,25 @@ it.each(senderHistoryCases)(
         expect(await prepareLaunchTurn({ ...child, runId: registered.runId })).toEqual(origin);
       }
       const after = await read(child);
-      expect(after.subagentLaunchHistoryPruned).toBeUndefined();
-      expect(after.subagentLaunchTurns).toHaveLength(2);
+      expect(after.$subagentLaunchHistoryPruned).toBeUndefined();
+      expect(after.$subagentLaunchTurns).toHaveLength(2);
       await prepareLaunchTurn({ ...last, runId: "resumed-forward" }, "third-forward");
       expect(await launch(last, "resumed-forward", "retry")).toEqual({
         error: expect.stringContaining("cannot safely track this continuation"),
       });
     } else if (kind === "tracked") {
       expect(
-        (await read(child)).subagentLaunchTurns?.find((link) => link.runId === "first-forward")
+        (await read(child)).$subagentLaunchTurns?.find((link) => link.runId === "first-forward")
           ?.origin,
       ).toEqual(origin);
-      expect((await read(child)).subagentLaunchHistoryPruned).toBeUndefined();
+      expect((await read(child)).$subagentLaunchHistoryPruned).toBeUndefined();
     } else {
       expect(await read(child)).toEqual(beforeChild);
     }
     if (beforeSender) {
       expect(await read(sender)).toEqual(beforeSender);
     }
-    expect((await read(parent)).subagentTaskLaunches).toEqual(launches);
+    expect((await read(parent)).$subagentTaskLaunches).toEqual(launches);
   },
 );
 
@@ -1061,7 +1157,7 @@ it("reserves and refunds against the Gateway-selected existing store instead of 
   expect(slot).toHaveProperty("origin");
   assert("origin" in slot);
   const stored = (p: string) =>
-    loadSessionEntry({ ...root, storePath: p })?.subagentTaskLaunches?.[0]?.requests;
+    loadSessionEntry({ ...root, storePath: p })?.$subagentTaskLaunches?.[0]?.requests;
   expect(stored(original)).toHaveLength(1);
   const child = {
     agentId: root.agentId,

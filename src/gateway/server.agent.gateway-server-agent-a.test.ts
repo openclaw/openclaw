@@ -185,8 +185,8 @@ describe("gateway server agent", () => {
     await setTestSessionStore({
       [key]: {
         ...sessionEntry(target.sessionId),
-        subagentLaunchHistoryPruned: "untracked-turn",
-        subagentTaskLaunches: [{ taskId: "original", updatedAt: Date.now(), requests: ["spent"] }],
+        $subagentLaunchHistoryPruned: "untracked-turn",
+        $subagentTaskLaunches: [{ taskId: "original", updatedAt: Date.now(), requests: ["spent"] }],
       },
     });
     await prepareGatewayReplyRuntimeForTest({ force: true });
@@ -244,8 +244,8 @@ describe("gateway server agent", () => {
     await setTestSessionStore({
       [key]: {
         ...sessionEntry(target.sessionId),
-        subagentLaunchHistoryPruned: true,
-        subagentTaskLaunches: [{ taskId: "earlier", updatedAt: Date.now(), requests: ["spent"] }],
+        $subagentLaunchHistoryPruned: true,
+        $subagentTaskLaunches: [{ taskId: "earlier", updatedAt: Date.now(), requests: ["spent"] }],
       },
     });
     await prepareGatewayReplyRuntimeForTest({ force: true });
@@ -257,7 +257,7 @@ describe("gateway server agent", () => {
     using prepare = vi.spyOn(paths, "preparePhysicalSessionStorePath");
     const admitted = await acceptedAgent(runId, { sessionKey: key, deliver: false });
     expect(admitted).toMatchObject({ runId, sessionId: target.sessionId, sessionKey: key });
-    const before = (await read())?.subagentTaskLaunches?.find((row) => row.taskId === runId);
+    const before = (await read())?.$subagentTaskLaunches?.find((row) => row.taskId === runId);
     expect(before?.requests).toEqual([]);
     const lookups = () => prepare.mock.calls.filter(([scope]) => scope.sessionKey === key).length;
     expect(lookups()).toBe(0);
@@ -279,7 +279,7 @@ describe("gateway server agent", () => {
       error: expect.stringContaining("could not verify"),
     });
     expect(
-      (await read())?.subagentTaskLaunches?.map((row) => [row.taskId, row.requests.length]),
+      (await read())?.$subagentTaskLaunches?.map((row) => [row.taskId, row.requests.length]),
     ).toEqual([
       ["earlier", 1],
       [runId, 1],
@@ -300,7 +300,7 @@ describe("gateway server agent", () => {
     await setTestSessionStore({
       [key]: {
         ...sessionEntry(parent.sessionId),
-        subagentTaskLaunches: [{ taskId: "older", updatedAt: Date.now(), requests: ["spent"] }],
+        $subagentTaskLaunches: [{ taskId: "older", updatedAt: Date.now(), requests: ["spent"] }],
       },
       [child.sessionKey]: {
         ...sessionEntry(child.sessionId),
@@ -308,7 +308,7 @@ describe("gateway server agent", () => {
         parentSessionId: parent.sessionId,
         spawnedBy: key,
         spawnDepth: 1,
-        subagentLaunchTurns: ["older", "expired"].map((taskId) => ({
+        $subagentLaunchTurns: ["older", "expired"].map((taskId) => ({
           runId: taskId + "-child",
           origin: { ...source, taskId },
           updatedAt: Date.now(),
@@ -321,7 +321,7 @@ describe("gateway server agent", () => {
     const direct = "fresh-direct";
     await acceptedAgent(direct, { sessionKey: key, deliver: false });
     const initial = await read(key);
-    expect(initial?.subagentLaunchHistoryPruned).toBeUndefined();
+    expect(initial?.$subagentLaunchHistoryPruned).toBeUndefined();
     const resume = "exec-resume";
     await prepareLaunchTurn({ ...parent, runId: resume }, direct);
     const callGateway = vi
@@ -369,7 +369,7 @@ describe("gateway server agent", () => {
       throw new Error(first.error);
     }
     first.dispatch();
-    expect(initial?.subagentTaskLaunches?.find((row) => row.taskId === direct)?.requests).toEqual(
+    expect(initial?.$subagentTaskLaunches?.find((row) => row.taskId === direct)?.requests).toEqual(
       [],
     );
     expect(await attempt("followup")).toEqual({
@@ -382,12 +382,12 @@ describe("gateway server agent", () => {
       error: expect.stringContaining("could not verify"),
     });
     expect(
-      (await read(key))?.subagentTaskLaunches?.map((row) => [row.taskId, row.requests.length]),
+      (await read(key))?.$subagentTaskLaunches?.map((row) => [row.taskId, row.requests.length]),
     ).toEqual([
       ["older", 1],
       [direct, 1],
     ]);
-    expect((await read(child.sessionKey))?.subagentTaskLaunches).toBeUndefined();
+    expect((await read(child.sessionKey))?.$subagentTaskLaunches).toBeUndefined();
   });
 
   test("leaves a fresh direct launch budget untouched when the limit is unset", async () => {
@@ -396,15 +396,15 @@ describe("gateway server agent", () => {
     await setTestSessionStore({
       [key]: {
         ...sessionEntry("no-limit"),
-        subagentLaunchHistoryPruned: "untracked-turn",
-        subagentTaskLaunches: spent,
+        $subagentLaunchHistoryPruned: "untracked-turn",
+        $subagentTaskLaunches: spent,
       },
     });
     const { getRuntimeConfig } = await import("../config/io.js");
     expect(getRuntimeConfig().agents?.defaults?.subagents?.maxLaunchesPerTask).toBeUndefined();
     await acceptedAgent("no-limit-direct", { sessionKey: key, deliver: false });
     const after = await loadSessionEntryAsync(key, { agentId: "main" });
-    expect(after.entry?.subagentTaskLaunches).toEqual(spent);
+    expect(after.entry?.$subagentTaskLaunches).toEqual(spent);
   });
 
   test.each([

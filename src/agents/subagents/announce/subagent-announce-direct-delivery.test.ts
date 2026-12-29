@@ -416,7 +416,7 @@ it("delivers a completion at full link capacity without funding its untracked wa
       origin: launch.origin,
       updatedAt: Date.now(),
     }));
-    await replaceSessionEntry(scope, { ...initial, subagentLaunchTurns: links });
+    await replaceSessionEntry(scope, { ...initial, $subagentLaunchTurns: links });
     fixture.params.launchOrigin = launch.origin;
     fixture.dispatchDone.resolve(response([{ text: "Completed" }], sentDeliveryStatus));
     expect(await fixture.startDelivery()).toMatchObject({ delivered: true, path: "direct" });
@@ -439,12 +439,12 @@ it("delivers a completion at full link capacity without funding its untracked wa
     await expect(
       bindLaunchTurn(launch.origin, { ...retained, runId: "new-child" }),
     ).rejects.toThrow("cannot safely track another task");
-    expect(loadSessionEntry(scope)?.subagentLaunchTurns).toEqual(links);
-    expect(loadSessionEntry(scope)?.subagentTaskLaunches).toEqual(initial.subagentTaskLaunches);
+    expect(loadSessionEntry(scope)?.$subagentLaunchTurns).toEqual(links);
+    expect(loadSessionEntry(scope)?.$subagentTaskLaunches).toEqual(initial.$subagentTaskLaunches);
     using clock = vi.spyOn(Date, "now");
     clock.mockReturnValue(Date.now() + DEDUPE_TTL_MS + 1);
     await bindLaunchTurn(launch.origin, { ...retained, runId: "after-window" });
-    expect(loadSessionEntry(scope)?.subagentLaunchTurns).toHaveLength(32);
+    expect(loadSessionEntry(scope)?.$subagentLaunchTurns).toHaveLength(32);
     expect(await attempt(sourceRunId)).toEqual({
       error: expect.stringContaining("cannot safely track this continuation"),
     });
