@@ -199,13 +199,20 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         }
         const vectorIndexComplete =
           syncProvider === null || !shadow.facts.hasIndexedChunks || this.vector.available === true;
+        const indexedSources = new Set(this.sources);
+        if (
+          preserveSessions &&
+          (await originalDatabase.readSourceState({ source: "sessions" })).length > 0
+        ) {
+          indexedSources.add("sessions");
+        }
         const nextMeta: MemoryIndexMeta = {
           model: syncProvider?.model ?? "fts-only",
           provider: syncProvider?.id ?? "none",
           providerKey: this.syncProviderGeneration
             ? this.syncProviderGeneration.providerKey
             : this.providerKey!,
-          sources: resolveConfiguredSourcesForMeta(this.settings.sources),
+          sources: resolveConfiguredSourcesForMeta(indexedSources),
           scopeHash: this.resolveConfiguredMemoryScopeHash(),
           chunkTokens: this.settings.chunking.tokens,
           chunkOverlap: this.settings.chunking.overlap,

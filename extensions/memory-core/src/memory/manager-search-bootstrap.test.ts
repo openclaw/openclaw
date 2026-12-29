@@ -59,6 +59,19 @@ it.each([false, true])(
   },
 );
 
+it("switches to chats only from a notes index built before any feature read chats", async () => {
+  await seedTranscript("before", "The project is called Nebula.");
+  const notes = await getFreshManager(createCfg({ rememberAcrossConversations: true }), "cli");
+  await notes.sync({ reason: "cli" });
+  await notes.close();
+
+  const chats = await getFreshManager(
+    createCfg({ sources: ["sessions"], rememberAcrossConversations: true }),
+  );
+  const hits = await chats.search("Nebula", { sources: ["sessions"], lexicalOnly: true });
+  expect(hits[0]?.snippet).toContain("Nebula");
+});
+
 it("requires explicit repair when opting out also changes the tokenizer", async () => {
   await seedChatIndex(["sessions"]);
   providerFixture.embeddedBatchTexts.length = 0;
