@@ -30,6 +30,7 @@ export function isLeftoverFolder(folder: string): boolean {
       !owner ||
       seen.has(pathname) ||
       !fsSync.existsSync(siblingDatabase(owner)) ||
+      fsSync.existsSync(path.join(folder, "agent", "codex-home", "sessions")) ||
       others.some((entry) => fsSync.readdirSync(path.join(folder, entry)).length > 0)
     ) {
       return false;
@@ -43,8 +44,7 @@ export function isLeftoverFolder(folder: string): boolean {
       .some((table) => database.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get());
     if (!used && !seen.has(folder)) {
       seen.add(folder);
-      const message = `Folder ${folder} holds no chats; those of agent "${owner}" are in its own folder.`;
-      createSubsystemLogger("agents").info(message);
+      createSubsystemLogger("agents").info(`Skipping ${folder}: no chats of agent "${owner}".`);
     }
     return !used;
   } catch {

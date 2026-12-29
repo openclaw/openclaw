@@ -287,10 +287,13 @@ it.each([
   expect(listFolders(stateDir)).toEqual(["ext", "formerext"]);
 });
 
-it("keeps listing the folder when it holds old session files", async () => {
+it.each([
+  ["old session files", "sessions"],
+  ["Codex session files", "agent/codex-home/sessions"],
+])("keeps listing the folder when it holds %s", async (_what, dir) => {
   const { stateDir, agentsDir } = await createDatabases({ formerext: "ext", ext: "ext" });
-  fs.mkdirSync(path.join(agentsDir, "formerext", "sessions"));
-  fs.writeFileSync(path.join(agentsDir, "formerext", "sessions", "old.jsonl"), "{}\n");
+  fs.mkdirSync(path.join(agentsDir, "formerext", dir), { recursive: true });
+  fs.writeFileSync(path.join(agentsDir, "formerext", dir, "old.jsonl"), "{}\n");
   expect(listFolders(stateDir)).toEqual(["ext", "formerext"]);
 });
 
@@ -313,4 +316,14 @@ it("upgrades an unused folder under its registered owner", async () => {
   const cfg: OpenClawConfig = { agents: { entries: { main: {}, ext: {} } } };
   const { targets } = await discoverDatabases(stateDir, cfg, env);
   expect(targets.find((target) => target.path === database)?.agentId).toBe("ext");
+});
+
+it("upgrades a new agent whose folder was once registered to another agent", async () => {
+  const { env, stateDir, agentsDir } = await createDatabases({ formerext: "ext", ext: "ext" });
+  fs.rmSync(path.join(agentsDir, "formerext"), { recursive: true });
+  const { path: database } = openOpenClawAgentDatabase({ agentId: "formerext", env });
+  await closeOpenClawAgentDatabasesAsync(stateDir);
+  const cfg: OpenClawConfig = { agents: { entries: { main: {}, ext: {}, formerext: {} } } };
+  const { targets } = await discoverDatabases(stateDir, cfg, env);
+  expect(targets.find((target) => target.path === database)?.agentId).toBe("formerext");
 });

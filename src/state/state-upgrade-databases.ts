@@ -275,7 +275,8 @@ export async function discoverDatabases(
   } catch {}
   for (const name of agents) {
     const file = path.join(stateDir, "agents", name, "agent", "openclaw-agent.sqlite");
-    const agentId = registeredAgents.find((agent) => agent.path === file)?.agentId ?? name;
+    const owners = registeredAgents.filter((it) => it.path === file).map((it) => it.agentId);
+    const agentId = owners.includes(name) ? name : (owners[0] ?? name);
     if (!retainedAgentIds.has(agentId)) {
       await add("agent", file, agentId);
     }
