@@ -198,6 +198,9 @@ final class ChatLiveListRowsTests: XCTestCase {
                 liveRows.count,
                 1,
                 "Working stays in the line that ends the chat; overlapping=\(overlapping)")
+            let working = collection.visibleCells.filter { Self.containsClaw(in: $0) }
+            XCTAssertEqual(working, collection.visibleCells.max { $0.frame.maxY < $1.frame.maxY }.map { [$0] })
+            XCTAssertFalse(liveRows.contains { working.contains($0) })
             let streamTop = try XCTUnwrap(liveRows.map(\.frame.minY).min())
             model.upsertQuestion(QuestionRecord(
                 id: "route-choice",
@@ -229,6 +232,10 @@ final class ChatLiveListRowsTests: XCTestCase {
     private static func containsLiveMarker(in view: UIView) -> Bool {
         if let marker = view as? ChatReadingPosition.Marker, marker.key == .cell(.live) { return true }
         return view.subviews.contains { Self.containsLiveMarker(in: $0) }
+    }
+
+    private static func containsClaw(in view: UIView) -> Bool {
+        String(describing: type(of: view)) == "LayersView" || view.subviews.contains { Self.containsClaw(in: $0) }
     }
 
     private static func collection(in view: UIView) -> UICollectionView? {

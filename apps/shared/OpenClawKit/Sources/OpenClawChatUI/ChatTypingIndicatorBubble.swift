@@ -37,14 +37,15 @@ struct ChatTypingIndicatorBubble: View {
             if let openTools {
                 Button(action: openTools) {
                     self.row
-                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, Self.inspectionPadding)
+                        .padding(.trailing, ChatWorkingTouchArea.sideReach)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .background {
                     if self.reachesPastRow { ChatWorkingTouchArea(open: openTools) }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityLabel(Text(verbatim: self.accessibleStatus))
                 .accessibilityIdentifier("chat-working-status")
             } else {
@@ -179,6 +180,7 @@ struct ChatWorkingLabelHold: Equatable {
 
 #if os(iOS)
 private struct ChatWorkingTouchArea: UIViewRepresentable {
+    static let sideReach: CGFloat = 12
     let open: () -> Void
 
     func makeUIView(context: Context) -> Area {
@@ -187,6 +189,7 @@ private struct ChatWorkingTouchArea: UIViewRepresentable {
 
     func updateUIView(_ area: Area, context: Context) {
         area.open = self.open
+        area.tap.isEnabled = context.environment.isEnabled
     }
 
     static func dismantleUIView(_ area: Area, coordinator: ()) {
@@ -223,7 +226,12 @@ private struct ChatWorkingTouchArea: UIViewRepresentable {
         func gestureRecognizer(_: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard let cell else { return false }
             let height = max(44, cell.bounds.height)
-            let area = CGRect(x: 0, y: cell.bounds.maxY - height, width: cell.bounds.width, height: height)
+            let line = self.convert(self.bounds, to: cell)
+            let area = CGRect(
+                x: line.minX - ChatWorkingTouchArea.sideReach,
+                y: cell.bounds.maxY - height,
+                width: line.width + ChatWorkingTouchArea.sideReach,
+                height: height)
             return area.contains(touch.location(in: cell))
         }
 
