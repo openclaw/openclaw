@@ -102,6 +102,27 @@ describe("nextNavigationAutoCollapse", () => {
     );
   });
 
+  it("lets a chat panel collapse without a shell dock and clears a stale Home latch", () => {
+    expect(
+      nextNavigationAutoCollapse(NAVIGATION_AUTO_COLLAPSE_IDLE, null, false, CHAT_MIN - 1),
+    ).toEqual(chatCollapsed);
+    expect(nextNavigationAutoCollapse(homeCollapsed, null, false, CHAT_MIN + 100)).toEqual(
+      NAVIGATION_AUTO_COLLAPSE_IDLE,
+    );
+    expect(nextNavigationAutoCollapse(homeCollapsed, null, false, CHAT_MIN - 1)).toEqual(
+      chatCollapsed,
+    );
+    expect(nextNavigationAutoCollapse(chatCollapsed, null, false, CHAT_REOPEN)).toEqual(
+      NAVIGATION_AUTO_COLLAPSE_IDLE,
+    );
+    expect(nextNavigationAutoCollapse(NAVIGATION_OPENED_BY_USER, null, false, 100)).toEqual(
+      NAVIGATION_OPENED_BY_USER,
+    );
+    expect(nextNavigationAutoCollapse(NAVIGATION_OPENED_BY_USER, null, false, CHAT_REOPEN)).toEqual(
+      NAVIGATION_AUTO_COLLAPSE_IDLE,
+    );
+  });
+
   it("leaves a saved collapse and unmeasured layouts to their own owners", () => {
     expect(nextNavigationAutoCollapse(homeCollapsed, 200, true)).toEqual(
       NAVIGATION_AUTO_COLLAPSE_IDLE,

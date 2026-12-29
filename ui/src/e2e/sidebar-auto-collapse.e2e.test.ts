@@ -496,6 +496,72 @@ suite.define(() => {
     );
   });
 
+  it("collapses Sessions when a saved swapped conversation opens at the narrow width", async () => {
+    const layout: SidebarLayout = {
+      columns: [
+        {
+          id: "side-panel-column",
+          side: "right",
+          panels: [
+            { id: "workspace", slot: "workspace" },
+            { id: "conversation", slot: "conversation" },
+          ],
+          activePanelId: "conversation",
+          width: 430,
+          height: 360,
+        },
+      ],
+      mainPanelId: "workspace",
+      open: true,
+    };
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1000, height: HEIGHT } },
+      async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, {
+          sidebarSessionLayouts: { [SESSION_KEY]: layout },
+        });
+        await openChat(page);
+        await waitForPanelGeometry(page);
+        await page.locator(".sidebar-region--side-visible").waitFor();
+        await expectSidebar(page, "collapsed");
+        await expect.poll(() => conversationWidth(page)).toBe(430);
+      },
+    );
+  });
+
+  it("keeps Sessions when a fixed swapped side track fits the shell width", async () => {
+    const layout: SidebarLayout = {
+      columns: [
+        {
+          id: "side-panel-column",
+          side: "right",
+          panels: [
+            { id: "workspace", slot: "workspace" },
+            { id: "conversation", slot: "conversation" },
+          ],
+          activePanelId: "conversation",
+          width: 270,
+          height: 360,
+        },
+      ],
+      mainPanelId: "workspace",
+      open: true,
+    };
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 905, height: HEIGHT } },
+      async ({ page }) => {
+        await seedChatSettings(page, suite.server.baseUrl, {
+          sidebarSessionLayouts: { [SESSION_KEY]: layout },
+        });
+        await openChat(page);
+        await waitForPanelGeometry(page);
+        await page.locator(".sidebar-region--side-visible").waitFor();
+        await expectSidebar(page, "open");
+        await expect.poll(() => conversationWidth(page)).toBe(270);
+      },
+    );
+  });
+
   it("keeps a sidebar the user collapsed closed when the window widens", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1600, height: HEIGHT } },

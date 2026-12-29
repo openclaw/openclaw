@@ -20,7 +20,27 @@ export function createSidebarRegionGeometry(
 ) {
   let previousGeometry = "";
   let stopPresentation = () => {};
+  let preferredLayoutCache:
+    | {
+        layout: RegionProps["layout"];
+        width: number;
+        projected: RegionProps["layout"];
+      }
+    | undefined;
   const presented = () => props.visualPresentation?.isPresented() !== false;
+  const preferredLayout = (layout: RegionProps["layout"]) => {
+    const width = props.preferredWidth;
+    const column = layout.columns[0];
+    if (width === undefined || width <= 0 || !column || column.width === width) {
+      return layout;
+    }
+    if (preferredLayoutCache?.layout === layout && preferredLayoutCache.width === width) {
+      return preferredLayoutCache.projected;
+    }
+    const projected = { ...layout, columns: [{ ...column, width }] };
+    preferredLayoutCache = { layout, width, projected };
+    return projected;
+  };
   const clearReservation = () => {
     const primary = props.elements?.primary;
     if (primary) {
@@ -32,7 +52,7 @@ export function createSidebarRegionGeometry(
     if (!elements) {
       return null;
     }
-    const layout = props.layout;
+    const layout = preferredLayout(props.layout);
     const mainConversation = (sidebarMainPanel(layout)?.slot ?? "conversation") === "conversation";
     const sideConversation = sidebarActivePanel(layout)?.slot === "conversation";
     const canReserve =

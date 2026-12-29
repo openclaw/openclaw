@@ -198,6 +198,7 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
             presentation={props.presentation}
             conversationTab={props.conversationTab}
             layout={props.layout}
+            preferredWidth={props.preferredWidth}
             fetchFavicon={props.fetchFavicon}
             panelDefinitions={props.panelDefinitions}
             callbacks={props.callbacks}

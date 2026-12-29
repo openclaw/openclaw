@@ -33,22 +33,24 @@ export function nextNavigationAutoCollapse(
   preferenceCollapsed: boolean,
   chatWidth?: number | null,
 ): NavigationAutoCollapse {
-  if (centerWidth === null || preferenceCollapsed) {
+  const chat = typeof chatWidth === "number" ? chatWidth : null;
+  if (preferenceCollapsed || (centerWidth === null && chat === null)) {
     return NAVIGATION_AUTO_COLLAPSE_IDLE;
   }
-  const chat = typeof chatWidth === "number" ? chatWidth : null;
   if (state.userOpened) {
     if (
-      centerWidth >= CENTER_COLUMN_MIN_WIDTH + REOPEN_MARGIN &&
+      (centerWidth === null || centerWidth >= CENTER_COLUMN_MIN_WIDTH + REOPEN_MARGIN) &&
       (chat === null || chat >= CHAT_BESIDE_PANEL_MIN_WIDTH + REOPEN_MARGIN)
     ) {
       return NAVIGATION_AUTO_COLLAPSE_IDLE;
     }
     return state;
   }
-  const homeCollapsed = state.homeCollapsed
-    ? centerWidth < CENTER_COLUMN_MIN_WIDTH + REOPEN_MARGIN
-    : centerWidth < CENTER_COLUMN_MIN_WIDTH;
+  const homeCollapsed =
+    centerWidth !== null &&
+    (state.homeCollapsed
+      ? centerWidth < CENTER_COLUMN_MIN_WIDTH + REOPEN_MARGIN
+      : centerWidth < CENTER_COLUMN_MIN_WIDTH);
   const chatCollapsed =
     chat !== null &&
     (state.chatCollapsed

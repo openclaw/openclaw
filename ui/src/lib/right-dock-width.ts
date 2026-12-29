@@ -103,13 +103,14 @@ export function reserveRightDock(dock: RightDock, visible: boolean) {
   fitDocks(dock);
 }
 
+export function hasSessionShellDock() {
+  return [...openDocks].some(({ prefix }) => prefix === "terminal" || prefix === "assistant");
+}
+
 // Browser, Desktop and Link Reader unmount on session routes. Only these
 // shell docks can still need the space gained by auto-collapsing navigation.
 export function hasSessionRightDock() {
-  return (
-    chatPanelWidth() > 0 ||
-    [...openDocks].some(({ prefix }) => prefix === "terminal" || prefix === "assistant")
-  );
+  return chatPanelWidth() > 0 || hasSessionShellDock();
 }
 
 type ChatPanelFootprint = {
@@ -137,6 +138,18 @@ export function chatPanelAvailableWidth(centerWidth: number) {
   let available = centerWidth;
   for (const { fraction, project } of chatPanels.values()) {
     available = Math.min(available, centerWidth * fraction - project(centerWidth * fraction));
+  }
+  return available;
+}
+
+export function chatPanelCollapseWidth(centerWidth: number, foldedCenterWidth: number) {
+  let available: number | null = null;
+  for (const { fraction, project } of chatPanels.values()) {
+    const openWidth = centerWidth * fraction - project(centerWidth * fraction);
+    const foldedWidth = foldedCenterWidth * fraction - project(foldedCenterWidth * fraction);
+    if (foldedWidth > openWidth) {
+      available = available === null ? openWidth : Math.min(available, openWidth);
+    }
   }
   return available;
 }

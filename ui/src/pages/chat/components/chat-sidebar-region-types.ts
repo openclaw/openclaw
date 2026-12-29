@@ -69,6 +69,7 @@ export type RegionProps = {
     avatar: AgentIdentity;
   };
   layout: SidebarLayout;
+  preferredWidth?: number;
   panelDefinitions: SidebarPanelDefinition[];
   fetchFavicon?: LinkFaviconFetcher;
   callbacks: SidebarRegionCallbacks | null;
@@ -104,6 +105,7 @@ export type SidebarRegionParams = {
   availableWidth: number;
   callbacks: SidebarRegionCallbacks;
   layout: SidebarLayout;
+  preferredWidth?: number;
   narrow: boolean;
   mobileHost?: ChatMobileHost;
   mobileScrollFades?: MobileSheetScrollFades;

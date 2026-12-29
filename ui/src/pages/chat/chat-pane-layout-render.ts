@@ -692,6 +692,8 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       fetchFavicon: resolveChatLinkFaviconFetcher(state),
       callbacks,
       layout: sidebarLayout,
+      preferredWidth:
+        state.sidebarLayout.columns[0]?.width ?? sidebarLayout.columns[0]?.width,
       sideFocusLocked: !mobileHost && sidebarLayout !== savedLayout,
       sideFocusOrigin: this.companionIntents.sideFocusOrigin,
       panelDefinitions,

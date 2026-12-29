@@ -77,6 +77,7 @@ function Region(props: RegionProps, host: RegionElement) {
       if (
         key === "elements" ||
         key === "layout" ||
+        key === "preferredWidth" ||
         key === "panelDefinitions" ||
         key === "availableWidth" ||
         key === "narrow" ||
@@ -645,6 +646,7 @@ export const ChatSidebarRegion = defineSolidBridge<RegionProps, RegionMethods>(
       panelIdPrefix: { default: "", attribute: false },
       conversationTab: { default: undefined, attribute: false },
       layout: { default: { columns: [] }, attribute: false },
+      preferredWidth: { default: undefined, attribute: false },
       panelDefinitions: { default: sidebarPanelDefinitions(), attribute: false },
       fetchFavicon: { default: undefined, attribute: false },
       callbacks: { default: null, attribute: false },

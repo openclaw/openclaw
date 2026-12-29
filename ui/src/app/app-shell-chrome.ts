@@ -32,7 +32,7 @@ import {
   resolveNewSessionShortcut,
 } from "../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { chatPanelAvailableWidth, chatPanelWidth } from "../lib/right-dock-width.ts";
+import { chatPanelCollapseWidth, chatPanelWidth } from "../lib/right-dock-width.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
 import {
   CHAT_HISTORY_RECOVERY_CHANGED_EVENT,
@@ -398,31 +398,26 @@ export class ShellChromeOwner {
 
   private nextAutoCollapse(state: NavigationAutoCollapse, preferenceCollapsed: boolean) {
     const panelWidth = chatPanelWidth();
-    const centerWidth = this.centerColumnWidth(panelWidth);
+    const centerWidth = this.centerColumnWidth();
     const navWidth = this.host.context?.navigation.snapshot.navWidth ?? 0;
+    const shellWidth = this.hasShellDock() ? centerWidth : null;
     const chatWidth =
-      centerWidth !== null && panelWidth > 0 ? chatPanelAvailableWidth(centerWidth) : null;
-    const foldedChatWidth =
       centerWidth !== null && panelWidth > 0
-        ? chatPanelAvailableWidth(centerWidth + navWidth)
+        ? chatPanelCollapseWidth(centerWidth, centerWidth + navWidth)
         : null;
-    const foldHelps = chatWidth !== null && foldedChatWidth !== null && foldedChatWidth > chatWidth;
-    return nextNavigationAutoCollapse(
-      state,
-      centerWidth,
-      preferenceCollapsed,
-      foldHelps ? chatWidth : null,
-    );
+    return nextNavigationAutoCollapse(state, shellWidth, preferenceCollapsed, chatWidth);
   }
 
-  private centerColumnWidth(panelWidth = 0): number | null {
+  private hasShellDock(): boolean {
+    const shell = this.host.shellElement;
+    return (shell?.clientWidth ?? 0) - (this.contentWidth ?? 0) >= 1;
+  }
+
+  private centerColumnWidth(): number | null {
     const host = this.host;
     const context = host.context;
-    const rightDockWidth =
-      (host.shellElement?.clientWidth ?? 0) - (this.contentWidth ?? 0) + panelWidth;
     if (
       this.contentWidth === undefined ||
-      rightDockWidth < 1 ||
       !context ||
       host.onboardingMode ||
       isNativeEmbedHost() ||
