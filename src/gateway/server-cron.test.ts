@@ -119,6 +119,7 @@ const mocks = vi.hoisted(() => {
     supervisor: vi.fn(() => ({
       acquireScopeCleanup: vi.fn(() => async () => {}),
       spawn: vi.fn(),
+      cancel: vi.fn(),
       cancelScope: vi.fn(),
     })),
     scriptRuntime: vi.fn(),
@@ -400,7 +401,7 @@ function mockCronSupervisor(...runs: ReturnType<typeof createWatchedRun>[]) {
       return closing;
     };
   });
-  mocks.supervisor.mockReturnValue({ acquireScopeCleanup, spawn, cancelScope });
+  mocks.supervisor.mockReturnValue({ acquireScopeCleanup, spawn, cancel: vi.fn(), cancelScope });
   return { spawn, cancelScope };
 }
 
@@ -464,6 +465,7 @@ describe("buildGatewayCronService", () => {
     mocks.supervisor.mockReset().mockReturnValue({
       acquireScopeCleanup: vi.fn(() => async () => {}),
       spawn: vi.fn(),
+      cancel: vi.fn(),
       cancelScope: vi.fn(),
     });
     mocks.trigger.mockReset().mockResolvedValue({ kind: "evaluated", fire: false });
