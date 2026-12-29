@@ -221,30 +221,9 @@ export async function resolveApiKeyForProviderCore(input: {
   return resolved;
 }
 
-async function resolveApiKeyForProviderCoreInner(input: {
-  provider: string;
-  cfg?: OpenClawConfig;
-  profileId?: string;
-  preferredProfile?: string;
-  store?: AuthProfileStore;
-  agentDir?: string;
-  workspaceDir?: string;
-  signal?: AbortSignal;
-  lockedProfile?: boolean;
-  forceRefresh?: boolean;
-  assertRefreshAdmission?: () => void;
-  validateOAuthCredential?: Parameters<
-    typeof resolveApiKeyForProfile
-  >[0]["validateOAuthCredential"];
-  credentialPrecedence?: ProviderCredentialPrecedence;
-  allowAuthProfileFallback?: boolean;
-  skipSetupProviderFallback?: boolean;
-  modelId?: string;
-  modelApi?: string;
-  modelBaseUrl?: string;
-  capability?: string;
-  secretSentinels?: boolean;
-}): Promise<ResolvedProviderAuth> {
+async function resolveApiKeyForProviderCoreInner(
+  input: Parameters<typeof resolveApiKeyForProviderCore>[0],
+): Promise<ResolvedProviderAuth> {
   if (resolveMergedModelProviderConfig(input.cfg, input.provider)?.auth === "native-command") {
     throw new Error(
       "Native command auth requires the Codex runtime; host credentials cannot be used.",

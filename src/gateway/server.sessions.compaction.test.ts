@@ -584,6 +584,22 @@ test("sessions.compact returns a no-op without interrupting an active admission"
   }
 });
 
+test("sessions.compact tells the caller to restore an archived chat", async () => {
+  await createCompactionSession("archived", { entry: { archivedAt: Date.now() } });
+  const { ws } = await openClient();
+  try {
+    const result = await rpcReq(ws, "sessions.compact", { key: "main" });
+    expect(result.error).toMatchObject({
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining("is archived. Restore it before starting new work."),
+      details: { reason: "archived" },
+    });
+    expect(embeddedRunMock.compactEmbeddedAgentSession).not.toHaveBeenCalled();
+  } finally {
+    ws.close();
+  }
+});
+
 test("sessions.compact refuses real compaction without interrupting an active admission", async () => {
   const { storePath, sessionId } = await createCompactionSession("sess-compact-queued-work");
 

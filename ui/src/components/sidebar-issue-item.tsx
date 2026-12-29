@@ -287,7 +287,7 @@ export function SidebarIssueItem(props: {
       ? action.alert.facts.filter((fact) => fact !== props.item.label)
       : action.kind === "openClawIdBrowserApproval"
         ? props.item.detail.split("\n")
-        : action.kind === "openClawIdRecovery"
+        : action.kind === "openClawIdRecovery" || action.kind === "guide"
           ? [props.item.detail]
           : action.kind === "openClawIdStandby"
             ? props.item.detail.split("\n")
@@ -321,9 +321,25 @@ export function SidebarIssueItem(props: {
                 <For each={visibleFacts()}>{(fact) => <li>{fact}</li>}</For>
               </ul>
             ) : null}
+            <Show when={props.item.action.kind === "guide" ? props.item.action : null}>
+              {(guide) => (
+                <div class="sidebar-issues-panel__actions">
+                  <a
+                    ref={sidebarAttentionFocusRef()}
+                    class="sidebar-issues-panel__action sidebar-issues-panel__action--primary"
+                    href={guide().href}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {guide().label}
+                  </a>
+                </div>
+              )}
+            </Show>
             <Show
               when={
                 props.item.action.kind !== "openClawIdStandby" &&
+                props.item.action.kind !== "guide" &&
                 (props.item.action.kind !== "gatewayHealth" || props.item.action.canOpenChat)
               }
             >

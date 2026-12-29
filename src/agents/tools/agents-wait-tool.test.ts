@@ -238,6 +238,33 @@ describe("agents_wait", () => {
     });
   });
 
+  it("keeps agents_wait running for another session's message until the child finishes", async () => {
+    const child = addRun("working");
+    const tool = createMainSessionWaitTool();
+    const call = {
+      ...makeCall(tool.name),
+      arguments: { ids: [child.runId], awaitResults: true, timeoutSeconds: 30 },
+    };
+    const { agent, requests } = captureAgent([tool], {}, [
+      [call],
+      [{ type: "text", text: "done" }],
+    ]);
+    const run = agent.prompt("Collect the child result");
+    await vi.waitFor(() => expect(registryEvents.listeners.size).toBe(1));
+    const report = user("Report from another session");
+    agent.admitSteeringMessage(report, "after-step")();
+    addRun(child.runId, { status: "done" });
+    registryEvents.listeners.forEach((listener) => listener());
+    await run;
+    expect(requests[1]?.slice(-2)).toMatchObject([
+      {
+        role: "toolResult",
+        details: { completed: [{ runId: child.runId, result: "result-working" }] },
+      },
+      report,
+    ]);
+  });
+
   it("composes real collector outputs through discovery, describe, and generated declarations", async () => {
     onTestFinished(resetCodeModeTestState);
     addRun("ready", {

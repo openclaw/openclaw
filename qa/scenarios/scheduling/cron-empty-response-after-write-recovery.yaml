@@ -136,10 +136,6 @@ flow:
           value:
             expr: "conversationMessages[0]"
         - assert:
-            expr: "Boolean(reply)"
-            message:
-              expr: "`expected qa-channel delivery; cron=${JSON.stringify(completedRun)} outbounds=${JSON.stringify(outboundMessages)}`"
-        - assert:
             expr: "reply.text.trim() === config.expectedMarker"
             message:
               expr: "`qa-channel reply did not exactly match the recovery marker: ${reply.text}`"
