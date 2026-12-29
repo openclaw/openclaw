@@ -167,8 +167,13 @@ export function assistantVisibleTextFilters(
 }
 
 const encodedMinimaxOpen = escapeRegExp("<]minimax[>[<tool_call>");
-const minimaxShape = new RegExp(`<invoke\\b|<\\/?minimax:tool_call|${encodedMinimaxOpen}`);
-const minimaxRequires = new RegExp(`minimax:tool_call|${encodedMinimaxOpen}`);
+const encodedMinimaxInvokeOpen = `${escapeRegExp("<]minimax[>[<invoke")}(?=[\\s>])`;
+const minimaxShape = new RegExp(
+  `<invoke\\b|<\\/?minimax:tool_call|${encodedMinimaxOpen}|${encodedMinimaxInvokeOpen}`,
+);
+const minimaxRequires = new RegExp(
+  `minimax:tool_call|${encodedMinimaxOpen}|${encodedMinimaxInvokeOpen}`,
+);
 export function minimaxToolCallTextFilter(streaming = false): TextFilter {
   const transform = (text: string) =>
     stripMinimaxToolCallXml(text, { recoverUnclosed: !streaming });

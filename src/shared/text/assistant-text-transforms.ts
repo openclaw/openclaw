@@ -50,6 +50,36 @@ const INTERNAL_TRACE_HEAD_RE = new RegExp(
   "im",
 );
 
+function findMinimaxInvokeClose(
+  text: string,
+  tagEnd: number,
+  codeRegions: ReturnType<typeof findCodeRegions>,
+  closeRe: RegExp,
+  options?: { recoverUnclosed?: boolean; jsonLookaheadRe?: RegExp },
+): RegExpExecArray | null {
+  const jsonLookaheadRe = options?.jsonLookaheadRe ?? /\s*[{[]/y;
+  jsonLookaheadRe.lastIndex = tagEnd;
+  const isInsideQuote = jsonLookaheadRe.test(text)
+    ? createQuotedStringScanner(text, tagEnd)
+    : undefined;
+  closeRe.lastIndex = tagEnd;
+  let close = closeRe.exec(text);
+  const recoveryClose = close;
+  while (
+    close &&
+    (isInsideQuote
+      ? isInsideQuote(close.index)
+      : isInsideCode(close.index, codeRegions) ||
+        isInsideCode(close.index + close[0].length - "</invoke>".length, codeRegions))
+  ) {
+    close = closeRe.exec(text);
+  }
+  if (!close && isInsideQuote && options?.recoverUnclosed !== false) {
+    close = recoveryClose;
+  }
+  return close;
+}
+
 export function stripMinimaxToolCallXml(
   text: string,
   options?: { recoverUnclosed?: boolean },
@@ -57,39 +87,87 @@ export function stripMinimaxToolCallXml(
   const encodedTransportBoundaryRe = /\]?<\]minimax\[>\[/g;
   const encodedToolCallOpenRe = /\]?<\]minimax\[>\[<tool_call>/g;
   const encodedToolCallCloseRe = /\]?<\]minimax\[>\[<\/tool_call>/g;
-  if (!text || (!/minimax:tool_call/i.test(text) && !encodedToolCallOpenRe.test(text))) {
+  const encodedInvokeOpenRe = /(\]?<\]minimax\[>\[)(<invoke(?=[\s>]))/gi;
+  const encodedInvokeCloseRe = /(?:\]?<\]minimax\[>\[)?<\/invoke>/gi;
+  const hasEncodedToolCall = encodedToolCallOpenRe.test(text);
+  const hasEncodedInvoke = encodedInvokeOpenRe.test(text);
+  if (!text || (!/minimax:tool_call/i.test(text) && !hasEncodedToolCall && !hasEncodedInvoke)) {
     return text;
   }
   encodedToolCallOpenRe.lastIndex = 0;
+  encodedInvokeOpenRe.lastIndex = 0;
 
-  const sourceCodeRegions = findCodeRegions(text);
-  let normalized = "";
-  let envelopeCursor = 0;
-  for (const openMatch of text.matchAll(encodedToolCallOpenRe)) {
-    const start = openMatch.index;
-    if (start < envelopeCursor || isInsideCode(start, sourceCodeRegions)) {
-      continue;
-    }
+  let normalized = text;
+  let unclosedToolCallStart = Number.POSITIVE_INFINITY;
+  if (hasEncodedToolCall) {
+    const sourceCodeRegions = findCodeRegions(text);
+    normalized = "";
+    let envelopeCursor = 0;
+    for (const openMatch of text.matchAll(encodedToolCallOpenRe)) {
+      const start = openMatch.index;
+      if (start < envelopeCursor || isInsideCode(start, sourceCodeRegions)) {
+        continue;
+      }
 
-    encodedToolCallCloseRe.lastIndex = start + openMatch[0].length;
-    let closeMatch = encodedToolCallCloseRe.exec(text);
-    while (closeMatch && isInsideCode(closeMatch.index, sourceCodeRegions)) {
-      closeMatch = encodedToolCallCloseRe.exec(text);
-    }
-    if (!closeMatch) {
-      break;
-    }
+      encodedToolCallCloseRe.lastIndex = start + openMatch[0].length;
+      let closeMatch = encodedToolCallCloseRe.exec(text);
+      while (closeMatch && isInsideCode(closeMatch.index, sourceCodeRegions)) {
+        closeMatch = encodedToolCallCloseRe.exec(text);
+      }
+      if (!closeMatch) {
+        unclosedToolCallStart = normalized.length + (start - envelopeCursor);
+        break;
+      }
 
-    const end = closeMatch.index + closeMatch[0].length;
-    normalized += text.slice(envelopeCursor, start);
-    if (sourceCodeRegions.some((region) => region.start >= start && region.end <= end)) {
+      const end = closeMatch.index + closeMatch[0].length;
+      normalized += text.slice(envelopeCursor, start);
+      if (sourceCodeRegions.some((region) => region.start >= start && region.end <= end)) {
+        envelopeCursor = end;
+        continue;
+      }
+      normalized += text.slice(start, end).replace(encodedTransportBoundaryRe, "");
       envelopeCursor = end;
-      continue;
     }
-    normalized += text.slice(start, end).replace(encodedTransportBoundaryRe, "");
-    envelopeCursor = end;
+    normalized += text.slice(envelopeCursor);
   }
-  normalized += text.slice(envelopeCursor);
+
+  if (hasEncodedInvoke && encodedInvokeOpenRe.test(normalized)) {
+    encodedInvokeOpenRe.lastIndex = 0;
+    const bareCodeRegions = findCodeRegions(normalized);
+    let stripped = "";
+    let bareCursor = 0;
+    for (const openMatch of normalized.matchAll(encodedInvokeOpenRe)) {
+      const start = openMatch.index;
+      if (start >= unclosedToolCallStart) {
+        break;
+      }
+      if (start < bareCursor || isInsideCode(start, bareCodeRegions)) {
+        continue;
+      }
+      const tagStart = start + (openMatch[1]?.length ?? 0);
+      const tag = parseXmlTagAt(normalized, tagStart);
+      if (!tag || tag.isTruncated) {
+        continue;
+      }
+      const close = findMinimaxInvokeClose(
+        normalized,
+        tag.end,
+        bareCodeRegions,
+        encodedInvokeCloseRe,
+        {
+          recoverUnclosed: options?.recoverUnclosed,
+          jsonLookaheadRe: /\s*(?:(?:\]?<\]minimax\[>\[)\s*)*[{[]/iy,
+        },
+      );
+      if (!close) {
+        break;
+      }
+      stripped += normalized.slice(bareCursor, start);
+      bareCursor = close.index + close[0].length;
+    }
+    stripped += normalized.slice(bareCursor);
+    normalized = stripped;
+  }
 
   if (!/minimax:tool_call/i.test(normalized)) {
     return normalized;
@@ -110,22 +188,9 @@ export function stripMinimaxToolCallXml(
       if (!tag || tag.isTruncated) {
         continue;
       }
-      const isInsideQuote = /^\s*[{[]/.test(normalized.slice(tag.end))
-        ? createQuotedStringScanner(normalized, tag.end)
-        : undefined;
-      const closeRe = /<\/invoke>/gi;
-      closeRe.lastIndex = tag.end;
-      let close = closeRe.exec(normalized);
-      const recoveryClose = close;
-      while (
-        close &&
-        (isInsideQuote ? isInsideQuote(close.index) : isInsideCode(close.index, codeRegions))
-      ) {
-        close = closeRe.exec(normalized);
-      }
-      if (!close && isInsideQuote && options?.recoverUnclosed !== false) {
-        close = recoveryClose;
-      }
+      const close = findMinimaxInvokeClose(normalized, tag.end, codeRegions, /<\/invoke>/gi, {
+        recoverUnclosed: options?.recoverUnclosed,
+      });
       if (!close) {
         continue;
       }

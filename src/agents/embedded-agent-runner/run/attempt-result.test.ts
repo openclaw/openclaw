@@ -240,6 +240,57 @@ describe("attempt result projection", () => {
     },
   );
 
+  it.each([
+    {
+      name: "text-only stop triggers recovery",
+      stopReason: "stop" as const,
+      withNativeToolCall: false,
+      allowedToolNames: ["exec"],
+      expectedTool: "exec",
+    },
+    {
+      name: "text-only stop with disallowed tool stays unclassified",
+      stopReason: "stop" as const,
+      withNativeToolCall: false,
+      allowedToolNames: ["read"],
+      expectedTool: undefined,
+    },
+    {
+      name: "mixed toolUse turn keeps native call without text-tool-call recovery",
+      stopReason: "toolUse" as const,
+      withNativeToolCall: true,
+      allowedToolNames: ["exec"],
+      expectedTool: undefined,
+    },
+  ])(
+    "handles bare encoded MiniMax invocation: $name",
+    ({ stopReason, withNativeToolCall, allowedToolNames, expectedTool }) => {
+      const bare =
+        ']<]minimax[>[<invoke name="exec">]<]minimax[>[<command>ls]<]minimax[>[</command>]<]minimax[>[</invoke>';
+      const content: Parameters<typeof makeAssistantMessageFixture>[0]["content"] = [
+        { type: "thinking", thinking: "checking" },
+        { type: "text", text: bare },
+      ];
+      if (withNativeToolCall) {
+        content.push({
+          type: "toolCall",
+          id: "call_1",
+          name: "exec",
+          arguments: { command: "pwd" },
+        });
+      }
+      const assistant = makeAssistantMessageFixture({ stopReason, content });
+      const result = completeResult({
+        currentAttemptCompletedAssistant: assistant,
+        allowedToolNames,
+        assistantTexts: [bare],
+      });
+      expect(result.textToolCallAttempt).toBe(expectedTool ? true : undefined);
+      expect(result.textToolCallName).toBe(expectedTool);
+      expect(result.preparedTerminalReply?.text).toBe("");
+    },
+  );
+
   it.each([undefined, "read", "unoffered"])(
     "flags a reply whose text call was scrubbed away: %s",
     (scrubbed) => {

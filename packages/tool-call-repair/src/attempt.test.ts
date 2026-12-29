@@ -115,6 +115,31 @@ it.each([
   ).toBeUndefined();
 });
 
+const bareMinimaxInvoke =
+  ']<]minimax[>[<invoke name="read">]<]minimax[>[<path>proof.txt]<]minimax[>[</path>]<]minimax[>[</invoke>';
+const bareMinimaxInvokeAlt =
+  '<]minimax[>[<invoke name="read"><]minimax[>[<path>proof.txt<]minimax[>[</path><]minimax[>[</invoke>';
+const wrappedMinimaxInvoke = [
+  "]<]minimax[>[<tool_call>",
+  bareMinimaxInvoke,
+  "]<]minimax[>[</tool_call>",
+].join("\n");
+const mixedWrappedMinimaxInvoke = ["<tool_call>", bareMinimaxInvoke, "</tool_call>"].join("\n");
+
+it.each([
+  [bareMinimaxInvoke, "read"],
+  [bareMinimaxInvokeAlt, "read"],
+  [wrappedMinimaxInvoke, "read"],
+  [mixedWrappedMinimaxInvoke, "read"],
+  [`I'll call read now.\n${bareMinimaxInvoke}`, "read"],
+  [bareMinimaxInvoke.replace('name="read"', 'name="unregistered"'), undefined],
+  [`Here is an example:\n${bareMinimaxInvoke}`, undefined],
+  [`${bareMinimaxInvoke}\nThis is an example; it has not run.`, undefined],
+  ["The literal ]<]minimax[>[ delimiter is not a tool call.", undefined],
+])("classifies encoded MiniMax tool call: %s", (text, expected) =>
+  expect(findPlainTextToolCallName(text, hasToolName)).toBe(expected),
+);
+
 it("uses only the current offered tool names", () => {
   expect(findPlainTextToolCallName(fenced, (name) => name === "read")).toBeUndefined();
 });

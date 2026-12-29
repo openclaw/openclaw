@@ -269,11 +269,21 @@ function findReplayNotationCallName(
   return offered;
 }
 
+const MINIMAX_TRANSPORT_BOUNDARY_RE = /\]?<\]minimax\[>\[/gi;
+const ENCODED_MINIMAX_CALL_RE = /^\]?<\]minimax\[>\[<(tool_call|invoke)(?=[\s>])[\s\S]*<\/\1>$/i;
+
+function normalizeEncodedMinimaxToolCall(text: string): string {
+  return ENCODED_MINIMAX_CALL_RE.test(text)
+    ? text.replace(MINIMAX_TRANSPORT_BOUNDARY_RE, "")
+    : text;
+}
+
 function findStructuredCallName(
   text: string,
   hasToolName: PlainTextToolCallNameMatcher["hasExactName"],
 ): string | undefined {
-  const body = unwrapToolCallTag(text) ?? text;
+  const unwrapped = unwrapToolCallTag(normalizeEncodedMinimaxToolCall(text));
+  const body = normalizeEncodedMinimaxToolCall(unwrapped ?? text);
   const replayed = findReplayNotationCallName(body, hasToolName);
   if (replayed) {
     return replayed;
@@ -367,7 +377,9 @@ export function findPlainTextToolCallName(
     return toolName;
   }
   const fence = splitTrailingFence(trimmed);
-  const trailing = /^([^\n]+)\n\s*((?:<|\{|\[|Action\s*:)[\s\S]*)$/i.exec(trimmed);
+  const trailing = /^([^\n]+)\n\s*((?:<|\{|\[|\]?<\]minimax\[>\[|Action\s*:)[\s\S]*)$/i.exec(
+    trimmed,
+  );
   const prefix = (fence?.prefix ?? trailing?.[1] ?? "").trim();
   const body = fence?.body ?? trailing?.[2];
   const announcement = /^(?:I(?:'ll| will| am going to)|Let me) (.+?)(?: now)?[.!:]?$/i.exec(
