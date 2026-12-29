@@ -329,8 +329,12 @@ public actor GatewayChannelActor {
                 error: failure,
                 connectionGeneration: unresponsiveGeneration,
                 shouldReconnect: true)
-        } else if let lastHandshakeProgressAt, .now - lastHandshakeProgressAt > Self.handshakeStallThreshold {
-            self.recoveryHandshakeDeadline?.cancel()
+        } else if let lastHandshakeProgressAt {
+            if .now - lastHandshakeProgressAt > Self.handshakeStallThreshold {
+                self.recoveryHandshakeDeadline?.cancel()
+            } else if self.connectFailureBackoff.isBorrowingCooldown() {
+                return true
+            }
         }
         self.clearConnectFailureBackoff()
         return true
