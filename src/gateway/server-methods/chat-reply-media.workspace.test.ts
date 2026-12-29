@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { onTestFinished, beforeEach, describe, expect, it } from "vitest";
+import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
 import { ensureSandboxWorkspaceForSession } from "../../agents/sandbox/context.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -321,6 +322,39 @@ describe("WebChat reply media workspace ownership", () => {
         "audio",
         "audio",
       ]);
+    },
+  );
+
+  it.each([undefined, ["sessions_history"]])(
+    "gives a participant files made for the reply but not ones it only names",
+    async (tools) => {
+      const { cfg, workspaceDir } = createMediaTestContext({ allowRead: true });
+      const scope = await seedScope(cfg, {});
+      const participant = {
+        ...scope,
+        requesterContext: {
+          participationCeiling: createParticipationTestAuthority({
+            kind: "send",
+            profileId: "participant",
+            sessionKey: TEST_SESSION_KEY,
+            tools,
+            source: {
+              agentId: "main",
+              sessionId: "media-session",
+              lifecycleRevision: null,
+              creatorProfileId: "creator",
+              root: workspaceDir,
+            },
+          }).participationCeiling,
+        },
+      };
+      const file = testState.statePath("media", "tool-image-generation", "chart.png");
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, PNG_BYTES);
+      const [created] = await normalize(participant, [file], true);
+      const [named] = await normalize(participant, [file]);
+      expect(created?.mediaUrls).toHaveLength(1);
+      expect(named?.mediaUrls).toBeUndefined();
     },
   );
 

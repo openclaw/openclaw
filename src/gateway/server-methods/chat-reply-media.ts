@@ -429,23 +429,30 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
       await import("../../auto-reply/reply/reply-media-paths.js");
     assertCurrent?.();
     const workspaceOnly = resolveWebchatReplyWorkspaceOnly(params);
-    const normalizeMediaPaths = createReplyMediaPathNormalizer(
-      {
-        cfg: params.cfg,
-        sessionKey: params.sessionKey,
-        agentId: params.agentId,
-        workspaceDir,
-        sessionWorkspaceDir: workspaceOnly && !managedOnly ? workspaceDir : undefined,
-        workspaceOnly,
-        allowHostWorkspace: !managedOnly,
-        accountId: params.accountId,
-        ...resolveRequesterPolicyContext(params.requesterContext),
-        localMediaMaxBytes: WEBCHAT_LOCAL_MEDIA_MAX_BYTES,
-      },
-      params.readSource,
-    );
+    const createNormalizer = (sourceRoot?: string) =>
+      createReplyMediaPathNormalizer(
+        {
+          sourceRoot,
+          cfg: params.cfg,
+          sessionKey: params.sessionKey,
+          agentId: params.agentId,
+          workspaceDir,
+          sessionWorkspaceDir: workspaceOnly && !managedOnly ? workspaceDir : undefined,
+          workspaceOnly,
+          allowHostWorkspace: !managedOnly,
+          accountId: params.accountId,
+          ...resolveRequesterPolicyContext(params.requesterContext),
+          localMediaMaxBytes: WEBCHAT_LOCAL_MEDIA_MAX_BYTES,
+        },
+        params.readSource,
+      );
+    const normalizeCreated = createNormalizer();
+    const normalizeNamed = params.requesterContext?.participationCeiling
+      ? createNormalizer(workspaceDir)
+      : normalizeCreated;
     const normalized: ReplyPayload[] = [];
     for (const payload of params.payloads) {
+      const normalizeMediaPaths = payload.trustedLocalMedia ? normalizeCreated : normalizeNamed;
       if (payload.sensitiveMedia === true) {
         normalized.push(payload);
         continue;
