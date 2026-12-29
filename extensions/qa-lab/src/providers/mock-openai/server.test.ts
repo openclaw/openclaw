@@ -1465,6 +1465,14 @@ describe("qa mock openai server", () => {
         findToolCall(await respondOpenAi(server, [rootAgain], options("waiting")), "wait"),
       ).toEqual(wait);
       const resumed = toolResult(callIdOf(wait, "wait"), result.output);
+      const coldRoot = options("cold-root-retry");
+      expect(
+        findToolCall(await respondOpenAi(server, [...running, wait, rootAgain], coldRoot), "wait"),
+      ).toEqual(wait);
+      expect(await openAiReply(server, [resumed], coldRoot)).toBe(marker);
+      expectNoTool(
+        await respondOpenAi(server, [...running, wait, resumed, rootAgain], options("closed-root")),
+      );
       for (const [index, alias] of [
         { tool_call_id: call_id },
         { tool_use_id: `${call_id}|${String(exec.id)}` },
@@ -1614,6 +1622,14 @@ describe("qa mock openai server", () => {
       expect(findToolCall(await respondOpenAi(server, [retry], polling), "wait")).toEqual(second);
       expect(findToolCall(await respondOpenAi(server, [pending], polling), "wait")).toEqual(wait);
       const done = toolResult(callIdOf(second, "wait"), result.output);
+      const coldPoll = options("cold-poll-retry");
+      expect(
+        findToolCall(await respondOpenAi(server, [...chain, second, retry], coldPoll), "wait"),
+      ).toEqual(second);
+      expect(await openAiReply(server, [done], coldPoll)).toBe(marker);
+      expectNoTool(
+        await respondOpenAi(server, [...chain, second, done, retry], options("closed-poll")),
+      );
       const plain = { ...functionCall("write", compactionWriteArgs, call_id), id: exec.id };
       const direct = toolResult(
         call_id,
@@ -2333,6 +2349,31 @@ describe("qa mock openai server", () => {
     const third = findToolCall(await respondOpenAi(server, chain, live), "wait");
     expect(findToolCall(await respondOpenAi(server, [next], live), "wait")).toEqual(third);
     expect(findToolCall(await respondOpenAi(server, [pending], live), "wait")).toEqual(first);
+  });
+
+  it("keeps a ledger wait bound after issuing the next read", async () => {
+    const server = await startMockServer();
+    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "read-advance" } };
+    const prompt = "Personal task followthrough check. Read the ledger and the note first.";
+    const send = (...input: Parameters<typeof userInputs>) =>
+      respondOpenAi(server, userInputs(...input), options);
+    const pending = (call: Record<string, unknown>, runId: string) =>
+      toolResult(callIdOf(call, "exec"), JSON.stringify({ status: "waiting", runId }));
+    const ledger = findToolCall(await send(prompt), "exec");
+    const original = pending(ledger, "ledger");
+    const first = findToolCall(await send(original), "wait");
+    const finished = toolResult(
+      callIdOf(first, "wait"),
+      JSON.stringify({ status: "completed", value: "# Personal task ledger" }),
+    );
+    const note = findToolCall(await send(prompt, ledger, original, first, finished), "exec");
+    expect(callIdOf(note, "exec")).not.toBe(callIdOf(ledger, "exec"));
+    const current = pending(note, "note");
+    const second = findToolCall(await send(current), "wait");
+    expect(findToolCall(await send(original), "wait")).toEqual(first);
+    expectNoTool(await send(pending(ledger, "note")));
+    expectNoTool(await send(pending(first, "ledger")));
+    expect(findToolCall(await send(current), "wait")).toEqual(second);
   });
 
   it("binds result-only read retries to the first wait target", async () => {

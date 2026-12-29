@@ -61,7 +61,8 @@ export function createMockOpenAiRequestLog() {
         const root =
           matchedWait?.root ??
           [task.write, task.exec].find((call) => call && matches(call)) ??
-          task.yields.findLast(matches);
+          task.yields.findLast(matches) ??
+          task.waits.findLast((wait) => matches(wait.root))?.root;
         if (root) {
           const waits = task.waits.filter((wait) => wait.root === root);
           return { ...root, matchedWait, waits };

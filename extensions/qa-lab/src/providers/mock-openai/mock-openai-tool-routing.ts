@@ -399,18 +399,23 @@ export function buildPendingCodeModeWait(
 
 export function replayCodeModeWait(
   task: MockScenarioState["task"],
-  root: MockToolPlan,
+  root: MockToolPlan | undefined,
+  completedToolCallId: string,
   receipt: string,
   args: Record<string, unknown> | undefined,
 ) {
   const parentId = baseCallId(receipt);
-  const last = task.waits.findLast((wait) => wait.root === root);
-  if ((last ?? root).plannedToolCallId === parentId) {
+  // A later exec can replace the active read. Only the live tail can advance,
+  // but an earlier receipt can still recover its own recorded successor.
+  const last = root && task.waits.findLast((wait) => wait.root === root);
+  if ((last ?? root)?.plannedToolCallId === parentId) {
     return undefined;
   }
   const prior = task.waits.findLast(
     (wait) =>
-      wait.root === root && wait.toolOutputCallId && baseCallId(wait.toolOutputCallId) === parentId,
+      wait.root.plannedToolCallId === completedToolCallId &&
+      wait.toolOutputCallId &&
+      baseCallId(wait.toolOutputCallId) === parentId,
   );
   if (!args || !prior?.plannedToolCallId || !isDeepStrictEqual(prior.plannedToolArgs, args)) {
     return buildAssistantEvents("");
@@ -566,6 +571,7 @@ function readEchoedWaits(
   const seen = new Set([chain.root.call_id]);
   let parent = chain.root;
   let pendingId: string | undefined;
+  let closed = false;
   for (let i = first + 1; i < end; i++) {
     const item = input[i];
     if (!item) {
@@ -576,6 +582,7 @@ function readEchoedWaits(
       const receipt = readWaitReceipt(item);
       if (matchesMockCall(id, parent.call_id, parent.id)) {
         pendingId = isDeepStrictEqual(receipt?.pending, chain.args) ? id : undefined;
+        closed ||= !pendingId;
       } else if (!seen.has(baseCallId(id)) && isDeepStrictEqual(receipt?.target, chain.args)) {
         return null;
       }
@@ -604,9 +611,23 @@ function readEchoedWaits(
     seen.add(item.call_id);
     pendingId = undefined;
   }
-  const matchedWait = waits.at(-1);
-  if (chain.wait?.call_id !== matchedWait?.plannedToolCallId) {
+  const matchedWait =
+    chain.wait && waits.findLast((wait) => wait.plannedToolCallId === chain.wait?.call_id);
+  if (chain.wait && !matchedWait) {
     return null;
+  }
+  if (matchedWait !== waits.at(-1)) {
+    // A restart can echo a pending parent after its wait was issued. Only
+    // replay a linked edge. Terminal or conflicting receipts cannot rewind it.
+    const id = output && baseCallId(readToolOutputCallId(output));
+    if (
+      closed ||
+      !output ||
+      !isDeepStrictEqual(readWaitReceipt(output)?.pending, chain.args) ||
+      !waits.some((wait) => wait.toolOutputCallId && baseCallId(wait.toolOutputCallId) === id)
+    ) {
+      return null;
+    }
   }
   return { matchedWait, waits: waits.slice(-MOCK_OPENAI_DEBUG_REQUEST_LIMIT) };
 }

@@ -2134,8 +2134,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     }
     let plannedTool = extractScenarioPlannedTool(events);
     const replay =
-      plannedTool.name === "wait" && root
-        ? replayCodeModeWait(task, root, toolOutputCallId, plannedTool.args)
+      plannedTool.name === "wait" && completedToolCallId
+        ? replayCodeModeWait(task, root, completedToolCallId, toolOutputCallId, plannedTool.args)
         : undefined;
     if (replay) {
       events = replay;
