@@ -27,6 +27,7 @@ export function createToolAccessDiagnostics(params: {
 }) {
   const candidates = new Map<string, { reasons: Reason[]; alsoAllowPath?: string }>();
   const constructed = new Set<string>();
+  let messageToolAvailable: boolean | undefined;
   const include = (name: string) => {
     const id = normalizeToolPolicyName(name);
     if (!candidates.has(id)) {
@@ -77,6 +78,9 @@ export function createToolAccessDiagnostics(params: {
   };
   return {
     onFilter,
+    onMessageToolAvailability(available: boolean) {
+      messageToolAvailable = available;
+    },
     finish(availableToolNames?: readonly string[]): ToolAccessDiagnostics {
       const available =
         availableToolNames && new Set(availableToolNames.map(normalizeToolPolicyName));
@@ -99,13 +103,14 @@ export function createToolAccessDiagnostics(params: {
             }
             return tool;
           }
-          return {
-            id,
-            status: available ? "unavailable" : "allowed",
-            reasons: available
-              ? [{ kind: "runtime", label: "Not included in the session preview" }]
-              : [],
-          };
+          if (!available) {
+            return { id, status: "allowed", reasons: [] };
+          }
+          const label =
+            id === "message" && messageToolAvailable === false
+              ? "No supported message action was found for this session"
+              : "Not included in the session preview";
+          return { id, status: "unavailable", reasons: [{ kind: "runtime", label }] };
         }),
       };
     },
