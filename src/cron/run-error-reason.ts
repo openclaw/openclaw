@@ -53,9 +53,8 @@ export function resolveCronAgentErrorClassification(
       return undefined;
     case "hard_timeout":
     case "timed_out":
-      return { kind: "reason", reason: "timeout" };
     case "aborted":
-      return { kind: "reason", reason: reason === "timeout" ? "timeout" : "interrupted" };
+      return { kind: "reason", reason: "timeout" };
     case "cancelled":
     case "superseded":
       return { kind: "aborted" };

@@ -1,7 +1,7 @@
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { buildTextObservationFields } from "./embedded-agent-error-observation.js";
-import { toProtocolFailoverReason, type FailoverReason } from "./failover/signal.js";
+import type { FailoverReason } from "./failover/signal.js";
 import type {
   FallbackAttempt,
   ModelCandidate,
@@ -174,7 +174,7 @@ function buildFallbackStepFields(
     fallbackStepType: "fallback_step",
     fallbackStepFromModel: formatModelRef(from),
     ...(to ? { fallbackStepToModel: formatModelRef(to) } : {}),
-    ...(reason ? { fallbackStepFromFailureReason: toProtocolFailoverReason(reason) } : {}),
+    ...(reason ? { fallbackStepFromFailureReason: reason } : {}),
     ...(detail ? { fallbackStepFromFailureDetail: detail } : {}),
     ...(params.attempt !== undefined ? { fallbackStepChainPosition: params.attempt } : {}),
     fallbackStepFinalOutcome: succeeded

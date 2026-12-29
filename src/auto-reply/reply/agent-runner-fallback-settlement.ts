@@ -3,7 +3,6 @@ import { classifyAgentRunTerminalOutcome } from "../../agents/agent-run-terminal
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { isContextOverflowError } from "../../agents/failover/context-overflow.js";
 import { isProviderRequestSizeCeilingError } from "../../agents/failover/message-patterns.js";
-import { toProtocolFailoverReason } from "../../agents/failover/signal.js";
 import {
   PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE,
   renderControlUiAgentFailureCopy,
@@ -64,7 +63,7 @@ export async function settleAgentFallbackCycle(params: {
     model: attempt.model,
     error: attempt.error,
     errorIsProviderDiagnostic: attempt.errorIsProviderDiagnostic,
-    reason: toProtocolFailoverReason(attempt.reason ?? "unknown"),
+    reason: attempt.reason ?? "unknown",
     authProfileReason: attempt.authProfileReason,
     status: attempt.status,
     code: attempt.code || undefined,

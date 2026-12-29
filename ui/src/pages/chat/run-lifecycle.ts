@@ -78,56 +78,33 @@ export type ChatHistoryRunObservation = {
   isCurrent: () => boolean;
 };
 
+function latestTurnEntry(messages: readonly unknown[]) {
+  return messages.findLast((entry) => !isExcludedFromModelReplay(entry));
+}
+
 export function chatFailureRunId(
   error: ChatRunError | null | undefined,
   session: GatewaySessionRow | undefined,
   messages?: readonly unknown[],
 ) {
-  const failed = session?.status === "failed" || session?.status === "timeout";
-  const current = error?.runId ?? (failed ? session.lastRunId : undefined);
-  if (!messages || (!current && !failed)) {
-    return current;
-  }
-  let index = messages.length - 1;
-  while (index >= 0 && isExcludedFromModelReplay(messages[index])) {
-    index--;
-  }
-  const latest = messages[index];
+  return (
+    error?.runId ??
+    (session?.status === "failed" || session?.status === "timeout"
+      ? (session.lastRunId ?? (messages && readRunFailureNotice(latestTurnEntry(messages))?.runId))
+      : undefined)
+  );
+}
+
+export function canRetryChatRun(messages: readonly unknown[], runId: string) {
+  const latest = latestTurnEntry(messages);
   const receipt = readRunFailureNotice(latest);
-  if (error?.runId && receipt && receipt.runId !== error.runId) {
-    return error.runId;
+  const last = readChatThreadMessageIdentity(latest);
+  if (!receipt && last?.role === "assistant" && last.runId === runId) {
+    return false;
   }
-  if (!receipt && !error && current) {
-    const identity = readChatThreadMessageIdentity(latest);
-    if (identity?.role === "assistant" && identity.runId === current) {
-      return undefined;
-    }
-  }
-  const reason = receipt?.cause?.failoverReason ?? error?.failureCause?.failoverReason;
-  if (
-    reason !== "interrupted" &&
-    reason !== "timeout" &&
-    reason !== "server_error" &&
-    reason !== "overloaded" &&
-    reason !== "empty_response"
-  ) {
-    return current;
-  }
-  const runId = current ?? receipt?.runId;
-  if (!runId || (receipt && receipt.runId !== runId)) {
-    return undefined;
-  }
-  for (; index >= 0; index--) {
-    const message = messages[index];
-    const identity = readChatThreadMessageIdentity(message);
-    if (identity?.runId && identity.runId !== runId) {
-      return undefined;
-    }
-    if (identity?.role === "user") {
-      return isRealUserInput(message) && identity.runId === runId ? runId : undefined;
-    }
-  }
-  return undefined;
+  const input = messages.findLast(isRealUserInput);
+  const inputRunId = readChatThreadMessageIdentity(input)?.runId;
+  return inputRunId ? inputRunId === runId : Boolean(input && !receipt?.cause);
 }
 
 export type ChatRunUiStatus = {

@@ -16,7 +16,6 @@ export function shouldUseTransientCooldownProbeSlot(
     reason === "empty_response" ||
     reason === "no_error_details" ||
     reason === "unclassified" ||
-    reason === "interrupted" ||
     reason === "timeout"
   );
 }

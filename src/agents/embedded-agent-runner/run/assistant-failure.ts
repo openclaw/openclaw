@@ -585,8 +585,12 @@ export async function handleEmbeddedAssistantFailure(input: {
             : "unknown");
     const status =
       assistantStatus ??
-      resolveFailoverStatus(reason) ??
-      (isTimeoutErrorMessage(message) ? 408 : undefined);
+      resolveFailoverStatus(
+        reason,
+        failedAssistant?.errorCode,
+        terminalOutcome.status === "timeout" ? undefined : message,
+      ) ??
+      (reason !== "timeout" && isTimeoutErrorMessage(message) ? 408 : undefined);
     if (continuation) {
       if (
         continuation === "same_model" ||

@@ -49,7 +49,7 @@ import { getTranscriptState, type ChatThreadProps } from "./components/chat-thre
 import type { ChatTranscript } from "./components/chat-transcript-controller.ts";
 import type { WidgetCommentEditorScope } from "./components/widget-comment-intent.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
-import { chatFailureRunId } from "./run-lifecycle.ts";
+import { canRetryChatRun, chatFailureRunId } from "./run-lifecycle.ts";
 import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import {
   workspaceResultConflictFromTranscript,
@@ -338,6 +338,11 @@ export function createChatViewFrame(
     },
     readUsageLimitDetails,
     failureActionsRunId,
+    get onRetryRun() {
+      return failureActionsRunId && canRetryChatRun(threadMessages(), failureActionsRunId)
+        ? props.onRetryRun
+        : undefined;
+    },
     failureRetirement: (runId) => retiredFailures()(runId),
     questionPrompts: props.gatewayQuestionPrompts,
     agents: props.agentsList?.agents,

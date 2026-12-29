@@ -6,7 +6,11 @@ import {
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { AgentRunTerminalOutcome } from "../agent-run-terminal-outcome.types.js";
 import type { RateLimitAccountResets } from "../auth-profiles/usage-state.js";
-import { isProviderRequestSizeCeilingError, isTimeoutErrorMessage } from "./message-patterns.js";
+import {
+  isPlainRequestAbort,
+  isProviderRequestSizeCeilingError,
+  isTimeoutErrorMessage,
+} from "./message-patterns.js";
 import type { FailoverReason } from "./signal.js";
 
 export const CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE = "cli_partial_output_rejected";
@@ -219,7 +223,7 @@ function hasTimeoutHint(err: unknown): boolean {
     return true;
   }
   const message = getErrorMessage(err);
-  return Boolean(message && isTimeoutErrorMessage(message));
+  return Boolean(message && !isPlainRequestAbort(message) && isTimeoutErrorMessage(message));
 }
 
 export function isTimeoutError(err: unknown): boolean {
@@ -235,6 +239,13 @@ export function isTimeoutError(err: unknown): boolean {
   const cause = "cause" in err ? err.cause : undefined;
   const reason = "reason" in err ? err.reason : undefined;
   return hasTimeoutHint(cause) || hasTimeoutHint(reason);
+}
+
+export function isTimeoutFailover(err: unknown): boolean {
+  return (
+    isTimeoutError(err) ||
+    (readErrorName(err) === "AbortError" && isPlainRequestAbort(getErrorMessage(err)))
+  );
 }
 
 export function isSignalTimeoutReason(reason: unknown): boolean {

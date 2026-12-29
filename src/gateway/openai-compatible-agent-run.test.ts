@@ -624,12 +624,6 @@ describe("OpenAI-compatible agent error envelopes", () => {
     ],
     [AbortSignal.abort().reason, 500, "agent run was cancelled", undefined],
     [
-      new FailoverError("private/provider: diagnostic", { reason: "interrupted", code: "private" }),
-      502,
-      "upstream request interrupted",
-      undefined,
-    ],
-    [
       new FailoverError("This operation was aborted", { reason: "timeout" }),
       504,
       "upstream provider timeout",

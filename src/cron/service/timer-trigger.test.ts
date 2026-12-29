@@ -354,20 +354,23 @@ describe("resolveTransientCronRetryDecision", () => {
   it.each([
     ["at", "HTTP 529", "overloaded"],
     ["every", "HTTP 529", "overloaded"],
-    ["at", "This operation was aborted", "unclassified"],
-  ] as const)("retries %s jobs after %s", async (scheduleKind, error, reason) => {
-    const job = makeJob(scheduleKind);
-    await executeAndApply(job, {
-      runIsolatedAgentJob: vi.fn(async () => ({
-        status: "error" as const,
-        error,
-        provider: "provider-fixture",
-      })),
-    });
-    expect(job.state.lastErrorReason).toBe(reason);
-    expect(job.enabled).toBe(true);
-    expect(job.state.nextRunAtMs).toBe(endedAt + 30_000);
-  });
+    ["at", "This operation was aborted", "timeout"],
+  ] as const)(
+    "keeps the retry schedule and stored reason for %s jobs after %s",
+    async (scheduleKind, error, reason) => {
+      const job = makeJob(scheduleKind);
+      await executeAndApply(job, {
+        runIsolatedAgentJob: vi.fn(async () => ({
+          status: "error" as const,
+          error,
+          provider: "provider-fixture",
+        })),
+      });
+      expect(job.state.lastErrorReason).toBe(reason);
+      expect(job.enabled).toBe(true);
+      expect(job.state.nextRunAtMs).toBe(endedAt + 30_000);
+    },
+  );
 
   it.each([
     { reason: "auth_permanent", consecutiveErrors: 1, expected: "permanent error" },

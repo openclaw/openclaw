@@ -10,7 +10,7 @@ import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { resolveSourceReplyDelivery } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { joinExecWakeProgress, type ExecWakeProgress } from "../../agents/exec-progress-draft.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
-import { readFailoverReason } from "../../agents/failover/signal.js";
+import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import {
@@ -1042,7 +1042,7 @@ export function enqueueSessionEventForHost(
             const observation = event.data.errorObservation;
             errorReason =
               event.data.phase === "error" && isRecord(observation)
-                ? readFailoverReason(observation.failoverReason)
+                ? FAILOVER_REASONS.find((reason) => reason === observation.failoverReason)
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {

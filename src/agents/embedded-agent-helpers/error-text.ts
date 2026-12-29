@@ -206,6 +206,9 @@ export function formatAssistantErrorText(
   if (diskSpaceCopy) {
     return diskSpaceCopy;
   }
+  if (providerRuntimeFailureKind === "interrupted") {
+    return renderAssistantRequestFailureCopy(classifiedFacts);
+  }
   const runtimeCopy = RUNTIME_FAILURE_COPY[providerRuntimeFailureKind];
   if (runtimeCopy) {
     return runtimeCopy;

@@ -28,7 +28,6 @@ const CLASSIFIED_FAILURE_DETAIL: Record<
     "The configured connection couldn’t serve this model.",
     "Choose another model in Automations.",
   ],
-  interrupted: ["The run was interrupted before it finished."],
   timeout: ["The run was interrupted before it finished."],
   tls_certificate: [
     "OpenClaw couldn’t verify the model provider’s security certificate.",

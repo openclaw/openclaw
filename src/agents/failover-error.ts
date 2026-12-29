@@ -25,12 +25,16 @@ import {
   findErrorProperty,
   isFailoverError,
   isTimeoutError,
+  isTimeoutFailover,
   readDirectErrorCode,
   readDirectErrorMessage,
   type CliTimeoutContext,
 } from "./failover/error.js";
 import { findLocalWorkerTaskFailure } from "./failover/local-preparation-error.js";
-import { resolveExecutionApprovalFailureMessage } from "./failover/message-patterns.js";
+import {
+  isPlainRequestAbort,
+  resolveExecutionApprovalFailureMessage,
+} from "./failover/message-patterns.js";
 import { resolveRetryAfterMs } from "./failover/retry-evidence.js";
 import type { FailoverClassification, FailoverReason, FailoverSignal } from "./failover/signal.js";
 import { renderRateLimitRetryExhaustion } from "./failover/user-copy.js";
@@ -181,7 +185,14 @@ export function findCliTimeoutError(
   );
 }
 
-export function resolveFailoverStatus(reason: FailoverReason, code?: string): number | undefined {
+export function resolveFailoverStatus(
+  reason: FailoverReason,
+  code?: string,
+  message?: string,
+): number | undefined {
+  if (reason === "timeout" && isPlainRequestAbort(message, code)) {
+    return undefined;
+  }
   return normalizeFailoverStatus(FAILOVER_STATUS.get(reason), code);
 }
 
@@ -458,8 +469,7 @@ function resolveFailoverClassificationFromErrorInternal(
   const classification = classifyFailoverSignal(signal);
   const nestedCandidates = getNestedErrorCandidates(err);
 
-  const interrupted = classification?.kind === "reason" && classification.reason === "interrupted";
-  if (!classification || classification.kind === "context_overflow" || interrupted) {
+  if (!classification || classification.kind === "context_overflow") {
     for (const candidate of nestedCandidates) {
       const nestedClassification = resolveFailoverClassificationFromErrorInternal(
         candidate,
@@ -468,13 +478,6 @@ function resolveFailoverClassificationFromErrorInternal(
         providerHint,
       );
       if (nestedClassification) {
-        if (
-          nestedClassification.kind === "reason" &&
-          nestedClassification.reason === "interrupted" &&
-          isTimeoutError(err)
-        ) {
-          continue;
-        }
         return nestedClassification;
       }
     }
@@ -497,13 +500,17 @@ function resolveFailoverClassificationFromErrorInternal(
     }
   }
 
-  if ((!classification || interrupted) && isTimeoutError(err)) {
+  if (classification) {
+    return classification;
+  }
+
+  if (isTimeoutFailover(err)) {
     return {
       kind: "reason",
       reason: "timeout",
     };
   }
-  return classification;
+  return null;
 }
 
 export function resolveFailoverClassificationFromError(
@@ -688,7 +695,15 @@ export function coerceToFailoverError(
   const signal = normalizeErrorSignal(err);
   const message = signal.message ?? String(err);
   const code = signal.code;
-  const status = signal.status ?? resolveFailoverStatus(reason, code);
+  const status =
+    signal.status ??
+    resolveFailoverStatus(
+      reason,
+      code,
+      context?.timeout || (isPlainRequestAbort(message, code) && isTimeoutError(err))
+        ? undefined
+        : message,
+    );
   const retryAfterMs =
     reason === "rate_limit" ? resolveRetryAfterMs(message, Date.now(), err) : undefined;
 

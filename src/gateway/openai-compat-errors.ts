@@ -32,7 +32,6 @@ const ERROR_TYPE_BY_REASON = {
   billing: "insufficient_quota",
   server_error: "api_error",
   route_unavailable: "api_error",
-  interrupted: "api_error",
   timeout: "api_error",
   tls_certificate: "api_error",
   context_overflow: "invalid_request_error",
@@ -91,9 +90,6 @@ export function resolveOpenAiCompatError(err: unknown): OpenAiCompatError | unde
   const type = ERROR_TYPE_BY_REASON[reason];
   if (!type) {
     return undefined;
-  }
-  if (reason === "interrupted") {
-    return { status: 502, error: { message: "upstream request interrupted", type } };
   }
   let status =
     described.status ??

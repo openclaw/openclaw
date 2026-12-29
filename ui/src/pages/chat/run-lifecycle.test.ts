@@ -9,6 +9,7 @@ import {
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import {
+  canRetryChatRun,
   chatFailureRunId,
   reconcileChatRunFromCurrentSessionRow,
   reconcileChatRunFromSessionRow,
@@ -25,22 +26,22 @@ function sessionRow(overrides: Partial<GatewaySessionRow>) {
   return sessionsResult([{ key: "s1", kind: "direct", updatedAt: 1, ...overrides }]);
 }
 
-it("offers continuation only for the last failed user turn when the session lacks a run ID", () => {
-  const session = sessionRow({ status: "failed" }).sessions[0];
+it("retires a failed turn even when its input is outside the page and cannot be retried", () => {
   const runId = "turn";
+  const card = { openclawRunError: { runId, summary: "Interrupted" } };
+  const session = sessionRow({ status: "failed", lastRunId: runId }).sessions[0];
+  expect(chatFailureRunId(null, session, [card])).toBe(runId);
+  expect(canRetryChatRun([card], runId)).toBe(false);
   const input = { role: "user", __openclaw: { runId } };
-  const cause = { provider: "test", failoverReason: "interrupted" };
-  const card = { openclawRunError: { runId, summary: "Interrupted", cause } };
-  expect(chatFailureRunId(null, session, [input, card])).toBe(runId);
-  const failed = sessionRow({ status: "failed", lastRunId: runId }).sessions[0];
   const injected = { role: "assistant", provider: "openclaw", model: "gateway-injected" };
-  expect(chatFailureRunId(null, failed, [input, card, injected])).toBe(runId);
-  const reply = { role: "assistant", __openclaw: { runId }, content: "Done" };
-  expect(chatFailureRunId(null, failed, [input, card, reply])).toBeUndefined();
-  expect(chatFailureRunId(null, session, [card])).toBeUndefined();
-  const live = { runId: "new", summary: "New failure", failureCause: cause };
-  expect(chatFailureRunId(live, session, [input, card])).toBe("new");
-  expect(chatFailureRunId(null, session, [input, card, { role: "assistant" }])).toBeUndefined();
+  const messages = [input, card, injected];
+  expect(chatFailureRunId(null, sessionRow({ status: "failed" }).sessions[0], messages)).toBe(
+    runId,
+  );
+  expect(canRetryChatRun(messages, runId)).toBe(true);
+  expect(
+    canRetryChatRun([...messages, { role: "user", __openclaw: { runId: "new" } }], runId),
+  ).toBe(false);
 });
 
 function activeSession(overrides: Partial<GatewaySessionRow> = {}) {

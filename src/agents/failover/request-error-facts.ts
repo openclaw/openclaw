@@ -19,6 +19,7 @@ import {
   renderAssistantFormatFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "./classify.js";
+import { isPlainRequestAbort } from "./message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { classifyProviderRequestFacets } from "./request-error-facets.js";
 import { resolveRetryAfterMs } from "./retry-evidence.js";
@@ -52,6 +53,10 @@ export function resolveReplyFailoverFacts(
   const body = readStringField(source, "errorBody");
   const diagnosticStatus = extractErrorHttpStatus(providerDiagnostic ?? "")?.code;
   const providerStatus = described.status ?? diagnosticStatus;
+  const interrupted =
+    providerStatus === undefined &&
+    !described.timeout &&
+    isPlainRequestAbort(rawError, described.code);
   const providerRuntimeFailureKind =
     route &&
     classifyProviderRuntimeFailureKind(
@@ -104,8 +109,10 @@ export function resolveReplyFailoverFacts(
       provider,
       model: route.model,
       failoverReason: route.reason,
-      ...((providerRuntimeFailureKind === "connection" || providerRuntimeFailureKind === "dns") && {
-        providerRuntimeFailureKind,
+      ...((providerRuntimeFailureKind === "connection" ||
+        providerRuntimeFailureKind === "dns" ||
+        interrupted) && {
+        providerRuntimeFailureKind: interrupted ? "interrupted" : providerRuntimeFailureKind,
       }),
       httpStatus: providerStatus,
       rateLimitResetAt,
@@ -114,6 +121,7 @@ export function resolveReplyFailoverFacts(
         : specificProviderAccessFailure,
     },
     reason: reason || undefined,
+    ...(interrupted && { providerRuntimeFailureKind: "interrupted" as const }),
     code: described.code,
     provider,
     model: described.model,

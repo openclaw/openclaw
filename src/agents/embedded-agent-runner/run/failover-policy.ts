@@ -128,14 +128,11 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
     ) {
       return surfaceError;
     }
-    if (
-      params.harnessOwnsTransport &&
-      (params.failoverReason === "timeout" || params.failoverReason === "interrupted")
-    ) {
+    if (params.harnessOwnsTransport && params.failoverReason === "timeout") {
       if (params.promptTimeoutFallbackSafe === true && params.fallbackConfigured) {
         return {
           action: "fallback_model",
-          reason: params.failoverReason,
+          reason: "timeout",
         };
       }
       return surfaceError;
@@ -144,7 +141,6 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
     shouldRotate =
       shouldFallback &&
       params.failoverReason !== "timeout" &&
-      params.failoverReason !== "interrupted" &&
       params.failoverReason !== "route_unavailable" &&
       params.failoverReason !== "tls_certificate";
   } else {
@@ -176,7 +172,6 @@ export function resolveRunFailoverDecision(params: RunFailoverDecisionParams): R
     if (
       params.failoverFailure &&
       (params.failoverReason === "tls_certificate" ||
-        params.failoverReason === "interrupted" ||
         params.failoverReason === "route_unavailable" ||
         (params.failoverReason === "model_not_found" &&
           (/\b(?:unknown model|invalid model|model[_\-\s]?not[_\-\s]?found|is not a valid model id|models?[/\s:].{0,120}?(?:not found|does not exist|retired|deprecated|no longer available)|no endpoints found for)\b/i.test(

@@ -285,6 +285,9 @@ function readRequestFailureId({
     reason === "timeout" && (status ?? 0) >= 500 ? "server_error" : reason,
     code,
   );
+  if (id === "timeout" && providerRuntimeFailureKind === "interrupted" && status === undefined) {
+    return "interrupted";
+  }
   return id === "timeout" &&
     (providerRuntimeFailureKind === "connection" || providerRuntimeFailureKind === "dns")
     ? "connection"

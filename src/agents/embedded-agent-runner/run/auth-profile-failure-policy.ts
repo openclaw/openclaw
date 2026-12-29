@@ -21,7 +21,6 @@ export function resolveAuthProfileFailureReason(params: {
     (params.policy === "local_transient" &&
       params.failoverReason === "rate_limit" &&
       params.transientRateLimit === true) ||
-    params.failoverReason === "interrupted" ||
     params.failoverReason === "server_error" ||
     params.failoverReason === "route_unavailable" ||
     params.failoverReason === "tls_certificate" ||

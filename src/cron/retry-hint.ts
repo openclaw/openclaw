@@ -36,7 +36,7 @@ const TRANSIENT_PATTERNS: Record<CronRetryOn, RegExp> = {
 export function resolveCronExecutionRetryHint(input: CronRetryHintInput): CronRetryHint {
   const { error, retryOn, classifiedReason, executionStarted } = input;
   const keys = retryOn?.length ? retryOn : (Object.keys(TRANSIENT_PATTERNS) as CronRetryOn[]);
-  const classified = classifiedReason === "interrupted" ? "timeout" : classifiedReason;
+  const classified = classifiedReason ?? undefined;
   if (classified) {
     return keys.includes(classified as CronRetryOn)
       ? { retryable: true, category: classified as CronRetryOn }

@@ -271,28 +271,20 @@ describe("failover-error", () => {
   it("distinguishes an interrupted request from a deadline or a user stop", () => {
     const abort = AbortSignal.abort().reason;
     expect(isTimeoutError(abort)).toBe(false);
-    expect(coerceToFailoverError(abort)).toMatchObject({
-      reason: "interrupted",
-      status: undefined,
-    });
-    expectReason(abort.message, "interrupted");
-    expectReason(
-      { status: 400, type: "invalid_request_error", message: "Request was aborted" },
-      "format",
-    );
-    expectReason(
-      Object.assign(createCausedAbortError("timeout"), { cause: { status: 429 } }),
-      "rate_limit",
-    );
+    expect(coerceToFailoverError(abort)?.status).toBeUndefined();
+    const nested = (cause: unknown) => Object.assign(createCausedAbortError("timeout"), { cause });
+    expectReason(nested({ status: 429 }), "rate_limit");
     const watchdog = coerceToFailoverError(createCausedAbortError("watchdog"));
     expect(readAgentRunAbortCause(watchdog)).toBe("watchdog");
     expectReason(createCausedAbortError("user-stop"), null);
-    expectReasons("timeout", [
+    for (const deadline of [
       createCausedAbortError("timeout"),
-      Object.assign(createCausedAbortError("timeout"), { cause: abort }),
+      nested(abort),
       { status: 408, message: abort.message },
       "The operation was aborted due to timeout",
-    ]);
+    ]) {
+      expect(coerceToFailoverError(deadline)).toMatchObject({ reason: "timeout", status: 408 });
+    }
   });
 
   it("treats AbortError reason=abort as timeout", () => {

@@ -238,6 +238,7 @@ const ERROR_PATTERNS = {
     /without sending (?:any )?chunks?/i,
     /\breason:\s*(?:abort|malformed_response|network_error)\b/i,
     /\bfinish_reason:\s*(?:abort|malformed_response|network_error)\b/i,
+    /\boperation was aborted\b/i,
     /\bstream (?:was )?(?:closed|aborted)\b/i,
     TERMINATED_TRANSPORT_MESSAGE_RE,
     /^stream_read_error$/i,
@@ -331,6 +332,15 @@ export function isSessionTranscriptValidationErrorMessage(raw: string): boolean 
 export function isRateLimitErrorMessage(raw: string): boolean {
   return matchesErrorPatterns(raw, ERROR_PATTERNS.rateLimit);
 }
+export function isPlainRequestAbort(message: string | undefined, code?: string): boolean {
+  return (
+    (!code || code === "ABORT_ERR" || code === "20") &&
+    /^(?:AbortError:\s*)?(?:(?:the|this) )?(?:operation was aborted|request (?:was )?aborted)\.?(?: \| 20)?$/i.test(
+      message?.trim() ?? "",
+    )
+  );
+}
+
 export function isTimeoutErrorMessage(raw: string): boolean {
   return matchesErrorPatterns(raw, ERROR_PATTERNS.timeout);
 }

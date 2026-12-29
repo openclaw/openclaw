@@ -420,13 +420,6 @@ export function classifyFailoverSignalCore(
       return { ...classification, sameModelRetry: false };
     }
   }
-  if (
-    !classification &&
-    inferredStatus === undefined &&
-    /\b(?:operation was aborted|request (?:was )?aborted)\b/i.test(signal.message ?? "")
-  ) {
-    return toReasonClassification("interrupted");
-  }
   return classification;
 }
 export function isCloudCodeAssistFormatError(raw: string): boolean {
