@@ -126,7 +126,8 @@ export function buildPersistedUserTurnMetadata(
       const fact = asOptionalRecord(entry);
       return (
         fact?.kind === "audio" ||
-        (typeof fact?.contentType === "string" && fact.contentType.startsWith("audio/"))
+        fact?.kind === "video" ||
+        (typeof fact?.contentType === "string" && /^(?:audio|video)\//u.test(fact.contentType))
       );
     })
       ? { mediaSourceRecorded: true }

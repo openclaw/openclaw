@@ -554,8 +554,13 @@ async function stagePreparedPendingInput(
         options.sourceMedia.locations[0]
       ) {
         const accepted = parseSessionPendingInputMessage(cancelledSourceTurn.message_json);
+        // Compare the accepted words using the source format of the original receipt.
+        const metadata = { ...message["__openclaw"] };
+        if (accepted["__openclaw"]?.mediaSourceRecorded !== true) {
+          delete metadata.mediaSourceRecorded;
+        }
         reclaimedVoiceTranscript = matchRedeliveredVoiceTranscript(
-          message,
+          { ...message, __openclaw: metadata },
           options.voiceRedelivery.transcript,
           options.sourceMedia.identities,
           accepted.content,

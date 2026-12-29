@@ -996,3 +996,29 @@ it("rejects changed quote provenance for a new direct recording after receipt re
     "conflicts with the committed input",
   );
 });
+
+it("rejects changed quote provenance for a new direct video after receipt retirement", async () => {
+  const { buildPersistedUserTurnMessage } = await import("../../sessions/user-turn-transcript.js");
+  const id = "direct-video";
+  const make = (quoted: boolean) =>
+    buildPersistedUserTurnMessage({
+      text: "listen",
+      idempotencyKey: id + ":user",
+      media: [
+        {
+          kind: "video",
+          contentType: "video/mp4",
+          url: "media://inbound/clip.mp4",
+          ...(quoted ? { source: "quote" as const } : {}),
+        },
+      ],
+    });
+  const original = make(false);
+  const source = await stage(id, { message: original });
+  await promote(source);
+  await finish(source);
+  expect(pendingRows("input_id")).toEqual([]);
+  await expect(request(id, { trackCompletion: true, message: make(true) })).rejects.toThrow(
+    "conflicts with the committed input",
+  );
+});
