@@ -77,6 +77,7 @@ export type BackupResourceInventory = BackupResourcePolicy &
     ) => BackupCoreDatabase | { role: "plugin" } | { role: "unresolvable-link" } | undefined;
   }>;
 
+const PACKAGE_DIRECTORY = "node_modules";
 const MANAGED_STATE_ROOTS = [
   ".pnpm-store",
   "dev",
@@ -233,7 +234,7 @@ export async function createBackupResourcePlan(params: {
       }
     }
     for (const pluginRoot of params.pluginRoots) {
-      exclude("plugin dependencies", path.join(pluginRoot, "node_modules"));
+      exclude("plugin dependencies", path.join(pluginRoot, PACKAGE_DIRECTORY));
     }
   }
 
@@ -301,15 +302,7 @@ function createBackupPathPolicy({
   };
   const isPackageContent = (sourcePath: string): boolean => {
     const candidate = path.resolve(sourcePath);
-    if (
-      protectedPaths.some(
-        (protectedPath) =>
-          isPathInside(protectedPath, candidate) || isPathInside(candidate, protectedPath),
-      )
-    ) {
-      return false;
-    }
-    if (!isPathInside(stateDir, candidate)) {
+    if (!candidate.includes(PACKAGE_DIRECTORY) || !isPathInside(stateDir, candidate)) {
       return false;
     }
     const segments = path.relative(stateDir, candidate).split(path.sep);
@@ -324,7 +317,13 @@ function createBackupPathPolicy({
     ) {
       return false;
     }
-    return segments.includes("node_modules");
+    return (
+      segments.includes(PACKAGE_DIRECTORY) &&
+      !protectedPaths.some(
+        (protectedPath) =>
+          isPathInside(protectedPath, candidate) || isPathInside(candidate, protectedPath),
+      )
+    );
   };
   const volatilePlan = { stateDirs: [stateDir] };
   const isVolatile = (sourcePath: string): boolean => {
