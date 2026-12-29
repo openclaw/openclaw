@@ -423,10 +423,6 @@ function matchFuzzyLength(content: string, at: number, trimmed: string, untrimme
   if (content.startsWith(untrimmed, at)) {
     return untrimmed.length;
   }
-  // A single requested trailing whitespace character also matches a different
-  // whitespace delimiter (e.g. a tab before a comment), so that candidate
-  // still counts toward ambiguity instead of being silently skipped. Longer
-  // requested trailing whitespace keeps requiring an exact match.
   const requestedTrailing = untrimmed.slice(trimmed.length);
   return requestedTrailing.length === 1 && /\s/.test(content[end]!) ? trimmed.length : 0;
 }
@@ -435,6 +431,7 @@ function consumeMatchingTrailingWhitespace(
   content: string,
   end: number,
   requestedTrailing: string,
+  replacementEndsWithWhitespace = false,
 ): number {
   const newlineIndex = content.indexOf("\n", end);
   const sourceTrailing = content.slice(end, newlineIndex === -1 ? content.length : newlineIndex);
@@ -442,6 +439,15 @@ function consumeMatchingTrailingWhitespace(
   for (const segment of fuzzyGraphemeSegmenter.segment(sourceTrailing)) {
     const folded = foldFuzzyCharacters(segment.segment.normalize("NFKC"));
     if (!requestedTrailing.startsWith(folded, offset)) {
+      if (
+        replacementEndsWithWhitespace &&
+        requestedTrailing.length === 1 &&
+        offset === 0 &&
+        folded.length === 1 &&
+        /\s/.test(folded)
+      ) {
+        return end + segment.index + segment.segment.length;
+      }
       return end;
     }
     offset += folded.length;
@@ -530,6 +536,7 @@ function applyEdits(normalizedContent: string, edits: Edit[], path: string) {
               normalizedContent,
               rawEnd,
               untrimmedText.slice(searchText.length),
+              /\s$/.test(edit.newText),
             )
           : rawEnd;
       matchIndex = start;

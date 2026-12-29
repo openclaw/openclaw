@@ -102,6 +102,7 @@ describe("edit tool", () => {
     ["“Hello” ", '"Hello" ', '"Hi" ', '"Hi" '],
     ["foo\t\n", "foo ", "bar", "bar\t\n"],
     ["foo\tbar\n", "foo ", "baz", "baz\tbar\n"],
+    ["foo\tbar\n", "foo ", "baz\t", "baz\tbar\n"],
   ])("respects fuzzy whitespace in %j", async (original, oldText, newText, expected) => {
     await expectEdit(original, [{ oldText, newText }], expected);
   });
