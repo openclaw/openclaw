@@ -241,6 +241,13 @@ it.each([
   { name: "a harness that rejects the selection", supported: false, deferred: false },
   { name: "no provider ownership", providerId: false, deferred: false },
   { name: "a disabled plugin", enabled: false, deferred: false },
+  { name: "an explicit-only harness in automatic mode", explicitOnly: true, deferred: false },
+  {
+    name: "an explicit-only harness chosen by name",
+    explicitOnly: true,
+    runtime: "foo",
+    deferred: true,
+  },
 ])("classifies a harness model miss with $name", async (scenario) => {
   await withOpenClawTestState({}, async (state) => {
     const { runtime, deferred } = scenario;
@@ -273,6 +280,7 @@ it.each([
           {
             harness: {
               id: "foo",
+              ...(scenario.explicitOnly ? { autoSelection: { providerIds: [] } } : {}),
               supports: () => ({ supported: scenario.supported ?? true }),
             },
           },
@@ -294,6 +302,71 @@ it.each([
       }),
     ]);
     expect(release).toHaveBeenCalledTimes(acquirePluginRegistryForInspection.mock.calls.length);
+  });
+});
+
+it.each([
+  { name: "shares one registration", failure: undefined },
+  { name: "keeps model warnings when loading fails", failure: "load" },
+  { name: "reports a cleanup failure separately", failure: "release" },
+])("$name across agents with the same harness scope", async ({ failure }) => {
+  await withOpenClawTestState({}, async (state) => {
+    const workspace = state.path("workspace");
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: { model: "foo/bar", workspace },
+        entries: { one: { workspace }, two: { workspace } },
+      },
+      plugins: { entries: { foo: { enabled: true } } },
+    };
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "foo",
+          activation: { onAgentHarnesses: ["foo"], agentHarnessesUseProviderId: true },
+        },
+      ],
+    });
+    resolveModelAsync.mockResolvedValue({ error: "Unknown model: foo/bar" });
+    const release = vi.fn(async () => {
+      if (failure === "release") {
+        throw new Error("foo cleanup failed");
+      }
+    });
+    acquirePluginRegistryForInspection.mockReset().mockImplementation(async () => {
+      if (failure === "load") {
+        throw new Error("foo load failed");
+      }
+      return {
+        registry: {
+          agentHarnesses: [{ harness: { id: "foo", supports: () => ({ supported: true }) } }],
+        },
+        release,
+      };
+    });
+
+    const { findings } = await withPluginRuntimeGenerationScope({ metadataSnapshot }, () =>
+      prepareDoctorToolSchemaFrames(cfg, { mode: "fix", env: state.env }),
+    );
+
+    expect(acquirePluginRegistryForInspection).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(failure === "load" ? 0 : 1);
+    for (const agentId of ["one", "two"]) {
+      expect(findings).toContainEqual(
+        expect.objectContaining({
+          path: `agents.${agentId}.model`,
+          errorCode: failure === "load" ? "model-context-unavailable" : "harness-model-deferred",
+          ...(failure === "load" ? { requirement: "Unknown model: foo/bar" } : {}),
+        }),
+      );
+    }
+    if (failure) {
+      expect(findings).toContainEqual(
+        expect.objectContaining({
+          requirement: `foo ${failure === "load" ? "load" : "cleanup"} failed`,
+        }),
+      );
+    }
   });
 });
 it("records deferred model preparation and continues with a healthy agent", async () => {

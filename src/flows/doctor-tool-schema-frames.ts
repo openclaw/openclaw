@@ -1,3 +1,4 @@
+import { isDefaultAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import {
   listAgentIds,
   resolveAgentConfig,
@@ -5,6 +6,7 @@ import {
   resolveAgentWorkspaceDir,
 } from "../agents/agent-scope.js";
 import { resolveConversationCapabilityProfile } from "../agents/conversation-capability-profile.js";
+import { resolveAgentHarnessAutoSelectionHint } from "../agents/harness/auto-selection.js";
 import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
 import {
   hasProviderIdAgentHarnessOwner,
@@ -39,15 +41,20 @@ export type DoctorToolSchemaOptions = {
   deferInspectionDisposal?: (dispose: () => Promise<void>) => void;
 };
 
-/** Asks the owning plugin whether its harness can serve this selection, without activating it. */
+type HarnessInspections = Map<
+  string,
+  ReturnType<typeof import("../plugins/loader.js").acquirePluginRegistryForInspection>
+>;
+
 async function canHarnessServeModel(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   agentId: string;
   workspaceDir: string;
   modelRef: { provider: string; model: string };
+  inspections: HarnessInspections;
 }): Promise<boolean> {
-  const { cfg, env, agentId, workspaceDir, modelRef } = params;
+  const { cfg, env, agentId, workspaceDir, modelRef, inspections } = params;
   const { provider, model: modelId } = modelRef;
   const { runtime } = resolveAgentHarnessPolicy({ config: cfg, agentId, provider, modelId });
   const metadataSnapshot = resolvePluginMetadataSnapshot({ config: cfg, env, workspaceDir });
@@ -63,36 +70,53 @@ async function canHarnessServeModel(params: {
     return false;
   }
   const { acquirePluginRegistryForInspection } = await import("../plugins/loader.js");
-  const inspection = await acquirePluginRegistryForInspection({
+  const onlyPluginIds = resolveAgentHarnessOwnerPluginIds({
+    runtime: provider,
+    provider,
     config: cfg,
-    env,
     workspaceDir,
-    onlyPluginIds: resolveAgentHarnessOwnerPluginIds({
-      runtime: provider,
-      provider,
-      config: cfg,
-      workspaceDir,
-      metadataSnapshot,
-    }),
+    metadataSnapshot,
   });
-  try {
-    const harness = inspection.registry.agentHarnesses.find(
-      (entry) => entry.harness.id === provider,
-    )?.harness;
-    return (
-      harness?.supports(
-        buildAgentHarnessSupportContext({
-          config: cfg,
-          agentId,
-          provider,
-          modelId,
-          requestedRuntime: runtime,
-        }),
-      ).supported === true
-    );
-  } finally {
-    await inspection.release();
+  const scope = JSON.stringify([workspaceDir, onlyPluginIds]);
+  let acquisition = inspections.get(scope);
+  if (!acquisition) {
+    acquisition = acquirePluginRegistryForInspection({
+      config: cfg,
+      env,
+      workspaceDir,
+      onlyPluginIds,
+    });
+    inspections.set(scope, acquisition);
   }
+  const harness = (await acquisition).registry.agentHarnesses.find(
+    (entry) => entry.harness.id === provider,
+  )?.harness;
+  if (
+    !harness ||
+    (isDefaultAgentRuntimeId(runtime) &&
+      resolveAgentHarnessAutoSelectionHint({ harness, provider }))
+  ) {
+    return false;
+  }
+  return harness.supports(
+    buildAgentHarnessSupportContext({
+      config: cfg,
+      agentId,
+      provider,
+      modelId,
+      requestedRuntime: runtime,
+    }),
+  ).supported;
+}
+
+function harnessInspectionFinding(message: string, error: unknown): HealthFinding {
+  return {
+    checkId: "core/doctor/runtime-tool-schemas",
+    severity: "warning",
+    message,
+    requirement: formatErrorMessage(error),
+    fixHint: "Inspect the plugin error, then rerun doctor.",
+  };
 }
 
 function modelContextFinding(agentId: string, reason: string, deferred = false): HealthFinding {
@@ -120,6 +144,7 @@ export async function prepareDoctorToolSchemaFrames(
     options.mode !== undefined && options.mode !== "lint" && !isUpdateDoctorLintPass(env);
   const frames: DoctorToolSchemaFrame[] = [];
   const findings: HealthFinding[] = [];
+  const inspections: HarnessInspections = new Map();
   for (const agentId of listAgentIds(cfg)) {
     const agent = resolveAgentConfig(cfg, agentId);
     if (agent?.runtime?.type === "acp") {
@@ -154,10 +179,27 @@ export async function prepareDoctorToolSchemaFrames(
           },
         );
         if (!resolution.model) {
-          if (
-            !resolution.deferred &&
-            (await canHarnessServeModel({ cfg, env, agentId, workspaceDir, modelRef }))
-          ) {
+          let harnessServes = false;
+          if (!resolution.deferred) {
+            try {
+              harnessServes = await canHarnessServeModel({
+                cfg,
+                env,
+                agentId,
+                workspaceDir,
+                modelRef,
+                inspections,
+              });
+            } catch (error) {
+              findings.push(
+                harnessInspectionFinding(
+                  `Agent ${agentId} harness plugin could not be inspected.`,
+                  error,
+                ),
+              );
+            }
+          }
+          if (harnessServes) {
             findings.push({
               checkId: "core/doctor/runtime-tool-schemas",
               severity: "info",
@@ -222,6 +264,20 @@ export async function prepareDoctorToolSchemaFrames(
       }
     } catch (error) {
       findings.push(modelContextFinding(agentId, formatErrorMessage(error)));
+    }
+  }
+  for (const acquisition of inspections.values()) {
+    // A failed load was already reported for each agent that needed it.
+    const inspection = await acquisition.catch(() => undefined);
+    try {
+      await inspection?.release();
+    } catch (error) {
+      findings.push(
+        harnessInspectionFinding(
+          "Runtime tool schema inspection could not confirm harness plugin cleanup.",
+          error,
+        ),
+      );
     }
   }
   return { frames, findings };
