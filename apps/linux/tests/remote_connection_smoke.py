@@ -523,7 +523,6 @@ def drive(binary, source, credential, label, artifacts):
             except OSError as error:
                 raise SmokeFailure("Cannot save the screenshot. Check the artifact directory.") from error
             captured["screenshot"] = screenshot
-            print(json.dumps(result), flush=True)
             final = launch.config_checks()
             if final is None:
                 raise SmokeFailure("Cannot read saved config after native shutdown")
@@ -548,6 +547,8 @@ def drive(binary, source, credential, label, artifacts):
             if "failure" not in report:
                 raise SmokeFailure(message) from error
             print(message, file=sys.stderr)
+        else:
+            print(json.dumps(report), flush=True)
         finally:
             fixture.shutdown()
             fixture.server_close()
