@@ -63,7 +63,7 @@ function setup(onNewPage?: () => void, onConnect?: () => void) {
       url,
       { timeoutMs },
     );
-  return { open, callTool: vi.spyOn(session.client, "callTool"), pages };
+  return { open, routes, callTool: vi.spyOn(session.client, "callTool"), pages };
 }
 
 describe("Chrome MCP open-tab budgets", () => {
@@ -142,11 +142,16 @@ describe("Chrome MCP open-tab budgets", () => {
     },
   );
 
-  it.each([0, 3_000])(
-    "deducts elapsed time including %i ms of connection setup",
-    async (connectMs) => {
+  it.each([
+    ["client", 0],
+    ["client", 3_000],
+    ["route", 3_000],
+  ] as const)(
+    "deducts elapsed time for %s including %i ms of connection setup",
+    async (entry, connectMs) => {
       vi.useFakeTimers();
-      const { open, callTool } = setup(
+      vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.client.open-tab": 10_000 }));
+      const { open, routes, callTool } = setup(
         () => vi.advanceTimersByTime(500),
         () => vi.advanceTimersByTime(connectMs),
       );
@@ -159,7 +164,14 @@ describe("Chrome MCP open-tab budgets", () => {
         vi.advanceTimersByTime(8_000 - connectMs);
         return transport(request, options);
       });
-      await expect(open(10_000)).resolves.toMatchObject({ url });
+      if (entry === "client") {
+        await expect(open(10_000)).resolves.toMatchObject({ url });
+      } else {
+        const response = await routes.request("post", "/tabs/open", {
+          body: { url, label: "work" },
+        });
+        expect(response.body).toMatchObject({ url, label: "work", resolvedProfile: "mcp" });
+      }
       expect(
         callTool.mock.calls
           .filter(([call]) => call.name === "new_page" || call.name === "navigate_page")
@@ -170,6 +182,29 @@ describe("Chrome MCP open-tab budgets", () => {
       ]);
     },
   );
+
+  it.each([
+    ["/tabs/open", { url }, "deadline"],
+    ["/tabs/action", { action: "new" }, "deadline"],
+    ["/tabs/open", { url }, "caller"],
+  ] as const)("honors %s %j %s cancellation during attach", async (path, body, cause) => {
+    vi.useFakeTimers();
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.client.open-tab": 1_000 }));
+    const caller = new AbortController();
+    const { routes, callTool } = setup(undefined, () => {
+      if (cause === "caller") {
+        caller.abort(new Error("caller stopped"));
+      } else {
+        vi.advanceTimersByTime(1_001);
+      }
+    });
+    const response = await routes.request("post", path, { body, signal: caller.signal });
+    expect(response.statusCode).not.toBe(200);
+    expect(response.body).toMatchObject({
+      error: expect.stringMatching(cause === "caller" ? /caller stopped/i : /timed out/i),
+    });
+    expect(callTool.mock.calls.map(([call]) => call.name)).not.toContain("new_page");
+  });
 
   it("does not start navigation when the overall budget expires during page creation", async () => {
     vi.useFakeTimers();

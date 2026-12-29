@@ -401,7 +401,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
       adoptValidatedTab(await withTabOwnership(tab, opts), { ...opts, label: normalizedLabel });
 
     if (capabilities.usesChromeMcp) {
-      await assertChromeMcpNavigationAllowed({ url, ...ssrfPolicyOpts });
+      await assertChromeMcpNavigationAllowed({ url, ...ssrfPolicyOpts, signal: opts?.signal });
       assertChromeMcpCdpTransportAllowed(profile, cdpPolicy);
       const { openChromeMcpTab } = await getChromeMcpModule();
       const cdpTimeouts = getRemoteCdpActionTimeouts();
@@ -412,7 +412,11 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         cdpPolicy,
         ...(cdpTimeouts ? { cdpTimeouts } : {}),
       });
-      await assertBrowserNavigationResultAllowed({ url: page.url, ...ssrfPolicyOpts });
+      await assertBrowserNavigationResultAllowed({
+        url: page.url,
+        ...ssrfPolicyOpts,
+        signal: opts?.signal,
+      });
       return adoptValidatedTab(page, { ...opts, label: normalizedLabel });
     }
 

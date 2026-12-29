@@ -53,6 +53,16 @@ export function resolveBrowserOpenTabTimeoutMs(timeoutMs?: number): number {
   );
 }
 
+export function resolveOptionalBrowserOpenTabTimeoutMs(timeoutMs?: number): number | undefined {
+  if (timeoutMs !== undefined) {
+    return resolveBrowserOpenTabTimeoutMs(timeoutMs);
+  }
+  const configuredMs = resolveTimeoutMs("plugin.browser.client.open-tab", 0);
+  return configuredMs === 0
+    ? undefined
+    : resolveBrowserNavigationTimeoutMs(configuredMs, configuredMs);
+}
+
 export function normalizeActBoundedNonNegativeMs(
   value: number | undefined,
   fieldName: string,

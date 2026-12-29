@@ -4,7 +4,7 @@ import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime"
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
-import { resolveBrowserOpenTabTimeoutMs } from "../act-policy.js";
+import { resolveOptionalBrowserOpenTabTimeoutMs } from "../act-policy.js";
 import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
 import {
   isOperatorOnlyBrowserPageUrl,
@@ -52,24 +52,29 @@ async function runTabsProfileRoute(params: {
   res: BrowserResponse;
   ctx: BrowserRouteContext;
   mapTabError?: boolean;
-  chromeMcpTimeoutMs?: number;
+  openTab?: { timeoutMs?: number };
   run: (
     profileCtx: ProfileContext,
     signal: AbortSignal,
-    chromeMcpDeadline?: number,
+    timing: { timeoutMs?: number; chromeMcpDeadline?: number },
   ) => Promise<unknown>;
 }): Promise<void> {
   const profileCtx = resolveProfileContext(params.req, params.res, params.ctx);
   if (!profileCtx) {
     return;
   }
+  const chromeMcpOpen =
+    params.openTab !== undefined && getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp;
+  const timeoutMs =
+    chromeMcpOpen || params.openTab?.timeoutMs !== undefined
+      ? resolveOptionalBrowserOpenTabTimeoutMs(params.openTab?.timeoutMs)
+      : undefined;
   const budget =
-    params.chromeMcpTimeoutMs !== undefined &&
-    getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp
+    chromeMcpOpen && timeoutMs !== undefined
       ? {
-          deadline: performance.now() + params.chromeMcpTimeoutMs,
+          deadline: performance.now() + timeoutMs,
           ...buildTimeoutAbortSignal({
-            timeoutMs: params.chromeMcpTimeoutMs,
+            timeoutMs,
             signal: params.req.signal,
             logTimeout: false,
           }),
@@ -81,7 +86,11 @@ async function runTabsProfileRoute(params: {
       profileCtx,
       signal: budget?.signal ?? params.req.signal,
       assertCurrent: params.req.assertCurrent,
-      run: async (signal) => await params.run(profileCtx, signal, budget?.deadline),
+      run: (signal) =>
+        params.run(profileCtx, signal, {
+          ...(timeoutMs !== undefined && { timeoutMs }),
+          ...(budget && { chromeMcpDeadline: budget.deadline }),
+        }),
     });
   } catch (err) {
     return handleRouteError(params.res, err, {
@@ -289,11 +298,7 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
     }
     let timeoutMs: number | undefined;
     try {
-      const requestedTimeoutMs = readRouteTimerTimeoutMs(body?.timeoutMs);
-      timeoutMs =
-        requestedTimeoutMs === undefined
-          ? undefined
-          : resolveBrowserOpenTabTimeoutMs(requestedTimeoutMs);
+      timeoutMs = readRouteTimerTimeoutMs(body?.timeoutMs);
     } catch (err) {
       return jsonError(res, 400, String(err instanceof Error ? err.message : err));
     }
@@ -303,12 +308,13 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
       res,
       ctx,
       mapTabError: true,
-      chromeMcpTimeoutMs: timeoutMs,
-      run: async (profileCtx, signal, chromeMcpDeadline) => {
+      openTab: { timeoutMs },
+      run: async (profileCtx, signal, timing) => {
         await profileCtx.ensureBrowserAvailable({ signal });
         const operatorPages = operatorPagesOption(req);
         await assertBrowserNavigationAllowed({
           url,
+          signal,
           ...browserNavigationPolicyForProfile(ctx, profileCtx),
           ...(operatorPages.includeOperatorPages ? { allowOperatorPages: true } : {}),
         });
@@ -320,8 +326,7 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
             !isOperatorOnlyBrowserPageUrl(url) && { muted: body?.muted === true }),
           signal,
           ...operatorPages,
-          ...(timeoutMs === undefined ? {} : { timeoutMs }),
-          ...(chromeMcpDeadline === undefined ? {} : { chromeMcpDeadline }),
+          ...timing,
           ...(isManagedOnlyBrowserRequest(req) ? { requireDurableOwnership: true } : {}),
         });
         return { ...opened, resolvedProfile: profileCtx.profile.name };
@@ -452,7 +457,8 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
       res,
       ctx,
       mapTabError: true,
-      run: async (profileCtx, signal) => {
+      openTab: action === "new" ? {} : undefined,
+      run: async (profileCtx, signal, timing) => {
         if (action === "list") {
           const { tabs } = await listTabs(profileCtx, signal);
           return { ok: true, tabs };
@@ -460,7 +466,7 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
 
         if (action === "new") {
           await profileCtx.ensureBrowserAvailable({ signal });
-          const tab = await profileCtx.openTab("about:blank", { label, signal });
+          const tab = await profileCtx.openTab("about:blank", { label, signal, ...timing });
           return { ok: true, tab };
         }
 

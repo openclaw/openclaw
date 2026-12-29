@@ -1,7 +1,7 @@
 import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
-import { resolveBrowserOpenTabTimeoutMs } from "./act-policy.js";
+import { resolveOptionalBrowserOpenTabTimeoutMs } from "./act-policy.js";
 import { resolveBrowserOperationRequestTimeoutMs } from "./client-actions.js";
 import {
   browserClientTimeout,
@@ -265,11 +265,7 @@ export async function browserOpenTab(
     requestTimeoutMs?: number;
   },
 ): Promise<BrowserOpenResult> {
-  const configured = opts?.timeoutMs ?? resolveTimeoutMs("plugin.browser.client.open-tab", 0);
-  const timeoutMs =
-    configured === 0 && opts?.timeoutMs === undefined
-      ? undefined
-      : resolveBrowserOpenTabTimeoutMs(configured);
+  const timeoutMs = resolveOptionalBrowserOpenTabTimeoutMs(opts?.timeoutMs);
   return await postBrowserJson(
     baseUrl,
     "/tabs/open",

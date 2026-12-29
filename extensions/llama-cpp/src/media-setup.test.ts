@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { MediaUnderstandingProvider } from "openclaw/plugin-sdk/media-understanding";
+import type {
+  describeImagesWithModelPayloadTransform,
+  MediaUnderstandingProvider,
+} from "openclaw/plugin-sdk/media-understanding";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createCapturedPluginRegistration,
@@ -20,7 +23,7 @@ const mocks = vi.hoisted(() => ({
   ensureModel: vi.fn(),
   install: vi.fn(),
   prepare: vi.fn(),
-  inference: vi.fn(),
+  inference: vi.fn<typeof describeImagesWithModelPayloadTransform>(),
 }));
 vi.mock("./hardware.js", async (original) => ({
   ...(await original<typeof import("./hardware.js")>()),
@@ -201,6 +204,13 @@ it.each([
     }
     const result = await unchangedSetup(ctx);
     const configured = applyProviderAuthConfigPatch(ctx.config, result.configPatch, result);
+    const verifiedService =
+      mocks.inference.mock.calls[0]?.[0].cfg.models?.providers?.["llama-cpp"]?.localService;
+    assert(verifiedService);
+    expect(verifiedService.readyTimeoutMs).toBe(existing ? undefined : 30_000);
+    expect(configured.models?.providers?.["llama-cpp"]?.localService).not.toHaveProperty(
+      "readyTimeoutMs",
+    );
     expect(configured.memory?.search?.local?.modelPath).toBe(expected);
     const repaired = normalizeCompatibilityConfig({ cfg: configured });
     expect(repaired.changes).toEqual([]);
@@ -236,6 +246,13 @@ it.each(["local", "local-media"] as const)(
       "plugin.llama-cpp.server-ready": 45_000,
     };
     const saved = await reopen();
+    if (method === "local-media") {
+      expect(
+        mocks.inference.mock.calls[0]?.[0].cfg.models?.providers?.["llama-cpp"]?.localService,
+      ).toMatchObject({
+        readyTimeoutMs: 45_000,
+      });
+    }
     const definition = saved.models[0];
     assert(definition && saved.baseUrl && registeredProvider.normalizeResolvedModel);
     const model = {
@@ -466,7 +483,7 @@ it.each(["failure", "cancellation"])(
         expect(request.signal).toBe(controller.signal);
         if (!request.model.startsWith("glm")) {
           controller.abort();
-          request.signal.throwIfAborted();
+          controller.signal.throwIfAborted();
         }
       }
       return {

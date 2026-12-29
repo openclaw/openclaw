@@ -180,6 +180,8 @@ openclaw browser focus docs
 openclaw browser close t1
 ```
 
+For [Chrome MCP](/tools/browser/existing-session) profiles, set `timeouts["plugin.browser.client.open-tab"]` in milliseconds to limit the whole `open` or `tab new` operation, including connection and page listing. Without it, each phase keeps its own timeout. The CLI `--timeout` still limits the Gateway request and can end it sooner.
+
 In scripts, store `suggestedTargetId` from `tabs`, or give the tab a label, and pass that to later commands. A raw `targetId` can change when the page navigates. In commands that take `targetId`, you can use a label, a tab ID such as `t1`, or a raw ID.
 
 `webExtensionTabId` appears only for `driver: "extension"` profiles and is only for Chrome's own extension API. Do not pass it to OpenClaw commands.

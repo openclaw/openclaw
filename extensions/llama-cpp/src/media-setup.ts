@@ -7,6 +7,7 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   LLAMA_CPP_PROVIDER_ID,
@@ -308,7 +309,14 @@ export async function runLlamaCppMediaSetup(
     verificationDir = await fs.mkdtemp(path.join(resolveLlamaCppDataDir(), ".media-verify-"));
     const candidateProvider: ModelProviderConfig = {
       ...provider,
-      localService: { ...provider.localService, command: managed.command, idleStopMs: 1 },
+      localService: {
+        ...provider.localService,
+        command: managed.command,
+        idleStopMs: 1,
+        ...(!existing && {
+          readyTimeoutMs: resolveTimeoutMs("plugin.llama-cpp.server-ready", 30_000, ctx.config),
+        }),
+      },
     };
     const candidateConfig = {
       ...ctx.config,

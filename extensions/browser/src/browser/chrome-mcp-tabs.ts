@@ -135,14 +135,27 @@ async function captureChromeMcpTabOwnership(params: {
   return { ownership, nativeTargetId };
 }
 
+function remainingOpenTabMs(deadline: number): number {
+  const remaining = Math.ceil(deadline - performance.now());
+  if (remaining <= 0) {
+    throw new Error("Chrome MCP tab open timed out.");
+  }
+  return remaining;
+}
+
 export async function openChromeMcpTab(
   profileName: string,
   url: string,
   profileOptions: ChromeMcpProfileOptions | undefined,
   options: ChromeMcpOpenOptions,
 ): Promise<BrowserOpenResult> {
+  options.signal?.throwIfAborted();
+  const deadline =
+    options.timeoutMs === undefined
+      ? options.deadline
+      : Math.min(options.deadline ?? Infinity, performance.now() + options.timeoutMs);
   const budget = buildTimeoutAbortSignal({
-    timeoutMs: options.timeoutMs,
+    timeoutMs: deadline === undefined ? undefined : remainingOpenTabMs(deadline),
     signal: options.signal,
     logTimeout: false,
   });
@@ -151,6 +164,7 @@ export async function openChromeMcpTab(
       () =>
         openChromeMcpTabWithLease(profileName, url, profileOptions, {
           ...options,
+          deadline,
           signal: budget.signal,
         }),
       budget.signal,
@@ -168,19 +182,10 @@ async function openChromeMcpTabWithLease(
   options: ChromeMcpOpenOptions,
 ): Promise<BrowserOpenResult> {
   const targetUrl = url.trim() || "about:blank";
-  const deadline =
-    options.deadline ??
-    (options.timeoutMs === undefined ? undefined : performance.now() + options.timeoutMs);
-  const withinTabBudget = (phaseMs: number) => {
-    if (deadline === undefined) {
-      return phaseMs;
-    }
-    const remaining = Math.ceil(deadline - performance.now());
-    if (remaining <= 0) {
-      throw new Error("Chrome MCP tab open timed out.");
-    }
-    return Math.min(phaseMs, remaining);
-  };
+  const withinTabBudget = (phaseMs: number) =>
+    options.deadline === undefined
+      ? phaseMs
+      : Math.min(phaseMs, remainingOpenTabMs(options.deadline));
   return await withChromeMcpLease(profileName, profileOptions, options, async (operation) => {
     const { session, profileOptions: normalizedProfileOptions } = operation;
     const newPageTimeoutMs = withinTabBudget(

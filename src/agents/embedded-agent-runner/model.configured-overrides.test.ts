@@ -31,16 +31,20 @@ const catalogModel: ProviderRuntimeModel = {
 };
 
 it.each([
-  ["llama-cpp", undefined, undefined, 30_000],
+  ["llama-cpp", undefined, undefined, 120_000],
   ["llama-cpp", 45_000, undefined, 45_000],
+  ["llama-cpp", 180_000, undefined, 180_000],
   ["llama-cpp", 75_000, 30_000, 30_000],
+  ["llama-cpp", 75_000, 57_000, 57_000],
   ["other", 45_000, undefined, undefined],
 ] as const)(
   "uses the %s startup budget for configured services and chat (root %s, provider %s)",
   async (provider, root, explicit, expected) => {
     const baseUrl = "http://127.0.0.1:19432/v1";
     const service = {
-      command: "/example/server",
+      command: "/path/to/llama-server",
+      args: ["--host", "127.0.0.1", "--port", "19432", "--models-preset", "/path/to/models.ini"],
+      healthUrl: "http://127.0.0.1:19432/health",
       ...(explicit === undefined ? {} : { readyTimeoutMs: explicit }),
     };
     const providerConfig: ModelProviderConfig = {
