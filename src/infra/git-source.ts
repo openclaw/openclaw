@@ -201,15 +201,41 @@ export async function acquireGitSource(params: {
           "Cannot resolve the Git source. Check the checkout path and Git URL rewrites, then retry.",
       };
     }
+    const requestedPath = originPath;
     if (originPath) {
       ({ originPath, originGitDir } = await selectLocalGitCheckout(originPath, isGitDir));
     }
 
-    const fetchArgs =
-      params.ref && params.refMode !== "shallow-branch"
-        ? ["fetch", "--tags", "origin", "HEAD", "+refs/heads/*:refs/remotes/origin/*"]
-        : ["fetch", "--depth", "1", "--", "origin", params.ref || "HEAD"];
-    const fetched = await run([...git, ...fetchArgs], undefined, true);
+    const fetchFrom = (remote: string) => {
+      const args =
+        params.ref && params.refMode !== "shallow-branch"
+          ? ["fetch", "--tags", "--", remote, "HEAD", "+refs/heads/*:refs/remotes/origin/*"]
+          : ["fetch", "--depth", "1", "--", remote, params.ref || "HEAD"];
+      return run([...git, ...args], undefined, true);
+    };
+    const fetchSelected = async (selected: string | Buffer) => {
+      // Fetch does not try clone's .git/.bundle suffixes after a URL rewrite.
+      // Use the selected path without recoding arbitrary POSIX filename bytes.
+      const fetchPath = async (target: string) => {
+        const resolved = await run([...git, "ls-remote", "--get-url", "--", target]);
+        if (resolved.code !== 0 || resolved.stdout.replace(/\r?\n$/, "") !== target) {
+          return { code: 1, stdout: "", stderr: "Cannot verify the selected Git source." };
+        }
+        return fetchFrom(target);
+      };
+      if (typeof selected === "string") {
+        return fetchPath(selected);
+      }
+      return withInstallWorkspace("openclaw-git-fetch-", async (dir) => {
+        const alias = path.join(dir, "source");
+        await fs.promises.symlink(selected, alias);
+        return fetchPath(alias);
+      });
+    };
+    const fetched =
+      originPath && originPath !== requestedPath
+        ? await fetchSelected(originPath)
+        : await fetchFrom("origin");
     if (fetched.code !== 0) {
       return await failure({ action: "clone", ...fetched });
     }
