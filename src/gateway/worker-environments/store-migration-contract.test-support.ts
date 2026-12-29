@@ -137,6 +137,7 @@ export function registerWorkerStoreMigrationTests(version: 36 | 38 | 39) {
             "meeting_transcript_sessions",
             "schema_meta",
             "config_machine_state",
+            "secret_store_entries",
             ...(version === 36
               ? ["session_repository_workspaces", "worker_workspace_pending_results"]
               : []),
