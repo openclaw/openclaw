@@ -631,7 +631,19 @@ it.each([
   expect((await read(parent)).subagentTaskLaunches).toEqual(before);
 });
 
-it.each(["owned", "sibling", "unrelated", "tracked", "missing", "stale", "unset"] as const)(
+const senderHistoryCases = [
+  "owned",
+  "sibling",
+  "disjoint",
+  "other-root",
+  "unrelated",
+  "tracked",
+  "missing",
+  "stale",
+  "unset",
+] as const;
+
+it.each(senderHistoryCases)(
   "forwards an untracked sender without a fresh allowance (%s)",
   async (kind) => {
     const { createSessionsSendTool } = await import("../../tools/sessions-send-tool.js");
@@ -651,36 +663,45 @@ it.each(["owned", "sibling", "unrelated", "tracked", "missing", "stale", "unset"
     const sender = session("sender");
     const child = session("child");
     const next = session("next");
+    const last = session("last");
+    const chain = [sender, child, next, last];
     const now = Date.now();
     const origin = { ...parent, taskId: "root-task" };
+    const recipientOrigin =
+      kind === "disjoint"
+        ? { ...origin, taskId: "other-task" }
+        : kind === "other-root"
+          ? { ...origin, sessionId: "other-root" }
+          : origin;
     const links = Array.from({ length: DEDUPE_MAX }, (_, index) => ({
       runId: "prior-" + index,
       origin,
       updatedAt: now,
     }));
     const launches = [
-      { taskId: origin.taskId, updatedAt: now, requests: ["sender", "child", "next"] },
+      { taskId: origin.taskId, updatedAt: now, requests: ["sender", "child", "next", "last"] },
     ];
     await replaceSessionEntry(parent, {
       sessionId: parent.sessionId,
       updatedAt: now,
       subagentTaskLaunches: launches,
     });
-    for (const current of [sender, child, next]) {
+    for (const [index, current] of chain.entries()) {
       if (current === sender && kind === "missing") {
         continue;
       }
-      const owner =
-        kind === "owned" && current !== sender ? (current === child ? sender : child) : parent;
+      const owner = kind === "owned" && index > 0 ? chain[index - 1]! : parent;
       await replaceSessionEntry(current, {
         sessionId: current.sessionId,
         updatedAt: now,
         spawnedBy: owner.sessionKey,
         parentSessionKey: owner.sessionKey,
         parentSessionId: owner.sessionId,
-        spawnDepth: owner === parent ? 1 : 2,
+        spawnDepth: owner === parent ? 1 : index + 1,
         subagentLaunchTurns:
-          current === sender ? links : [{ runId: current.sessionId, origin, updatedAt: now }],
+          current === sender
+            ? links
+            : [{ runId: current.sessionId, origin: recipientOrigin, updatedAt: now }],
       });
     }
     const senderRun =
@@ -747,12 +768,16 @@ it.each(["owned", "sibling", "unrelated", "tracked", "missing", "stale", "unset"
     };
     await send(sender, child, senderRun, "first-forward");
     if (kind === "owned" || kind === "sibling") {
+      await send(sender, child, senderRun, "first-forward");
       for (const [source, runId] of [
         [child, "first-forward"],
         [next, "second-forward"],
+        [last, "third-forward"],
       ] as const) {
         if (source === next) {
           await send(child, next, "first-forward", runId);
+        } else if (source === last) {
+          await send(next, last, "second-forward", runId);
         }
         const entry = await read(source);
         expect(
@@ -764,13 +789,41 @@ it.each(["owned", "sibling", "unrelated", "tracked", "missing", "stale", "unset"
             requestId: "helper",
           }),
         ).toEqual({ error: expect.stringContaining("cannot safely track this continuation") });
-        expect(entry.subagentLaunchHistoryPruned).toBe("untracked-turn");
         expect(entry.subagentTaskLaunches).toBeUndefined();
-        expect(entry.subagentLaunchTurns).toEqual([
+        expect(entry.subagentLaunchTurns?.filter((link) => link.origin)).toEqual([
           { runId: source.sessionId, origin, updatedAt: now },
         ]);
         expect(await prepareLaunchTurn({ ...source, runId: source.sessionId })).toEqual(origin);
       }
+      if (kind === "owned") {
+        const prior = await read(child);
+        await send(sender, child, senderRun, child.sessionId);
+        expect(await read(child)).toEqual(prior);
+        expect(await launch(child, "independent", "helper")).toMatchObject({
+          origin: { ...child, taskId: "independent" },
+        });
+      } else {
+        const registered = createSubagentRunRecord({
+          runId: "registry-only",
+          requesterSessionKey: parent.sessionKey,
+          childAgentId: child.agentId,
+          childSessionKey: child.sessionKey,
+          childSessionIdentity: { sessionId: child.sessionId },
+          launchOrigin: origin,
+        });
+        subagentRuns.set(registered.runId, registered);
+        onTestFinished(() => {
+          subagentRuns.delete(registered.runId);
+        });
+        expect(await prepareLaunchTurn({ ...child, runId: registered.runId })).toEqual(origin);
+      }
+      const after = await read(child);
+      expect(after.subagentLaunchHistoryPruned).toBeUndefined();
+      expect(after.subagentLaunchTurns).toHaveLength(2);
+      await prepareLaunchTurn({ ...last, runId: "resumed-forward" }, "third-forward");
+      expect(await launch(last, "resumed-forward", "retry")).toEqual({
+        error: expect.stringContaining("cannot safely track this continuation"),
+      });
     } else if (kind === "tracked") {
       expect(
         (await read(child)).subagentLaunchTurns?.find((link) => link.runId === "first-forward")

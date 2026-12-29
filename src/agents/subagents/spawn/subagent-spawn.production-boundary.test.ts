@@ -345,6 +345,7 @@ describe("recursive spawn production boundary", () => {
     ["sibling", "recipient"],
     ["owned", "sender"],
     ["sibling", "sender"],
+    ["sibling", "both"],
   ] as const)(
     "delivers an idle %s follow-up once with replayable %s history",
     async (kind, saturated) => {
@@ -418,7 +419,7 @@ describe("recursive spawn production boundary", () => {
           });
         }
         const { prepareLaunchTurn } = await import("./subagent-launch-budget.js");
-        if (saturated === "sender") {
+        if (saturated !== "recipient") {
           await upsertSessionEntryCore(sender, { subagentLaunchTurns: links });
           expect(
             await prepareLaunchTurn({ ...sender, runId: parentRunId }, links[0]!.runId),
@@ -427,7 +428,7 @@ describe("recursive spawn production boundary", () => {
             "untracked-turn",
           );
         }
-        const targetLinks = saturated === "recipient" ? links : [links[0]!];
+        const targetLinks = saturated === "sender" ? [links[0]!] : links;
         await upsertSessionEntryCore(target, {
           sessionId: target.sessionId,
           updatedAt,
@@ -472,8 +473,14 @@ describe("recursive spawn production boundary", () => {
         expect((await send()).details).toMatchObject({ status: "accepted", runId: input });
         expect(runEmbeddedAgent).toHaveBeenCalledOnce();
         const entry = readSession(bound, target.sessionKey);
-        expect(entry?.subagentLaunchTurns).toEqual(targetLinks);
-        expect(entry?.subagentLaunchHistoryPruned).toBe("untracked-turn");
+        expect(entry?.subagentLaunchTurns?.filter((link) => link.origin)).toEqual(targetLinks);
+        if (saturated === "sender") {
+          expect(entry?.subagentLaunchHistoryPruned).toBeUndefined();
+          expect(entry?.subagentLaunchTurns).toHaveLength(2);
+        } else {
+          expect(entry?.subagentLaunchHistoryPruned).toBe("untracked-turn");
+          expect(entry?.subagentLaunchTurns).toHaveLength(DEDUPE_MAX);
+        }
         expect(entry?.subagentTaskLaunches).toBeUndefined();
         expect(await prepareLaunchTurn({ ...target, runId: links[0]!.runId })).toEqual(origin);
         expect(readSession(bound, owner.sessionKey)?.subagentTaskLaunches).toEqual(launches);

@@ -380,9 +380,9 @@ export async function prepareAgentRunDispatch(
       }
       const entry: InternalSessionEntry | undefined = params.sessionEntry;
       if (trackTaskLaunches && entry?.sessionId === params.getAdmittedSessionId()) {
-        activeRunAbort.entry.adapter.subagentLaunchOrigin = entry.subagentLaunchTurns?.find(
-          (turn) => turn.runId === params.runId,
-        )?.origin;
+        activeRunAbort.entry.adapter.subagentLaunchOrigin =
+          entry.subagentLaunchTurns?.find((turn) => turn.runId === params.runId)?.origin ??
+          undefined;
       }
       claimAgentRunContext(params.runId, {
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),

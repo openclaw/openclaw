@@ -526,7 +526,11 @@ export type SubagentLaunchOrigin = {
 export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
   subagentTaskLaunches?: Array<{ taskId: string; updatedAt: number; requests: string[] }>;
   subagentLaunchHistoryPruned?: true | "untracked-turn";
-  subagentLaunchTurns?: Array<{ runId: string; updatedAt: number; origin: SubagentLaunchOrigin }>;
+  subagentLaunchTurns?: Array<{
+    runId: string;
+    updatedAt: number;
+    origin: SubagentLaunchOrigin | null;
+  }>;
   forkSource?: InternalSessionForkSource;
   pendingFirstRunWelcome?: {
     locale: import("../../shared/control-ui-locale.js").Locale;

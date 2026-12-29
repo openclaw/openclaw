@@ -123,9 +123,9 @@ type LaunchEntry = Pick<
 >;
 
 function inheritedOrigin(entry: LaunchEntry, agentId: string, sessionKey: string, runId: string) {
-  const saved = entry.subagentLaunchTurns?.find((row) => row.runId === runId)?.origin;
+  const saved = entry.subagentLaunchTurns?.find((row) => row.runId === runId);
   if (saved || entry.subagentLaunchHistoryPruned === "untracked-turn") {
-    return saved;
+    return saved?.origin;
   }
   const registered = subagentRuns.get(runId);
   return registered?.childSessionKey === sessionKey &&
@@ -143,7 +143,7 @@ function activeTaskIds(entry: InternalSessionEntry, owner: SubagentLaunchOrigin)
     origin.sessionId === owner.sessionId &&
     (!owner.storeId || !origin.storeId || owner.storeId === origin.storeId);
   for (const turn of entry.subagentLaunchTurns ?? []) {
-    if (belongs(turn.origin) && hasLiveAgentRunContext(turn.runId)) {
+    if (turn.origin && belongs(turn.origin) && hasLiveAgentRunContext(turn.runId)) {
       active.add(turn.origin.taskId);
     }
   }
@@ -208,11 +208,14 @@ function resolveLaunchTask(
       : undefined);
   const binding = inheritedOrigin(entry, agentId, sessionKey, runId);
   const inherited =
-    binding ?? (resumes ? inheritedOrigin(entry, agentId, sessionKey, resumes) : undefined);
+    binding === undefined && resumes
+      ? inheritedOrigin(entry, agentId, sessionKey, resumes)
+      : binding;
   return {
     origin: inherited ?? { agentId, sessionKey, sessionId, taskId: resumes ?? runId },
     inherited: Boolean(inherited),
-    needsBinding: Boolean(resumes && !binding),
+    untracked: inherited === null,
+    needsBinding: Boolean(resumes && binding === undefined),
   };
 }
 
@@ -226,20 +229,26 @@ function canInitializeTask(
 function launchBindingPatch(
   entry: InternalSessionEntry,
   runId: string,
-  origin: SubagentLaunchOrigin,
+  origin: SubagentLaunchOrigin | null,
 ) {
   const turns = entry.subagentLaunchTurns ?? [];
-  const prior = turns.find((row) => row.runId === runId)?.origin;
+  const prior = turns.find((row) => row.runId === runId);
   if (prior) {
+    const saved = prior.origin;
     if (
-      prior.taskId !== origin.taskId ||
-      prior.sessionId !== origin.sessionId ||
-      prior.storeId !== origin.storeId ||
-      prior.sessionKey !== origin.sessionKey ||
-      prior.agentId !== origin.agentId
+      origin &&
+      (!saved ||
+        saved.taskId !== origin.taskId ||
+        saved.sessionId !== origin.sessionId ||
+        saved.storeId !== origin.storeId ||
+        saved.sessionKey !== origin.sessionKey ||
+        saved.agentId !== origin.agentId)
     ) {
       throw new Error(missingTask);
     }
+    return null;
+  }
+  if (!origin && entry.subagentTaskLaunches?.some((row) => row.taskId === runId)) {
     return null;
   }
   const next = retainReplayable(turns, (row) => row.runId);
@@ -260,16 +269,42 @@ type LaunchPeer = {
   entry: Pick<InternalSessionEntry, "sessionId" | "subagentLaunchTurns" | "subagentTaskLaunches">;
 };
 
-function sharesLaunchTask(
-  { agentId, sessionKey, entry }: LaunchPeer,
-  origin: SubagentLaunchOrigin,
-) {
+function isLaunchOwner({ agentId, sessionKey, entry }: LaunchPeer, origin: SubagentLaunchOrigin) {
   return (
-    entry.subagentLaunchTurns?.some((turn) => isDeepStrictEqual(turn.origin, origin)) ||
-    (origin.agentId === agentId &&
-      origin.sessionKey === sessionKey &&
-      origin.sessionId === entry.sessionId &&
-      entry.subagentTaskLaunches?.some((task) => task.taskId === origin.taskId))
+    origin.agentId === agentId &&
+    origin.sessionKey === sessionKey &&
+    origin.sessionId === entry.sessionId
+  );
+}
+
+function sharesLaunchTask(peer: LaunchPeer, origin: SubagentLaunchOrigin) {
+  return (
+    peer.entry.subagentLaunchTurns?.some((turn) => isDeepStrictEqual(turn.origin, origin)) ||
+    (isLaunchOwner(peer, origin) &&
+      peer.entry.subagentTaskLaunches?.some((task) => task.taskId === origin.taskId))
+  );
+}
+
+function sharesRetainedTask(sender: LaunchPeer, peer: LaunchPeer) {
+  const key = ({ agentId, sessionKey, sessionId, taskId, storeId }: SubagentLaunchOrigin) =>
+    JSON.stringify([agentId, sessionKey, sessionId, taskId, storeId]);
+  const retained = new Set<string>();
+  const peerTasks = new Set(peer.entry.subagentTaskLaunches?.map((task) => task.taskId));
+  for (const { origin } of sender.entry.subagentLaunchTurns ?? []) {
+    if (!origin) {
+      continue;
+    }
+    if (isLaunchOwner(peer, origin) && peerTasks.has(origin.taskId)) {
+      return true;
+    }
+    retained.add(key(origin));
+  }
+  const senderTasks = new Set(sender.entry.subagentTaskLaunches?.map((task) => task.taskId));
+  return peer.entry.subagentLaunchTurns?.some(
+    ({ origin }) =>
+      origin &&
+      (retained.has(key(origin)) ||
+        (isLaunchOwner(sender, origin) && senderTasks.has(origin.taskId))),
   );
 }
 
@@ -305,20 +340,24 @@ export async function prepareLaunchContinuation(turn: PreparedLaunchTurn, resume
     if (!origin) {
       return null;
     }
-    if (!known && !turn.userTurn && entry.subagentLaunchHistoryPruned === "untracked-turn") {
-      owner = null;
-      return null;
+    const untracked =
+      task.untracked ||
+      (!known && !turn.userTurn && entry.subagentLaunchHistoryPruned === "untracked-turn");
+    if (turn.sharedWith) {
+      const shared = untracked
+        ? sharesRetainedTask({ agentId, sessionKey, entry }, turn.sharedWith)
+        : known && sharesLaunchTask(turn.sharedWith, origin);
+      if (!shared) {
+        return null;
+      }
     }
-    if (turn.sharedWith && (!known || !sharesLaunchTask(turn.sharedWith, origin))) {
-      return null;
-    }
-    owner = origin;
+    owner = untracked ? null : origin;
     const binding = task.needsBinding ? launchBindingPatch(entry, turn.runId, owner) : null;
     if (binding === "full") {
       owner = null;
       return markUntrackedTurn(entry);
     }
-    if (known || !canInitializeTask(entry, task)) {
+    if (!owner || known || !canInitializeTask(entry, task)) {
       return binding;
     }
     const history = taskHistoryPatch(entry, owner, []);
@@ -352,13 +391,6 @@ async function writeTurnBinding(
   await patchLaunchEntry(scope, (entry) => {
     if (entry.sessionId !== turn.sessionId) {
       return null;
-    }
-    if (boundOrigin === null) {
-      bound = Boolean(
-        entry.subagentLaunchTurns?.some((row) => row.runId === turn.runId) ||
-        entry.subagentTaskLaunches?.some((row) => row.taskId === turn.runId),
-      );
-      return bound ? null : markUntrackedTurn(entry);
     }
     const patch = launchBindingPatch(entry, turn.runId, boundOrigin);
     if (patch === "full") {
@@ -406,6 +438,12 @@ export async function reserveTaskLaunch(params: {
   }
   const turn = { agentId, sessionKey, sessionId, runId: turnId, storePath: params.storePath };
   const resolved = resolveLaunchTask(entry, turn);
+  if (resolved.untracked) {
+    if (resolved.needsBinding) {
+      await bindContinuationTurn(null, turn);
+    }
+    return { error: untrackedTurn };
+  }
   const source = resolved.origin;
   if (isIncognitoSessionKey(source.sessionKey) !== isIncognitoSessionKey(sessionKey)) {
     return { error: missingTask };
