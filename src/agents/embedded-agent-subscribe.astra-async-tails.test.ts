@@ -1143,6 +1143,103 @@ it.each(
   }
 });
 
+it.each(["before", "after", "between", "narration"] as const)(
+  "keeps streamed progress out of fresh lookup replies (%s)",
+  async (kind) => {
+    const sent: string[] = [];
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "fresh-stream-" + kind,
+      blockReplyBreak: "text_end",
+      onBlockReply: async ({ text }) => {
+        if (text) {
+          sent.push(text);
+        }
+      },
+    });
+    onTestFinished(() => subscription.unsubscribe());
+    const lookup = {
+      type: "toolCall" as const,
+      name: "lookup",
+      id: "lookup_1",
+      arguments: {},
+      ...(kind === "narration" ? {} : { async: true as const }),
+    };
+    const draft = {
+      type: "text" as const,
+      text: "Checking.",
+      textSignature: JSON.stringify(
+        kind === "narration"
+          ? { v: 1, anthropicProgressUpdate: "progress" }
+          : { v: 1, id: "draft", phase: "final_answer" },
+      ),
+    };
+    const between = kind === "between";
+    const prior = kind === "before" ? [] : [lookup];
+    const partial = makeAssistantMessage([...prior, draft]);
+    const result = {
+      ...partial,
+      stopReason: kind === "narration" ? ("toolUse" as const) : ("stop" as const),
+      content:
+        kind === "before"
+          ? [draft, lookup]
+          : between
+            ? [lookup, draft, { ...lookup, id: "lookup_2" }]
+            : partial.content,
+    };
+    const executions: string[] = [];
+    const { agent, requests } = captureAgent([makeTool("lookup", executions)], {
+      streamFn: () =>
+        requests.length === 1
+          ? completedResponse(result, [
+              { type: "start", partial: makeAssistantMessage([]) },
+              ...(between
+                ? [
+                    {
+                      type: "toolcall_end" as const,
+                      toolCall: lookup,
+                      partial: makeAssistantMessage([lookup]),
+                      contentIndex: 0,
+                    },
+                  ]
+                : []),
+              { type: "text_delta", delta: draft.text, contentIndex: prior.length, partial },
+              { type: "text_end", content: draft.text, contentIndex: prior.length, partial },
+            ])
+          : completedResponse(
+              makeAssistantMessage([
+                { type: "text", text: kind === "after" ? "Confirmed." : "NO_REPLY" },
+              ]),
+            ),
+    });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    agent.subscribe(async (event) => {
+      emit(event);
+      await subscription.waitForPendingEvents();
+    });
+    await agent.prompt("Check.");
+    await subscription.waitForPendingEvents();
+    expect(executions).toHaveLength(between ? 2 : 1);
+    expect(requests).toHaveLength(2);
+    expect.soft(sent).toEqual(kind === "after" ? ["Confirmed."] : []);
+    const stored = agent.state.messages.find(
+      (m) =>
+        m.role === "assistant" && m.content.some((b) => b.type === "text" && b.text === draft.text),
+    );
+    expect(stored).toMatchObject({
+      openclawSplitAnswer: true,
+      ...(kind === "after" ? { endTurn: false } : { stopReason: "toolUse" }),
+    });
+    const { projectChatDisplayMessages } = await import("../gateway/chat-display-projection.js");
+    const row = { ...stored, __openclaw: { id: "saved-progress" } };
+    expect(JSON.stringify(projectChatDisplayMessages([row]))).not.toContain(draft.text);
+    expect(projectChatDisplayMessages([row], { includeCommentaryFallbacks: true })).toContainEqual(
+      expect.objectContaining({
+        openclawStreamFallback: expect.objectContaining({ replacementText: draft.text }),
+      }),
+    );
+  },
+);
+
 it("keeps a signed chunk released before Stop interrupts text_delta", async () => {
   const sent: string[] = [];
   const { emit, subscription } = createSubscribedSessionHarness({

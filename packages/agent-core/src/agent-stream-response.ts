@@ -510,17 +510,30 @@ export async function streamAgentResponse(
               if (
                 !delivery &&
                 !signal?.aborted &&
-                message.content.length === 1 &&
-                hasFinalAnswerAfterToolCalls(message)
+                hasFinalAnswerAfterToolCalls(message) &&
+                (message.content.length === 1 ||
+                  (finalAnswerPhaseAfterToolCalls({
+                    stopReason: message.stopReason,
+                    content: [block],
+                  }) === "final_answer" &&
+                    !hasFinalAnswerAfterToolCalls({
+                      stopReason: message.stopReason,
+                      content: message.content.filter((_, i) => i !== contentIndex),
+                    })))
               ) {
                 delete update.holdForToolSettlement;
                 (releasedText ??= new Map()).set(index, block);
               }
+              const committedIndex = context.messages.length - 1;
               await emit({
                 ...update,
                 message,
                 assistantMessageEvent: { ...event, contentIndex, partial: message },
               });
+              if (signal?.aborted && context.messages[committedIndex] === message) {
+                message = settleAnswer(fragment);
+                context.messages[committedIndex] = message;
+              }
             }
           }
           partialIndex = undefined;
@@ -679,10 +692,15 @@ export async function streamAgentResponse(
                     hasHeldLead(fragment.content)) ||
                     (canRecoverToolCalls && isUnphasedText(message.content[event.contentIndex])));
                 const deferTextEnd =
-                  recovering && event.type === "text_end" && !holdForToolSettlement;
+                  canRecoverToolCalls && event.type === "text_end" && !holdForToolSettlement;
                 const held =
                   holdForToolSettlement ||
-                  (recovering && (event.type === "text_delta" || event.type === "text_end"));
+                  deferTextEnd ||
+                  (event.type === "text_delta" &&
+                    canRecoverToolCalls &&
+                    (recovering ||
+                      committedContentCount > 0 ||
+                      message.content.some((item) => item.type === "toolCall")));
                 if (held) {
                   lastHeldIndex = Math.max(lastHeldIndex, event.contentIndex);
                 } else if (
@@ -801,27 +819,9 @@ export async function streamAgentResponse(
             );
           const successful =
             finalMessage.stopReason === "stop" || finalMessage.stopReason === "toolUse";
-          const releasedAnswer =
-            pendingTools &&
-            releasedText &&
-            !signal?.aborted &&
-            !hasHeldLead(finalMessage.content) &&
-            !shouldHoldForSettlement(result.content) &&
-            finalAnswerPhaseAfterToolCalls({
-              stopReason: finalMessage.stopReason,
-              endTurn: finalMessage.endTurn,
-              content: finalMessage.content.filter((block, index) => {
-                if (block.type !== "text") {
-                  return true;
-                }
-                const sent = releasedText?.get(committedContentCount + index);
-                return sent?.text === block.text && sent.textSignature === block.textSignature;
-              }),
-            }) === "final_answer";
           const split =
             recoveryEnabled &&
             successful &&
-            !releasedAnswer &&
             (committedContentCount > 0 ||
               (pendingTools &&
                 (finalMessage.stopReason === "stop" ||
@@ -865,6 +865,7 @@ export async function streamAgentResponse(
           } else {
             const unfinished = canRecoverToolCalls && finalMessage.endTurn === false;
             const progress =
+              pendingTools ||
               unfinished ||
               hasHeldLead(finalMessage.content) ||
               shouldHoldForSettlement(result.content);
