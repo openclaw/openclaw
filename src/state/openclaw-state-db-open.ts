@@ -35,7 +35,7 @@ import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamatio
 import {
   configureStateSqliteConnectionPragmas,
   configureSqlitePreSchemaPragmas,
-  keepSqliteScratchInMemory,
+  setSqliteScratchStorage,
   type SqliteWalMaintenance,
 } from "../infra/sqlite-wal.js";
 import { readDatabaseIdentityBirthtime } from "../infra/sqlite-worker-identity.js";
@@ -480,7 +480,7 @@ function* openNativeStateDatabase(
       },
     };
     if (sqlite) {
-      keepSqliteScratchInMemory(db);
+      setSqliteScratchStorage(db, "MEMORY");
       installSqliteRowWatch(db, requireNodeSqlite(), getAdmittedSqliteSchemaFacts);
       return sqlite;
     }
