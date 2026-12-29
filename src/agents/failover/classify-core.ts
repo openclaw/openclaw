@@ -295,7 +295,8 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
     !wrapper &&
     (start.startsWith("{") ||
       (start.startsWith("[") &&
-        !/^\[\s*(?!(?:true|false|null)\s*\])[\p{L}_][\p{L}\p{N} _./:-]*\]/u.test(start)))
+        (!start.includes("]") ||
+          /^\[\s*(?:[[{"\]]|(?:true|false|null|-?\d[\d.eE+-]*)\s*[,\]])/.test(start))))
   ) {
     return null;
   }
