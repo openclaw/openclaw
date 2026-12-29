@@ -158,10 +158,6 @@
   margin-block-end: var(--chat-run-block-gap);
 }
 
-.chat-group.chat-group--unanswered {
-  margin-block: calc(4px - var(--chat-turn-gap)) calc(40px + var(--chat-turn-gap));
-}
-
 .chat-group.tool.chat-group--with-footer > .chat-group-messages {
   max-width: var(--chat-message-column-max);
 }
@@ -791,6 +787,11 @@
 .chat-notice__actions {
   display: flex;
   justify-content: center;
+}
+
+.chat-notice.tool {
+  margin-block-start: calc(4px - var(--chat-turn-gap));
+  text-align: start;
 }
 
 .chat-notice-inline {

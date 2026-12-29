@@ -135,13 +135,11 @@ function NoticeBody(props: { text: string }) {
 function UnansweredNotice(props: ChatNoticeProps) {
   return (
     <div
-      class="chat-group tool chat-group--unanswered"
+      class="chat-group tool chat-notice"
       data-chat-row-key={props.item.key}
       data-ts={String(props.item.timestamp)}
     >
-      <div ref={elementRef(registerChatSearchTextBlock)} class="chat-divider__description">
-        {props.item.text}
-      </div>
+      <div ref={elementRef(registerChatSearchTextBlock)}>{props.item.text}</div>
     </div>
   );
 }

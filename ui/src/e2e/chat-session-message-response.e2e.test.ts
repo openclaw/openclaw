@@ -70,6 +70,14 @@ suite.define(() => {
             .boundingBox();
           const unansweredBox = await unanswered.boundingBox();
           expect(unansweredBox!.x).toBeLessThanOrEqual(noticeBox!.x);
+          // Rows clip what is drawn outside them, which a visibility check does not notice.
+          const unclipped = await unanswered.evaluate((element) => {
+            const { left, top, bottom } = element.getBoundingClientRect();
+            return [top + 1, bottom - 1].every((y) =>
+              element.contains(document.elementFromPoint(left + 2, y)),
+            );
+          });
+          expect(unclipped).toBe(true);
           expect(await pane.locator(".chat-activity-group").count()).toBe(1);
           expect(await pane.getByText("The background command finished.").count()).toBe(0);
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
