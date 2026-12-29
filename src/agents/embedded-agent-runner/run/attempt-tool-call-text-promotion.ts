@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { providerSnapshotText } from "@openclaw/ai/internal/shared";
+import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
 import { copyAssistantEventTimes, queueToolTiming } from "@openclaw/llm-core/event-stream";
 import {
   createPromotedPlainTextToolCallEvents,
@@ -65,6 +65,7 @@ function createTextToolCallPolicy(
 function wrapStreamPromoteStandaloneTextToolCalls(
   stream: AssistantStream,
   policy: ReturnType<typeof createTextToolCallPolicy>,
+  observeTools: boolean,
   onResult?: (scrubbedEndingToolName: string | undefined) => void,
 ): AssistantStream {
   const { allowedToolNames, matcher, resolveProtectedRanges, resolveToolName, scrub } = policy;
@@ -138,7 +139,7 @@ function wrapStreamPromoteStandaloneTextToolCalls(
     } as AsyncIterable<unknown>;
     const normalized = normalizePlainTextToolCallStreamEvents(source, {
       projectEventTiming: copyAssistantEventTimes,
-      queueToolTiming,
+      queueToolTiming: observeTools ? queueToolTiming : undefined,
       createPromotedToolCallEvents: createPromotedPlainTextToolCallEvents,
       matcher,
       normalizeTerminalMessage,
@@ -199,7 +200,12 @@ export function wrapStreamFnPromoteStandaloneTextToolCalls(
       return typeof projected === "string" ? projected : text;
     });
     return mapAssistantMessageStream(baseFn(model, context, options), (stream) =>
-      wrapStreamPromoteStandaloneTextToolCalls(stream, policy, onResult),
+      wrapStreamPromoteStandaloneTextToolCalls(
+        stream,
+        policy,
+        Boolean(providerRequestObservation.get(streamOptions)),
+        onResult,
+      ),
     );
   };
 }

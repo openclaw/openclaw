@@ -257,9 +257,9 @@ export function wrapStreamFnTrimToolCallNames(
       wrapStreamObjectEvents(stream, (event) => {
         const partialState = normalize(event.partial);
         const messageState = normalize(event.message);
-        const captured = getAssistantEventTimes(event)?.toolPreview;
+        const timing = getAssistantEventTimes(event);
         if (
-          captured &&
+          (timing?.toolPreview || timing?.toolArrivals) &&
           typeof event.contentIndex === "number" &&
           isRecord(event.partial) &&
           Array.isArray(event.partial.content)
@@ -271,16 +271,13 @@ export function wrapStreamFnTrimToolCallNames(
             typeof block.name === "string"
           ) {
             const change = transitions.get(block);
-            if (
-              change &&
-              change.from.some((from) => from.id === captured.id && from.name === captured.name) &&
-              change.to.id === block.id &&
-              change.to.name === block.name
-            ) {
+            if (change && change.to.id === block.id && change.to.name === block.name) {
               const { id, name } = block;
               copyAssistantEventTimes(event, event, false, (tool) => {
-                tool.id = id;
-                tool.name = name;
+                if (change.from.some((from) => from.id === tool.id && from.name === tool.name)) {
+                  tool.id = id;
+                  tool.name = name;
+                }
               });
             }
           }

@@ -6,6 +6,7 @@ import {
   resolveOpenAIReasoningEffortMapping,
   type OpenAIResponsesOptions,
 } from "@openclaw/ai/internal/openai";
+import { providerRequestObservation } from "@openclaw/ai/internal/shared";
 import {
   createEmptyTransportUsage,
   resolveOpenAIReasoningEffortMap,
@@ -172,6 +173,7 @@ function wrapPlainTextToolCallStream(
   source: Awaited<ReturnType<StreamFn>>,
   context: Parameters<StreamFn>[1],
   model: Model,
+  observeTools: boolean,
 ): Awaited<ReturnType<StreamFn>> {
   const toolNames = new Set(
     (context.tools ?? []).map((tool) => tool.name).filter((name) => name.trim()),
@@ -187,7 +189,7 @@ function wrapPlainTextToolCallStream(
     try {
       const normalizedEvents = normalizePlainTextToolCallStreamEvents(source, {
         projectEventTiming: copyAssistantEventTimes,
-        queueToolTiming,
+        queueToolTiming: observeTools ? queueToolTiming : undefined,
         createPromotedToolCallEvents: createPromotedPlainTextToolCallEvents,
         matcher,
         normalizeTerminalMessage: ({ allowPromotion, message, preserveEmptyTextBlocks }) =>
@@ -235,7 +237,12 @@ export function createPlainTextToolCallCompatWrapper(baseStreamFn: StreamFn | un
   const underlying = baseStreamFn ?? streamSimple;
   return (model, context, options) => {
     return mapAssistantMessageStream(underlying(model, context, options), (stream) =>
-      wrapPlainTextToolCallStream(stream, context, model),
+      wrapPlainTextToolCallStream(
+        stream,
+        context,
+        model,
+        Boolean(providerRequestObservation.get(options)),
+      ),
     );
   };
 }

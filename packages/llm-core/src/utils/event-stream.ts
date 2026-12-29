@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   AssistantMessage,
   AssistantMessageEvent,
@@ -84,7 +85,13 @@ type LiveAppend = {
   previous?: LiveAppend;
 };
 
-type ToolArrival = { start: number; end: number; timing: AssistantEventTiming; buffered: boolean };
+type ToolArrival = {
+  visible: boolean;
+  start: number;
+  end: number;
+  timing: AssistantEventTiming;
+  buffered: boolean;
+};
 type AssistantEventTiming = {
   toolArrivals?: ToolArrival[];
   first: number;
@@ -316,15 +323,46 @@ export function updateAssistantTextPrefix(
 const queuedToolArrivals = new WeakMap<object, ToolArrival[]>();
 
 export function queueToolTiming(group: object, source: object, start: number, end: number) {
-  const timing = assistantEventTimes.get(source);
-  if (!timing || timing.toolPreview === undefined) {
+  let timing = assistantEventTimes.get(source);
+  if (!timing) {
     return;
+  }
+  if (
+    timing.toolPreview === undefined &&
+    isRecord(source) &&
+    typeof source.contentIndex === "number"
+  ) {
+    const partial = source.partial;
+    const block: unknown =
+      isRecord(partial) && Array.isArray(partial.content)
+        ? partial.content[source.contentIndex]
+        : undefined;
+    if (
+      isRecord(block) &&
+      block.type === "toolCall" &&
+      typeof block.id === "string" &&
+      typeof block.name === "string"
+    ) {
+      timing = {
+        ...timing,
+        toolPreview: {
+          type: "toolCall",
+          id: block.id,
+          name: block.name,
+          arguments: {},
+          partialJson: typeof block.partialJson === "string" ? block.partialJson : undefined,
+        },
+      };
+    }
   }
   const ranges = queuedToolArrivals.get(group) ?? [];
   const previous = ranges.at(-1);
   const buffered = "buffered" in source && source.buffered === true;
+  const visible =
+    "delta" in source && typeof source.delta === "string" && source.delta.trim().length > 0;
   if (
     previous &&
+    previous.visible &&
     typeof timing.pendingOutput === "object" &&
     timing.pendingOutput === previous.timing.pendingOutput &&
     timing.toolPreview?.id === previous.timing.toolPreview?.id &&
@@ -337,7 +375,7 @@ export function queueToolTiming(group: object, source: object, start: number, en
     previous.end = end;
     return;
   }
-  ranges.push({ start, end, timing, buffered });
+  ranges.push({ start, end, timing, buffered, visible });
   if (!previous) {
     queuedToolArrivals.set(group, ranges);
   }
@@ -372,9 +410,15 @@ export function copyAssistantEventTimes(
         lastOrder: last?.lastOrder ?? last?.order ?? times.lastOrder,
         toolArrivals: arrivals && arrivals.length > 1 ? arrivals : times.toolArrivals,
       });
-    } else if (typeof projection === "function" && times.toolPreview && !buffered) {
-      const toolPreview = { ...times.toolPreview };
-      projection(toolPreview);
+    } else if (
+      typeof projection === "function" &&
+      (times.toolPreview || times.toolArrivals) &&
+      !buffered
+    ) {
+      const toolPreview = times.toolPreview ? { ...times.toolPreview } : times.toolPreview;
+      if (toolPreview) {
+        projection(toolPreview);
+      }
       const toolArrivals = times.toolArrivals?.map((part) => {
         if (!part.timing.toolPreview) {
           return part;

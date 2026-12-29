@@ -4664,9 +4664,15 @@ it.each([
   "shared 257",
   "unobserved 257",
   "implicit 257",
+  "accepted whitespace",
+  "prebuffered",
+  "trim each",
 ])("queued tool repair arguments: %s", async (mode) => {
   const whitespace = mode === "whitespace";
-  const split = mode === "identity" || mode === "decision";
+  const prebuffered = mode === "prebuffered";
+  const trim = mode === "trim each";
+  const blank = mode === "accepted whitespace";
+  const split = mode === "identity" || mode === "decision" || prebuffered || trim || blank;
   const many = mode.endsWith("257");
   const disabled = mode === "unobserved 257";
   if (disabled) {
@@ -4675,17 +4681,22 @@ it.each([
   const start = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
   const source = createAssistantMessageEventStream();
-  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
-    wrapStreamFnPromoteStandaloneTextToolCalls(
-      (_model, _context, options) => {
-        const observation = providerRequestObservation.get(options);
-        if (observation && split) {
-          observation.admittedToolAt = () => tool;
-        }
-        return source;
-      },
-      new Set(["read"]),
-    ),
+  const gate = Promise.withResolvers<void>();
+  const repair = wrapStreamFnPromoteStandaloneTextToolCalls(
+    async (_model, _context, options) => {
+      if (prebuffered) {
+        await gate.promise;
+      }
+      const observation = providerRequestObservation.get(options);
+      if (observation && split) {
+        observation.admittedToolAt = () => tool;
+      }
+      return source;
+    },
+    new Set(["read"]),
+  );
+  const pending = wrapStreamFnWithDiagnosticModelCallEvents(
+    trim ? wrapStreamFnTrimToolCallNames(repair, new Set(["read"])) : repair,
     {
       runId: "queued-tool",
       provider: openRouterModel.provider,
@@ -4695,10 +4706,13 @@ it.each([
       nextCallId: () => "queued-tool",
     },
   )(openRouterModel, { messages: [] });
+  if (!prebuffered) {
+    await pending;
+  }
   const marker = "<function=read><parameter=path>pending";
   const tool: ToolCall = {
     type: "toolCall",
-    id: "actual",
+    id: trim ? " actual " : "actual",
     name: "read",
     arguments: { path: many ? "a".repeat(246) : "here" },
   };
@@ -4734,29 +4748,51 @@ it.each([
       buffered: true,
     });
   }
+  const acceptedTiming = { toolAcceptance: { confirmed: true } };
+  if (trim || blank) {
+    clock.mockReturnValue(start + 50);
+    source.push(
+      {
+        type: "toolcall_delta",
+        contentIndex: 1,
+        partial: trim
+          ? makeAssistantMessageFixture({
+              content: [
+                { type: "text", text: marker },
+                { ...tool, id: "before" },
+              ],
+            })
+          : message,
+        delta: trim ? '"he' : "  ",
+      },
+      acceptedTiming,
+    );
+  }
   clock.mockReturnValue(start + 60);
   const raw = JSON.stringify(tool.arguments);
-  const fragments = many ? Array.from(raw) : [split ? '"here"}' : raw];
+  const fragments = many ? Array.from(raw) : [trim ? 're"}' : split ? '"here"}' : raw];
   if (many) {
     expect(fragments).toHaveLength(257);
   }
-  const timing =
-    split || (many && mode !== "implicit 257")
-      ? { toolAcceptance: { confirmed: true } }
-      : undefined;
+  const timing = split || (many && mode !== "implicit 257") ? acceptedTiming : undefined;
   for (const delta of fragments) {
     source.push({ type: "toolcall_delta", contentIndex: 1, partial: message, delta }, timing);
   }
   clock.mockReturnValue(start + 100);
   source.push({ type: "done", reason: "toolUse", message });
   source.end(message);
+  gate.resolve();
+  const stream = await pending;
   const deltas = [];
   for await (const event of stream) {
     if (event.type === "toolcall_delta") {
       deltas.push(event.delta);
     }
   }
-  expect(deltas).toEqual([(whitespace ? "  " : "") + raw]);
+  expect(deltas).toEqual([blank ? '{"path":  "here"}' : (whitespace ? "  " : "") + raw]);
+  if (trim) {
+    expect(tool.id).toBe("actual");
+  }
   expect((await stream.result()).content).toEqual([tool]);
   expect(await exportedTiming(disabled)).toEqual(
     disabled ? undefined : { first: 60, bound: undefined, generation: 40 },
