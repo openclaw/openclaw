@@ -376,10 +376,29 @@ describe("node host invoke", () => {
       expect(JSON.parse(expectDefined(result.payloadJSON, "system.which response"))).toEqual({
         bins: { alias, build },
       });
-      expect(spy.mock.calls.some(([file]) => file === alias)).toBe(false);
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("finds Windows system.which names with an explicit PATHEXT extension and skips directory shadows", async () => {
+    const first = tempDirs.make("which-win-first-");
+    const second = tempDirs.make("which-win-second-");
+    fs.mkdirSync(path.join(first, "tool.exe"));
+    const tool = path.join(second, "tool.exe");
+    const explicit = path.join(second, "probe.exe");
+    const composite = path.join(second, "build.cli.py");
+    for (const file of [tool, explicit, composite]) {
+      fs.writeFileSync(file, "");
+    }
+    const { result } = await withMockedWindowsPlatform(() =>
+      withEnvAsync({ PATH: [first, second].join(path.delimiter), PATHEXT: ".CLI.PY;.EXE" }, () =>
+        invokeCommand("system.which", { bins: ["tool", "probe.exe", "build.cli.py"] }),
+      ),
+    );
+    expect(JSON.parse(expectDefined(result.payloadJSON, "system.which response"))).toEqual({
+      bins: { tool, "probe.exe": explicit, "build.cli.py": composite },
+    });
   });
 
   it.each(["Projects "])("lists and reopens node-host directory %j", async (directory) => {

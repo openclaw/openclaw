@@ -193,6 +193,17 @@ function requireExecApprovalsBaseHash(
   }
 }
 
+function isWindowsWhichCandidate(candidate: string): boolean {
+  if (!fs.existsSync(candidate)) {
+    return false;
+  }
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch {
+    return true;
+  }
+}
+
 async function handleSystemWhich(rawBins: unknown[], env?: Record<string, string>) {
   const extensions =
     process.platform === "win32"
@@ -210,15 +221,28 @@ async function handleSystemWhich(rawBins: unknown[], env?: Record<string, string
   const envPath =
     env?.PATH ?? env?.Path ?? process.env.PATH ?? process.env.Path ?? DEFAULT_NODE_PATH;
   const directories = envPath.split(path.delimiter).filter(Boolean);
+  const isCandidate = (candidate: string) =>
+    process.platform === "win32" ? isWindowsWhichCandidate(candidate) : isExecutableFile(candidate);
   const found: Record<string, string> = {};
   bins: for (const bin of normalizeStringEntries(rawBins)) {
     if (bin.includes("/") || bin.includes("\\")) {
       continue;
     }
+    const normalizedBin = normalizeLowercaseStringOrEmpty(bin);
+    const hasWindowsExtension =
+      process.platform === "win32" &&
+      extensions.some((ext) => ext.length > 0 && normalizedBin.endsWith(ext));
     for (const dir of directories) {
+      if (hasWindowsExtension) {
+        const candidate = path.join(dir, bin);
+        if (isCandidate(candidate)) {
+          found[bin] = candidate;
+          continue bins;
+        }
+      }
       for (const ext of extensions) {
         const candidate = path.join(dir, bin + ext);
-        if (process.platform === "win32" ? fs.existsSync(candidate) : isExecutableFile(candidate)) {
+        if (isCandidate(candidate)) {
           found[bin] = candidate;
           continue bins;
         }
