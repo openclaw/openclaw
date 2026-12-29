@@ -1284,6 +1284,8 @@ it.each(["is edited again", "catalog completes", "names another model"])(
     const control = managed.make(
       () => undefined,
       (patch) => Object.assign(stored, patch),
+      undefined,
+      () => stored,
     );
     const agent = { id: "main", model: { primary: "example/default" } };
     const load = () =>
@@ -1335,6 +1337,8 @@ function heldModel() {
   const control = managed.make(
     () => undefined,
     (patch) => Object.assign(stored, patch),
+    undefined,
+    () => stored,
   );
   const agent = { id: "main", model: { primary: "example/default" } };
   const props = () =>
@@ -1400,6 +1404,33 @@ it("saves Default chosen in the picker while it stands in for the remembered mod
     draw().querySelector<HTMLElement>('[data-chat-model-default="true"]') ?? undefined;
   await vi.waitFor(() => expect(findDefault()).toBeDefined());
   findDefault()!.click();
+  expect(held.stored).toMatchObject({ model: "" });
   held.pick("low");
   expect(held.stored).toMatchObject({ model: "", thinkingLevel: "low" });
+});
+
+it.each([
+  ["a refresh fails", { refreshFailed: true }],
+  ["a later list is partial", { pendingProviders: ["remembered"] }],
+])("keeps the saved model after a list that had it and then %s", async (_name, next) => {
+  const held = heldModel();
+  await held.start();
+  held.pick("low");
+  const remembered = { ...held.fallback, id: "a", name: "a", provider: "remembered" };
+  if ("pendingProviders" in next) {
+    await held.publish({ models: [held.fallback, remembered] });
+  }
+  await held.publish({ models: [held.fallback], ...next });
+  held.pick("high");
+  expect(held.stored).toMatchObject({ model: "remembered/a", thinkingLevel: "high" });
+});
+
+it("saves Effort once a profile preference using Default arrives during discovery", async () => {
+  const held = heldModel();
+  await held.start();
+  held.pick("low");
+  held.stored.model = "";
+  held.load();
+  held.pick("high");
+  expect(held.stored).toMatchObject({ model: "", thinkingLevel: "high" });
 });

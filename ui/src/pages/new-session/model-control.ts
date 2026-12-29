@@ -33,6 +33,7 @@ import {
   NewSessionModelSelection,
   type ModelSelectionChange,
   type NewSessionModelLoadOptions,
+  restoreSavedModelRef,
 } from "./model-selection.ts";
 import {
   reconcileDraftModelSelection,
@@ -74,7 +75,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     | (Pick<UserModelAccount, "authProfileId" | "provider"> & { model: string })
     | undefined;
   private pendingPreference: NewSessionPreference | null | undefined;
-  private savedModelSettled = false;
+  private removedModel: string | undefined;
   private pendingAgent: GatewayAgentRow | undefined;
   private pendingContext: ApplicationContext | undefined;
   private pendingSelectionGeneration = 0;
@@ -85,6 +86,8 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     changed: () => void,
     onSelectionChange: ModelSelectionChange = () => undefined,
     private readonly onCatalogTargetSelect: (catalogId: string) => void = () => undefined,
+    private readonly readSavedPreference: () => NewSessionPreference | null | undefined = () =>
+      undefined,
   ) {
     super(onSelectionChange, changed);
     this.catalogTargets = new CatalogTargetDiscovery(this.notify);
@@ -132,15 +135,13 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         onResult: (result) => {
           if (this.ownsMetadata()) {
             this.assignMetadataCatalog(result);
+            this.trackRemovedModel();
             this.metadataState.accountSelection = result.accountSelection;
             if (
               !this.draftAccount &&
               this.pendingSelectionGeneration === this.selectionGeneration
             ) {
               this.restorePreference();
-            }
-            if (!result.pendingProviders?.length) {
-              this.savedModelSettled = true;
             }
             this.initialModelPending = false;
             if (!this.draftAccount && result.modelSelectionPolicy?.restricted && this.selected) {
@@ -346,7 +347,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     ) {
       this.draftAccount = undefined;
       this.clearMetadataSubscription();
-      this.pendingPreference = undefined;
       if (this.agentId !== normalizedAgentId) {
         this.resetSelection();
         this.initialModel = undefined;
@@ -377,7 +377,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const initialModel = options.initialModel;
     if (initialModel && initialModel !== this.initialModel) {
       this.resetSelection();
-      this.pendingPreference = undefined;
       this.selectionGeneration += 1;
       this.initialModel = initialModel;
       this.initialModelPending = true;
@@ -390,29 +389,16 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     const previousScope = this.metadataScope;
     const boundScope = this.bindMetadataSubscription(client, scope);
     const rebound = boundScope !== previousScope;
-    const keepsEditedDraft =
-      this.holdsSavedModel() && this.pendingSelectionGeneration !== selectionGeneration;
+    this.pendingPreference = this.preferenceForDraft(options.preference, {
+      policy: this.modelDefaultsPolicy,
+      initialModel: this.initialModel,
+      initialModelPending: this.initialModelPending,
+    });
     this.pendingAgent = options.agent;
-    if (!keepsEditedDraft || options.preference?.model !== this.pendingPreference?.model) {
-      this.savedModelSettled = false;
-    }
-    if (keepsEditedDraft) {
-      this.pendingPreference = options.preference?.model
-        ? options.preference
-        : this.pendingPreference;
-    } else {
-      this.pendingPreference = this.preferenceForDraft(options.preference, {
-        policy: this.modelDefaultsPolicy,
-        initialModel: this.initialModel,
-        initialModelPending: this.initialModelPending,
-      });
-      this.pendingSelectionGeneration = selectionGeneration;
-    }
+    this.pendingSelectionGeneration = selectionGeneration;
     this.applyPendingDraftSelection();
     this.restoringPreference =
-      !keepsEditedDraft &&
-      !this.draftAccount &&
-      hasNewSessionModelPreference(this.pendingPreference);
+      !this.draftAccount && hasNewSessionModelPreference(this.pendingPreference);
     if (this.metadataReader.pending) {
       this.notify();
       return;
@@ -573,11 +559,24 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     }
   }
 
+  private trackRemovedModel() {
+    const saved = this.readSavedPreference()?.model;
+    if (!saved || this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length) {
+      return;
+    }
+    const ref = restoreSavedModelRef(saved, this.catalog);
+    const listed = this.catalog.some(
+      (entry) => buildQualifiedChatModelValue(entry.id, entry.provider) === ref,
+    );
+    this.removedModel = listed ? undefined : saved;
+  }
+
   protected override holdsSavedModel(): boolean {
+    const saved = this.readSavedPreference()?.model;
     return Boolean(
       !this.selected &&
-      !this.savedModelSettled &&
-      this.pendingPreference?.model &&
+      saved &&
+      saved !== this.removedModel &&
       (this.metadataState.refreshFailed || this.metadataState.pendingProviders?.length),
     );
   }
@@ -646,7 +645,6 @@ export class NewSessionModelControl extends NewSessionModelSelection {
 
   selectModel(value: string, agentRuntime?: string) {
     this.selectionGeneration += 1;
-    this.pendingPreference = undefined;
     this.initialModelPending = false;
     this.restoringPreference = false;
     const change = this.selectModelIntent(
@@ -662,6 +660,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.ownsMetadata() && this.metadataState.status === "ready",
     );
     if (change === false) {
+      if (!value && this.readSavedPreference()?.model) {
+        this.persistSelection();
+      }
       return;
     }
     const { target, runtimeChanged } = change;
