@@ -26,6 +26,7 @@ import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import type { GatewayModelCatalogSnapshot } from "./server-model-catalog.types.js";
 import { registerSessionAutomationSource } from "./session-automation-index.js";
+import { resolveSessionForkMaxTokens } from "./session-create-model-selection.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { projectSessionActor } from "./session-identity-projection.js";
@@ -466,7 +467,43 @@ describe("gateway session utils", () => {
     }
   });
 
-  test("session rows project the selected catalog context window", () => {
+  test.each([
+    { reported: false, maxTokens: 1_000_000 },
+    { reported: true, maxTokens: 200_000 },
+  ])("limits a Claude CLI fork by a size the runtime reported: $reported", async (testCase) => {
+    const model = {
+      id: "claude-opus-5-5",
+      name: "Claude Opus 5.5",
+      provider: "anthropic",
+      contextWindows: [
+        { id: "200k", label: "200K", contextWindow: 200_000 },
+        { id: "1m", label: "1M", contextWindow: 1_000_000 },
+      ],
+      contextWindowDefault: "1m",
+    };
+    const ref = `${model.provider}/${model.id}`;
+    const admission = await resolveSessionForkMaxTokens({
+      cfg: {
+        agents: {
+          defaults: {
+            model: { primary: ref },
+            models: { [ref]: { agentRuntime: { id: "claude-cli" } } },
+          },
+        },
+      },
+      agentId: "main",
+      sessionKey: "agent:main:fork",
+      entry: { sessionId: "fork", updatedAt: 1, contextWindow: "200k" },
+      loadGatewayModelCatalogSnapshot: async () => ({
+        entries: [model],
+        routeVariants: testCase.reported ? [{ ...model, nativeRuntime: "claude-cli" }] : [model],
+      }),
+    });
+
+    expect(admission).toBe(testCase.maxTokens);
+  });
+
+  test.each(["openclaw", "claude-cli"])("%s rows project the selected context window", (id) => {
     const catalog = [
       catalogModel("window-fixture", "selectable-model", {
         name: "Selectable Model",
@@ -478,7 +515,10 @@ describe("gateway session utils", () => {
         contextWindowDefault: "1m",
       }),
     ];
-    const cfg = createModelDefaultsConfig({ primary: "window-fixture/selectable-model" });
+    const cfg = createModelDefaultsConfig({
+      primary: "window-fixture/selectable-model",
+      agentRuntime: { id },
+    });
 
     const defaults = getSessionDefaults(cfg, catalog);
     const row = buildGatewaySessionRow({
@@ -490,6 +530,20 @@ describe("gateway session utils", () => {
     expect(defaults).toMatchObject({ contextWindow: "1m", contextTokens: 1_000_000 });
     expect(row).toMatchObject({ contextWindow: "200k", contextTokens: 200_000 });
     expect(row.contextWindows).toEqual(catalog[0]?.contextWindows);
+
+    const acpRow = buildGatewaySessionRow({
+      cfg,
+      preparedAcpMeta: {
+        backend: "acpx",
+        agent: "claude",
+        runtimeSessionName: "ctx",
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: 1,
+      },
+      modelCatalog: catalog,
+    });
+    expect(acpRow.contextWindows).toBeUndefined();
   });
 
   test.each([{ before: 128_000, after: 32_000, reserve: 20_000 }])(

@@ -397,7 +397,7 @@ export async function resolveSessionForkMaxTokens(params: {
             sessionEntry: params.entry,
           }),
           allowApiFallback: false,
-        }).entry
+        }).variants[0]
       : undefined;
   const childContextWindow = resolveModelContextWindowProfile({
     catalogEntry: childCatalogEntry,

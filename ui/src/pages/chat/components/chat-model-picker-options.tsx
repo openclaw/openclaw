@@ -128,9 +128,13 @@ function optionPresentation(options: ModelPresentationProps) {
       ? options.contextWindow
       : undefined;
   const contextOption = context?.options.find((option) => option.id === context.selected);
-  const modelMeta = blocked
-    ? ""
-    : (contextOption?.label ?? formatModelContextMeta(options.entry, t));
+  const modelMeta = contextOption
+    ? options.entry.contextTokens && options.entry.contextTokens < contextOption.contextWindow
+      ? formatModelContextMeta({ ...options.entry, contextWindow: contextOption.contextWindow }, t)
+      : contextOption.label
+    : blocked
+      ? ""
+      : formatModelContextMeta(options.entry, t);
   const accessibleStatus = coolingDown
     ? t("chat.modelControls.cooldownStatus")
     : needsAuth
@@ -387,7 +391,11 @@ export function ChatModelPickerOption(props: ChatModelPickerOptionProps) {
       </Tooltip>
       <Show when={presentation().context}>
         {(context) => (
-          <ChatContextWindowControl contextWindow={context()} sessionKey={props.sessionKey!} />
+          <ChatContextWindowControl
+            contextWindow={context()}
+            label={presentation().modelMeta}
+            sessionKey={props.sessionKey!}
+          />
         )}
       </Show>
     </div>

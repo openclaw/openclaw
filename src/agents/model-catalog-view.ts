@@ -72,14 +72,9 @@ function selectRuntimeEntry(
       (a, b) =>
         Number(b.nativeRuntime === params.runtimeId) - Number(a.nativeRuntime === params.runtimeId),
     );
-  return {
-    variants,
-    entry: variants[0] ?? {
-      id: params.entry.id,
-      name: params.entry.name,
-      provider: params.entry.provider,
-    },
-  };
+  const { id, name, provider, nativeRuntime, contextWindows, contextWindowDefault } = params.entry;
+  const sizes = nativeRuntime ? {} : { contextWindows, contextWindowDefault };
+  return { variants, entry: variants[0] ?? { id, name, provider, ...sizes } };
 }
 
 /** Indexes physical variants for paired logical catalog projection. */
