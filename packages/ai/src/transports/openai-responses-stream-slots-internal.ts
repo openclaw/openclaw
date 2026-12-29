@@ -91,6 +91,7 @@ type Snapshot = {
   confirmed: boolean;
   part?: SnapshotPart;
   source?: TextOrigin;
+  slotIndex?: number;
   compactable?: boolean;
   projected?: true;
   previewAt?: number | null;
@@ -481,21 +482,21 @@ function alignTextParts(
       gap = undefined;
       return undefined;
     }
-    const indexed = after[index];
-    if (
-      unclaimedParts &&
-      indexed &&
-      indexedEnd - indexed.text.length >= previousTargetEnd &&
-      indexedEnd <= to
-    ) {
-      unclaimedParts.add(index);
-    }
     gap ??= textGap(
       raw.slice(previousSourceEnd, sourceEnd),
       final.slice(previousTargetEnd, to),
       previousSourceEnd,
       previousTargetEnd,
     );
+    const indexed = after[index];
+    if (
+      unclaimedParts &&
+      indexed &&
+      indexedEnd - indexed.text.length >= previousTargetEnd + gap.leading &&
+      indexedEnd <= to - gap.trailing
+    ) {
+      unclaimedParts.add(index);
+    }
     return gap;
   });
   return (index: number, fragment: string, inside: number) => {
@@ -954,7 +955,8 @@ export function createResponsesOutputTracker(
       }
       for (const part of update ? [update] : content.map(sourcePart)) {
         if (typeof part.text === "string" && part.text) {
-          this.observeSnapshot(item, part, !update && content.length > 1);
+          const slotIndex = update ? (update.revision ? undefined : content.length) : part.index;
+          this.observeSnapshot(item, part, !update && content.length > 1, slotIndex);
         }
       }
       const history = byItem.get(item);
@@ -986,7 +988,12 @@ export function createResponsesOutputTracker(
         kind: observedOutput ? "subsequent" : "initial",
       };
     },
-    observeSnapshot(item: ResponsesOutputIdentityItem, part: SnapshotPart, compactable = false) {
+    observeSnapshot(
+      item: ResponsesOutputIdentityItem,
+      part: SnapshotPart,
+      compactable = false,
+      slotIndex?: number,
+    ) {
       if (
         !options?.requestObservation ||
         !canObserve(item) ||
@@ -1002,6 +1009,7 @@ export function createResponsesOutputTracker(
         projected: item.type === "message" && options.projectSnapshotText ? true : undefined,
         part,
         compactable,
+        slotIndex,
       };
       const history: SnapshotHistory = byItem.get(item) ?? { entries: [] };
       if (item.type === "message") {
@@ -1076,7 +1084,8 @@ export function createResponsesOutputTracker(
         : content.map(sourcePart);
       let trimmed: Map<SnapshotPart, TrimmedSeed> | undefined;
       const project = reasoning ? undefined : options?.projectSnapshotText;
-      const current = history.current;
+      const fromSlot = !reasoning && "content" in item && item.content === content;
+      const current = fromSlot ? undefined : history.current;
       let offset = 0;
       const offsets = parts.map((part) => {
         const start = offset;
@@ -1088,7 +1097,10 @@ export function createResponsesOutputTracker(
         (project ||
           history.priorParts ||
           current.size > 1 ||
-          entries.some(({ part, source }) => source?.next || (part && part.index > 0)))
+          entries.some(
+            ({ part, source }) =>
+              source?.next || (part && (part.index > 0 || (source && source.text !== part.text))),
+          ))
           ? alignTextSnapshots(current, history.priorParts, parts, Boolean(project))
           : undefined;
       for (const candidate of entries) {
@@ -1097,7 +1109,19 @@ export function createResponsesOutputTracker(
           candidates.delete(candidate);
           continue;
         }
-        if (alignment && candidate.source) {
+        if (fromSlot) {
+          const slot = candidate.slotIndex === undefined ? undefined : parts[candidate.slotIndex];
+          if (!slot || slot.refusal !== seed.refusal || !slot.text.startsWith(seed.text)) {
+            candidates.delete(candidate);
+            continue;
+          }
+          if (project) {
+            if (contentIndex !== undefined) {
+              includeText(contentIndex, candidate, seed.text, offsets[slot.index]);
+            }
+            continue;
+          }
+        } else if (alignment && candidate.source) {
           let retained = seed.text;
           let at = alignment(candidate.source, retained, 0);
           if (at === undefined && project) {

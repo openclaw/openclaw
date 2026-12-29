@@ -1364,6 +1364,95 @@ it.each(
   });
 });
 
+it.each(
+  ["omitted", "null", "suffix", "suffix compacted"].flatMap((mode) =>
+    [false, true].map((projected) => ({ mode, projected })),
+  ),
+)("Responses rendered source: $mode projected=$projected", async ({ mode, projected }) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const { model, source, stream, requestObservation, projectSnapshotText } =
+    await observeInterruptedResponses(projected ? "unused" : undefined);
+  const block = (text: string) => ({ type: "output_text", text, annotations: [] });
+  const item = { id: "msg", type: "message", role: "assistant" };
+  const suffix = mode.startsWith("suffix");
+  const compacted = mode === "suffix compacted";
+  const live = "Status: ready";
+  const final = {
+    ...item,
+    content: suffix ? [block(live), ...(compacted ? [block("footer")] : [])] : [block("Draft")],
+  };
+  async function* wire() {
+    clock.mockReturnValue(start + 20);
+    yield {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { ...item, content: [block(suffix ? "ready" : "Draft")] },
+    };
+    clock.mockReturnValue(start + 40);
+    if (suffix) {
+      yield {
+        type: "response.output_text.delta",
+        output_index: 0,
+        item_id: "msg",
+        content_index: 0,
+        delta: live,
+      };
+      if (compacted) {
+        clock.mockReturnValue(start + 60);
+        for (const [i, text] of ["footer", "discard"].entries()) {
+          yield {
+            type: "response.content_part.added",
+            output_index: 0,
+            item_id: "msg",
+            content_index: i + 1,
+            part: block(text),
+          };
+        }
+      }
+    } else {
+      yield {
+        type: "response.output_text.done",
+        output_index: 0,
+        item_id: "msg",
+        content_index: 0,
+        text: "Edited",
+      };
+    }
+    clock.mockReturnValue(start + 100);
+    yield {
+      type: "response.output_item.done",
+      output_index: 0,
+      item: suffix ? final : mode === "null" ? { ...item, content: null } : item,
+    };
+    yield {
+      type: "response.completed",
+      response: { id: "resp", status: "completed", output: [final] },
+    };
+  }
+  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+  const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
+    requestObservation,
+    projectSnapshotText,
+  });
+  source.push({ type: "done", reason: "stop", message }, terminalAt);
+  source.end(message);
+  const seen = [];
+  for await (const event of stream) {
+    if (event.type === "text_end") {
+      seen.push(event.content);
+    }
+  }
+  const expected = suffix ? live + (compacted ? "footer" : "") : "Draft";
+  expect(seen).toEqual([expected]);
+  expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+  expect(await exportedTiming()).toEqual({
+    bound: suffix ? undefined : 20,
+    first: suffix ? 40 : undefined,
+    generation: suffix ? 60 : undefined,
+  });
+});
+
 const partFrames = ["content_part.added", "content_part.done", "output_text.done"] as const;
 it.each(
   ["item", "response"].flatMap((boundary) =>
