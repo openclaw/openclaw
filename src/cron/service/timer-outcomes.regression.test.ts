@@ -427,6 +427,25 @@ it.each([{ min: "1m" }, { min: "1m", max: "1h" }])(
   },
 );
 
+it.each(["blocked", "progress", "needs_attention"] as const)(
+  "pauses a temporary check without starting expiry when it stops with %s",
+  (outcome) => {
+    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+      lifetime: "temporary",
+    });
+    apply({
+      status: "ok",
+      result: { outcome, summary: "Waiting for approval" },
+      nextCheck: { delayMs: Infinity },
+      delivered: true,
+    });
+    expect(job.enabled).toBe(false);
+    expect(job.state.nextRunAtMs).toBeUndefined();
+    expect(job.state.retiredAtMs).toBeUndefined();
+    expect(deferredNotifications).toMatchObject([{ text: expect.stringContaining("is now off") }]);
+  },
+);
+
 it("retires a paused temporary job only on explicit successful completion", () => {
   const { job, apply } = outcomeFixture(startedAt, { lifetime: "temporary", enabled: false });
   apply({ status: "ok" }, { scheduleMode: "preserve" });
