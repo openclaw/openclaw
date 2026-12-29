@@ -144,6 +144,74 @@ describe("command explainer tree-sitter runtime", () => {
     },
   );
 
+  it("releases the original tree when the recovery parse throws", async () => {
+    await getBashParserForCommandExplanation();
+    const liveTrees = new Set<Tree>();
+    // oxlint-disable typescript/unbound-method -- The spies invoke both native methods with their original receiver below.
+    const parse = Parser.prototype.parse;
+    const deleteTree = Tree.prototype.delete;
+    // oxlint-enable typescript/unbound-method
+    let parseCalls = 0;
+    const parseSpy = vi.spyOn(Parser.prototype, "parse").mockImplementation(function (
+      this: Parser,
+      ...args
+    ) {
+      parseCalls += 1;
+      if (parseCalls === 2) {
+        throw new Error("recovery parse failed");
+      }
+      const tree = parse.apply(this, args);
+      if (tree) {
+        liveTrees.add(tree);
+      }
+      return tree;
+    });
+    const deleteSpy = vi.spyOn(Tree.prototype, "delete").mockImplementation(function (this: Tree) {
+      deleteTree.call(this);
+      liveTrees.delete(this);
+    });
+    try {
+      await expect(explainShellCommand("echo one | cat | head\ntrue && echo ok")).rejects.toThrow(
+        "recovery parse failed",
+      );
+      expect(parseCalls).toBe(2);
+      expect(liveTrees.size).toBe(0);
+    } finally {
+      parseSpy.mockRestore();
+      deleteSpy.mockRestore();
+    }
+  });
+
+  it("maps recovered spans after many ordinary lines", async () => {
+    const prefix = Array.from({ length: 200 }, (_, index) => `echo ${index}`).join("\n");
+    const source = `${prefix}\necho one | cat | head\ntrue && echo ok`;
+    const explanation = await explainShellCommand(source);
+    expect(explanation.ok).toBe(true);
+    expect(explanation.topLevelCommands.at(-1)).toMatchObject({
+      argv: ["echo", "ok"],
+      span: {
+        startPosition: { row: 201, column: 8 },
+        endPosition: { row: 201, column: 15 },
+      },
+    });
+    for (const step of explanation.topLevelCommands) {
+      expect(source.slice(step.span.startIndex, step.span.endIndex)).toBe(step.text);
+    }
+  });
+
+  it("extracts the recovered pipeline inside a literal bash wrapper", async () => {
+    const source = "bash -c 'echo one | cat | head\ntrue && echo ok'";
+    const explanation = await explainShellCommand(source);
+    expect(explanation.ok).toBe(true);
+    expect(explanation.nestedCommands.map((step) => step.argv)).toEqual([
+      ["echo", "one"],
+      ["cat"],
+      ["head"],
+      ["true"],
+      ["echo", "ok"],
+    ]);
+  });
+
   it.each(["[", "[["])("extracts %s test arguments", async (bracket) => {
     const source = `${bracket} -f package.json ${bracket === "[" ? "]" : "]]"}`;
     const explanation = await explainShellCommand(source);

@@ -452,11 +452,6 @@ function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boole
   );
 }
 
-// tree-sitter-bash right-nests a 3+-stage pipeline under a following && / || list,
-// swallowing the newline into the last pipeline command (`head\ntrue && echo` parses
-// `head` with argument `true`). A bare newline cannot separate tokens of one simple
-// command, so replace it with `;` (same length, offsets unchanged) and reparse. Null
-// = unrewritable shape (newline ends a comment): keep the original tree, fail closed.
 function swallowedPipelineNewlines(root: TreeSitterNode, source: string): number[] | null {
   if (!source.includes("|") || !source.includes("\n") || !/&&|\|\|/u.test(source)) {
     return [];
@@ -470,7 +465,6 @@ function swallowedPipelineNewlines(root: TreeSitterNode, source: string): number
     for (const child of command.children) {
       const gapStart = previous?.endIndex ?? command.startIndex;
       const gap = source.slice(gapStart, child.startIndex);
-      // First bare (not line-continuation-escaped) newline in the gap, if any.
       const bare = [...gap.matchAll(/\n/gu)].find(
         (match) => (gap.slice(0, match.index).match(/\\+$/u)?.[0].length ?? 0) % 2 === 0,
       );
@@ -492,37 +486,58 @@ function parseShellSource(
   base: SpanBase,
 ): { source: string; tree: ReturnType<BashCommandParser>; spanBase: SpanBase } {
   const tree = parse(source);
-  const points = swallowedPipelineNewlines(tree.rootNode, source);
-  if (!points?.length) {
-    return { source, tree, spanBase: base };
-  }
-  const corrected = points.reduce(
-    (text, point) => `${text.slice(0, point)};${text.slice(point + 1)}`,
-    source,
-  );
-  const correctedTree = parse(corrected);
-  const remaining = swallowedPipelineNewlines(correctedTree.rootNode, corrected);
-  if (correctedTree.rootNode.hasError || remaining === null || remaining.length > 0) {
-    correctedTree.delete();
-    return { source, tree, spanBase: base };
-  }
-  tree.delete();
-  // Offsets are unchanged; only row/column need recomputing from the original.
-  const lineStarts = [0, ...[...source.matchAll(/\n/gu)].map((match) => match.index + 1)];
-  return {
-    source: corrected,
-    tree: correctedTree,
-    spanBase: {
-      joined: base.joined,
-      mapOffset(offset, edge) {
-        if (base.mapOffset) {
-          return base.mapOffset(offset, edge);
-        }
-        const row = lineStarts.findLastIndex((start) => start <= offset);
-        return { index: offset, position: { row, column: offset - lineStarts[row]! } };
+  let correctedTree: ReturnType<BashCommandParser> | undefined;
+  let returnedTree: ReturnType<BashCommandParser> | undefined;
+  try {
+    const points = swallowedPipelineNewlines(tree.rootNode, source);
+    if (!points?.length) {
+      returnedTree = tree;
+      return { source, tree, spanBase: base };
+    }
+    const corrected = points.reduce(
+      (text, point) => `${text.slice(0, point)};${text.slice(point + 1)}`,
+      source,
+    );
+    correctedTree = parse(corrected);
+    const remaining = swallowedPipelineNewlines(correctedTree.rootNode, corrected);
+    if (correctedTree.rootNode.hasError || remaining === null || remaining.length > 0) {
+      returnedTree = tree;
+      return { source, tree, spanBase: base };
+    }
+    const lineStarts = [0, ...[...source.matchAll(/\n/gu)].map((match) => match.index + 1)];
+    returnedTree = correctedTree;
+    return {
+      source: corrected,
+      tree: correctedTree,
+      spanBase: {
+        joined: base.joined,
+        mapOffset(offset, edge) {
+          if (base.mapOffset) {
+            return base.mapOffset(offset, edge);
+          }
+          let low = 0;
+          let high = lineStarts.length;
+          while (low < high) {
+            const middle = Math.floor((low + high) / 2);
+            if (lineStarts[middle]! <= offset) {
+              low = middle + 1;
+            } else {
+              high = middle;
+            }
+          }
+          const row = low - 1;
+          return { index: offset, position: { row, column: offset - lineStarts[row]! } };
+        },
       },
-    },
-  };
+    };
+  } finally {
+    if (tree !== returnedTree) {
+      tree.delete();
+    }
+    if (correctedTree && correctedTree !== returnedTree) {
+      correctedTree.delete();
+    }
+  }
 }
 
 function isCommandLikeNode(node: TreeSitterNode): boolean {
@@ -1541,8 +1556,11 @@ function visitNode(
           );
         }
         if (wrapperPayload) {
-          const { source: wrapperSource, tree: wrapperTree, spanBase: wrapperSpanBase } =
-            parseShellSource(wrapperPayload.command, state.parse, wrapperPayload.spanBase);
+          const {
+            source: wrapperSource,
+            tree: wrapperTree,
+            spanBase: wrapperSpanBase,
+          } = parseShellSource(wrapperPayload.command, state.parse, wrapperPayload.spanBase);
           try {
             output.operatorSources.push({
               context: "wrapper-payload",

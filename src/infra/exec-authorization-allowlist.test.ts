@@ -644,6 +644,23 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
+  it("evaluates the command after a recovered pipeline newline separately", async () => {
+    const dir = makeExecApprovalsTempDir();
+    const allowlist = ["echo", "cat", "head", "true"].map((name) => ({
+      pattern: makeExecutable(dir, name),
+    }));
+    const options = { allowlist, cwd: dir, env: makePathEnv(dir) };
+    const approved = await evaluate("echo one | cat | head\ntrue && echo ok", options);
+    expect(approved).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
+
+    const unapproved = await evaluate("echo one | cat | head\nother && echo ok", options);
+    expect(unapproved).toMatchObject({ analysisOk: true, allowlistSatisfied: false });
+    expect(unapproved.segments.map((segment) => segment.argv)).toContainEqual(["other"]);
+    expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...unapproved })).toBe(
+      true,
+    );
+  });
+
   it("keeps ordinary separators and comments eligible for the allowlist", async () => {
     const dir = makeExecApprovalsTempDir();
     const result = await evaluate("  tool -s  -a\t# note\ntool -v;# note\n", {

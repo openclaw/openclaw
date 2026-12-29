@@ -104,6 +104,38 @@ it.each([
   ).toEqual(groups.map((group) => group.map((argv) => ({ argv, transport: "shell-wrapper" }))));
 });
 
+it.each(["&&", "||"])(
+  "plans a pipeline followed by a %s command on the next line as separate groups",
+  async (operator) => {
+    const plan = await planFor(`echo one | cat | head\ntrue ${operator} echo ok`);
+    expect(plan.ok).toBe(true);
+    expect(
+      plan.groups.map((group) => group.candidates.map((candidate) => candidate.sourceSegment.argv)),
+    ).toEqual([[["echo", "one"], ["cat"], ["head"]], [["true"]], [["echo", "ok"]]]);
+  },
+);
+
+it("plans the recovered pipeline inside a literal bash wrapper", async () => {
+  const plan = await planFor("bash -c 'echo one | cat | head\ntrue && echo ok'");
+  expect(plan.ok).toBe(true);
+  expect(
+    plan.groups.map((group) =>
+      group.candidates.map((candidate) => ({
+        argv: candidate.sourceSegment.argv,
+        transport: candidate.transport.kind,
+      })),
+    ),
+  ).toEqual([
+    [
+      { argv: ["echo", "one"], transport: "shell-wrapper" },
+      { argv: ["cat"], transport: "shell-wrapper" },
+      { argv: ["head"], transport: "shell-wrapper" },
+    ],
+    [{ argv: ["true"], transport: "shell-wrapper" }],
+    [{ argv: ["echo", "ok"], transport: "shell-wrapper" }],
+  ]);
+});
+
 it("uses the target platform for dispatch-wrapper policy", async () => {
   const plan = await planShellAuthorization({
     command: "arch -arm64 bash -lc 'echo hi'",
