@@ -579,16 +579,18 @@ def drive(binary, source, credential, label, artifacts):
             (artifacts / f"{stem}.json").write_text(json.dumps(report, indent=2) + "\n")
         except OSError as error:
             message = "Cannot save the reconnect report. Check the artifact directory."
+            report["passed"] = False
             if "failure" not in report:
+                report["failure"] = message
                 raise SmokeFailure(message) from error
+            report["report_error"] = message
             print(message, file=sys.stderr)
-        else:
-            print(json.dumps(report), flush=True)
         finally:
             fixture.shutdown()
             fixture.server_close()
             server.join(timeout=5)
             Atspi.exit()
+            print(json.dumps(report), flush=True)
     print("PASS: native saved reconnect retains SecretRef and follows rotation", flush=True)
 
 
