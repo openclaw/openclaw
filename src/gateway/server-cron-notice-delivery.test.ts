@@ -437,7 +437,7 @@ it.each([
         expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
           "delivered",
         );
-        expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+        expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(["assistant"]);
         checkHistory();
         await expectOnlyNextQuestion();
         return;
@@ -498,7 +498,7 @@ it.each([
       expect(post).toHaveBeenCalledOnce();
       expect(handoff).not.toHaveBeenCalled();
       const text = enqueue.mock.calls[0]?.[0];
-      expect(text).toContain('toolsAllowMode to "exact"');
+      expect(text).toContain("ask the agent to save this automation's tools again");
       expect(text).toContain(oneTimeStep);
       expect(
         await drainFormattedSystemEvents({
@@ -632,7 +632,7 @@ async function createConditionalRenewalFixture(
         ),
       );
     }
-    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toHaveLength(count);
+    expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toHaveLength(count);
     const state = await readState();
     if (step !== "success") {
       expect(state.failureAlertIncident?.scope).toBe("run");
@@ -842,7 +842,7 @@ it.each(["agent", "condition"] as const)(
         ),
       );
     }
-    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+    expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(["assistant"]);
     const settled = await readState();
     expect(settled.lastFailureNotificationDeliveryStatus).toBe(
       active ? "delivered" : "not-requested",
@@ -868,7 +868,7 @@ it("reopens the private renewal reminder after a day or a successful run", async
     now += advance;
     expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
     await waitForGatewayRootWorkIdle({});
-    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toHaveLength(count);
+    expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toHaveLength(count);
     expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
       "not-requested",
     );
@@ -920,7 +920,7 @@ it.each([
       expect(send).toHaveBeenCalledTimes(expected);
       expect(webhook).toHaveBeenCalledTimes(expected);
       expect(enqueue).not.toHaveBeenCalled();
-      expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+      expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(["assistant"]);
       expect(context.cron.getJob(job.id)?.state.consecutiveErrors).toBe(index + 1);
     }
     const { entries } = readCronRunHistoryPageForTests({
@@ -1067,7 +1067,7 @@ it.each([
       "lost acknowledgement after commit",
     );
   }
-  expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(uncertain ? ["assistant"] : []);
+  expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(uncertain ? ["assistant"] : []);
   expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
     "not-requested",
   );
@@ -1086,7 +1086,7 @@ it.each([
       ),
     );
   }
-  expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+  expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(["assistant"]);
   await run();
   if (routed && uncertain) {
     await expect(send.mock.results[1]?.value).rejects.toThrow("HTTP 400");
@@ -1094,7 +1094,7 @@ it.each([
   expect(webhook).toHaveBeenCalledTimes(routed ? (uncertain ? 2 : 1) : 0);
   expect(enqueue).toHaveBeenCalledTimes(routed && !uncertain ? 1 : 0);
   expect(lookup).toHaveBeenCalledTimes(routed || uncertain ? 1 : 2);
-  expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+  expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(["assistant"]);
   if (routed && !uncertain) {
     await expectQuotedRenewalWithNextQuestion();
   } else {
@@ -1181,7 +1181,7 @@ it.each([
       await waitForGatewayRootWorkIdle({});
     }
     if (timing === "after") {
-      expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual([]);
+      expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual([]);
       expect(state().failureAlertIncident?.renewalOutcomes?.run).toBeUndefined();
       await run();
       await waitForGatewayRootWorkIdle({});
@@ -1190,7 +1190,7 @@ it.each([
     if (external) {
       await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
     }
-    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+    expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(["assistant"]);
     await vi.waitFor(() => expect(state().lastFailureNotificationDeliveryStatus).toBe("delivered"));
     expect(state().failureAlertIncident?.renewalOutcomes?.run?.id).toBe(
       state().lastFailureNotificationId,
@@ -1198,7 +1198,7 @@ it.each([
     await run();
     await waitForGatewayRootWorkIdle({});
     expect(send).toHaveBeenCalledTimes(timing === "after" ? 2 : 1);
-    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+    expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(["assistant"]);
   },
 );
 
@@ -1228,7 +1228,7 @@ it.each([false, true])(
         await run();
         await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
         await expect(commit.mock.results[0]?.value).resolves.toMatchObject({ ok: true });
-        expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+        expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(["assistant"]);
       } else {
         expect(lookup).toHaveBeenCalledOnce();
       }
@@ -1239,7 +1239,7 @@ it.each([false, true])(
     await run();
     await waitForGatewayRootWorkIdle({});
     expect(lookup).toHaveBeenCalledTimes(2);
-    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+    expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(["assistant"]);
     await expectOnlyNextQuestion();
   },
 );
@@ -1275,7 +1275,7 @@ it.each([
       });
     }
     const expectedPosts = uncertain ? 0 : 1;
-    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+    expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(["assistant"]);
     expect(enqueue).toHaveBeenCalledTimes(expectedPosts);
     await vi.waitFor(() =>
       expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
@@ -1286,7 +1286,7 @@ it.each([
     expect(conversation).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledOnce();
     expect(enqueue).toHaveBeenCalledTimes(expectedPosts);
-    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+    expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(["assistant"]);
   },
 );
 
@@ -1467,7 +1467,7 @@ it.each([
         expect(post).toHaveBeenCalledOnce();
         expect(batch).toHaveBeenCalledOnce();
         expect(sendText).toHaveBeenCalledOnce();
-        expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+        expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(["assistant"]);
         await expectQuotedRenewalWithNextQuestion();
         return;
       }
@@ -1673,7 +1673,7 @@ it.each([
       expect(state().lastFailureNotificationDeliveryError).toBeUndefined();
     }
     expect(receipt).toHaveBeenCalledTimes(attempts);
-    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+    expect(await shownNoticeRoles(SESSION, "save this automation's tools again")).toEqual(["assistant"]);
   },
 );
 
