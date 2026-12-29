@@ -916,7 +916,9 @@ function buildCodeModeExecSource(name: string, args: Record<string, unknown>, na
   ].join("\n");
 }
 
-export function extractScenarioPlannedTool(events: StreamEvent[]) {
+export function extractScenarioPlannedTool(
+  events: StreamEvent[],
+): ReturnType<typeof extractPlannedTool> & { wireName: string | undefined; execDigest?: string } {
   const { name: wireName, args: wireArgs, ...identity } = extractPlannedTool(events);
   const source =
     typeof wireArgs?.input === "string"
