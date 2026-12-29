@@ -23,7 +23,6 @@ import {
 import { projectOmlxModelDefaults } from "../../config/omlx-model-defaults.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ModelRegistry } from "../../llm/model-registry.js";
 import type { Api, Model } from "../../llm/types.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import {
@@ -34,10 +33,7 @@ import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.
 import { configuredModelKey } from "../configured-provider-model.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { mergeConfiguredRequestThinking } from "../model-catalog-metadata.js";
-import {
-  modelTransportRoutesMatch,
-  modelTransportRoutesPhysicallyMatch,
-} from "../model-compat-catalog.js";
+import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { normalizeStaticProviderModelId } from "../model-selection-normalize.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
@@ -289,7 +285,6 @@ export function applyConfiguredProviderOverrides(params: {
   manifestAlias: ManifestModelCatalogProviderAliasMetadata;
   providerMetadataOwners?: PluginMetadataSnapshotOwnerMaps;
   runtimeHooks?: ProviderRuntimeHooks;
-  modelRegistry?: Pick<ModelRegistry, "find">;
   preferDiscoveredModelMetadata?: boolean;
   preferDiscoveredTransport?: boolean;
   inlineRegistryModel?: ProviderRuntimeModel;
@@ -552,7 +547,7 @@ export function applyConfiguredProviderOverrides(params: {
     thinkingLevelMap: _discoveredMap,
     ...discoveredSizing
   } = discoveredModel ?? {};
-  let matchingDiscovery =
+  const matchingDiscovery =
     discoveredModel && modelTransportRoutesMatch(discoveredModel, resolvedTransport)
       ? discoveredModel
       : undefined;
@@ -578,36 +573,6 @@ export function applyConfiguredProviderOverrides(params: {
     const staticCatalogModel = configuredStaticCatalogModel ?? params.getStaticCatalogModel?.();
     if (staticCatalogModel && modelTransportRoutesMatch(staticCatalogModel, resolvedTransport)) {
       catalogModel = staticCatalogModel;
-      hasCatalogOwnedModel = true;
-    }
-  }
-  if (
-    configuredModel &&
-    params.preferDiscoveredModelMetadata &&
-    matchingDiscovery?.maxTokensSource === "configured" &&
-    (!catalogModel || !modelTransportRoutesMatch(catalogModel, resolvedTransport))
-  ) {
-    const routes = resolveProviderModelRoutes({ provider: params.provider, modelId, env: {} });
-    if (
-      routes?.kind === "routes" &&
-      routes.routes.some(
-        (route) =>
-          route.authRequirement === "subscription" &&
-          modelTransportRoutesPhysicallyMatch(route, resolvedTransport),
-      )
-    ) {
-      const registered = params.modelRegistry?.find(params.provider, modelId);
-      const donor =
-        registered &&
-        modelTransportRoutesMatch(registered, resolvedTransport, params.providerMetadataOwners)
-          ? registered
-          : undefined;
-      catalogModel = {
-        ...matchingDiscovery,
-        compat: { ...donor?.compat, ...metadataOverrideModel?.compat },
-        thinkingLevelMap: donor?.thinkingLevelMap,
-      };
-      matchingDiscovery = catalogModel;
       hasCatalogOwnedModel = true;
     }
   }

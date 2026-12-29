@@ -526,6 +526,7 @@ export function buildOpenAICodexProviderHooks(): Required<
       }
       let model = normalizeCodexTransport(ctx.model);
       if (
+        ctx.config?.models?.mode !== "replace" &&
         model.maxTokensSource === "configured" &&
         model.api === "openai-chatgpt-responses" &&
         isOpenAICodexBaseUrl(model.baseUrl) &&
