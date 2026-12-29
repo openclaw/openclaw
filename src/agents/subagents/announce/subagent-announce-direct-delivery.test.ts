@@ -674,6 +674,23 @@ it.each([
   expect(sendTyping).toHaveBeenCalledTimes(count);
   expect(clearTyping).toHaveBeenCalledOnce();
 });
+it.each([
+  { requester: "agent-created chat", key: "agent:main:dashboard:child-chat", channel: "webchat" },
+  { requester: "hidden child", key: "agent:main:subagent:child", channel: undefined },
+])(
+  "gives a private completion turn a reply channel only where someone reads: $requester",
+  async ({ key, channel }) => {
+    const fixture = setup("subagent_announce", key);
+    fixture.params.completionTarget = "parent";
+    fixture.params.requesterIsSubagent = true;
+    fixture.params.directOrigin = { channel: "webchat", to: key };
+    fixture.dispatchDone.resolve(response());
+
+    await fixture.startDelivery();
+
+    expect(fixture.dispatch.mock.calls[0]?.[1]).toMatchObject({ deliver: false, channel });
+  },
+);
 it("reports queue custody for a pending settle response without replay", async () => {
   const fixture = setup();
   fixture.dispatchDone.resolve({ status: "accepted", runId: "pending-requester" });
