@@ -389,9 +389,7 @@ function finalizeCatalogAvailability(
       directNames.has(entry.name) ||
       pinnedMcpAliases?.has(entry.name) === true ||
       (clientNames?.has(normalizeToolPolicyName(entry.name)) === true &&
-        (owner?.hasSessionToolListing
-          ? owner.displacedPluginNames?.has(entry.name) === true
-          : getPluginToolMeta(entry.tool)?.alwaysLoadedRank !== undefined));
+        owner?.displacedPluginNames?.has(entry.name) === true);
     if (
       entry.parameters !== entry.tool.parameters ||
       entry.description !== entry.tool.description ||
@@ -744,6 +742,11 @@ export function applyToolCatalogCompaction(
     catalogsTool,
     isVisibleCatalogTool: params.isVisibleCatalogTool,
   });
+  const directPlacement = (tool: AnyAgentTool, requested: boolean) =>
+    (requested && !catalogRef.hasSessionToolListing) ||
+    (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
+      !controlToolNames.has(tool.name) &&
+      (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name)));
   let pluginDefaults: ReadonlySet<string> | undefined;
   if (params.selectPluginTools && !catalogRef.hasSessionToolListing) {
     const marked = tools.filter((tool) => getPluginToolMeta(tool)?.alwaysLoadedRank !== undefined);
@@ -754,7 +757,7 @@ export function applyToolCatalogCompaction(
         : undefined;
       const direct = new Set<string>();
       const required = (tool: AnyAgentTool) =>
-        !catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name);
+        !catalogsTool(tool) || directPlacement(tool, isDirectVisible(tool));
       const project = catalogRef.resolvePluginNames?.(tools, required);
       const published = project?.(marked.filter((t) => !required(t)).map((t) => t.name));
       const eligible = marked.filter((tool) => {
@@ -807,11 +810,7 @@ export function applyToolCatalogCompaction(
     }
     if (catalogsTool(tool)) {
       const defaultDirect = isDirectVisible(tool) || pluginDefaults?.has(tool.name) === true;
-      const directVisible =
-        (defaultDirect && !catalogRef.hasSessionToolListing) ||
-        (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
-          !controlToolNames.has(tool.name) &&
-          (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name)));
+      const directVisible = directPlacement(tool, defaultDirect);
       const entry = toCatalogEntry(tool);
       if (entry.source !== "client" && toolHookContext) {
         entry.tool = bindHook(tool, Boolean(getAgentToolAvailabilityBinding(tool)));
