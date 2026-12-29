@@ -479,6 +479,7 @@ These limits are fixed and override role, database and DSN settings:
 | `statement_timeout`                                                     | 90 seconds |
 | `statement_timeout` for migrations, search rebuilds, ports and restores | 1 hour     |
 | Supported `tcp_keepalives_idle`/`_interval`/`_count`                    | 60s/30s/4  |
+| Extra wait for a statement still running in a worker                    | 5 minutes  |
 
 After a timeout, check server load, locks, network and storage before you retry.
 
