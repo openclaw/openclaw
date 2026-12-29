@@ -81,7 +81,17 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
         }
         if (name === "cutoff") {
           write(`agent:${options.agentId}:equal`, minimum);
-          write(`agent:${options.agentId}:next`, minimum + 1);
+          write(`agent:${options.agentId}:next`, minimum + 2);
+          writeSessionEntry(writer, `agent:${options.agentId}:cron:started`, {
+            sessionId: "started",
+            updatedAt: minimum - 2,
+            sessionStartedAt: plannedAt,
+          });
+          writeSessionEntry(writer, `agent:${options.agentId}:cron:active`, {
+            sessionId: "active",
+            updatedAt: minimum - 1,
+            lastInteractionAt: minimum + 1,
+          });
         }
         if (!isPostgresSqlConnection(writer.db)) {
           throw new Error("Expected PostgreSQL fixture");
@@ -94,6 +104,9 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
           expect(result.columns.map((column) => column.name)).toEqual([
             "session_key",
             "updated_at",
+            "last_activity_at",
+            "last_interaction_at",
+            "session_started_at",
           ]);
           pages.push(result.rows.map((row) => String(row.session_key)));
           return result;
@@ -116,7 +129,7 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
           queried.mockRestore();
         }
         const returned = pages.flat();
-        const candidates = protectedCount + (eligible ? 130 : name === "cutoff" ? 1 : 0);
+        const candidates = protectedCount + (eligible ? 130 : name === "cutoff" ? 3 : 0);
         expect(pages.length).toBeGreaterThan(0);
         expect(pages.length).toBeLessThanOrEqual(Math.ceil(candidates / 64) + 1);
         expect(pages.every((page) => page.length <= 64)).toBe(true);

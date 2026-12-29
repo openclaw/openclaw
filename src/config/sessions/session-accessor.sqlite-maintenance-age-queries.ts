@@ -18,16 +18,15 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
     getNodeSqliteKysely<Pick<DB, "session_nodes" | "session_canonical_validation_pending">>(
       database,
     );
+  const timestamps = [
+    "updated_at",
+    "last_activity_at",
+    "last_interaction_at",
+    "session_started_at",
+  ] as const;
   const projection = db
     .selectFrom("session_nodes")
-    .select([
-      "session_key",
-      "updated_at",
-      "archived_at",
-      "last_activity_at",
-      "last_interaction_at",
-      "session_started_at",
-    ]);
+    .select(["session_key", ...timestamps, "archived_at"]);
   type ActivityRow = InferResult<typeof projection>[number];
   const ordered = db
     .selectFrom(
@@ -91,20 +90,21 @@ export const readSessionMaintenanceAgeQueries = createSqliteQueryCache((database
     .whereRef("pending.session_key", "=", "age_rows.session_key")
     .where("archived_at", "is", null)
     .selectAll("age_rows");
-  type AgeRow = Pick<ActivityRow, "session_key" | "updated_at">;
+  type AgeRow = Omit<ActivityRow, "archived_at">;
   const pageSize = 64;
   const after = prepareSqliteQueryIterator<{ minimum: number; previous?: AgeRow }, AgeRow>(
     database,
     (parameter) => {
-      const query = ordered.select(["session_key", "updated_at"]).where(
-        "updated_at",
-        ">",
-        parameter(({ minimum }) => minimum),
-      );
+      const minimum = parameter((params) => params.minimum);
+      const query = ordered
+        .select(["session_key", ...timestamps])
+        .where((eb) => eb.or(timestamps.map((column) => eb(column, ">", minimum))));
       if (!postgres) {
         return query;
       }
-      const timestamp = parameter(({ minimum, previous }) => previous?.updated_at ?? minimum);
+      const timestamp = parameter(
+        ({ previous }) => previous?.updated_at ?? Number.MIN_SAFE_INTEGER,
+      );
       return query
         .where("updated_at", ">=", timestamp)
         .where((eb) =>

@@ -306,17 +306,11 @@ function nextEntryAgeAt(
     return Infinity;
   }
   const activityAt = getSessionMaintenanceActivityAt(entry);
-  let next = Infinity;
-  for (const [timestamp, age] of [
-    [entry?.updatedAt ?? 0, maintenance.pruneAfterMs],
-    [activityAt, isDashboardKey(key) ? maintenance.archiveDashboardAfterMs : null],
-    [activityAt, maintenance.preserveRecentMs],
-  ]) {
-    if (timestamp != null) {
-      next = Math.min(next, nextAgeAt(timestamp, age, now));
-    }
-  }
-  return next;
+  return Math.min(
+    nextAgeAt(activityAt, maintenance.pruneAfterMs, now),
+    nextAgeAt(activityAt, isDashboardKey(key) ? maintenance.archiveDashboardAfterMs : null, now),
+    nextAgeAt(activityAt, maintenance.preserveRecentMs, now),
+  );
 }
 
 function nextAgeAt(timestamp: number, age: number | null | undefined, plannedAt: number): number {
@@ -363,10 +357,13 @@ export function recordSessionEntryMaintenanceAgeFact(
     recheckAt: plannedAt + SESSION_ENTRY_MAINTENANCE_INTERVAL_MS,
   };
   const queries = readSessionMaintenanceAgeQueries(database.db);
-  if (maintenance.pruneAfterMs > 0) {
-    for (const row of queries.after(plannedAt - maintenance.pruneAfterMs - 1)) {
+  const pruneAge = maintenance.pruneAfterMs;
+  if (pruneAge > 0) {
+    for (const row of queries.after(plannedAt - pruneAge - 1)) {
       if (!shouldPreserveMaintenanceEntry({ key: row.session_key, entry: undefined })) {
-        next.at = row.updated_at + maintenance.pruneAfterMs + 1;
+        next.at = Math.min(next.at, nextAgeAt(readActivityAt(row), pruneAge, plannedAt));
+      }
+      if (row.updated_at + pruneAge + 1 >= next.at) {
         break;
       }
     }

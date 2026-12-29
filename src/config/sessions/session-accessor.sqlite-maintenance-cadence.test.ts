@@ -168,6 +168,35 @@ it("pins age eligibility across pages and immediately revisits the next due boun
   expect(loadSessionEntry({ storePath, sessionKey: key(64) })?.archiveReason).toBe("age-retention");
 });
 
+it("prunes a cron base session only after its last activity crosses the cutoff", async () => {
+  const now = Date.now();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(now);
+  const { database, options, storePath } = createStore(0);
+  const operation = await createPlanningOperation(options, { forceMaintenance: true });
+  const { maintenance } = operation.input;
+  const sessionKey = "agent:main:cron:daily";
+  const entry = {
+    sessionId: "daily",
+    updatedAt: now - 31 * DAY_MS,
+    sessionStartedAt: now - 30 * DAY_MS - 1,
+    lastActivityAt: now - 30 * DAY_MS,
+  };
+  ageFacts.recordSessionEntryMaintenanceAgeFact(database, maintenance, now);
+  writeSessionEntry(database, sessionKey, entry);
+  expect(ageFacts.readSessionEntryMaintenanceNextAgeAt(database, maintenance)).toBe(now + 1);
+  expect(reclaimSessionMaintenanceInTransaction(operation, {})).toMatchObject({
+    value: { entryRemovals: [] },
+    nextAt: now + 1,
+  });
+  expect(loadSessionEntry({ storePath, sessionKey })).toMatchObject(entry);
+
+  vi.setSystemTime(now + 1);
+  expect(reclaimSessionMaintenanceInTransaction(operation, {})).toMatchObject({
+    value: { entryRemovals: [{ sessionKey, maintenanceReason: "pruned" }] },
+  });
+});
+
 async function createPlanningOperation(
   options: ReturnType<typeof createStore>["options"],
   input: Partial<SessionEntryMaintenanceInput> = {},

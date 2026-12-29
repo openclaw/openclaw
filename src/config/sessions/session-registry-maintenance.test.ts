@@ -154,7 +154,7 @@ it("prunes bloated cron rows in bounded pages while preserving recent and runnin
 
 it("reports the next retention deadline and goes dormant after the final removal", async () => {
   const now = Date.now();
-  const { scope, read } = await cronCase("deadline-recent", { updatedAt: now });
+  const { scope, read } = await cronCase("deadline-recent", { lastActivityAt: now });
   const children = vi.spyOn(childRead, "listSessionChildEntriesReadOnly");
   for (const apply of [false, true]) {
     expect((await maintain(scope.storePath, { apply })).nextSweepAtMs).toBe(now + 7 * DAY_MS + 1);
