@@ -111,47 +111,38 @@ function runHotpathCandidate({
   candidateVersion?: string;
 }) {
   const root = mkTempRoot();
-  // Replay the scripts and package settings in the order Docker received them.
-  // Mounted sources have their own outer tests and use synthetic registry inputs here.
+  // Replay both container inputs in order. Mounted packages have separate dispatch
+  // tests, so only their source kind and sealed registry are simulated here.
   const { installBody, suiteBody, installSource, requested, kind } =
-    sourceKind === "npm-package" && !candidateVersion
-      ? captureNpmDispatch(packageSpec)
-      : {
-          installBody: script,
-          suiteBody: script,
-          installSource: packageSpec,
-          requested: packageSpec,
-          kind: sourceKind,
-        };
+    captureNpmDispatch(packageSpec);
   expect(requested).toBe(packageSpec);
-  expect(kind).toBe(sourceKind);
-  const installStart = installBody.indexOf('npm_install_timeout="');
-  const install = installBody.slice(installStart).split("\nEOF")[0]!;
-  const installSourceLine = installBody
-    .split("\n")
-    .find((line) => line.startsWith("install_source="));
-  assert(installSourceLine);
-  const manifest = suiteBody
-    .slice(
-      suiteBody.indexOf("export OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION="),
-      suiteBody.indexOf('\nsut_command="/npm-global/bin/openclaw"'),
-    )
-    .replace('"/npm-global/', 'process.env.FIXTURE_ROOT + "/');
-  const smoke = suiteBody.slice(
-    suiteBody.indexOf('test -x "$sut_command"'),
-    suiteBody.indexOf("\nmkdir -p /app/node_modules"),
+  expect(kind).toBe("npm-package");
+  // The consent helper checks its direct invocation path, so a symlink to it
+  // would silently suppress the capabilities flag.
+  const compat = "scripts/e2e/lib/package-compat.mjs";
+  writeFixture(root, compat, readFileSync(path.join(repoRoot, compat), "utf8"));
+  symlinkSync(path.join(repoRoot, "scripts/lib"), path.join(root, "scripts/lib"), "dir");
+  writeFixture(
+    root,
+    "scripts/e2e/lib/prepublish-plugin-registry.sh",
+    "openclaw_prepublish_plugin_registry_start() { :; }",
   );
-  writeFixture(root, "lib/node_modules/openclaw/package.json", { version: installedVersion });
+  writeFixture(root, "npm-global/lib/node_modules/openclaw/package.json", {
+    version: installedVersion,
+  });
+  mkdirSync(path.join(root, "npm-global/bin"));
   writeFileSync(path.join(root, "argv.log"), "");
-  const hotpath = suiteBody
-    .slice(
-      suiteBody.indexOf('if [ "${OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH:-0}" != "1" ]'),
-      suiteBody.indexOf('\nexport OPENCLAW_NPM_TELEGRAM_SUT_COMMAND="$sut_command"'),
-    )
-    .replaceAll('"/tmp/openclaw-npm-telegram-', '"$FIXTURE_ROOT/openclaw-npm-telegram-')
-    .replaceAll(">/tmp/openclaw-npm-telegram-", '>"$FIXTURE_ROOT"/openclaw-npm-telegram-');
+
+  function inFixture(body: string) {
+    return body
+      .replaceAll("/npm-global", "./npm-global")
+      .replaceAll("/tmp/openclaw-npm-telegram-", "./openclaw-npm-telegram-")
+      .replaceAll("/trusted-harness/", "./trusted-harness/")
+      .replaceAll("/app", "./app");
+  }
+  const suite = inFixture(suiteBody).replace("ln -sfnT", "ln -sfn");
   writeFileSync(
-    path.join(root, "openclaw"),
+    path.join(root, "npm-global/bin/openclaw"),
     `#!/usr/bin/env bash
 if [[ "$0" == */npm ]]; then set -- npm "$@"; fi
 { printf '%s\\0' "$@"; printf '\\n'; } >> "$ARGV_LOG"
@@ -161,41 +152,33 @@ fi
 `,
     { mode: 0o755 },
   );
-  symlinkSync("openclaw", path.join(root, "npm"));
+  symlinkSync("openclaw", path.join(root, "npm-global/bin/npm"));
   const result = spawnSync(
     "bash",
     [
       "-c",
       `set -Eeuo pipefail
-source scripts/lib/openclaw-e2e-instance.sh
-openclaw_e2e_run_command() { "$@"; }
-export PATH="$FIXTURE_ROOT:$PATH"
 (
-  ${installSourceLine}
-  OPENCLAW_E2E_NPM_INSTALL_TIMEOUT=0
-  OPENCLAW_NPM_TELEGRAM_INSTALL_PUBLISHED_BASELINE=0
-  ${install}
+${inFixture(installBody)}
 )
-${manifest}
-runtime_home="$FIXTURE_ROOT/runtime"
-mkdir -p "$runtime_home"
-sut_command="$FIXTURE_ROOT/openclaw"
-${smoke}
-${hotpath}`,
+tsx() { test "$1" = scripts/e2e/npm-telegram-live-runner.ts; }
+${suite}`,
     ],
     {
-      cwd: path.resolve(TEST_DIR, "../.."),
+      cwd: root,
       encoding: "utf8",
       env: {
-        ...process.env,
+        PATH: path.join(root, "npm-global/bin") + path.delimiter + process.env.PATH,
         ARGV_LOG: path.join(root, "argv.log"),
         CONSENT_SUPPORTED: consentSupported ? "1" : "0",
-        FIXTURE_ROOT: root,
-        OPENAI_API_KEY: "",
+        OPENCLAW_E2E_NPM_INSTALL_TIMEOUT: "0",
+        OPENCLAW_E2E_COMMAND_TIMEOUT: "0",
+        OPENCLAW_DOCKER_E2E_SELECTED_SHA: "fixture",
+        OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: "fixture",
         OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH: skipHotpath ? "1" : "0",
         OPENCLAW_NPM_TELEGRAM_INSTALL_SOURCE: installSource,
         OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC: requested,
-        OPENCLAW_QA_PACKAGE_SOURCE_KIND: kind,
+        OPENCLAW_QA_PACKAGE_SOURCE_KIND: sourceKind,
         OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: candidateVersion ? root : "",
         OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: candidateVersion ?? "",
       },
