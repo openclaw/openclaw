@@ -31,8 +31,10 @@ import {
   canAccessOperatorApproval,
   canReviewOperatorApproval,
 } from "./operator-approval-authorization.js";
-import { listRemoteApprovalsOf } from "./operator-approval-requester-access.js";
-import { hasRemoteApprovalRequester } from "./operator-approval-requester.js";
+import {
+  isRemoteApprovalRequester,
+  listRemoteApprovalsOf,
+} from "./operator-approval-requester-access.js";
 import {
   matchesOperatorApprovalReviewerBinding,
   type OperatorApprovalExecSelection,
@@ -143,11 +145,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
                 client,
                 projection: params.getSessionRowProjection?.(),
               }),
-            }) &&
-            canAccessOperatorApproval({
-              client,
-              binding: record,
-            })),
+            }) && canAccessOperatorApproval({ client, binding: record })),
       );
   };
 
@@ -208,8 +206,12 @@ export function createOperatorApprovalSessionEventRuntime(params: {
         (scope.execApprovalSelection?.include.includes(event.record.id) ||
           scope.execApprovalSelection?.exclude.includes(event.record.id) ||
           scope.reviewerDeviceId === undefined ||
-          hasRemoteApprovalRequester(event.record.id) ||
-          matchesOperatorApprovalReviewerBinding(event.record, scope.reviewerDeviceId))
+          matchesOperatorApprovalReviewerBinding(event.record, scope.reviewerDeviceId) ||
+          [...params.clients].some(
+            (client) =>
+              client.connect.device?.id?.trim() === scope.reviewerDeviceId &&
+              isRemoteApprovalRequester(event.record.id, client),
+          ))
       ) {
         scope.revision += 1;
         scope.preparation = undefined;

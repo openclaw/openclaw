@@ -23,6 +23,11 @@ import * as stateWorkerStore from "../state/openclaw-state-worker-store.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { ExecApprovalManager, type ExecApprovalRecord } from "./exec-approval-manager.js";
 import { installTestApprovalClock } from "./exec-approval-manager.test-support.js";
+import { guardBrowserChannel } from "./openclaw-id/tunnel-principal.js";
+import {
+  acceptRemoteApprovalRequester,
+  bindRemoteApprovalRequester,
+} from "./operator-approval-requester.js";
 import { deviceDecision } from "./operator-approval-resolution.test-support.js";
 import { createOperatorApprovalSessionEventRuntime } from "./operator-approval-session-events.js";
 import {
@@ -40,6 +45,7 @@ import {
 import * as operatorApprovalStore from "./operator-approval-store.js";
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
 import { createSessionMessageSubscriberRegistry } from "./server-chat-state.js";
+import { dispatchProfile } from "./server/client-fixtures.test-support.js";
 
 const SIBLING_SESSION_KEY = "agent:main:parent:sibling";
 const tempDirs: string[] = [];
@@ -555,6 +561,48 @@ describe("operator approval session events", () => {
       await preparation;
       delayedReply.mockRestore();
     }
+  });
+
+  it("restarts only the same person's replay when an approval is handed over", async () => {
+    const databaseOptions = createDatabaseOptions();
+    const authority = { v: 2 as const, clawId: "claw", generation: "g1", grantId: "grant" };
+    const principal = {
+      kind: "member" as const,
+      peerKey: `iroh:${"ab".repeat(32)}`,
+      accountId: "alice",
+      role: "viewer" as const,
+      authority,
+    };
+    guardBrowserChannel(principal, () => true);
+    const phone = Object.assign(createReviewer("phone", "phone-device"), {
+      preparedSessionProfile: { profileId: "alice", aliases: new Set(["alice"]), role: null },
+      authenticatedUserProfile: dispatchProfile("alice"),
+      internal: { authenticatedOperator: true, openclawIdPrincipal: principal },
+    });
+    phone.connect.role = "operator";
+    const unrelated = createReviewer();
+    const { runtime } = createRuntime({ clients: [phone, unrelated], now: () => 5_000 });
+    const phoneReplay = await runtime.replay(SOURCE_SESSION_KEY, phone);
+    const unrelatedReplay = await runtime.replay(SOURCE_SESSION_KEY, unrelated);
+    const record = await insertPendingApproval({
+      databaseOptions,
+      id: "handed-over",
+      reviewerDeviceIds: ["removed-laptop"],
+    });
+    const raised = {
+      id: record.id,
+      expiresAtMs: Date.now() + 60_000,
+      approvalReviewerDeviceIds: ["removed-laptop"],
+    };
+    bindRemoteApprovalRequester(raised, {
+      profileId: "alice",
+      openclawIdPrincipal: principal,
+      openclawIdDeviceId: "removed-laptop",
+    });
+    acceptRemoteApprovalRequester(raised);
+    runtime.publish({ phase: "pending", record });
+    expect(phoneReplay.isCurrent()).toBe(false);
+    expect(unrelatedReplay.isCurrent()).toBe(true);
   });
 
   it("publishes committed expiry to ancestor recipients", async () => {

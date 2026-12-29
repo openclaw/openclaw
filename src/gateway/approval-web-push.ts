@@ -29,7 +29,7 @@ import {
   renderNotificationCopy,
   type NotificationIntent,
 } from "./notification-intent.js";
-import { canReviewOperatorApproval } from "./operator-approval-authorization.js";
+import { canAccessOperatorApproval } from "./operator-approval-authorization.js";
 import { getOperatorApprovalDetailed } from "./operator-approval-store.js";
 import {
   canAccessApprovalSession,
@@ -300,7 +300,10 @@ export function createApprovalWebPushDelivery(params: {
                 })
               : Boolean(
                   durableRecord &&
-                  canReviewOperatorApproval(client) &&
+                  canAccessOperatorApproval({
+                    client,
+                    binding: { reviewerDeviceIds: durableRecord.reviewerDeviceIds },
+                  }) &&
                   canAccessApprovalSession({
                     cfg,
                     client,

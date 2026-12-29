@@ -56,10 +56,6 @@ export function acceptRemoteApprovalRequester(record: ApprovalRecord): void {
   }
 }
 
-export function hasRemoteApprovalRequester(approvalId: string): boolean {
-  return remoteRequesters.has(approvalId);
-}
-
 export function readRemoteApprovalRequester(approvalId: string) {
   return remoteRequesters.get(approvalId);
 }
