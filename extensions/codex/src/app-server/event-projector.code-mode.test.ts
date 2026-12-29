@@ -278,6 +278,66 @@ describe("Codex Code Mode transcript projection", () => {
     ).toBe(false);
   });
 
+  it.each(["completed", "failed"] as const)(
+    "settles a yielded standalone Exec notice under its original ID when Wait %ss",
+    async (status) => {
+      const onToolResult = vi.fn();
+      const projector = await createProjector({
+        ...(await createParams()),
+        messageChannel: "matrix",
+        verboseLevel: "on",
+        groupedToolProgress: true,
+        onToolResult,
+      });
+      const yielded = [
+        {
+          type: "input_text",
+          text: "Script running with cell ID 7\nWall time 10.0 seconds\nOutput:\n",
+        },
+      ];
+      await raw(projector, {
+        type: "custom_tool_call",
+        call_id: "call_yield",
+        name: "exec",
+        input: "text(0)",
+      });
+      await raw(projector, {
+        type: "custom_tool_call_output",
+        call_id: "call_yield",
+        output: yielded,
+      });
+      expect(
+        onToolResult.mock.calls.map(([p]) => [
+          p.channelData?.openclawToolProgressId,
+          p.channelData?.openclawToolActivity?.outcome,
+        ]),
+      ).toEqual([["tool:call_yield", "running"]]);
+      await raw(projector, {
+        type: "function_call",
+        call_id: "call_wait",
+        name: "wait",
+        arguments: JSON.stringify({ cell_id: "7" }),
+      });
+      await raw(projector, {
+        type: "function_call_output",
+        call_id: "call_wait",
+        output: cellOutput(status),
+      });
+      expect(
+        onToolResult.mock.calls.map(([p]) => [
+          p.channelData?.openclawToolProgressId,
+          p.channelData?.openclawToolActivity?.outcome,
+        ]),
+      ).toEqual([
+        ["tool:call_yield", "running"],
+        ["tool:call_yield", status === "failed" ? "failed" : "done"],
+      ]);
+      expect(fixture.result(projector).messagesSnapshot).toContainEqual(
+        expect.objectContaining({ role: "toolResult", toolCallId: "call_wait" }),
+      );
+    },
+  );
+
   it("reports standalone Code Mode cells while they run before any result arrives", async () => {
     const onToolResult = vi.fn();
     const projector = await createProjector({

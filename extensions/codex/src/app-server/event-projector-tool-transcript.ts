@@ -419,12 +419,15 @@ export class CodexToolTranscriptProjection {
         if (commandWorkspaceRejected) {
           this.progress.recordToolFailure(callId, name);
         }
+        const yieldedExecEnvelope = rawCall.name === "exec" && Boolean(yieldedCell);
+        const isError = commandWorkspaceRejected || execution?.[1]?.toLowerCase() === "failed";
         this.recordToolCall({
           ...rawCall,
           name,
           arguments: args,
           codeModeWrapper: codeModeWrapperKind(name, responseText, execution),
           ...(waitOwnerCellId ? { codeModeWrapperOwnerId: waitOwnerCellId } : {}),
+          ...(waitOwnerCellId ? { hideFromChannelProgress: true } : {}),
         });
         this.recordToolResult({
           id: callId,
@@ -432,9 +435,20 @@ export class CodexToolTranscriptProjection {
           text,
           codeModeWrapper: codeModeWrapperKind(name, responseText, execution),
           ...(waitOwnerCellId ? { codeModeWrapperOwnerId: waitOwnerCellId } : {}),
-          isError: commandWorkspaceRejected || execution?.[1]?.toLowerCase() === "failed",
+          ...(waitOwnerCellId ? { hideFromChannelProgress: true } : {}),
+          ...(yieldedExecEnvelope ? { yieldedWhileRunning: true } : {}),
+          isError,
           ...(!execution && !commandWorkspaceRejected ? { outcomeUnknown: true } : {}),
         });
+        if (waitOwnerCellId && !yieldedCell) {
+          this.progress.recordTranscriptResult({
+            id: waitOwnerCellId,
+            name: this.callsById.get(waitOwnerCellId)?.name ?? "exec",
+            text: undefined,
+            isError,
+            ...(execution ? {} : { outcomeUnknown: true }),
+          });
+        }
       } else if (
         this.callsById.get(callId)?.name === "apply_patch" &&
         NATIVE_PATCH_REJECTION_RE.test(text)

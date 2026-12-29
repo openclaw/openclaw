@@ -87,6 +87,8 @@ export type ToolTranscriptResultInput = {
   text?: string;
   isError: boolean;
   outcomeUnknown?: true;
+  hideFromChannelProgress?: true;
+  yieldedWhileRunning?: true;
   captureTruncated?: true;
   details?: unknown;
   resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
@@ -588,6 +590,9 @@ export class CodexToolProgressProjection {
   }
 
   recordTranscriptResult(params: ToolTranscriptResultInput): void {
+    if (params.hideFromChannelProgress) {
+      return;
+    }
     if (this.params.groupedToolProgress && this.deferredGroupedCodeModeIds.delete(params.id)) {
       if (this.groupedWrapperChildIds.has(params.codeModeWrapperOwnerId ?? params.id)) {
         if (params.codeModeWrapper === "empty") {
@@ -614,6 +619,10 @@ export class CodexToolProgressProjection {
       });
     }
     const wrapper = this.groupedWrapperIds.delete(params.id);
+    if (params.yieldedWhileRunning && !wrapper) {
+      // A yielded cell keeps its original notice running until the owning Wait settles it.
+      return;
+    }
     if (!wrapper && !this.transcriptProgressCallIds.has(params.id)) {
       this.emitTranscriptToolCallProgress({ id: params.id, name: params.name, arguments: {} });
     }
