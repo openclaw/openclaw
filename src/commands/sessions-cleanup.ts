@@ -30,7 +30,7 @@ import {
   formatSessionFlagsCell,
   formatSessionKeyCell,
   formatSessionModelCell,
-  resolveSessionAgentId,
+  resolveSessionRowAgentId,
   toSessionDisplayRows,
 } from "./sessions-table.js";
 
@@ -283,7 +283,7 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
                 cfg,
                 row,
                 undefined,
-                resolveSessionAgentId(row.key, storeSummary.agentId),
+                resolveSessionRowAgentId(row.key, storeSummary.agentId),
               )?.model,
               rich,
             ),

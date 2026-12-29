@@ -50,7 +50,7 @@ import {
   formatSessionFlagsCell,
   formatSessionKeyCell,
   formatSessionModelCell,
-  resolveSessionAgentId,
+  resolveSessionRowAgentId,
   toSessionDisplayRow,
 } from "./sessions-table.js";
 
@@ -240,7 +240,7 @@ export async function sessionsCommand(
       writeRuntimeJson(runtime, {
         ...jsonMetadata(),
         sessions: selected.map(({ agentId, sessionKey, entry }) => ({
-          agentId: resolveSessionAgentId(sessionKey, agentId),
+          agentId: resolveSessionRowAgentId(sessionKey, agentId),
           key: sessionKey,
           status: entry.status,
         })),
@@ -261,7 +261,7 @@ export async function sessionsCommand(
   const classifyCliProvider = prepareCliProviderClassifier(cfg);
   const sessionEntries = selected.map(({ agentId: storeAgentId, entry, sessionKey }) => {
     const row = toSessionDisplayRow(sessionKey, entry);
-    const agentId = resolveSessionAgentId(row.key, storeAgentId);
+    const agentId = resolveSessionRowAgentId(row.key, storeAgentId);
     const acpSessionKey = resolveStoredSessionKeyForAgentStore({
       cfg,
       agentId,

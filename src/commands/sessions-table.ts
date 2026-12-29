@@ -7,7 +7,7 @@ import { resolveSessionCreatorActor } from "../config/sessions/session-entry-pro
 import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 
-export function resolveSessionAgentId(sessionKey: string, storeAgentId: string): string {
+export function resolveSessionRowAgentId(sessionKey: string, storeAgentId: string): string {
   return parseAgentSessionKey(sessionKey)?.agentId ?? storeAgentId;
 }
 
