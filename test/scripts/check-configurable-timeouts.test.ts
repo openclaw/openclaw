@@ -1820,7 +1820,7 @@ it("reads the actual positive duration operand of shell timeout", async () => {
   ]);
 });
 
-it("compares proven shell deadlines by operation and duration and keeps unparsed PowerShell advisory", async () => {
+it("compares shell deadlines independently and blocks direct PowerShell download deadlines", async () => {
   const { root, write, git } = timeoutFixture();
   const run = (duration: string) => `timeout ${duration} worker`;
   const cases = [
@@ -1911,6 +1911,67 @@ it("compares proven shell deadlines by operation and duration and keeps unparsed
     ["scripts/glob.sh", "timeout 60 './jobs/*'", "timeout 1m ./jobs/*", ["1 fixed timeout 1m"]],
     ["scripts/nested.sh", "timeout 120 timeout 60 fetch", "timeout 2m timeout 1m fetch"],
     [
+      "scripts/configured-inner.sh",
+      "timeout 120 timeout -s TERM 60 fetch",
+      'timeout 2m timeout -s TERM "$configured" fetch',
+    ],
+    ["scripts/disabled-inner.sh", "timeout 120 timeout 60 fetch", "timeout 120 timeout 0s fetch"],
+    ["scripts/removed-inner.sh", "timeout 120 timeout 60 fetch", "timeout 120 fetch"],
+    [
+      "scripts/added-inner.sh",
+      "timeout 120 fetch",
+      "timeout 120 timeout 60 fetch",
+      ["1 fixed timeout 60"],
+    ],
+    [
+      "scripts/changed-inner.sh",
+      "timeout 120 timeout 60 fetch",
+      "timeout 120 timeout 90 fetch",
+      ["1 fixed timeout 90"],
+    ],
+    [
+      "scripts/changed-outer.sh",
+      "timeout 120 timeout 60 fetch",
+      "timeout 90 timeout 60 fetch",
+      ["1 fixed timeout 90"],
+    ],
+    [
+      "scripts/reordered-nested.sh",
+      "timeout 120 timeout 60 fetch\ntimeout 90 timeout 30 build",
+      'timeout 90 timeout 0 build\ntimeout 120 timeout "$configured" fetch',
+    ],
+    ["scripts/wrapper-options.sh", "timeout -v -- 60 fetch", "timeout 1m fetch"],
+    [
+      "scripts/invalid-inner.sh",
+      "timeout 120 timeout not-a-duration fetch",
+      "timeout 2m fetch",
+      ["1 fixed timeout 2m"],
+    ],
+    [
+      "scripts/nested-wrapper.sh",
+      "timeout 120 /opt/one/timeout 60 fetch",
+      "timeout 2m /opt/two/timeout 1m fetch",
+      ["1 fixed timeout 1m"],
+    ],
+    [
+      "scripts/nested-operation.sh",
+      "timeout 120 timeout 60 fetch arg",
+      "timeout 2m timeout 1m fetch new-arg",
+      ["1 fixed timeout 2m", "1 fixed timeout 1m"],
+    ],
+    [
+      "scripts/nested-dispatch.sh",
+      "timeout 120 timeout 60 env MODE=one fetch",
+      "timeout 2m timeout 1m env MODE=two fetch",
+      ["1 fixed timeout 2m", "1 fixed timeout 1m"],
+    ],
+    [
+      "scripts/nested-data.sh",
+      "timeout 120 echo timeout 60 fetch",
+      "timeout 2m echo timeout 1m fetch",
+      ["1 fixed timeout 2m"],
+    ],
+    [
       "scripts/duration-data.sh",
       "timeout 60 printf '%s' 60s",
       "timeout 1m printf '%s' 1m",
@@ -1941,6 +2002,29 @@ it("compares proven shell deadlines by operation and duration and keeps unparsed
       ["2 fixed timeout 1m", "3 fixed timeout 1m"],
     ],
     [
+      "scripts/continued.ps1",
+      "",
+      [
+        "Invoke-RestMethod -Uri https://example.test/a?b=c `",
+        "  -TimeoutSec 50",
+        "Write-Output `",
+        "  Invoke-RestMethod -TimeoutSec 51",
+        "$sample = {",
+        "  @'",
+        "}",
+        "'@",
+        "  Invoke-RestMethod -TimeoutSec 52",
+        "}",
+      ].join("\r\n"),
+      ["2 fixed -TimeoutSec 50"],
+      ["4 fixed -TimeoutSec 51", "9 fixed -TimeoutSec 52"],
+    ],
+    [
+      "scripts/case.ps1",
+      "$reply = Invoke-RestMethod -Uri $uri -TimeoutSec 36",
+      "$reply = INVOKE-RESTMETHOD -Uri $uri -timeoutsec 36",
+    ],
+    [
       "scripts/install.ps1",
       "",
       [
@@ -1954,15 +2038,52 @@ it("compares proven shell deadlines by operation and duration and keeps unparsed
         'Write-Host "Sample: -TimeoutSec 32" # -TimeoutSec 33',
         "Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $OutFile -TimeoutSec 34",
         "# Example: -TimeoutSec 35",
+        '    $index = iNvoKe-ReSTMethod -Uri "https://example.test/index" -tImeOuTSEc 36',
+        "    invoke-webrequest -TIMEOUTSEC 37",
+        "Invoke-RestMethod -Uri $Uri -TimeoutSec $configured",
+        "Invoke-WebRequest -Body 'sample -TimeoutSec 38' -TimeoutSec 39 # -TimeoutSec 40",
+        "Write-Output Invoke-RestMethod -TimeoutSec 41",
+        "$constructed = 'Invoke-RestMethod'; & $constructed -TimeoutSec 42",
+        '$description = "Invoke-WebRequest -TimeoutSec 43"',
+        "$usage = @'",
+        "Invoke-RestMethod -TimeoutSec 44",
+        "'@",
+        "<#",
+        "Invoke-WebRequest -TimeoutSec 45",
+        "#>",
+        "$call = {",
+        "  Invoke-RestMethod -TimeoutSec 46",
+        "}",
+        "Invoke-RestMethod --% -TimeoutSec 47",
+        "Invoke-WebRequest @requestTimeouts",
+        "function Save-InstallerDownload {",
+        "  if ($download) {",
+        "    Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $OutFile -TimeoutSec 48",
+        "  }",
+        "}",
       ].join("\n"),
-      [],
+      [
+        "9 fixed -TimeoutSec 34",
+        "11 fixed -tImeOuTSEc 36",
+        "12 fixed -TIMEOUTSEC 37",
+        "14 fixed -TimeoutSec 39",
+        "31 fixed -TimeoutSec 48",
+      ],
       [
         "3 fixed -TimeoutSec 31",
         "7 fixed -TimeoutSec 30",
         "8 fixed -TimeoutSec 32",
         "8 fixed -TimeoutSec 33",
-        "9 fixed -TimeoutSec 34",
         "10 fixed -TimeoutSec 35",
+        "14 fixed -TimeoutSec 38",
+        "14 fixed -TimeoutSec 40",
+        "15 fixed -TimeoutSec 41",
+        "16 fixed -TimeoutSec 42",
+        "17 fixed -TimeoutSec 43",
+        "19 fixed -TimeoutSec 44",
+        "22 fixed -TimeoutSec 45",
+        "25 fixed -TimeoutSec 46",
+        "27 fixed -TimeoutSec 47",
       ],
     ],
   ] as const;
@@ -1979,8 +2100,10 @@ it("compares proven shell deadlines by operation and duration and keeps unparsed
   git("add", ".");
   git("commit", "-m", "head");
   const warnings: string[] = [];
-  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD^"], (hit) =>
-    warnings.push(hit),
+  const findings = await findNewFixedTimeouts(
+    root,
+    ["--base", "HEAD^", "--no-merge-base", "--staged"],
+    (hit) => warnings.push(hit),
   );
   for (const row of cases) {
     const file = row[0];

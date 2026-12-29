@@ -793,12 +793,14 @@ type ShellWord = {
   start: number;
   concatenated?: boolean;
   node?: ShellNode;
-  seconds?: string;
 };
 
 function shellOperationWord(node: ShellNode): string | [string] {
   const text = node.text;
   if (!node.hasError) {
+    if (node.type === "command_name" && node.firstNamedChild) {
+      return shellOperationWord(node.firstNamedChild);
+    }
     if (node.type === "raw_string") {
       return text.slice(1, -1);
     }
@@ -934,9 +936,6 @@ function shellDuration(literal: string) {
   }
   const [whole, fraction = ""] = match[1]!.split(".");
   const scaled = BigInt(whole! + fraction) * (shellUnitSeconds.get(match[2]!) ?? 1n);
-  if (scaled === 0n) {
-    return undefined;
-  }
   const digits = scaled.toString().padStart(fraction.length + 1, "0");
   const point = digits.length - fraction.length;
   const decimal = digits.slice(point).replace(/0+$/u, "");
@@ -946,10 +945,12 @@ function shellDuration(literal: string) {
 type ShellDuration = NonNullable<ReturnType<typeof shellDuration>>;
 type ShellArguments = Map<number, (ShellDuration & { operation: string }) | undefined>;
 
-function shellOperation(words: ShellWord[]) {
-  const argv = words.map(({ value, node, seconds }) =>
-    seconds ? { seconds } : node ? shellOperationWord(node) : value,
-  );
+function shellWordIdentity({ value, node }: ShellWord) {
+  return node ? shellOperationWord(node) : value;
+}
+
+function shellOperation(owner: ShellWord, command: ShellWord[]) {
+  const argv = [shellWordIdentity(owner), ...command.map(shellWordIdentity)];
   return createHash("sha256").update(JSON.stringify(argv)).digest("hex");
 }
 
@@ -995,7 +996,13 @@ async function shellScanner(resources: DisposableStack) {
   return function argumentsIn(text: string, argv?: ShellWord[], pathOnly = false): ShellArguments {
     const argumentsAt: ShellArguments = new Map();
     for (const words of argv ? [[...argv]] : commandsIn(text)) {
-      const deadlines: { at: number; duration: ShellDuration; command: ShellWord[] }[] = [];
+      const deadlines: {
+        at: number;
+        duration: ShellDuration;
+        owner: ShellWord;
+        command: ShellWord[];
+      }[] = [];
+      const timeoutOperands = new Set<ShellWord>();
       let restricted = pathOnly;
       let commandBuiltin = false;
       let wrapper = true;
@@ -1026,10 +1033,24 @@ async function shellScanner(resources: DisposableStack) {
               }
               continue;
             }
-            const duration = words[index + 1] && shellDuration(value);
-            if (duration) {
-              words[index]!.seconds = duration.seconds;
-              deadlines.push({ at: durationAt, duration, command: words.slice(index + 1) });
+            if (words[index + 1]) {
+              const owner = words[durationAt]!;
+              const duration = shellDuration(value);
+              const configured =
+                value.startsWith("$") && typeof shellWordIdentity(words[index]!) !== "string";
+              if ((duration || configured) && typeof shellWordIdentity(owner) === "string") {
+                for (const word of words.slice(durationAt, index + 1)) {
+                  timeoutOperands.add(word);
+                }
+              }
+              if (duration && duration.seconds !== "0") {
+                deadlines.push({
+                  at: owner.start + owner.value.lastIndexOf("/") + 1,
+                  duration,
+                  owner,
+                  command: words.slice(index + 1),
+                });
+              }
             }
             durationAt = undefined;
             continue;
@@ -1065,7 +1086,7 @@ async function shellScanner(resources: DisposableStack) {
             break;
           }
           if (executable === "timeout") {
-            durationAt = start + value.length - executable.length;
+            durationAt = index;
             endOptions = false;
             wrapperOption = undefined;
             continue;
@@ -1093,8 +1114,14 @@ async function shellScanner(resources: DisposableStack) {
           operand = takesValue?.test(value) ?? /^--[^=]+$/u.test(value);
         }
       }
-      for (const { at, duration, command } of deadlines) {
-        argumentsAt.set(at, { ...duration, operation: shellOperation(command) });
+      for (const { at, duration, owner, command } of deadlines) {
+        argumentsAt.set(at, {
+          ...duration,
+          operation: shellOperation(
+            owner,
+            command.filter((word) => !timeoutOperands.has(word)),
+          ),
+        });
       }
     }
     return argumentsAt;
@@ -1225,8 +1252,67 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
   return offsets;
 }
 
+async function powerShellDownloadArguments(text: string) {
+  const { getSingletonHighlighter } = await import("shiki");
+  const grammar = (await getSingletonHighlighter({ langs: ["powershell"] })).getLanguage(
+    "powershell",
+  );
+  const offsets = new Map<number, string>();
+  const blocks: boolean[] = [];
+  let state: ReturnType<typeof grammar.tokenizeLine>["ruleStack"] | null = null;
+  let code = "";
+  for (const physical of text.split("\n")) {
+    const line = physical.endsWith("\r") ? physical.slice(0, -1) : physical;
+    const tokens = grammar.tokenizeLine(line, state);
+    state = tokens.ruleStack;
+    let continued = false;
+    for (const { startIndex, endIndex, scopes } of tokens.tokens) {
+      const value = line.slice(startIndex, endIndex);
+      const role = scopes.at(-1);
+      const brace = scopes.at(-2) === "meta.scriptblock.powershell";
+      if (brace && role === "punctuation.section.braces.begin.powershell") {
+        const statement =
+          /^\s*(?:\}\s*)?(?:function\s+[\w:-]+|(?:if|elseif|while|for|foreach|switch)\s*\([^{}]*\)|else|do|try|catch|finally)\s*$/iu;
+        blocks.push((blocks.at(-1) ?? true) && statement.test(line.slice(0, startIndex)));
+      }
+      const mask =
+        blocks.at(-1) === false ||
+        scopes.some((scope) => /^(?:comment\.|meta\.(?:group|hashtable)\.)/u.test(scope))
+          ? "#"
+          : scopes.some((scope) => scope.startsWith("string."))
+            ? "~"
+            : undefined;
+      if (
+        !mask &&
+        role === "keyword.operator.other.powershell" &&
+        value === "`" &&
+        endIndex === line.length
+      ) {
+        continued = true;
+        code += " ";
+      } else {
+        code += mask ? mask.repeat(value.length) : value;
+      }
+      if (brace && role === "punctuation.section.braces.end.powershell") {
+        blocks.pop();
+      }
+    }
+    code += " ".repeat(physical.length - line.length) + (continued ? " " : "\n");
+  }
+  for (const call of code.matchAll(
+    /^([ \t]*(?:\$\w+[ \t]*=[ \t]*)?(Invoke-(?:WebRequest|RestMethod))(?:[ \t]+(?!--(?=[ \t]|$))[-\w$:/\\.~?=%+]+)*?[ \t]+)-TimeoutSec[ \t]+\d+(?:\.\d+)?(?=$|[\s;|#])/gimu,
+  )) {
+    offsets.set(call.index + call[1]!.length, call[2]!.toLowerCase());
+  }
+  return offsets;
+}
+
 async function nativeTimeouts(file: string, text: string, shellArguments?: ShellArguments) {
   const hits: TimeoutHit[] = [];
+  const powerShell =
+    file.endsWith(".ps1") && /-timeoutsec\b/iu.test(text)
+      ? await powerShellDownloadArguments(text)
+      : undefined;
   const language = nativeLanguages.get(extname(file));
   const code = language && (await nativeCode(text, language));
   const rustCalls = new Set<string>();
@@ -1254,7 +1340,9 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Shell
       )
     : shellArguments
       ? new RegExp(fixed.source + "|timeout\\b", "gu")
-      : fixed;
+      : powerShell
+        ? new RegExp(fixed.source.replace("-TimeoutSec", "(?i:-TimeoutSec)"), "gu")
+        : fixed;
   for (const [index, line] of text.split("\n").entries()) {
     const lineStart = offset;
     offset += line.length + 1;
@@ -1276,6 +1364,7 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Shell
       if (!literal || !(Number.parseFloat(literal.replaceAll("_", "")) > 0)) {
         continue;
       }
+      const cmdlet = powerShell?.get(at);
       memberAssignment.lastIndex = at;
       const operand =
         code !== undefined && memberAssignment.test(code)
@@ -1284,7 +1373,13 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Shell
       if (commentLine && operand === false) {
         continue;
       }
-      hits.push({ label: hit[0].replaceAll(/\s+/gu, " "), line: index + 1, advisory: !operand });
+      hits.push({
+        label: hit[0].replaceAll(/\s+/gu, " "),
+        line: index + 1,
+        api: cmdlet,
+        amount: cmdlet ? literal : undefined,
+        advisory: !cmdlet && !operand,
+      });
     }
   }
   return hits;
