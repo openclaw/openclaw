@@ -93,7 +93,7 @@ Notes:
 - Previews do not trigger mention alerts. Final replies do.
 - If a preview grows past Matrix's event size limit, OpenClaw sends only the final reply.
 - If the final reply cannot be sent, the preview stays visible.
-- In Codex DMs with partial previews, consecutive calls to the same tool share one quiet progress notice (for example, `🛠️ Bash × 3 · 2 done · 1 failed`). Late results update it in place; a different tool or answer text starts a new group, and full diagnostic output stays separate.
+- In Codex DMs where the message tool owns the final reply (`messages.visibleReplies: "message_tool"`), partial previews are enabled (`streaming.mode: "partial"`) with verbose tool previews (`streaming.preview.toolProgress: true`), and verbose tool summaries are on, consecutive calls to the same tool share one quiet progress notice (for example, `🛠️ Bash × 3 · 2 done · 1 failed`). Late results update it in place; a different tool or answer text starts a new group, and full diagnostic output stays separate.
 - Previews use extra Matrix API calls. Use `streaming.mode: "off"` if you hit rate limits.
 - `openclaw doctor --fix` converts older `streaming`, `blockStreaming`, and `chunkMode` values.
 

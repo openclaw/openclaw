@@ -201,6 +201,16 @@ describe("Codex Code Mode transcript projection", () => {
     expect(codeModeScriptUsesTools("const summary = { tools }; text(summary.tools);")).toBe(true);
     expect(codeModeScriptUsesTools("const summary = { [tools]: 3 }; text(summary);")).toBe(true);
     expect(codeModeScriptUsesTools("text(await tools.lookup({}))")).toBe(true);
+    expect(
+      codeModeScriptUsesTools(
+        "function count(tools) { return tools.count; } text(count({ count: 3 }));",
+      ),
+    ).toBe(false);
+    expect(
+      codeModeScriptUsesTools(
+        "function count(tools) { return tools.count; } text(await tools.lookup({}));",
+      ),
+    ).toBe(true);
   });
 
   it("reports standalone cells whose only tools name is local data", async () => {
