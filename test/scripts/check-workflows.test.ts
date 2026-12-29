@@ -1,8 +1,21 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
+import {
+  cachedHookExecutable,
+  stageZizmor,
+  zizmorWheel,
+} from "../../scripts/lib/workflow-lint-tools.mts";
 import { createGatewayTaskSupervisorProbe } from "../../src/daemon/schtasks.task-supervisor.native-test-support.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -67,112 +80,225 @@ function readWindowsProbe() {
 }
 
 describe("check-workflows", () => {
-  it.each([
-    { version: undefined, tool: "go" },
-    { version: "1.7.12", tool: "go" },
-    { version: "unknown", tool: "pre-commit" },
-    { version: "v1.7.13-0.20260419144658-011a6d15e749", tool: "installed" },
-    { version: "1.7.12", tool: "pre-commit", acquireStatus: 1 },
-    { version: "1.7.12", tool: "go", lintStatus: 7 },
-    { version: "1.7.12", tool: "unavailable", lintStatus: 1 },
-  ])(
-    "selects $tool actionlint for installed version $version ($acquireStatus/$lintStatus)",
-    ({ version, tool, acquireStatus = 0, lintStatus = 0 }) => {
-      const tempDir = tempDirs.make("check-workflows-");
-      const binDir = path.join(tempDir, "bin");
-      const markerPath = path.join(tempDir, "go-install.txt");
-      const binMarkerPath = path.join(tempDir, "go-bin.txt");
-      const pinnedMarkerPath = path.join(tempDir, "pinned-actionlint.txt");
-      const preCommitMarkerPath = path.join(tempDir, "pre-commit.txt");
-      const actionlintMarkerPath = path.join(tempDir, "actionlint.txt");
-      mkdirSync(binDir);
-      if (version) {
-        writeCommand(binDir, "actionlint", [
-          `if [ "$1" = "--version" ]; then printf '%s\\n' '${version}'; exit 0; fi`,
-          'printf "%s\\n" "$*" > "$ACTIONLINT_MARKER"',
-        ]);
-      }
-      if (tool === "go" || acquireStatus !== 0) {
-        writeCommand(binDir, "pinned-actionlint", [
-          'printf "%s\\n" "$*" > "$PINNED_ACTIONLINT_MARKER"',
-          `exit ${lintStatus}`,
-        ]);
-        writeCommand(binDir, "go", [
-          'if [ "$1" = "version" ]; then exit 0; fi',
-          'if [ "$1" = "install" ]; then',
-          '  printf "%s\\n" "$*" > "$GO_FALLBACK_MARKER"',
-          '  printf "%s\\n" "$GOBIN" > "$GO_BIN_MARKER"',
-          `  if [ ${acquireStatus} != 0 ]; then exit ${acquireStatus}; fi`,
-          '  /bin/cp "$PINNED_ACTIONLINT" "$GOBIN/actionlint"',
-          "  exit 0",
-          "fi",
-          "exit 1",
-        ]);
-      }
-      if (tool !== "unavailable") {
-        writeCommand(binDir, "pre-commit", [
-          'if [ "$1" = "--version" ]; then exit 0; fi',
-          'printf "%s\\n" "$*" >> "$PRE_COMMIT_MARKER"',
-          "exit 0",
-        ]);
-      }
-      const nodeMarkerPath = path.join(tempDir, "node-args.txt");
-      writeCommand(binDir, "node", ['printf "%s\\n" "$*" >> "$NODE_MARKER"']);
+  it.skipIf(process.platform === "win32").each([
+    { actionlint: "pinned", expected: "installed" },
+    { actionlint: "hook-build", expected: "installed" },
+    { actionlint: "released", go: "pass", expected: "go" },
+    { actionlint: "released", go: "acquire-fail", expected: "prek" },
+    { actionlint: "missing", expected: "prek" },
+    { actionlint: "missing", expected: "pnpm", wrongPrek: true },
+    { actionlint: "released", go: "lint-fail", expected: "go", status: 7 },
+    { actionlint: "missing", expected: "prek", prekStatus: 3, status: 3 },
+    { actionlint: "pinned", expected: "installed", zizmorStatus: 14, status: 1 },
+  ])("selects $expected for $actionlint ($go/$status)", (scenario) => {
+    const temp = tempDirs.make("check-workflows-");
+    const bin = path.join(temp, "bin");
+    const marker = path.join(temp, "commands");
+    mkdirSync(bin);
+    const workflowDir = path.join(temp, ".github/workflows");
+    mkdirSync(workflowDir, { recursive: true });
+    writeFileSync(
+      path.join(temp, ".pre-commit-config.yaml"),
+      readFileSync(".pre-commit-config.yaml"),
+    );
+    for (const name of ["two words.yml", "a.yaml", "ignore.txt"]) {
+      writeFileSync(path.join(workflowDir, name), "");
+    }
+    mkdirSync(path.join(workflowDir, "directory.yml"));
+    symlinkSync("a.yaml", path.join(workflowDir, "symlink.yml"));
+    const pin = "v1.7.13-0.20260419144658-011a6d15e749";
+    if (scenario.actionlint !== "missing") {
+      writeCommand(bin, "actionlint", [
+        `if [ "$1" = --version ]; then echo '${scenario.actionlint === "pinned" ? pin : scenario.actionlint === "hook-build" ? "v0.0.0-20260419144658-011a6d15e749" : "1.7.12"}'; exit 0; fi`,
+        'echo installed >> "$MARKER"',
+      ]);
+    }
+    if (scenario.go) {
+      writeCommand(bin, "go", [
+        'if [ "$1" = version ]; then exit 0; fi',
+        'echo "$*" >> "$MARKER"',
+        scenario.go === "acquire-fail"
+          ? "exit 2"
+          : '/bin/cp "$TEST_BIN/acquired" "$GOBIN/actionlint"',
+      ]);
+      writeCommand(bin, "acquired", [
+        'echo go >> "$MARKER"',
+        `exit ${scenario.go === "lint-fail" ? 7 : 0}`,
+      ]);
+    }
+    writeCommand(bin, "prek", [
+      `if [ "$1" = --version ]; then echo "prek ${scenario.wrongPrek ? "0.6.1" : "0.6.2"}"; exit 0; fi`,
+      'echo "prek $*" >> "$MARKER"',
+      `exit ${scenario.prekStatus ?? 0}`,
+    ]);
+    writeCommand(bin, "pnpm", ['echo "pnpm $*" >> "$MARKER"']);
+    writeCommand(bin, "zizmor", [
+      'if [ "$1" = --version ]; then echo "zizmor 1.31.1"; exit 0; fi',
+      'printf "zizmor arg: %s\\n" "$@" >> "$MARKER"',
+      `exit ${scenario.zizmorStatus ?? 0}`,
+    ]);
+    writeCommand(bin, "node", ['echo "node $*" >> "$MARKER"']);
+    const result = spawnSync(testNodeExecPath, [scriptPath], {
+      cwd: temp,
+      encoding: "utf8",
+      env: {
+        HOME: temp,
+        XDG_CACHE_HOME: temp,
+        PRE_COMMIT_HOME: path.join(temp, "hooks"),
+        PATH: bin,
+        TEST_BIN: bin,
+        MARKER: marker,
+      },
+    });
+    expect(result.status, result.stderr).toBe(scenario.status ?? 0);
+    const commands = readFileSync(marker, "utf8").trimEnd().split("\n");
+    expect(commands.some((line) => line.split(" ")[0] === scenario.expected)).toBe(true);
+    if (scenario.go) {
+      expect(commands).toContain(
+        "install github.com/rhysd/actionlint/cmd/actionlint@011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7",
+      );
+    }
+    if (scenario.expected === "prek") {
+      expect(commands.find((line) => line.startsWith("prek "))).toContain(
+        "run --config .pre-commit-config.yaml actionlint --files",
+      );
+    } else {
+      expect(commands.some((line) => line.startsWith("prek "))).toBe(false);
+    }
+    if (scenario.wrongPrek) {
+      expect(commands.find((line) => line.startsWith("pnpm "))).toContain(
+        "dlx @j178/prek@0.6.2 run --config .pre-commit-config.yaml actionlint --files",
+      );
+    }
+    if (scenario.go !== "lint-fail" && !scenario.prekStatus) {
+      expect(commands.filter((line) => line.startsWith("zizmor arg:"))).toEqual(
+        [
+          "--config",
+          ".github/zizmor.yml",
+          "--persona=regular",
+          "--min-severity=medium",
+          "--min-confidence=medium",
+          ".github/workflows/a.yaml",
+          ".github/workflows/two words.yml",
+        ].map((arg) => `zizmor arg: ${arg}`),
+      );
+    }
+    expect(commands.filter((line) => line.startsWith("node "))).toEqual(
+      scenario.status
+        ? []
+        : [
+            "node scripts/generate-ci-git-owner.mts --check",
+            "node scripts/check-composite-action-input-interpolation.mjs",
+            "node scripts/check-no-conflict-markers.mjs",
+          ],
+    );
+  });
 
-      const result = spawnSync(testNodeExecPath, ["--import", "tsx", scriptPath], {
+  it("reads only a completed hook environment for the indexed checkout and revision", () => {
+    const home = tempDirs.make("check-workflows-cache-");
+    const repo = "https://example.invalid/workflow-hook";
+    const checkout = path.join(home, "repo-fixture");
+    mkdirSync(checkout);
+    const git = (args: string[]) => {
+      const result = spawnSync("git", ["-C", checkout, ...args], {
         encoding: "utf8",
         env: {
           ...process.env,
-          GO_FALLBACK_MARKER: markerPath,
-          GO_BIN_MARKER: binMarkerPath,
-          PINNED_ACTIONLINT: path.join(binDir, "pinned-actionlint"),
-          PINNED_ACTIONLINT_MARKER: pinnedMarkerPath,
-          PRE_COMMIT_MARKER: preCommitMarkerPath,
-          NODE_MARKER: nodeMarkerPath,
-          ACTIONLINT_MARKER: actionlintMarkerPath,
-          PATH: binDir,
+          GIT_CONFIG_GLOBAL: path.join(home, "no-global-config"),
+          GIT_CONFIG_NOSYSTEM: "1",
         },
       });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim();
+    };
+    git(["init", "--quiet"]);
+    git([
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "fixture",
+    ]);
+    const revision = git(["rev-parse", "HEAD"]);
+    const db = new DatabaseSync(path.join(home, "db.db"));
+    try {
+      db.exec("CREATE TABLE repos (repo TEXT, ref TEXT, path TEXT, PRIMARY KEY (repo, ref))");
+      db.prepare("INSERT INTO repos VALUES (?, ?, ?)").run(repo, revision, checkout);
+    } finally {
+      db.close();
+    }
+    const hookDir = path.join(checkout, "py_env-python3.11");
+    const bin = path.join(hookDir, process.platform === "win32" ? "Scripts" : "bin");
+    mkdirSync(bin, { recursive: true });
+    const exe = path.join(bin, process.platform === "win32" ? "zizmor.exe" : "zizmor");
+    writeFileSync(exe, "synthetic hook");
+    expect(cachedHookExecutable(repo, revision, "zizmor", () => true, home)).toBeUndefined();
+    writeFileSync(path.join(hookDir, ".install_state_v2"), "");
+    expect(cachedHookExecutable(repo, revision, "zizmor", () => true, home)).toBe(
+      realpathSync(exe),
+    );
+    expect(cachedHookExecutable(repo, "wrong", "zizmor", () => true, home)).toBeUndefined();
+    expect(
+      cachedHookExecutable(repo + "-other", revision, "zizmor", () => true, home),
+    ).toBeUndefined();
+    git([
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "changed",
+    ]);
+    expect(cachedHookExecutable(repo, revision, "zizmor", () => true, home)).toBeUndefined();
+  });
 
-      expect(result.status).toBe(lintStatus);
-      expect(existsSync(actionlintMarkerPath)).toBe(tool === "installed");
-      const acquired = tool === "go" || acquireStatus !== 0;
-      expect(existsSync(markerPath)).toBe(acquired);
-      if (acquired) {
-        expect(readFileSync(markerPath, "utf8")).toContain(
-          "install github.com/rhysd/actionlint/cmd/actionlint@011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7",
-        );
-        expect(existsSync(readFileSync(binMarkerPath, "utf8").trim())).toBe(false);
-      } else if (tool === "installed") {
-        expect(readFileSync(actionlintMarkerPath, "utf8")).toContain(".github/workflows/ci.yml");
-      }
-      expect(existsSync(pinnedMarkerPath)).toBe(tool === "go");
-      if (tool === "go") {
-        expect(readFileSync(pinnedMarkerPath, "utf8")).toContain(".github/workflows/ci.yml");
-      }
-      if (lintStatus !== 0) {
-        expect(existsSync(preCommitMarkerPath)).toBe(false);
-        if (tool === "unavailable") {
-          expectContains(
-            result.stderr,
-            "missing workflow linter: install actionlint built from 011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7",
-            "Go to acquire that revision, or a pre-commit runtime",
-          );
-        }
-        return;
-      }
-      expect(readFileSync(nodeMarkerPath, "utf8").trimEnd().split("\n")).toContain(
-        "scripts/check-composite-action-input-interpolation.mjs",
-      );
-      const preCommitArgs = readFileSync(preCommitMarkerPath, "utf8");
-      expect(preCommitArgs.includes(" actionlint --files")).toBe(tool === "pre-commit");
-      expect(preCommitArgs).toContain("run --config .pre-commit-config.yaml zizmor --files");
-      expect(preCommitArgs).toContain(".github/workflows/ci.yml");
-      expect(preCommitArgs).toContain(".github/workflows/windows-testbox-probe.yml");
-    },
-  );
+  it("refuses an altered offline wheel before creating an executable", async () => {
+    const home = tempDirs.make("check-workflows-wheel-");
+    const cache = path.join(home, "openclaw", "check-workflows");
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(
+      path.join(cache, "zizmor-1.31.1-py3-none-win_amd64.whl"),
+      "not the published wheel",
+    );
+    vi.stubEnv("XDG_CACHE_HOME", home);
+    try {
+      await expect(stageZizmor("win_amd64", home)).rejects.toThrow("SHA-256 mismatch");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
-  it.each<[string, number, string[]]>([
+  it("selects published wheels for the host ABI and retains the bootstrap on other targets", () => {
+    const gnu = () => ({ header: { glibcVersionRuntime: "2.39" } });
+    const musl = () => ({ header: {}, sharedObjects: ["/lib/ld-musl-x86_64.so.1"] });
+    expect(zizmorWheel("win32", "x64")).toBe("win_amd64");
+    expect(zizmorWheel("win32", "ia32")).toBe("win32");
+    expect(zizmorWheel("win32", "arm64")).toBeUndefined();
+    expect(zizmorWheel("darwin", "arm64")).toBe("macosx_11_0_arm64");
+    expect(zizmorWheel("darwin", "x64")).toBe("macosx_10_12_x86_64");
+    expect(zizmorWheel("linux", "arm", gnu)).toBe("manylinux_2_28_armv7l");
+    expect(zizmorWheel("linux", "arm64", gnu)).toBe("manylinux_2_24_aarch64");
+    expect(zizmorWheel("linux", "x64", gnu)).toBe("manylinux_2_28_x86_64");
+    expect(zizmorWheel("linux", "x64", musl)).toBe("musllinux_1_2_x86_64");
+    expect(zizmorWheel("linux", "arm64", musl)).toBe("musllinux_1_2_aarch64");
+    expect(zizmorWheel("linux", "arm", musl)).toBe("musllinux_1_2_armv7l");
+    expect(
+      zizmorWheel("linux", "x64", () => ({ header: { glibcVersionRuntime: "2.17" } })),
+    ).toBeUndefined();
+    expect(zizmorWheel("linux", "s390x", gnu)).toBeUndefined();
+    expect(zizmorWheel("linux", "ppc64", gnu)).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === "win32").each<[string, number, string[]]>([
     ["bootstrap", 0, []],
     ["old-python", 1, ["python3 is 3.9.6", "pre-commit 4.7.0 requires Python >=3.10"]],
     [
@@ -185,54 +311,71 @@ describe("check-workflows", () => {
       ],
     ],
     ["hook-failure", 13, ["hook failed"]],
-  ])("handles %s through the temporary Python runtime", (mode, code, errors) => {
-    const tempDir = tempDirs.make("check-workflows-");
-    const binDir = path.join(tempDir, "bin");
-    const markerPath = path.join(tempDir, "python.txt");
-    const venvPath = path.join(tempDir, "venv-path.txt");
-    mkdirSync(binDir);
-    writeFileSync(path.join(binDir, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    writeCommand(binDir, "python3", [
-      `if [ "$1" = "--version" ]; then printf '%s\\n' '${mode === "old-python" ? "Python 3.9.6" : ""}'; exit 0; fi`,
-      'if [ "$1" = "-m" ] && [ "$2" = "pre_commit" ] && [ "$3" = "--version" ]; then exit 1; fi',
-      'printf "%s\\n" "$*" >> "$PYTHON_MARKER"',
-      'if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then',
-      `  if [ '${mode}' = 'missing-venv' ]; then echo 'python venv unavailable' >&2; exit 1; fi`,
-      '  /bin/mkdir -p "$3/bin"',
-      '  /bin/cp "$0" "$3/bin/python"',
-      '  /bin/chmod +x "$3/bin/python"',
-      '  printf "%s\\n" "$3" > "$VENV_MARKER"',
-      "  exit 0",
-      "fi",
-      'if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then exit 0; fi',
-      'if [ "$1" = "-m" ] && [ "$2" = "pre_commit" ]; then',
-      `  if [ '${mode}' = 'hook-failure' ]; then echo 'hook failed' >&2; exit 13; fi`,
-      "  exit 0",
-      "fi",
-      "exit 1",
-    ]);
-    const result = spawnSync(testNodeExecPath, ["--import", "tsx", scriptPath], {
-      encoding: "utf8",
-      env: { ...process.env, PATH: binDir, PYTHON_MARKER: markerPath, VENV_MARKER: venvPath },
-    });
-    expect(result.status).toBe(code);
-    for (const error of errors) {
-      expect(result.stderr).toContain(error);
-    }
-    if (mode === "old-python") {
-      expect(existsSync(markerPath)).toBe(false);
-    } else if (mode === "bootstrap") {
-      const pythonArgs = readFileSync(markerPath, "utf8");
-      expectContains(
-        pythonArgs,
-        "-m pip install --disable-pip-version-check pre-commit==4.7.0",
-        "-m pre_commit run --config .pre-commit-config.yaml actionlint --files",
-        "-m pre_commit run --config .pre-commit-config.yaml zizmor --files",
+  ])(
+    "retains the %s source bootstrap on an architecture without published tools",
+    (mode, code, errors) => {
+      const tempDir = tempDirs.make("check-workflows-");
+      const binDir = path.join(tempDir, "bin");
+      const markerPath = path.join(tempDir, "python.txt");
+      const venvPath = path.join(tempDir, "venv-path.txt");
+      mkdirSync(binDir);
+      writeFileSync(path.join(binDir, "node"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      writeCommand(binDir, "python3", [
+        `if [ "$1" = "--version" ]; then printf '%s\\n' '${mode === "old-python" ? "Python 3.9.6" : ""}'; exit 0; fi`,
+        'if [ "$1" = "-m" ] && [ "$2" = "pre_commit" ] && [ "$3" = "--version" ]; then exit 1; fi',
+        'printf "%s\\n" "$*" >> "$PYTHON_MARKER"',
+        'if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then',
+        `  if [ '${mode}' = 'missing-venv' ]; then echo 'python venv unavailable' >&2; exit 1; fi`,
+        '  /bin/mkdir -p "$3/bin"',
+        '  /bin/cp "$0" "$3/bin/python"',
+        '  /bin/chmod +x "$3/bin/python"',
+        '  printf "%s\\n" "$3" > "$VENV_MARKER"',
+        "  exit 0",
+        "fi",
+        'if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then exit 0; fi',
+        'if [ "$1" = "-m" ] && [ "$2" = "pre_commit" ]; then',
+        `  if [ '${mode}' = 'hook-failure' ]; then echo 'hook failed' >&2; exit 13; fi`,
+        "  exit 0",
+        "fi",
+        "exit 1",
+      ]);
+      const result = spawnSync(
+        testNodeExecPath,
+        [
+          "--import",
+          "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",
+          scriptPath,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            HOME: tempDir,
+            PRE_COMMIT_HOME: path.join(tempDir, "hooks"),
+            PATH: binDir,
+            PYTHON_MARKER: markerPath,
+            VENV_MARKER: venvPath,
+          },
+        },
       );
-    } else if (mode === "hook-failure") {
-      expect(existsSync(readFileSync(venvPath, "utf8").trim())).toBe(false);
-    }
-  });
+      expect(result.status).toBe(code);
+      for (const error of errors) {
+        expect(result.stderr).toContain(error);
+      }
+      if (mode === "old-python") {
+        expect(existsSync(markerPath)).toBe(false);
+      } else if (mode === "bootstrap") {
+        const pythonArgs = readFileSync(markerPath, "utf8");
+        expectContains(
+          pythonArgs,
+          "-m pip install --disable-pip-version-check pre-commit==4.7.0",
+          "-m pre_commit run --config .pre-commit-config.yaml actionlint --files",
+          "-m pre_commit run --config .pre-commit-config.yaml zizmor --files",
+        );
+      } else if (mode === "hook-failure") {
+        expect(existsSync(readFileSync(venvPath, "utf8").trim())).toBe(false);
+      }
+    },
+  );
 
   it("keeps Windows WSL2 probe output normalized through the shared wrapper", () => {
     const workflow = readFileSync(".github/workflows/windows-testbox-probe.yml", "utf8");

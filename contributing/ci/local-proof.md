@@ -288,23 +288,40 @@ using that route.
 
 ## Workflow lint tools
 
-`pnpm check:workflows` requires actionlint built from the revision pinned in
-`scripts/check-workflows.mts` and `.pre-commit-config.yaml`. Released and unknown
-builds intentionally use the pinned fallback on every platform. Install Go to
-let the wrapper acquire that revision, or use the pinned pre-commit hook.
+Run `pnpm check:workflows` from the repository root. It checks the workflow
+files with upstream actionlint and zizmor, then checks the CI Git owner script,
+composite action inputs and conflict markers.
 
-The zizmor check also requires pre-commit, the Python `pre_commit` module, or
-Python 3.10+ with venv support so the wrapper can install its pinned pre-commit
-runtime. A matching installed actionlint does not remove this requirement.
+The command uses actionlint built from the revision in `.pre-commit-config.yaml`.
+If the installed version differs, it tries `go install` for that revision,
+then the pinned Go hook. An existing pre-commit hook cache works offline.
+Otherwise it uses installed prek 0.6.2 or runs the official pinned prek package
+through pnpm on platforms where that package supplies a binary. A lint failure
+stops the command.
 
-For offline use, have a pre-commit runtime and its zizmor hook cached, plus
-either a matching installed actionlint or the pinned actionlint hook cached.
-With pre-commit installed, prime both hook environments while online:
+For zizmor, the command uses version 1.31.1 from PATH or a completed hook
+environment. On macOS Intel and Apple silicon, Linux x64/ARM64/ARMv7 with a
+matching GNU or musl ABI, and Windows x86/x64, it can also download the pinned
+upstream wheel and run its native executable directly. The wheel is kept under
+`$XDG_CACHE_HOME/openclaw/check-workflows` (default
+`~/.cache/openclaw/check-workflows`) and checked against its published SHA-256
+on every use. Run the command once online to populate this cache.
+
+For an offline checkout, supply a matching actionlint executable or a primed Go
+hook and a matching zizmor executable, cached hook or cached wheel. Existing
+pre-commit caches, including `PRE_COMMIT_HOME`, can be reused in place. The
+original priming commands still work:
 
 ```bash
 pre-commit run actionlint --all-files
 pre-commit run zizmor --all-files
 ```
+
+On targets without a matching zizmor wheel, including native Windows ARM64
+and Linux ppc64le/s390x, a first install can still require the pre-commit
+Python and Rust source-build toolchain. On platforms without a published prek
+npm binary, install Go, supply a matching actionlint or prime its Go hook to
+avoid the pre-commit bootstrap for actionlint.
 
 ## Surface ratchets
 
