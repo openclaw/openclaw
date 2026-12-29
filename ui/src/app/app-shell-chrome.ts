@@ -32,7 +32,7 @@ import {
   resolveNewSessionShortcut,
 } from "../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { chatPanelCollapseWidth, chatPanelWidth } from "../lib/right-dock-width.ts";
+import { chatPanelCollapseWidth, hasChatPanel } from "../lib/right-dock-width.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
 import {
   CHAT_HISTORY_RECOVERY_CHANGED_EVENT,
@@ -397,12 +397,11 @@ export class ShellChromeOwner {
   };
 
   private nextAutoCollapse(state: NavigationAutoCollapse, preferenceCollapsed: boolean) {
-    const panelWidth = chatPanelWidth();
     const centerWidth = this.centerColumnWidth();
     const navWidth = this.host.context?.navigation.snapshot.navWidth ?? 0;
     const shellWidth = this.hasShellDock() ? centerWidth : null;
     const chatWidth =
-      centerWidth !== null && panelWidth > 0
+      centerWidth !== null && hasChatPanel()
         ? chatPanelCollapseWidth(centerWidth, centerWidth + navWidth)
         : null;
     return nextNavigationAutoCollapse(state, shellWidth, preferenceCollapsed, chatWidth);

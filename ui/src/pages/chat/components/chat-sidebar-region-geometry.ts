@@ -5,6 +5,7 @@ import { reserveChatPanel } from "../../../lib/right-dock-width.ts";
 import {
   fitSidebarLayout,
   SIDEBAR_DIVIDER_WIDTH_PX,
+  SIDEBAR_NARROW_BREAKPOINT_PX,
   sidebarActivePanel,
   sidebarDock,
   sidebarMainPanel,
@@ -17,19 +18,32 @@ import {
 } from "../split-layout.ts";
 import type { RegionElement, RegionProps } from "./chat-sidebar-region-types.ts";
 
-export function projectSidebarPanelWidth(
+export function sidebarConversationProjection(
   layout: RegionProps["layout"],
-  paneWidth: number,
-  conversationInMain: boolean,
-): number {
-  const rendered = fitSidebarLayout(layout, paneWidth) ?? layout;
-  const column = rendered.columns[0];
-  if (!column) {
-    return 0;
+  presentation: RegionProps["presentation"],
+): ((paneWidth: number) => number | null) | null {
+  const conversationInMain = (sidebarMainPanel(layout)?.slot ?? "conversation") === "conversation";
+  if (
+    presentation === "mobile" ||
+    layout.open !== true ||
+    layout.expanded === true ||
+    sidebarDock(layout) === "bottom" ||
+    (!conversationInMain && sidebarActivePanel(layout)?.slot !== "conversation")
+  ) {
+    return null;
   }
-  return conversationInMain
-    ? Math.min(paneWidth, column.width + SIDEBAR_DIVIDER_WIDTH_PX)
-    : paneWidth - Math.min(paneWidth, column.width);
+  return (paneWidth) => {
+    if (presentation !== "desktop" && paneWidth < SIDEBAR_NARROW_BREAKPOINT_PX) {
+      return null;
+    }
+    const column = (fitSidebarLayout(layout, paneWidth) ?? layout).columns[0];
+    if (!column) {
+      return paneWidth;
+    }
+    return conversationInMain
+      ? Math.max(0, paneWidth - column.width - SIDEBAR_DIVIDER_WIDTH_PX)
+      : Math.min(paneWidth, column.width);
+  };
 }
 
 function splitColumnWeight(column: HTMLElement): number {
@@ -120,38 +134,21 @@ export function createSidebarRegionGeometry(
       reserveChatPanel(primary, null);
     }
   };
-  const reservationAt = (primaryWidth: number) => {
-    const elements = props.elements;
-    if (!elements) {
+  const readReservation = () => {
+    const region = props.elements?.shell;
+    if (!region || region.clientWidth <= 0 || !presented()) {
       return null;
     }
     const layout = preferredLayout(props.layout);
-    const mainConversation = (sidebarMainPanel(layout)?.slot ?? "conversation") === "conversation";
-    const sideConversation = sidebarActivePanel(layout)?.slot === "conversation";
-    const canReserve =
-      presented() &&
-      props.presentation !== "mobile" &&
-      layout.open === true &&
-      layout.expanded !== true &&
-      sidebarDock(layout) !== "bottom" &&
-      (mainConversation || sideConversation);
-    if (!canReserve) {
+    const conversationWidth = sidebarConversationProjection(layout, props.presentation);
+    if (!conversationWidth) {
       return null;
     }
-    const region = elements.shell;
-    const regionWidth = region.clientWidth;
-    const width = Math.max(0, regionWidth - primaryWidth);
-    if (width <= 0) {
-      return null;
-    }
-    const paneProjection = splitPaneProjection(region);
-    const project = (paneWidth: number) =>
-      projectSidebarPanelWidth(layout, paneWidth, mainConversation);
+    const pane = splitPaneProjection(region);
     return {
-      width,
-      paneWidth: paneProjection.paneWidth,
-      paneKey: paneProjection.key,
-      project,
+      paneWidth: pane.paneWidth,
+      paneKey: `${props.presentation}:${pane.key}`,
+      conversationWidth,
       key: layout,
     };
   };
@@ -167,18 +164,19 @@ export function createSidebarRegionGeometry(
         clearReservation();
         return undefined;
       }
-      const measured = [
+      const geometry = [
         elements.primary,
         ...(props.layout.columns[0]?.panels.flatMap((entry) => {
           const element = panelElements.get(entry.id);
           return element ? [element] : [];
         }) ?? []),
-      ].map((content) => ({
-        slot: content.dataset.panelSlot ?? "conversation",
-        width: content.getBoundingClientRect().width,
-      }));
-      const reservation = reservationAt(measured[0]!.width);
-      const geometry = measured.map(({ slot, width }) => `${slot}:${width}`).join(":");
+      ]
+        .map(
+          (content) =>
+            `${content.dataset.panelSlot ?? "conversation"}:${content.getBoundingClientRect().width}`,
+        )
+        .join(":");
+      const reservation = readReservation();
       return () => {
         if (!presented()) {
           clearReservation();

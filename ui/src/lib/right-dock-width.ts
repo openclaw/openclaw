@@ -108,29 +108,26 @@ export function hasSessionShellDock() {
 }
 
 export type ChatPanelReservation = {
-  readonly width: number;
   readonly paneWidth: (centerWidth: number) => number;
-  readonly paneKey?: unknown;
-  readonly project: (paneWidth: number) => number;
+  readonly paneKey: string;
+  readonly conversationWidth: (paneWidth: number) => number | null;
   readonly key: unknown;
 };
 
 const chatPanels = new Map<Element, ChatPanelReservation>();
 const chatPanelListeners = new Set<() => void>();
 
-export function chatPanelWidth() {
-  return Math.max(0, ...[...chatPanels.values()].map(({ width }) => width));
+export function hasChatPanel() {
+  return chatPanels.size > 0;
 }
 
 export function chatPanelCollapseWidth(centerWidth: number, foldedCenterWidth: number) {
   let available: number | null = null;
-  for (const { paneWidth, project } of chatPanels.values()) {
-    const openPane = paneWidth(centerWidth);
-    const foldedPane = paneWidth(foldedCenterWidth);
-    const openWidth = openPane - project(openPane);
-    const foldedWidth = foldedPane - project(foldedPane);
-    if (foldedWidth > openWidth) {
-      available = available === null ? openWidth : Math.min(available, openWidth);
+  for (const { paneWidth, conversationWidth } of chatPanels.values()) {
+    const open = conversationWidth(paneWidth(centerWidth));
+    const folded = conversationWidth(paneWidth(foldedCenterWidth));
+    if (open !== null && folded !== null && folded > open) {
+      available = available === null ? open : Math.min(available, open);
     }
   }
   return available;
@@ -138,21 +135,16 @@ export function chatPanelCollapseWidth(centerWidth: number, foldedCenterWidth: n
 
 export function reserveChatPanel(chat: Element, reservation: ChatPanelReservation | null) {
   const previous = chatPanels.get(chat);
-  if (!reservation || reservation.width <= 0) {
+  if (!reservation) {
     if (!previous) {
       return;
     }
     chatPanels.delete(chat);
   } else {
-    const { width, paneWidth, paneKey, project, key } = reservation;
-    if (
-      previous?.width === width &&
-      previous.paneKey === paneKey &&
-      previous.key === key
-    ) {
+    if (previous?.paneKey === reservation.paneKey && previous.key === reservation.key) {
       return;
     }
-    chatPanels.set(chat, { width, paneWidth, paneKey, project, key });
+    chatPanels.set(chat, reservation);
   }
   chatPanelListeners.forEach((listener) => listener());
 }

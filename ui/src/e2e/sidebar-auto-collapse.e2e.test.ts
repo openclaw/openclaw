@@ -82,6 +82,42 @@ async function openChat(page: Page, sessionKey = SESSION_KEY) {
   await page.locator(".agent-chat__composer-shell").first().waitFor();
 }
 
+function sideLayout(
+  main: "conversation" | "workspace",
+  side: "conversation" | "workspace",
+  width: number,
+): SidebarLayout {
+  return {
+    columns: [
+      {
+        id: "side-panel-column",
+        side: "right",
+        panels: [
+          { id: main, slot: main },
+          { id: side, slot: side },
+        ],
+        activePanelId: side,
+        width,
+        height: 360,
+      },
+    ],
+    mainPanelId: main,
+    open: true,
+  };
+}
+
+const visibleConversationWidth = (page: Page) =>
+  page
+    .locator(".sidebar-region__primary")
+    .first()
+    .evaluate((column) => {
+      const region = column.closest(".sidebar-region")!.getBoundingClientRect();
+      const rect = column.getBoundingClientRect();
+      return Math.round(
+        Math.min(rect.right, region.right, window.innerWidth) - Math.max(rect.left, region.left, 0),
+      );
+    });
+
 suite.define(() => {
   it("collapses the sidebar while the center column is too narrow and reopens it once there is room", async () => {
     await suite.withPage(
@@ -629,6 +665,80 @@ suite.define(() => {
       },
     );
   });
+
+  const conversationMain = (width: number, dock?: SidebarLayout["dock"]): SidebarLayout => ({
+    ...sideLayout("conversation", "workspace", width),
+    ...(dock ? { dock } : {}),
+  });
+  const conversationSide = (width: number): SidebarLayout =>
+    sideLayout("workspace", "conversation", width);
+
+  it.each([
+    ["panel beside chat", 390, 258, 1, conversationMain(430), "open", 390],
+    ["panel beside chat", 820, 258, 1, conversationMain(430), "open", 820],
+    ["panel beside chat", 991, 258, 1, conversationMain(430), "collapsed", 497],
+    ["panel beside chat", 1280, 258, 1, conversationMain(430), "open", 528],
+    ["panel beside chat", 1920, 258, 1, conversationMain(430), "open", 1168],
+    ["saved 900 px panel", 1280, 258, 1, conversationMain(900), "collapsed", 479],
+    ["saved 900 px panel", 1600, 258, 1, conversationMain(900), "open", 504],
+    ["left panel", 991, 258, 1, conversationMain(430, "left"), "collapsed", 497],
+    ["bottom panel", 991, 258, 1, conversationMain(430, "bottom"), "open", 681],
+    ["swapped 270 px chat", 905, 280, 1, conversationSide(270), "open", 270],
+    ["swapped 390 px chat", 1090, 258, 1, conversationSide(390), "open", 390],
+    ["swapped 430 px chat", 1000, 258, 1, conversationSide(430), "collapsed", 430],
+    ["split swapped 430 px chat", 1120, 400, 2, conversationSide(430), "collapsed", 430],
+    ["split swapped 430 px chat", 1280, 400, 2, conversationSide(430), "open", 411],
+    ["split swapped 430 px chat", 1920, 400, 2, conversationSide(430), "open", 407],
+    ["split panel beside chat", 1120, 400, 2, conversationMain(430), "collapsed", 89],
+    ["split panel beside chat", 1920, 258, 2, conversationMain(430), "collapsed", 489],
+  ] as const)(
+    "shows the %s conversation at %i px",
+    async (_name, width, navWidth, columns, layout, sidebar, visibleWidth) => {
+      const keys = [SESSION_KEY, "agent:main:neighbor"].slice(0, columns);
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport: { width, height: HEIGHT } },
+        async ({ page }) => {
+          await seedChatSettings(page, suite.server.baseUrl, {
+            navWidth,
+            sidebarSessionLayouts: { [SESSION_KEY]: layout },
+            ...(columns > 1
+              ? {
+                  chatSplitLayout: splitColumns(
+                    keys.map((key) => ({ key })),
+                    0,
+                  ),
+                }
+              : {}),
+          });
+          await installMockGateway(page, {
+            sessionKey: SESSION_KEY,
+            sessions: keys.map((key) => ({
+              key,
+              label: key,
+              kind: "direct",
+              updatedAt: Date.now(),
+            })),
+            featureMethods: ["chat.metadata", "chat.startup", "chat.history", "chat.send"],
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, SESSION_KEY));
+          await page.locator(".agent-chat__composer-shell").first().waitFor();
+          await expect
+            .poll(async () => [
+              await page
+                .locator(".shell")
+                .evaluate((shell) =>
+                  shell.classList.contains("shell--nav-collapsed") &&
+                  !shell.classList.contains("shell--mobile-nav")
+                    ? "collapsed"
+                    : "open",
+                ),
+              await visibleConversationWidth(page),
+            ])
+            .toEqual([sidebar, visibleWidth]);
+        },
+      );
+    },
+  );
 
   it("keeps a sidebar the user collapsed closed when the window widens", async () => {
     await suite.withPage(

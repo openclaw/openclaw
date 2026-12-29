@@ -11,7 +11,7 @@ import type { SettingsSidebarFallbackProps } from "../components/settings-sideba
 import { resolveGatewayStatus } from "../lib/gateway-status.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import {
-  chatPanelWidth,
+  hasChatPanel,
   hasSessionShellDock,
   rightDockWidthWithBrowser,
 } from "../lib/right-dock-width.ts";
@@ -246,7 +246,7 @@ export function readShellView(host: ShellViewHost) {
       : collapsedState.collapsed &&
         (!sessionRoute ||
           hasSessionShellDock() ||
-          (collapsedState.chatCollapsed && chatPanelWidth() > 0));
+          (collapsedState.chatCollapsed && hasChatPanel()));
   const navCollapsed = () =>
     !nativeEmbed &&
     (navigationSnapshot.navCollapsed || autoCollapsed || navPageHidden) &&
