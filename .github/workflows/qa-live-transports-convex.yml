@@ -308,14 +308,16 @@ jobs:
       OPENCLAW_LIVE_GEMINI_KEY: ""
       OPENCLAW_LIVE_SETUP_TOKEN_VALUE: ""
     steps:
-      - name: Checkout selected ref
+      - &checkout-selected-ref
+        name: Checkout selected ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.validate_selected_ref.outputs.selected_revision }}
           fetch-depth: 1
 
-      - name: Setup Node environment
+      - &setup-selected-node
+        name: Setup Node environment
         uses: ./.github/actions/setup-node-env
         with:
           cache-mode: restore
@@ -395,19 +397,8 @@ jobs:
           sudo -n apparmor_parser -r "$profile"
           bwrap --unshare-user --unshare-net --ro-bind / / /usr/bin/true
 
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.validate_selected_ref.outputs.selected_revision }}
-          fetch-depth: 1
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "true"
+      - *checkout-selected-ref
+      - *setup-selected-node
 
       - name: Validate required QA credential env
         env:
@@ -528,19 +519,8 @@ jobs:
       queue: max
     environment: qa-live-shared
     steps:
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.validate_selected_ref.outputs.selected_revision }}
-          fetch-depth: 1
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "true"
+      - *checkout-selected-ref
+      - *setup-selected-node
 
       - name: Build private QA runtime
         env:
@@ -605,19 +585,8 @@ jobs:
       queue: max
     environment: qa-live-shared
     steps:
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.validate_selected_ref.outputs.selected_revision }}
-          fetch-depth: 1
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "true"
+      - *checkout-selected-ref
+      - *setup-selected-node
 
       - name: Resolve Buzz QA runner
         id: resolve_buzz
@@ -742,19 +711,8 @@ jobs:
     timeout-minutes: 60
     environment: qa-live-shared
     steps:
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.validate_selected_ref.outputs.selected_revision }}
-          fetch-depth: 1
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "true"
+      - *checkout-selected-ref
+      - *setup-selected-node
 
       - &qa_live_required_credentials_step
         name: Validate required QA credential env
@@ -840,19 +798,8 @@ jobs:
     timeout-minutes: 60
     environment: qa-live-shared
     steps:
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.validate_selected_ref.outputs.selected_revision }}
-          fetch-depth: 1
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "true"
+      - *checkout-selected-ref
+      - *setup-selected-node
 
       - *qa_live_required_credentials_step
       - name: Build private QA runtime
@@ -929,19 +876,8 @@ jobs:
       cancel-in-progress: false
     environment: qa-live-shared
     steps:
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.validate_selected_ref.outputs.selected_revision }}
-          fetch-depth: 1
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "true"
+      - *checkout-selected-ref
+      - *setup-selected-node
 
       - *qa_live_required_credentials_step
       - name: Build private QA runtime
@@ -1005,19 +941,8 @@ jobs:
     timeout-minutes: 60
     environment: qa-live-shared
     steps:
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ needs.validate_selected_ref.outputs.selected_revision }}
-          fetch-depth: 1
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "true"
+      - *checkout-selected-ref
+      - *setup-selected-node
 
       - *qa_live_required_credentials_step
       - name: Build private QA runtime
