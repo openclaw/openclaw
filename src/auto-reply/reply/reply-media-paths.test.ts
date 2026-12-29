@@ -145,21 +145,35 @@ function stageReply(payload: ReplyPayload) {
   return createTestReplyMediaNormalizer()(parsed.payload);
 }
 
+const ambiguousSource = "art/cover other/detail.png";
+const missingSource = new LocalMediaAccessError("not-found", "missing test fixture");
+const blockedSource = new HostReadMediaTypeError("blocked test fixture");
+
 it.each([
   "reports/Quarterly reports/summary.pdf",
   "reports/v1.2 Draft/summary.pdf",
   "reports/Q4.final Draft/summary.pdf",
-])("stages the complete workspace path before considering fragments of %s", async (source) => {
+  "reports/Quarterly Finance/2026.final Draft/summary.pdf",
+])("stages %s when none of its individual references exist", async (source) => {
+  const parts = source.split(" ");
+  for (const _part of parts) {
+    resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(missingSource);
+  }
   const result = await stageReply({ text: `Ready\nMEDIA:${source}` });
   expect(result.text).toBe("Ready");
   expectMedia(result, path.join("/tmp/outbound-media", "summary.pdf"));
+  expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toBeUndefined();
+  expectOutboundAttachmentCall(parts.length, path.join("/tmp/agent-workspace", source));
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(parts.length + 1);
+});
+
+it("tries a path containing loose words before its incomplete list of references", async () => {
+  const source = "reports/Sample Folder/Sample Report.pdf";
+  const result = await stageReply({ text: `Ready\nMEDIA:${source}` });
+  expectMedia(result, path.join("/tmp/outbound-media", "Sample Report.pdf"));
   expectOutboundAttachmentCall(0, path.join("/tmp/agent-workspace", source));
   expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(1);
 });
-
-const ambiguousSource = "art/cover other/detail.png";
-const missingSource = new LocalMediaAccessError("not-found", "missing test fixture");
-const blockedSource = new HostReadMediaTypeError("blocked test fixture");
 
 it.each(["other/detail.png", "other/First Album/detail.png"])(
   "keeps a file before %s separate",
@@ -189,13 +203,16 @@ it("keeps an explicit source intact when another reply in the batch can split it
   const { payload } = normalizeReplyPayloadDirectives({
     payload: { text: `MEDIA:${ambiguousSource}` },
   });
-  resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(missingSource);
   const prepared = await prepareReplyPayloadMedia(
     [explicit, payload],
     createReplyMediaSourcePreparer({ cfg: {}, workspaceDir: "/tmp/agent-workspace" }),
   );
-  expectNoMedia(applyPreparedReplyMedia(explicit, prepared));
+  expectMedia(
+    applyPreparedReplyMedia(explicit, prepared),
+    path.join("/tmp/outbound-media", "detail.png"),
+  );
   expect(applyPreparedReplyMedia(payload, prepared).mediaUrls).toHaveLength(2);
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(3);
 });
 
 it("reuses an attachment already prepared for another reply in the batch", async () => {
@@ -203,12 +220,11 @@ it("reuses an attachment already prepared for another reply in the batch", async
     payload: { text: `MEDIA:${ambiguousSource}` },
   });
   const cover = { mediaUrls: ["art/cover"] };
-  resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(missingSource);
   const prepared = await prepareReplyPayloadMedia(
     [payload, cover],
     createReplyMediaSourcePreparer({ cfg: {}, workspaceDir: "/tmp/agent-workspace" }),
   );
-  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(3);
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(2);
   const stagedCover = path.join("/tmp/outbound-media", "cover");
   expectMedia(applyPreparedReplyMedia(cover, prepared), stagedCover);
   expect(applyPreparedReplyMedia(payload, prepared).mediaUrls).toEqual([
@@ -217,20 +233,56 @@ it("reuses an attachment already prepared for another reply in the batch", async
   ]);
 });
 
-it("recovers both relative attachments in order when the unquoted path is missing", async () => {
-  resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(missingSource);
-  const result = await stageReply({ text: `Ready\nMEDIA:${ambiguousSource}` });
+it("delivers both original files in order even when the joined path is readable", async () => {
+  const source = "art/cover.draft other/detail.png";
+  const result = await stageReply({ text: `Ready\nMEDIA:${source}` });
   expect(result.text).toBe("Ready");
-  expectOutboundAttachmentCall(0, path.join("/tmp/agent-workspace", ambiguousSource));
-  expectOutboundAttachmentCall(1, path.join("/tmp/agent-workspace", "art/cover"));
-  expectOutboundAttachmentCall(2, path.join("/tmp/agent-workspace", "other/detail.png"));
-  const cover = path.join("/tmp/outbound-media", "cover");
+  expectOutboundAttachmentCall(0, path.join("/tmp/agent-workspace", "art/cover.draft"));
+  expectOutboundAttachmentCall(1, path.join("/tmp/agent-workspace", "other/detail.png"));
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(2);
+  const cover = path.join("/tmp/outbound-media", "cover.draft");
   expectMedia(result, cover, [cover, path.join("/tmp/outbound-media", "detail.png")]);
   const entries = collectReplyMediaEntries(result, result.mediaUrls);
-  expect(entries.map(({ attachment }) => attachment?.name)).toEqual(["cover", "detail.png"]);
+  expect(entries.map(({ attachment }) => attachment?.name)).toEqual(["cover.draft", "detail.png"]);
   for (const entry of entries) {
-    expect(entry.sourceUrls).toContain(ambiguousSource);
+    expect(entry.sourceUrls).toContain(source);
   }
+});
+
+it("keeps a readable attachment and reports its missing sibling without substitution", async () => {
+  resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(missingSource);
+  const result = await stageReply({ text: `MEDIA:${ambiguousSource}` });
+  expectMedia(result, path.join("/tmp/outbound-media", "detail.png"));
+  expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toMatchObject([
+    { code: "file-not-found" },
+  ]);
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(2);
+});
+
+it("does not try a joined path when one of the original files was blocked", async () => {
+  resolveOutboundAttachmentFromUrl
+    .mockRejectedValueOnce(missingSource)
+    .mockRejectedValueOnce(blockedSource);
+  const result = await stageReply({ text: `MEDIA:${ambiguousSource}` });
+  expectNoMedia(result);
+  expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toMatchObject([
+    { code: "file-not-found" },
+    { code: "unsupported-format" },
+  ]);
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(2);
+});
+
+it("only reports the joined file error if every individual reference was absent", async () => {
+  resolveOutboundAttachmentFromUrl
+    .mockRejectedValueOnce(missingSource)
+    .mockRejectedValueOnce(missingSource)
+    .mockRejectedValueOnce(blockedSource);
+  const result = await stageReply({ text: `MEDIA:${ambiguousSource}` });
+  expectNoMedia(result);
+  expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toMatchObject([
+    { code: "unsupported-format" },
+  ]);
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(3);
 });
 
 it.each<[string, ReplyPayload, Error, string]>([
@@ -242,14 +294,21 @@ it.each<[string, ReplyPayload, Error, string]>([
     missingSource,
     "file-not-found",
   ],
-  ["blocked path", { text: `MEDIA:${ambiguousSource}` }, blockedSource, "unsupported-format"],
+  [
+    "blocked path",
+    { text: "MEDIA:reports/Sample Folder/Sample Report.pdf" },
+    blockedSource,
+    "unsupported-format",
+  ],
 ])("does not retry fragments of a %s", async (_name, payload, error, code) => {
   resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(error);
   const result = await stageReply(payload);
   expectNoMedia(result);
   expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toMatchObject([{ code }]);
   expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(1);
-  expectOutboundAttachmentCall(0, path.join("/tmp/agent-workspace", ambiguousSource));
+  const source =
+    error === blockedSource ? "reports/Sample Folder/Sample Report.pdf" : ambiguousSource;
+  expectOutboundAttachmentCall(0, path.join("/tmp/agent-workspace", source));
 });
 
 it("stages encoded file URL directives without allowing raw host file URLs", async () => {

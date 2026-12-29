@@ -476,6 +476,7 @@ describe("splitMediaFromOutput", () => {
   it.each([
     "reports/Sample Folder/Sample Report.pdf",
     "reports/Quarterly reports/summary.pdf",
+    "reports/Quarterly Finance/2026.final Draft/summary.pdf",
     "My Reports/January Summary.pdf",
     "reports/Annual report.v2 final.pdf",
     "reports/Quarterly reports/summary.v2 final.pdf",
@@ -633,6 +634,10 @@ describe("splitMediaFromOutput", () => {
     [
       "MEDIA:media/First Album/one.png media/Second Album/two.png",
       ["media/First Album/one.png", "media/Second Album/two.png"],
+    ],
+    [
+      "MEDIA:reports/Quarterly Finance/2026.final Draft/summary.pdf art/next.png",
+      ["reports/Quarterly Finance/2026.final Draft/summary.pdf", "art/next.png"],
     ],
     [
       "MEDIA:media\\First  Album\\one.png https://example.com/two.png",

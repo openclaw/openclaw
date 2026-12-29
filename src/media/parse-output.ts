@@ -414,7 +414,9 @@ type RelativeMediaOptions = {
 
 function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOptions): string[] {
   const parts: string[] = [];
-  let pending: { start: number; index: number; end?: number; limit?: number } | undefined;
+  let pending:
+    | { start: number; index: number; end?: number; limit?: number; complete?: boolean }
+    | undefined;
   const finishRelativePath = () => {
     const group = pending;
     pending = undefined;
@@ -462,7 +464,7 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
         beginsIndependentMediaSource(candidate) ||
         hasTraversalOrUnsupportedHomeDirPrefix(candidate);
       const local = looksLikeLocalFilePath(candidate);
-      if (boundary || (pending?.end && local)) {
+      if (boundary || (pending?.complete && local)) {
         finishRelativePath();
       }
       parts.push(match[0]);
@@ -470,6 +472,10 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
         if (pending && HAS_FILE_EXT.test(candidate)) {
           pending.end = end;
           pending.limit = parts.length;
+          // A suffix such as Finance/2026.final may still be part of a directory.
+          pending.complete =
+            options.isMediaFile?.(candidate) ||
+            options.knownMediaUrls?.has(payload.slice(pending.start, end));
         } else if (
           local &&
           (!options.isMediaFile?.(candidate) || options.knownMediaUrls?.has(payload))

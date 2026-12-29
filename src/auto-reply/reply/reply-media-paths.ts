@@ -555,30 +555,53 @@ export function createReplyMediaSourcePreparer(
   };
 }
 
+function isCompleteMediaList(source: string, parts: readonly string[]) {
+  // The parser only retains valid references. A loose word in a filename
+  // (e.g. "Report.pdf" in "reports/Sample Folder/Sample Report.pdf") is not one.
+  return parts.length === source.split(/\s+/).length;
+}
+
+function isMissingMedia(outcome: PreparedReplyMedia[number]["outcome"] | undefined) {
+  return outcome && "failure" in outcome && outcome.failure.code === "file-not-found";
+}
+
 export async function prepareReplyPayloadMedia(
   payloads: readonly ReplyPayload[],
   prepare: ReturnType<typeof createReplyMediaSourcePreparer>,
 ): Promise<PreparedReplyMedia> {
-  const sources = new Set(
-    payloads.flatMap((payload) => resolveSendableOutboundReplyParts(payload).mediaUrls),
-  );
+  const sources = new Set<string>();
+  const groups: { primary: readonly string[]; fallback: readonly string[] }[] = [];
+  for (const payload of payloads) {
+    const splits = getReplyPayloadMetadata(payload)?.relativeMediaSplits;
+    for (const source of resolveSendableOutboundReplyParts(payload).mediaUrls) {
+      const parts = splits?.get(source);
+      if (!parts) {
+        sources.add(source);
+        continue;
+      }
+      const group = isCompleteMediaList(source, parts)
+        ? { primary: parts, fallback: [source] }
+        : { primary: [source], fallback: parts };
+      groups.push(group);
+      for (const item of group.primary) {
+        sources.add(item);
+      }
+    }
+  }
   const prepared = await prepare([...sources]);
-  const missing = new Set(
-    prepared
-      .filter(({ outcome }) => "failure" in outcome && outcome.failure.code === "file-not-found")
-      .map(({ source }) => source),
-  );
-  if (!missing.size) {
+  if (!groups.length) {
     return prepared;
   }
+  const missing = new Set(
+    prepared.filter(({ outcome }) => isMissingMedia(outcome)).map(({ source }) => source),
+  );
+  // Preserve even a partially readable list. Never retry a denied read under a different name.
   const alternatives = new Set<string>();
-  for (const payload of payloads) {
-    for (const [source, parts] of getReplyPayloadMetadata(payload)?.relativeMediaSplits ?? []) {
-      if (missing.has(source)) {
-        for (const part of parts) {
-          if (!sources.has(part)) {
-            alternatives.add(part);
-          }
+  for (const { primary, fallback } of groups) {
+    if (primary.every((item) => missing.has(item))) {
+      for (const item of fallback) {
+        if (!sources.has(item)) {
+          alternatives.add(item);
         }
       }
     }
@@ -608,15 +631,18 @@ export function applyPreparedReplyMedia(
     const { url, attachment } = entry;
     const outcome = bySource.get(url);
     const parts = splits?.get(url);
-    if (
-      outcome &&
-      "failure" in outcome &&
-      outcome.failure.code === "file-not-found" &&
-      parts?.some((part) => {
-        const preparedPart = bySource.get(part);
-        return preparedPart && !("failure" in preparedPart);
-      })
-    ) {
+    if (!parts) {
+      return [{ url, attachment, original: url }];
+    }
+    // An explicit path in another payload can have its own successful result.
+    const useParts = isCompleteMediaList(url, parts)
+      ? !parts.every((part) => isMissingMedia(bySource.get(part)))
+      : isMissingMedia(outcome) &&
+        parts.some((part) => {
+          const preparedPart = bySource.get(part);
+          return preparedPart && !("failure" in preparedPart);
+        });
+    if (useParts) {
       return parts.map((part) => ({ url: part, attachment, original: url }));
     }
     return [{ url, attachment, original: url }];
