@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it } from "vitest";
 import { buildCliSessionDriftNote } from "../agents/cli-session-drift.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
@@ -83,31 +84,79 @@ describe("imported Claude history merge", () => {
     expect(messages).toEqual([{ ...localMessage, __openclaw: { ...localMeta, ...importedMeta } }]);
   });
 
+  const minute = 60_000;
+  const retry = (sentAt: number, recordedAt: number, runId: string) =>
+    user("Retry", sentAt, { idempotencyKey: `${runId}:user`, recordTimestampMs: recordedAt });
+  const mergeBoth = (localMessages: unknown[], importedMessages: unknown[]) =>
+    [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex].map((Index) =>
+      mergeImportedChatHistoryMessages({ localMessages, importedMessages }, new Index()),
+    );
+  const linkedRuns = (messages: unknown[]) =>
+    messages.flatMap((message) => {
+      const meta = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
+      return meta?.externalId === "claude-user" ? [meta.idempotencyKey ?? meta.importedFrom] : [];
+    });
+
   it.each([
-    { name: "matches", importedAfterRecord: 1_771, rows: 1 },
-    { name: "keeps apart", importedAfterRecord: 300_001, rows: 2 },
+    { name: "links", importedAfterRecord: 2_000, linked: ["queued:user"] },
+    { name: "keeps apart", importedAfterRecord: 5 * minute + 1, linked: ["claude-cli"] },
   ])(
     "$name a queued prompt by when it was recorded, not when it was sent",
-    ({ importedAfterRecord, rows }) => {
+    ({ importedAfterRecord, linked }) => {
       const sentAt = 1_798_485_480_287;
-      const recordedAt = sentAt + 683_806;
-      const local = user("Take it out", sentAt, {
-        idempotencyKey: "run-1:user",
-        recordTimestampMs: recordedAt,
-      });
-      const imported = user(
-        "Take it out",
-        recordedAt + importedAfterRecord,
-        cliMeta("claude-user"),
-      );
-      for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
-        const messages = mergeImportedChatHistoryMessages(
-          { localMessages: [local], importedMessages: [imported] },
-          new Index(),
-        );
-        expect(messages).toHaveLength(rows);
+      const recordedAt = sentAt + 11 * minute;
+      const local = retry(sentAt, recordedAt, "queued");
+      const imported = user("Retry", recordedAt + importedAfterRecord, cliMeta("claude-user"));
+      for (const messages of mergeBoth([local], [imported])) {
+        expect(linkedRuns(messages)).toEqual(linked);
         expect(messages[0]).toMatchObject({ timestamp: sentAt });
       }
     },
   );
+
+  it("prefers a send-time match over an earlier prompt recorded nearby", () => {
+    const start = 1_798_485_480_287;
+    const local = [
+      retry(start, start + 11 * minute, "local-only"),
+      retry(start + 12 * minute, start + 12 * minute, "sent"),
+    ];
+    const imported = user("Retry", start + 12 * minute + 2_000, cliMeta("claude-user"));
+    for (const messages of mergeBoth(local, [imported])) {
+      expect(linkedRuns(messages)).toEqual(["sent:user"]);
+    }
+  });
+
+  it("hides the stored reply covered by a queued turn's native segments", () => {
+    const start = 1_798_485_480_287;
+    const sentAt = start + 10 * minute;
+    const recordedAt = sentAt + 11 * minute;
+    const reply = (content: string, timestamp: number, idempotencyKey: string) => ({
+      role: "assistant",
+      content,
+      timestamp,
+      idempotencyKey,
+    });
+    const local = [
+      retry(start, start, "local-only"),
+      reply("Earlier.", start + 1_000, "cli-assistant:local-only"),
+      retry(sentAt, recordedAt, "queued"),
+      reply("Checking. Done.", recordedAt + 9_000, "cli-assistant:queued"),
+    ];
+    const imported = [
+      user("Retry", recordedAt + 2_000, cliMeta("claude-user")),
+      { ...answer(recordedAt + 5_000, "segment-1"), content: "Checking." },
+      { ...answer(recordedAt + 8_000, "segment-2"), content: "Done." },
+    ];
+    const messages = mergeImportedChatHistoryMessages({
+      localMessages: local,
+      importedMessages: imported,
+    });
+    expect(messages.map((message) => asOptionalRecord(message)?.content)).toEqual([
+      "Retry",
+      "Earlier.",
+      "Retry",
+      "Checking.",
+      "Done.",
+    ]);
+  });
 });

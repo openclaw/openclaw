@@ -15,6 +15,7 @@ type CliAssistantSegment = { text: string };
 type LocalTurn = {
   order: number;
   timestamp?: number;
+  recordTimestamp?: number;
   externalIdentity?: boolean;
 };
 
@@ -40,10 +41,11 @@ function suffixCounts(
 
 function createLocalTurnBucket(turns: readonly LocalTurn[]): LocalTurnBucket {
   const timestampedByTime = turns
-    .map((turn, index) =>
-      turn.timestamp === undefined ? undefined : { index, timestamp: turn.timestamp },
+    .flatMap((turn, index) =>
+      [turn.timestamp, turn.recordTimestamp].flatMap((timestamp) =>
+        timestamp === undefined ? [] : [{ index, timestamp }],
+      ),
     )
-    .filter((entry): entry is { index: number; timestamp: number } => entry !== undefined)
     .toSorted((left, right) =>
       left.timestamp === right.timestamp
         ? left.index - right.index
@@ -202,7 +204,7 @@ function takeAlignedLocalTurn(
       if (turnIndex === undefined) {
         continue;
       }
-      if (!isEligibleTurn(bucket, turnIndex, excludeExternalIdentity)) {
+      if (turnIndex === matched || !isEligibleTurn(bucket, turnIndex, excludeExternalIdentity)) {
         continue;
       }
       if (matched !== undefined) {
@@ -233,6 +235,7 @@ export type LocalCoverageUser = {
   id: number;
   text: string;
   timestamp: number | null;
+  recordTimestamp: number | null;
   externalIdentity: boolean;
 };
 
@@ -285,6 +288,7 @@ export function createCliAssistantCoverage(): {
         const turn: LocalTurn = {
           order: user.id,
           ...(user.timestamp === null ? {} : { timestamp: user.timestamp }),
+          ...(user.recordTimestamp === null ? {} : { recordTimestamp: user.recordTimestamp }),
           ...(user.externalIdentity ? { externalIdentity: true } : {}),
         };
         const existing = grouped.get(user.text);

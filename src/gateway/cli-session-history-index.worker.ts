@@ -22,6 +22,7 @@ import {
   type HistoryMatch,
   type HistoryRow,
   type HistoryTextMatch,
+  type HistoryTextMatchTime,
 } from "./cli-session-history-index-policy.js";
 import {
   decodeIndexedHistoryText,
@@ -91,6 +92,7 @@ export class CliSessionHistoryIndex {
       CREATE TABLE floors (role TEXT NOT NULL, text TEXT NOT NULL, minimum_order INTEGER NOT NULL, PRIMARY KEY(role,text));
       CREATE INDEX match_external ON messages(external_key, id);
       CREATE INDEX match_text ON messages(role, text, consumed, id);
+      CREATE INDEX match_timed_text ON messages(role, text, consumed, id) WHERE timestamp IS NOT NULL;
       CREATE INDEX match_undated_text ON messages(role, text, consumed, id) WHERE timestamp IS NULL;
       CREATE INDEX match_media ON messages(media_key, consumed, id);
       CREATE INDEX message_identity ON messages(message_id);
@@ -371,7 +373,7 @@ export class CliSessionHistoryIndex {
           .limit(1),
     );
     const textMatchers = (external: boolean) => {
-      const create = (time: "any" | "window" | "missing") =>
+      const create = (time: HistoryTextMatchTime) =>
         prepareSqliteQueryTakeFirstSync<HistoryTextMatch, HistoryMatch>(
           this.database,
           (parameter) => {
@@ -397,25 +399,31 @@ export class CliSessionHistoryIndex {
             if (external) {
               query = query.where("external_key", "is", null);
             }
-            if (time === "window") {
-              query = query.where((eb) =>
-                eb.or(
-                  (["timestamp", "record_timestamp"] as const).map((column) =>
-                    eb.between(
-                      column,
-                      parameter((row) => (row.timestamp ?? 0) - DEDUPE_TIMESTAMP_WINDOW_MS),
-                      parameter((row) => (row.timestamp ?? 0) + DEDUPE_TIMESTAMP_WINDOW_MS),
-                    ),
-                  ),
-                ),
-              );
+            if (time === "window" || time === "recorded") {
+              const column = time === "window" ? "timestamp" : "record_timestamp";
+              query = query
+                .where(
+                  column,
+                  ">=",
+                  parameter((row) => (row.timestamp ?? 0) - DEDUPE_TIMESTAMP_WINDOW_MS),
+                )
+                .where(
+                  column,
+                  "<=",
+                  parameter((row) => (row.timestamp ?? 0) + DEDUPE_TIMESTAMP_WINDOW_MS),
+                );
             } else if (time === "missing") {
               query = query.where("timestamp", "is", null);
             }
             return query;
           },
         );
-      return { any: create("any"), window: create("window"), missing: create("missing") };
+      return {
+        any: create("any"),
+        window: create("window"),
+        recorded: create("recorded"),
+        missing: create("missing"),
+      };
     };
     const matchers = { withIdentity: textMatchers(true), withoutIdentity: textMatchers(false) };
     const consume = prepareSqliteQuerySync<Pick<HistoryRow, "id" | "metadata" | "external_key">>(

@@ -241,7 +241,9 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
       comparable.driftNoteText === undefined ? null : JSON.stringify(comparable.driftNoteText),
     timestamp: asFiniteNumber(record?.timestamp) ?? null,
     record_timestamp:
-      localSeq === undefined ? null : (asFiniteNumber(meta?.recordTimestampMs) ?? null),
+      localSeq !== undefined && role === "user" && !resolveImportedExternalIdentityKey(meta)
+        ? (asFiniteNumber(meta?.recordTimestampMs) ?? null)
+        : null,
     external_key:
       localSeq !== undefined &&
       meta?.importedFrom === "claude-cli" &&
@@ -276,9 +278,10 @@ export type HistoryTextMatch = {
   floor: number;
   timestamp: number | null;
 };
+export type HistoryTextMatchTime = "any" | "window" | "recorded" | "missing";
 type HistoryTextMatchers = Record<
   "withIdentity" | "withoutIdentity",
-  Record<"any" | "window" | "missing", (params: HistoryTextMatch) => HistoryMatch | undefined>
+  Record<HistoryTextMatchTime, (params: HistoryTextMatch) => HistoryMatch | undefined>
 >;
 export type CliHistoryMergeStore = {
   nativeTurns: ChatTurnVisibility;
@@ -369,7 +372,7 @@ export function mergeCliHistoryRow(
       duplicate =
         imported.timestamp === null
           ? match.any(params)
-          : (match.window(params) ?? match.missing(params));
+          : (match.window(params) ?? match.recorded(params) ?? match.missing(params));
       if (duplicate) {
         break;
       }
