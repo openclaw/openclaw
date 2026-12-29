@@ -45,7 +45,7 @@ export function hasMatchingOAuthIdentity(
 
 export type OAuthRenewal = "pending" | "settled";
 
-function oauthAccountFacts(credential: OAuthCredential) {
+function oauthAccountFacts(credential: OAuthCredential, claimed: boolean) {
   const {
     access: _access,
     refresh: _refresh,
@@ -53,9 +53,11 @@ function oauthAccountFacts(credential: OAuthCredential) {
     refreshExpiresAt: _refreshExpiresAt,
     idToken: _idToken,
     dpop: _dpop,
+    copyToAgents,
+    oauthRef,
     ...account
   } = credential;
-  return account;
+  return claimed ? account : { ...account, copyToAgents, oauthRef };
 }
 
 export function resolveOAuthRenewal(
@@ -73,12 +75,14 @@ export function resolveOAuthRenewal(
     if (isDeepStrictEqual(before, after)) {
       continue;
     }
+    if (before?.type !== "oauth" || after?.type !== "oauth") {
+      return undefined;
+    }
+    const claimed = isPendingOAuthRefreshFence(before) || isPendingOAuthRefreshFence(after);
     if (
-      before?.type !== "oauth" ||
-      after?.type !== "oauth" ||
       isFailedOAuthRefreshFence(before) ||
       isFailedOAuthRefreshFence(after) ||
-      !isDeepStrictEqual(oauthAccountFacts(before), oauthAccountFacts(after)) ||
+      !isDeepStrictEqual(oauthAccountFacts(before, claimed), oauthAccountFacts(after, claimed)) ||
       !hasMatchingOAuthIdentity(before, after)
     ) {
       return undefined;

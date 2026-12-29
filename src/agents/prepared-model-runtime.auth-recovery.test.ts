@@ -986,11 +986,16 @@ describe("prepared model auth publication", () => {
       const replacement = await prepare(input);
       await expect(loadDispatch()).resolves.toMatchObject({ agentId: "default" });
 
-      publishStore(oauth(2, "account-2"));
+      publishStore(
+        createFailedOAuthRefreshFence(
+          createOAuthRefreshFence({ profileId: "test:primary", credential: renewed }),
+        ),
+      );
       expect(replacement.isCurrent()).toBe(false);
-      const relinked = await prepare(input);
-      publishStore(createFailedOAuthRefreshFence(fence));
-      expect(relinked.isCurrent()).toBe(false);
+      publishStore(oauth(2));
+      const recovered = await prepare(input);
+      publishStore(oauth(3, "account-2"));
+      expect(recovered.isCurrent()).toBe(false);
     } finally {
       build.release();
       cleanup();

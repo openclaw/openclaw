@@ -29,6 +29,7 @@ import { ensureGatewayOwnerProfile } from "../../state/user-profiles.js";
 import { withEnv } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestCheckpoint } from "../entered-gate.test-support.js";
+import { continueAuthProfileAuthorization } from "./authorization-lifetime.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./path-resolve.js";
 import { loadPersistedAuthProfileStore as readPersistedStore } from "./persisted.js";
 import { mergeLocalAuthProfileStoreWithInheritedStore } from "./runtime-snapshot-owner.js";
@@ -269,11 +270,22 @@ it.each(["shared", "agent"] as const)(
 );
 
 it.each([
-  { change: "renewal", accountId: "shared-account", oauthRenewal: "settled" },
-  { change: "account switch", accountId: "other-account", oauthRenewal: undefined },
+  { change: "renewal", accountId: "shared-account", cooldown: false, oauthRenewal: "settled" },
+  {
+    change: "renewal with a cooldown",
+    accountId: "shared-account",
+    cooldown: true,
+    oauthRenewal: "settled",
+  },
+  {
+    change: "account switch",
+    accountId: "other-account",
+    cooldown: false,
+    oauthRenewal: undefined,
+  },
 ] as const)(
   "announces a shared $change without a new login for agents with their own",
-  async ({ accountId, oauthRenewal }) => {
+  async ({ accountId, cooldown, oauthRenewal }) => {
     await withState(async (state) => {
       const profileId = "fixture:default";
       const oauth = (account: string, access: string) => ({
@@ -304,7 +316,13 @@ it.each([
           sharedStoreWrite: true,
           saveOptions,
           updater(current) {
-            Object.assign(current.profiles, oauth(accountId, "renewed").profiles);
+            current.profiles[profileId] = continueAuthProfileAuthorization(
+              current.profiles[profileId],
+              oauth(accountId, "renewed").profiles[profileId]!,
+            );
+            if (cooldown) {
+              current.usageStats = { [profileId]: { cooldownUntil: Date.now() + 60_000 } };
+            }
             return true;
           },
         });
