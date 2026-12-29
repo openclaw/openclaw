@@ -484,19 +484,16 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
         };
       }
 
-      const widgetId = await runtime.store.createWidget({
-        html: document.html,
-        title,
-        channelId: route.channelId,
-        accountId: route.account.accountId,
-        createdAt: Date.now(),
-      });
+      let widgetId: string | undefined;
       let result: Awaited<ReturnType<typeof sendDiscordComponentMessage>>;
       let deliveredResult: Awaited<ReturnType<typeof sendDiscordComponentMessage>> | undefined;
       let deliveryRecord: Promise<void> | undefined;
       const recordDelivery = (
         deliveryResult: Awaited<ReturnType<typeof sendDiscordComponentMessage>>,
       ) => {
+        if (!widgetId) {
+          throw new Error("Discord widget was not prepared for delivery");
+        }
         deliveredResult = deliveryResult;
         return (deliveryRecord ??= runtime.store
           .markWidgetDelivered(widgetId, deliveryResult.messageId)
@@ -507,7 +504,14 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
             );
           }));
       };
-      try {
+      const prepareActivity = async () => {
+        widgetId = await runtime.store.createWidget({
+          html: document.html,
+          title,
+          channelId: route.channelId,
+          accountId: route.account.accountId,
+          createdAt: Date.now(),
+        });
         const components = buildDiscordPresentationComponents({
           blocks: [
             {
@@ -524,14 +528,17 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
         if (!components) {
           throw new Error("Discord widget launch button could not be rendered");
         }
+        return components;
+      };
+      try {
         const { sendDiscordComponentMessage } = await import("../send.components.js");
         result = await sendDiscordComponentMessage(
           `channel:${route.channelId}`,
-          { ...components, text: title },
+          { text: title },
           {
             cfg: route.cfg,
             accountId: route.account.accountId,
-            requiresActivityLaunch: true,
+            prepareActivity,
             allowedMentions: { parse: [] },
             onDeliveryResult: recordDelivery,
           },
@@ -539,7 +546,9 @@ export function registerDiscordActivities(api: OpenClawPluginApi): void {
         await recordDelivery(result);
       } catch (error) {
         if (!deliveredResult) {
-          await runtime.store.deleteWidget(widgetId);
+          if (widgetId) {
+            await runtime.store.deleteWidget(widgetId);
+          }
           throw error;
         }
         await deliveryRecord;

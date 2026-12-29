@@ -204,13 +204,17 @@ describe("Discord Activity presenter", () => {
   const latestWidget = () => store.latestPostedWidgetForChannel("default", "987654321");
   const present = (route = context, title = "Status") =>
     presenter.present({ context: route, document, title, name: "status" });
+  const sendWidget = async (...args: Parameters<typeof sendRuntime.send>) => {
+    await args[2].prepareActivity?.();
+    return delivery;
+  };
   beforeEach(() => {
     vi.stubEnv("DISCORD_CLIENT_SECRET", "");
     ({
       runtime: { store },
       presenter,
     } = createRegisteredActivityFixture());
-    sendRuntime.send.mockReset().mockResolvedValue(delivery);
+    sendRuntime.send.mockReset().mockImplementation(sendWidget);
   });
 
   it.each([
@@ -247,7 +251,7 @@ describe("Discord Activity presenter", () => {
     [503, { message: "Service unavailable" }, /verify the channel type.*regular text channel/],
     [200, {}, /verify the channel type.*regular text channel/],
   ] as const)(
-    "does not post or retain a widget when channel lookup returns %i %j",
+    "does not create or post a widget when channel lookup returns %i %j",
     async (status, channel, error) => {
       const { sendDiscordComponentMessage } =
         await vi.importActual<typeof import("../send.components.js")>("../send.components.js");
@@ -265,8 +269,7 @@ describe("Discord Activity presenter", () => {
       const createWidget = vi.spyOn(store, "createWidget");
       await expect(present()).rejects.toThrow(error);
       expect(requests.map(({ method }) => method)).toEqual(["GET"]);
-      const id = await createWidget.mock.results[0]!.value;
-      await expect(store.lookupWidget(id)).resolves.toBeUndefined();
+      expect(createWidget).not.toHaveBeenCalled();
     },
   );
 
@@ -274,7 +277,10 @@ describe("Discord Activity presenter", () => {
     const existingId = await store.createWidget(storedWidget);
     await store.markWidgetDelivered(existingId, "1000000000000000000");
     const failure = new Error("send failed");
-    sendRuntime.send.mockRejectedValueOnce(failure);
+    sendRuntime.send.mockImplementationOnce(async (...args) => {
+      await sendWidget(...args);
+      throw failure;
+    });
     await expect(present()).rejects.toBe(failure);
     await expect(latestWidget()).resolves.toMatchObject({
       id: existingId,
@@ -284,6 +290,7 @@ describe("Discord Activity presenter", () => {
 
   it("keeps a delivered widget when later component bookkeeping fails", async () => {
     sendRuntime.send.mockImplementationOnce(async (...args) => {
+      await sendWidget(...args);
       await args[2].onDeliveryResult?.(delivery);
       throw new Error("component registry failed");
     });
