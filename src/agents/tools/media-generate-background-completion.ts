@@ -27,9 +27,13 @@ import type {
   SessionDeliveryCandidateMedia,
   SessionDeliveryRequesterBinding,
 } from "../../infra/session-delivery-queue.records.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveGeneratedMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import { getMediaDir } from "../../media/store-path.js";
+import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
+import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { RequiredCompletionTerminalResult } from "../completion-result.js";
@@ -58,6 +62,12 @@ import { MAX_IMAGE_INPUT_BYTES } from "../tool-images.js";
 
 const log = createSubsystemLogger("agents/tools/media-generate-background-completion");
 const MESSAGE_TOOL_MEDIA_SCAN_EVENTS = 200;
+const loadManagedMedia = createLazyRuntimeModule(
+  () => import("../../gateway/managed-image-attachments.js"),
+);
+const loadAssistantContent = createLazyRuntimeModule(
+  () => import("../../gateway/server-methods/chat-assistant-content.js"),
+);
 
 export type MediaGenerationTaskHandle = {
   taskId: string;
@@ -126,6 +136,38 @@ export async function readCurrentMediaGenerationRequester(handle: MediaGeneratio
   return isMediaGenerationSourceCurrent(handle) ? entry : undefined;
 }
 
+async function selectUnsentGeneratedMedia(
+  target: SessionTranscriptTargetBinding,
+  mediaUrls: string[],
+  attachments: AgentGeneratedAttachment[] | undefined,
+) {
+  const sent = new Set<string>();
+  const events = await prepareSessionTranscriptHydration(target)
+    .readRecentActiveEvents(MESSAGE_TOOL_MEDIA_SCAN_EVENTS)
+    .catch(() => []);
+  for (const event of events) {
+    const message = asOptionalRecord(asOptionalRecord(event)?.message);
+    const mirror = asOptionalRecord(message?.openclawDeliveryMirror);
+    if (mirror?.kind !== "message-tool-source-reply" || mirror.final !== true) {
+      continue;
+    }
+    const urls = asOptionalRecord(message?.openclawDelivery)?.mediaUrls;
+    for (const url of Array.isArray(urls) ? urls : []) {
+      if (typeof url === "string") {
+        sent.add(normalizeMediaReferenceForComparison(url));
+      }
+    }
+  }
+  const unsent = (url: string) => !sent.has(normalizeMediaReferenceForComparison(url));
+  return {
+    mediaUrls: mediaUrls.filter(unsent),
+    attachments: attachments?.filter((attachment) => {
+      const url = generatedAttachmentReference(attachment);
+      return !url || unsent(url);
+    }),
+  };
+}
+
 export async function retainBlockedMediaCompletion(params: {
   handle: MediaGenerationTaskHandle | null;
   terminalResult: RequiredCompletionTerminalResult | undefined;
@@ -148,7 +190,15 @@ export async function retainBlockedMediaCompletion(params: {
     }
   };
   assertCurrent();
-  const result = await appendAssistantMessageToSessionTranscript({
+  const generatedUrls = Array.from(
+    new Set([
+      ...(params.mediaUrls ?? []),
+      ...mediaUrlsFromGeneratedAttachments(params.attachments),
+    ]),
+  );
+  const text =
+    "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.";
+  const retained = {
     agentId: target.agentId,
     sessionKey: target.sessionKey,
     storePath: target.storePath,
@@ -156,14 +206,76 @@ export async function retainBlockedMediaCompletion(params: {
     expectedLifecycleRevision: target.lifecycleRevision,
     idempotencyKey: `media-completion-retained:${handle.runId}`,
     assertCurrent,
-    text: "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.",
-    mediaUrls: Array.from(
-      new Set([
-        ...(params.mediaUrls ?? []),
-        ...mediaUrlsFromGeneratedAttachments(params.attachments),
-      ]),
-    ),
-  });
+    text,
+  };
+  let result;
+  if (generatedUrls.length === 0) {
+    result = await appendAssistantMessageToSessionTranscript(retained);
+  } else {
+    const { mediaUrls, attachments } = await selectUnsentGeneratedMedia(
+      target,
+      generatedUrls,
+      params.attachments,
+    );
+    if (mediaUrls.length === 0) {
+      return;
+    }
+    const [managedMedia, { hasManagedOutgoingAssistantContent }] = await Promise.all([
+      loadManagedMedia(),
+      loadAssistantContent(),
+    ]);
+    let blocks: Record<string, unknown>[] = [];
+    let keepBlocks = false;
+    try {
+      result = await appendAssistantMessageToSessionTranscript({
+        ...retained,
+        mediaUrls,
+        prepareDisplayContent: async () => {
+          blocks = await managedMedia.createManagedOutgoingMediaBlocks({
+            sessionKey: target.sessionKey,
+            agentId: target.agentId,
+            items: managedMedia.prepareOutgoingMediaFromReplyPayload({
+              mediaUrls,
+              attachments,
+              trustedLocalMedia: true,
+            }),
+            localRoots: [getMediaDir()],
+            continueOnPrepareError: true,
+            onPrepareError: (error) =>
+              log.warn("Retained media could not be prepared for display", {
+                runId: handle.runId,
+                error,
+              }),
+            assertCurrent,
+          });
+          return [{ type: "text", text }, ...blocks];
+        },
+        onMessageCommitted: (committed, acceptCompletion) => {
+          keepBlocks = committed.appended;
+          const displayed = readAssistantDisplayContent(committed.message);
+          if (hasManagedOutgoingAssistantContent(displayed)) {
+            acceptCompletion(async () => {
+              if (
+                !(await managedMedia.attachManagedOutgoingMediaToMessage({
+                  messageId: committed.messageId,
+                  blocks: displayed,
+                }))
+              ) {
+                throw new Error("Retained media ownership could not be persisted");
+              }
+            });
+          }
+        },
+      });
+    } catch (error) {
+      keepBlocks ||= hasSqliteWorkerOutcomeUnknown(error);
+      throw error;
+    } finally {
+      if (!keepBlocks) {
+        await managedMedia.removeManagedOutgoingMediaBlocks({ blocks, messageId: null });
+      }
+    }
+  }
   if (!result.ok) {
     throw new Error(`Could not retain generated media in the original session: ${result.reason}`);
   }
@@ -436,34 +548,11 @@ async function wakeMediaGenerationTaskCompletionOnce(
   }
   let attachments = params.attachments;
   if (!reviewCandidate && params.status === "ok" && mediaUrls.length > 0) {
-    const sent = new Set<string>();
-    const events = await prepareSessionTranscriptHydration(target)
-      .readRecentActiveEvents(MESSAGE_TOOL_MEDIA_SCAN_EVENTS)
-      .catch(() => []);
-    for (const event of events) {
-      const message = asOptionalRecord(asOptionalRecord(event)?.message);
-      const mirror = asOptionalRecord(message?.openclawDeliveryMirror);
-      if (mirror?.kind !== "message-tool-source-reply" || mirror.final !== true) {
-        continue;
-      }
-      const urls = asOptionalRecord(message?.openclawDelivery)?.mediaUrls;
-      for (const url of Array.isArray(urls) ? urls : []) {
-        if (typeof url === "string") {
-          sent.add(normalizeMediaReferenceForComparison(url));
-        }
-      }
+    const pending = await selectUnsentGeneratedMedia(target, mediaUrls, attachments);
+    if (pending.mediaUrls.length === 0) {
+      return { status: "delivered" };
     }
-    if (sent.size > 0) {
-      const unsent = (url: string) => !sent.has(normalizeMediaReferenceForComparison(url));
-      mediaUrls = mediaUrls.filter(unsent);
-      if (mediaUrls.length === 0) {
-        return { status: "delivered" };
-      }
-      attachments = attachments?.filter((attachment) => {
-        const url = generatedAttachmentReference(attachment);
-        return !url || unsent(url);
-      });
-    }
+    ({ mediaUrls, attachments } = pending);
   }
   const requesterBinding: SessionDeliveryRequesterBinding = {
     agentId: target.agentId,

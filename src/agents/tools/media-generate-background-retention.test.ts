@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
+  appendTranscriptMessage,
   deleteSessionEntryLifecycle,
   loadTranscriptEvents,
   replaceSessionEntry,
@@ -13,6 +14,7 @@ import {
 import * as entryReader from "../../config/sessions/session-entry-read-runtime.js";
 import * as transcript from "../../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readSessionHistorySnapshotAsync } from "../../gateway/session-history-state.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import * as sessionDelivery from "../../infra/session-delivery-queue-storage.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
@@ -85,15 +87,16 @@ function scheduleCompletion(
   >,
 ) {
   const scheduled: Array<() => Promise<void>> = [];
+  const onWakeFailure = vi.fn();
   scheduleMediaGenerationTaskCompletion({
     ...params,
     scheduleBackgroundWork: (work) => scheduled.push(work),
     progressSummary: "Generating image",
     toolName: "image_generate",
-    onWakeFailure: vi.fn(),
+    onWakeFailure,
   });
   expect(scheduled).toHaveLength(1);
-  return scheduled[0]!;
+  return Object.assign(scheduled[0]!, { onWakeFailure });
 }
 
 function deleteRequester(scope: Awaited<ReturnType<typeof requester>>["scope"]) {
@@ -128,6 +131,77 @@ function runTask(
     ...params,
   });
 }
+
+it.each(["nothing", "the first image"] as const)(
+  "shows undelivered generated images in chat history after %s was sent",
+  async (sent) => {
+    await withOpenClawTestState({ prefix: "media-retention-display-" }, async (state) => {
+      const { scope, entry } = await requester(state);
+      vi.spyOn(announceDelivery, "deliverSubagentAnnouncement").mockRejectedValue(
+        new Error("synthetic provider rate limit"),
+      );
+      const png = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
+        "base64",
+      );
+      const paths = ["first.png", "second.png"].map((name) => state.statePath("media", name));
+      await fs.mkdir(state.statePath("media"), { recursive: true });
+      await Promise.all(paths.map((file) => fs.writeFile(file, png)));
+      if (sent === "the first image") {
+        await appendTranscriptMessage(
+          { ...scope, sessionId },
+          {
+            eventId: "sent-first",
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "Sent the first image." }],
+              openclawDelivery: { mediaUrls: [paths[0]!] },
+              openclawDeliveryMirror: { kind: "message-tool-source-reply", final: true },
+            },
+          },
+        );
+      }
+      const handle = await imageGenerationTaskLifecycle.createTaskRun({
+        sessionKey,
+        requesterAgentId: "main",
+        prompt: "two synthetic lighthouses",
+        requesterOrigin: { channel: "webchat" },
+      });
+      assert(handle);
+      await scheduleCompletion({
+        lifecycle: imageGenerationTaskLifecycle,
+        handle,
+        run: async () => ({
+          ...generated,
+          count: 2,
+          attachments: paths.map((file) => ({
+            type: "image" as const,
+            path: file,
+            mimeType: "image/png",
+          })),
+        }),
+      })();
+
+      const { history } = await readSessionHistorySnapshotAsync({
+        target: { ...scope, sessionId, sessionEntry: entry },
+      });
+      const retained = history.messages.find((message) =>
+        JSON.stringify(message).includes("saved media is retained"),
+      );
+      assert(isRecord(retained) && Array.isArray(retained.content));
+      const images = retained.content.filter((block) => isRecord(block) && block.type === "image");
+      expect(images.map((block) => (isRecord(block) ? block.alt : undefined))).toEqual(
+        sent === "nothing" ? ["first.png", "second.png"] : ["second.png"],
+      );
+      for (const block of images) {
+        expect(block).toMatchObject({
+          url: expect.stringMatching(/^\/api\/chat\/media\/outgoing\//),
+        });
+      }
+      expect(JSON.stringify(retained)).not.toContain(state.stateDir);
+    });
+  },
+);
 
 it.each([
   "current",
@@ -226,6 +300,9 @@ it.each([
       expect(revokedAtCommit).toBe(true);
     }
     if (requesterState === "current") {
+      expect(complete.onWakeFailure.mock.calls.map(([message]) => message)).not.toContain(
+        "image_generate blocked completion retention failed",
+      );
       await complete();
     }
     vi.restoreAllMocks();
