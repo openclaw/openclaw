@@ -409,8 +409,10 @@ receipt field conservatively; use the current wrapper for reuse and recovery.
 
 The sync root still admits at most 32 mirror slots. Cleanup uses exclusive locks
 and checks for live users before deletion; allocation never bypasses a refusal.
-Slot pressure applies only when a command needs a new mirror. Protected slots
-count toward the limit. If no slot can be safely reclaimed, the run uses ordinary
+Slot pressure applies only when a command needs a new mirror. When the command
+that held a slot has stopped, the next command frees the slot. The copy itself
+stays where it is and keeps every recovery requirement. Slots that are active,
+under recovery or have unknown metadata stay protected and count toward the limit. If no slot can be safely reclaimed, the run uses ordinary
 fresh staging. `staging inspect` identifies idle mirrors, and
 `staging recover <id>` can remove one under its exclusive lock.
 Interrupted commands retain the existing witness, claim, and diagnostic recovery
