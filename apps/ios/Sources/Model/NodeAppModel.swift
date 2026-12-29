@@ -3871,7 +3871,7 @@ extension NodeAppModel {
         let focusChanged = self.focusChatSession(sessionKey)
         if self.completionLaunch != nil {
             self.pendingCompletion = nil
-            self.completionLaunch = .opening(self.chatSessionKey)
+            self.completionLaunch = nil
         }
         if let current = self.chatPresentation.viewModel,
            focusChanged || current.sessionKey != self.chatSessionKey,
@@ -8614,7 +8614,9 @@ extension NodeAppModel {
                   self.openChatRequestID == requestID,
                   self.pendingCompletion == completion, AgentFinishedNotification.enabled
             else { return }
+            let launchedFromAlert = self.completionLaunch != nil
             self.openChat(sessionKey: key)
+            if launchedFromAlert { self.completionLaunch = .opening(self.chatSessionKey) }
         } catch {
             self.pushWakeLogger.debug("Agent finished: conversation unavailable")
         }
