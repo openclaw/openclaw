@@ -18,15 +18,46 @@ import {
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
+import type { MsgContext } from "../templating.js";
 import { extractBtwQuestion } from "./btw-command.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
+import { buildInboundUserContext } from "./inbound-meta.js";
 import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 
 const BTW_USAGE = "Type your side question after /btw.";
 
 const log = createSubsystemLogger("auto-reply/commands-btw");
+
+function buildSideQuestion(ctx: MsgContext, question: string): string {
+  const command = ctx.commandText?.trim();
+  const body =
+    ctx.media?.length && command && ctx.agentText?.includes(command)
+      ? ctx.agentText.replace(command, () => question)
+      : question;
+  if (
+    !ctx.ReplyToBody &&
+    !ctx.ReplyToQuoteText &&
+    !ctx.ReplyChain?.length &&
+    !ctx.ReplyToStructuredContext?.length
+  ) {
+    return body;
+  }
+  const reply = buildInboundUserContext({
+    Provider: ctx.Provider,
+    Surface: ctx.Surface,
+    OriginatingChannel: ctx.OriginatingChannel,
+    ReplyToId: ctx.ReplyToId,
+    ReplyToSender: ctx.ReplyToSender,
+    ReplyToBody: ctx.ReplyToBody,
+    ReplyToQuoteText: ctx.ReplyToQuoteText,
+    ReplyToIsQuote: ctx.ReplyToIsQuote,
+    ReplyToStructuredContext: ctx.ReplyToStructuredContext,
+    ReplyChain: ctx.ReplyChain,
+  });
+  return [reply.text, body].filter(Boolean).join("\n\n");
+}
 
 export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/btw", match: (body) => extractBtwQuestion(body) },
@@ -124,7 +155,7 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
         reply = await runSessionSideFork({
           owner: "btw",
           concurrentOwner: true,
-          prompt: { sideQuestion: question },
+          prompt: { sideQuestion: buildSideQuestion(params.ctx, question) },
           tools: [],
           optionalTools: listReadOnlyCoreToolIds(),
           requester: {

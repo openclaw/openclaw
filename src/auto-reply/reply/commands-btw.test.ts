@@ -108,17 +108,29 @@ describe("handleBtwCommand", () => {
     });
   });
 
-  it("forwards current undescribed images", async () => {
+  it("keeps the reply, extracted text and image together without changing the displayed question", async () => {
     const params = activeParams("/btw describe this");
     const dir = tempDirs.make("openclaw-btw-images-");
     const data =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=";
     const file = path.join(dir, "photo.png");
     await writeFile(file, Buffer.from(data, "base64"));
-    params.ctx.media = [{ path: file, contentType: "image/png", kind: "image", workspaceDir: dir }];
+    params.ctx.media = [
+      { path: file, contentType: "image/png", kind: "image", workspaceDir: dir },
+      { contentType: "text/plain", fileName: "note.txt" },
+    ];
+    params.ctx.commandText = params.ctx.CommandBody;
+    params.ctx.agentText = '/btw describe this\n\n<file name="note.txt">Room 42</file>';
+    params.ctx.ReplyToBody = "Which room?";
+    params.ctx.ReplyToStructuredContext = [{ label: "Building", payload: { name: "Annex" } }];
     await run(params);
     const args = runnerArgs();
     expect(args.question).toBe("describe this");
+    expect(args.prompt).toEqual({
+      sideQuestion: expect.stringMatching(
+        /Which room\?.*Annex.*\n\ndescribe this\n\n<file.*Room 42/s,
+      ),
+    });
     expect(args.images).toEqual([{ type: "image", data, mimeType: "image/png" }]);
   });
 
