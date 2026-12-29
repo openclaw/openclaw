@@ -508,14 +508,22 @@ describe("agent loop repeat guard", () => {
     { phase: undefined, endTurn: undefined, expectedRequests: 2 },
     { phase: "commentary", endTurn: undefined, expectedRequests: 3 },
     { phase: "final_answer", endTurn: false, expectedRequests: 3 },
+    { phase: undefined, endTurn: true, body: "<think>checking</think>", expectedRequests: 3 },
+    {
+      phase: undefined,
+      endTurn: true,
+      body: "<think>checking</think>Use counter B.",
+      expectedRequests: 2,
+    },
+    { phase: undefined, endTurn: true, body: "`<think>example</think>`", expectedRequests: 2 },
   ])(
-    "only recovers an unfinished reply after a blocked async call ($phase, endTurn=$endTurn)",
-    async ({ phase, endTurn, expectedRequests }) => {
+    "only recovers an unfinished reply after a blocked async call ($phase, endTurn=$endTurn, $body)",
+    async ({ phase, endTurn, expectedRequests, body }) => {
       const executed: string[] = [];
       const blocked: AgentToolCall = { ...makeCall("read", "blocked"), async: true };
       const text = {
         type: "text" as const,
-        text: "Streamed text",
+        text: body ?? "Streamed text",
         textSignature: phase ? JSON.stringify({ v: 1, id: "msg", phase }) : undefined,
       };
       let step = 0;

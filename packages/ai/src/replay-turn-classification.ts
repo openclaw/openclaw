@@ -4,6 +4,7 @@ import {
   type Context,
 } from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { stripReasoningTagsFromMarkdown } from "../../markdown-core/src/reasoning-tags-batch.js";
 import { readAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
 import { parseOpenAIResponsesTextSignature } from "./utils/text-signature.js";
 
@@ -114,15 +115,26 @@ export function hasFinalAnswerAfterToolCalls(
     return false;
   }
   const lastCall = message.content.findLastIndex((block) => block.type === "toolCall");
-  return message.content.some((block, index) => {
-    if (index <= lastCall || block.type !== "text" || !block.text.trim()) {
-      return false;
+  let answer = "";
+  let marked = false;
+  for (const block of message.content.slice(lastCall + 1)) {
+    if (block.type !== "text" || readAnthropicProgressUpdateSignature(block.textSignature)) {
+      continue;
     }
-    return (
-      !readAnthropicProgressUpdateSignature(block.textSignature) &&
-      parseOpenAIResponsesTextSignature(block.textSignature)?.phase !== "commentary"
-    );
-  });
+    const phase = parseOpenAIResponsesTextSignature(block.textSignature)?.phase;
+    if (phase === "commentary" || (marked && !phase)) {
+      continue;
+    }
+    if (phase === "final_answer" && !marked) {
+      answer = "";
+      marked = true;
+    }
+    answer += block.text;
+  }
+  const visible = answer.includes("<")
+    ? stripReasoningTagsFromMarkdown(answer, { mode: "strict", scope: "all" })
+    : answer;
+  return visible.trim().length > 0;
 }
 
 export function hasOnlyAssistantReasoningContent(message: AssistantTurnLike): boolean {
