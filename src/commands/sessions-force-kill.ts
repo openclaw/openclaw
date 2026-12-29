@@ -1,3 +1,4 @@
+import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { formatCliJsonFailure, rethrowExpectedCliError } from "../cli/failure-output.js";
@@ -8,6 +9,31 @@ import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 
 type ForceKillResponse = Extract<SessionForceKillReceipt, { found: true }> & { ok: true };
+
+const FORCE_KILL_RECEIPT_COUNTS = [
+  "subagentsSignalled",
+  "subagentsPending",
+  "turnsSignalled",
+  "turnsFinishing",
+  "turnsReleasing",
+  "runsStopped",
+  "queuedCancelled",
+  "resultsPending",
+] as const;
+
+function assertForceKillReceipt(result: unknown): asserts result is ForceKillResponse {
+  if (
+    !isRecord(result) ||
+    result.ok !== true ||
+    typeof result.sessionKey !== "string" ||
+    !isStringArray(result.failures) ||
+    !FORCE_KILL_RECEIPT_COUNTS.every((field) => typeof result[field] === "number")
+  ) {
+    throwExpectedCliError(
+      "Gateway sessions.forceKill reply did not include a valid force-kill receipt. Try again, or contact the Gateway administrator if the problem persists.",
+    );
+  }
+}
 
 export async function sessionsForceKillCommand(
   opts: {
@@ -58,6 +84,7 @@ export async function sessionsForceKillCommand(
     runtime.exit(1);
     return;
   }
+  assertForceKillReceipt(result);
   if (opts.json) {
     writeRuntimeJson(runtime, result);
     return;
