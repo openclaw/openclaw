@@ -1590,11 +1590,11 @@ if [ -n "${OPENCLAW_PR_ANCHOR_REPO_ROOT:-}" ]; then
   if is_dependency_recovery_command; then
     pr_batch_wrapper_git bootstrap-cache-recovery-source "$canonical_repo_root" "" >/dev/null || exit 1
   fi
-  pr_read_workflow_binding "$@"
+  pr_time_phase workflow-selection pr_read_workflow_binding "$@"
   pr_time_phase wrapper-bootstrap pr_prepare_bootstrap "$script_parent_dir/.." || exit 1
   if [ "${OPENCLAW_PR_ANCHOR_CREATOR_PID:-}" = "$$" ] && [ "${OPENCLAW_PR_ANCHOR_FD:-}" = 9 ]; then
     trap 'pr_retire_created_anchor "$pr_bootstrap_anchor" || true' EXIT
-    pr_start_dependency_lifetime || exit 1
+    pr_time_phase dependency-lifetime pr_start_dependency_lifetime || exit 1
   fi
   # Older parents pin only their own dependency set. The anchored child owns
   # completing its installation before any loader, supervisor, or lock starts.
@@ -1607,7 +1607,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
     pr_batch_wrapper_git bootstrap-cache-recovery-source "$canonical_repo_root" "" >/dev/null || exit 1
   fi
   canonical_self="$canonical_repo_root/scripts/$(basename "${BASH_SOURCE[0]}")"
-  pr_read_workflow_binding "$@"
+  pr_time_phase workflow-selection pr_read_workflow_binding "$@"
   if [ "$PR_WORKFLOW_BOOTSTRAP" != 1 ] && [ -x "$canonical_self" ] && { [ "$script_self" != "$canonical_self" ] || [ -n "$PR_WORKFLOW_PR" ]; }; then
     linked_inventory=$(pr_git -C "$script_parent_dir" show HEAD:scripts/pr-lib/wrapper-components.txt)
     pr_load_anchor_components "$linked_inventory"
@@ -1696,9 +1696,9 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           ) &&
           [ "$canonical_wrapper_revision" = "$anchor_wrapper_revision" ] &&
           pr_git -C "$canonical_repo_root" -c core.preloadIndex=false diff --quiet HEAD -- "${anchor_components[@]/#/:(top)}"; then
-          anchor_helper=$(pr_batch_wrapper_git handoff-verify "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib) || exit 1
+          anchor_helper=$(pr_time_phase wrapper-verify pr_batch_wrapper_git handoff-verify "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib) || exit 1
           if [ "$anchor_helper" != bootstrap ]; then
-            hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
+            pr_time_phase workflow-selection hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
             pr_time_phase dependency-handoff pr_prepare_dependency_handoff "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" || exit $?
             echo "scripts/pr wrapper in this worktree $wrapper_route_reason; running the canonical checkout's wrapper (matches the $anchor_description trust anchor): $canonical_repo_root" >&2
             pr_bind_git_invocation || exit 1
@@ -1733,7 +1733,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           exec 9< "$anchor_exec_dir"
           pr_time_phase wrapper-bootstrap pr_prepare_bootstrap "$anchor_exec_dir" "$anchor_commit" || exit 1
           trap 'pr_retire_created_anchor "$anchor_exec_dir" || true' EXIT
-          pr_start_dependency_lifetime "$anchor_commit" || exit 1
+          pr_time_phase dependency-lifetime pr_start_dependency_lifetime "$anchor_commit" || exit 1
           pr_batch_wrapper_git bootstrap-disjoint "$anchor_git_root" "$anchor_commit" \
             "${anchor_components[@]}" || exit 1
           anchor_extraction_valid=0
@@ -1750,7 +1750,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           fi
           # A selected export must not replace the separately authenticated
           # parent closure, including on a partial/failed extraction.
-          pr_verify_bootstrap || { echo "Bootstrap changed during selected extraction; retaining $anchor_exec_dir." >&2; exit 1; }
+          pr_time_phase wrapper-verify pr_verify_bootstrap || { echo "Bootstrap changed during selected extraction; retaining $anchor_exec_dir." >&2; exit 1; }
           if [ "$anchor_extraction_valid" = "1" ] &&
             grep -q "OPENCLAW_PR_ANCHOR_REPO_ROOT" "$anchor_exec_dir/scripts/pr" 2>/dev/null; then
             # Only third-party tooling comes from the selected installed tree.
@@ -1767,7 +1767,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
             # Bash re-reads this copy: successful exec hands cleanup to the
             # same creator PID, in anchored bash or its drained supervisor.
             # Unknown/older cleanup owners retain their anchor and its dependency holds.
-            hold_pr_workflow_selection "$anchor_commit" "$anchor_exec_dir" || exit 1
+            pr_time_phase workflow-selection hold_pr_workflow_selection "$anchor_commit" "$anchor_exec_dir" || exit 1
             echo "scripts/pr wrapper in this worktree $wrapper_route_reason; running wrapper code materialized from the $anchor_reference trust anchor at revision $(pr_git -C "$script_parent_dir" rev-parse --short "$anchor_commit")." >&2
             pr_bind_git_invocation || exit 1
             # Bash 3.2 clears traps even when exec fails; errexit must be off
@@ -1859,7 +1859,7 @@ if [ -n "$PR_WORKFLOW_PR" ]; then
   # A pin is admission state, not caller-selected code. The operation lock
   # fences the verified closure and initial record before any PR side effect.
   PR_WORKFLOW_SOURCE_REVISION="${PR_WORKFLOW_SOURCE_REVISION:-${anchor_commit:-$(pr_git -C "$canonical_repo_root" rev-parse --verify refs/remotes/origin/main^{commit})}}"
-  hold_pr_workflow_selection "$PR_WORKFLOW_SOURCE_REVISION" "$script_parent_dir/.." || exit 1
+  pr_time_phase workflow-selection hold_pr_workflow_selection "$PR_WORKFLOW_SOURCE_REVISION" "$script_parent_dir/.." || exit 1
 fi
 
 is_main_only_pr_command() {
@@ -2378,7 +2378,7 @@ main() {
       echo "Publisher resume requires an authenticated workflow source; restore its main tracking anchor before resuming. No acquisition attempted." >&2
       return 1
     fi
-    [ -z "$PR_WORKFLOW_PR" ] || ensure_gh_api_auth
+    [ -z "$PR_WORKFLOW_PR" ] || pr_time_phase github-auth ensure_gh_api_auth
     pr_time_phase workflow-qualification admit_pr_workflow_binding "$locked_pr"
     trap 'exit 129' HUP
     trap 'exit 130' INT

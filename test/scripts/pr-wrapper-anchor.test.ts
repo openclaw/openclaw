@@ -230,10 +230,17 @@ exec "$anchor/scripts/pr" "$@"
     const result = runCommand(
       join(stale, "scripts", "pr"),
       ["ci-dispatch", "123"],
-      fixture.env,
+      { ...fixture.env, OPENCLAW_PR_PHASE_TIMINGS: "1", LC_ALL: "C" },
       stale,
     );
     expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
+    expect(result.stdout).not.toContain("openclaw-pr-timing");
+    const phases = Array.from(
+      result.stderr.matchAll(/^openclaw-pr-timing phase=(\S+) seconds=\d+\.\d{3}$/gm),
+      ([, phase]) => phase,
+    );
+    const expected = ["workflow-selection", "wrapper-verify", "dependency-handoff"];
+    expect([...new Set(phases)].filter((phase) => expected.includes(phase))).toEqual(expected);
     expect(result.stdout).toContain("canonical v2 executed");
     expect(result.stderr).toContain(anchorSubstitutionNotice(fixture.canonical));
     expect(result.stderr).not.toContain("Refusing to silently substitute");
@@ -737,6 +744,8 @@ echo "canonical wrapper executed";`,
           !["wrapper-bootstrap", "dependency-reentry", "dependency-collection"].includes(phase),
       ),
     ).toEqual([
+      "workflow-selection",
+      "dependency-lifetime",
       "wrapper-export",
       "wrapper-verify",
       "dependency-handoff",

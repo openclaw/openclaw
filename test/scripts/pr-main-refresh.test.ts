@@ -1320,8 +1320,10 @@ echo UNEXPECTED_SUCCESS
       ([, phase]) => phase,
     );
     const expected = [
+      "workflow-selection",
       "dependency-collection",
       "operation-lock",
+      "github-auth",
       "workflow-qualification",
       "review-checkout-main",
     ];
