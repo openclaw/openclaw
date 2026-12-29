@@ -6,7 +6,7 @@ import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
   buildCwdBoundHashedArgPattern,
-  isInstalledGitShell,
+  isInstalledGitExecutable,
   isPosixScriptShell,
   isShellApplet,
   isVerifiedShellApplet,
@@ -294,7 +294,7 @@ export async function buildSystemRunApprovalPlan(
           continue;
         }
         if (!launchers.length && resolvedPath && hardening.cwd) {
-          if (await isInstalledGitShell(execution)) {
+          if (await isInstalledGitExecutable(execution, "shell")) {
             continue;
           }
           const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);

@@ -31,7 +31,7 @@ import {
   resolveKnownPackageManagerExecInvocation,
   unwrapKnownPackageManagerExecInvocation,
 } from "./package-manager-exec-wrapper.js";
-import { resolvePowerShellFileOperand } from "./shell-inline-command.js";
+import { resolvePowerShellInvocation } from "./shell-inline-command.js";
 import {
   BUN_OPTIONS_WITH_VALUE,
   BUN_SUBCOMMANDS,
@@ -747,12 +747,18 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   if (unwrapped.unboundLauncher) {
     return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
-  const powerShellFile = resolvePowerShellFileOperand(unwrapped.argv);
-  if (powerShellFile && !unwrapped.opaqueMultiplexerSeen) {
+  const powerShell = resolvePowerShellInvocation(unwrapped.argv);
+  if (powerShell?.kind === "ambiguous") {
+    return {
+      ok: false,
+      message: "SYSTEM_RUN_DENIED: approval cannot safely bind PowerShell startup",
+    };
+  }
+  if (powerShell?.kind === "file" && !unwrapped.opaqueMultiplexerSeen) {
     return {
       ok: true,
-      argvIndex: unwrapped.baseIndex + powerShellFile.index,
-      powerShellFile: powerShellFile.token,
+      argvIndex: unwrapped.baseIndex + powerShell.index,
+      powerShellFile: powerShell.token,
     };
   }
   const mawk =

@@ -29,6 +29,18 @@ describe("analyzeWindowsShellCommand", () => {
       'pwsh -NoProfile -File report.ps1 -Command ""',
       ["pwsh", "-NoProfile", "-File", "report.ps1", "-Command", ""],
     ],
+    [
+      'powershell.exe -STA -File job.ps1 -Command "data"',
+      ["powershell.exe", "-STA", "-File", "job.ps1", "-Command", "data"],
+    ],
+    [
+      'pwsh -MTA -File job.ps1 -Command "data"',
+      ["pwsh", "-MTA", "-File", "job.ps1", "-Command", "data"],
+    ],
+    [
+      'pwsh -conf value -File job.ps1 -Command "data"',
+      ["pwsh", "-conf", "value", "-File", "job.ps1", "-Command", "data"],
+    ],
     ['pwsh -NoProfile -Command "echo ok"', ["echo", "ok"]],
   ] as const)("respects the PowerShell command boundary in %s", async (command, expected) => {
     const result = await analyzeWindowsShellCommand({

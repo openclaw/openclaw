@@ -56,8 +56,10 @@ import {
   withHostExecInheritedEnvOmitted,
 } from "../infra/host-env-security.js";
 import { buildExecRoutingEnv, SUBAGENT_EXEC_ENV_VAR } from "../infra/openclaw-exec-env.js";
+import { resolvePowerShellFileOperand } from "../infra/shell-inline-command.js";
 import {
   prepareSystemRunExecutableIdentityBinding,
+  prepareSystemRunMutableFileBinding,
   resolveMutableFileOperandSnapshot,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
@@ -447,12 +449,23 @@ async function evaluateSystemRunPolicyPhase(
       security === "allowlist" ||
       effectivePolicy.autoReview)
   ) {
-    const prepared = await prepareSystemRunExecutableIdentityBinding({
-      segments: inspectionSegments,
-      cwd: parsed.cwd,
-      env: parsed.env,
-      shellCommand: parsed.shellPayload !== null,
-    });
+    const directFile =
+      security === "allowlist" &&
+      !parsed.approvalPlan &&
+      parsed.shellPayload === null &&
+      resolvePowerShellFileOperand(segments[0]?.resolution?.effectiveArgv ?? parsed.argv);
+    const prepared = directFile
+      ? await prepareSystemRunMutableFileBinding({
+          command: { kind: "segments", segments, shellCommand: false },
+          cwd: parsed.cwd,
+          env: parsed.env,
+        })
+      : await prepareSystemRunExecutableIdentityBinding({
+          segments: inspectionSegments,
+          cwd: parsed.cwd,
+          env: parsed.env,
+          shellCommand: parsed.shellPayload !== null,
+        });
     if (!prepared.ok) {
       return parsed.deny(prepared.message);
     }

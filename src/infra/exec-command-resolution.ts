@@ -76,9 +76,10 @@ export async function resolveExecutableRealPath(
 }
 
 export async function isSystemLauncherTarget(invoked: string, target: string): Promise<boolean> {
-  if (path.basename(invoked) !== path.basename(target)) {
-    return false;
-  }
+  return path.basename(invoked) === path.basename(target) && isRootOwnedExecutable(invoked, target);
+}
+
+async function isRootOwnedExecutable(invoked: string, target: string): Promise<boolean> {
   for (let current = target; ; current = path.dirname(current)) {
     const stat = await fsp.lstat(current).catch(() => undefined);
     if (
@@ -164,29 +165,31 @@ export async function isInstalledPowerShell(
     (target === "/usr/bin/pwsh" ||
       target === "/usr/local/bin/pwsh" ||
       /^\/(?:opt|usr\/local)\/microsoft\/powershell\/7(?:-lts|-preview)?\/pwsh$/u.test(target)) &&
-    isSystemLauncherTarget(execution.resolvedPath, target)
+    ["pwsh", "powershell"].includes(path.basename(execution.resolvedPath)) &&
+    isRootOwnedExecutable(execution.resolvedPath, target)
   );
 }
 
-export async function isInstalledGitShell(
+export async function isInstalledGitExecutable(
   execution: ExecutableResolution | undefined,
+  kind: "shell" | "env",
 ): Promise<boolean> {
   if (process.platform !== "win32" || !execution?.resolvedPath || !execution.resolvedRealPath) {
     return false;
   }
   const invoked = execution.resolvedPath.toLowerCase();
-  const shell = path.basename(invoked);
+  const name = path.basename(invoked);
   if (
-    (shell !== "bash.exe" && shell !== "sh.exe") ||
+    (kind === "env" ? name !== "env.exe" : name !== "bash.exe" && name !== "sh.exe") ||
     invoked !== execution.resolvedRealPath.toLowerCase()
   ) {
     return false;
   }
   for (const root of getWindowsProgramFilesRoots()) {
     const git = path.join(root, "Git");
-    const runtime = path.join(git, "usr", "bin", shell);
+    const runtime = path.join(git, "usr", "bin", name);
     if (
-      invoked === path.join(git, "bin", shell).toLowerCase() ||
+      (kind === "shell" && invoked === path.join(git, "bin", name).toLowerCase()) ||
       invoked === runtime.toLowerCase()
     ) {
       for (const file of [
@@ -227,7 +230,7 @@ export async function resolveCommandResolutionFromArgv(
   if (!rawExecutable) {
     return null;
   }
-  const powerShellFile = resolvePowerShellFileOperand(effectiveArgv);
+  const powerShellFile = resolvePowerShellFileOperand(effectiveArgv, platform);
   const scriptShell = isPosixScriptShell(rawExecutable) || powerShellFile;
   const ambiguous = scriptShell ? unresolvedLauncher(token, !options?.literalArgv) : undefined;
   const resolutionOptions = {
@@ -251,6 +254,16 @@ export async function resolveCommandResolutionFromArgv(
         : execution,
     effectiveArgv,
     wrapperChain: plan.wrapperChain,
+    shellLaunch:
+      powerShellFile && options?.literalArgv && plan.wrapperInvocations.length
+        ? await resolveExternalLaunchers({
+            argv,
+            cwd,
+            env,
+            shellCommand: false,
+            directPlan: plan,
+          })
+        : undefined,
     policyBlocked:
       plan.policyBlocked ||
       Boolean(ambiguous) ||
@@ -279,6 +292,7 @@ export async function resolveExternalLaunchers(params: {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   shellCommand: boolean;
+  directPlan?: ReturnType<typeof resolveExecWrapperTrustPlan>;
   transport?: { argv: string[]; command: string };
   wrapperArgv?: string[];
 }) {
@@ -286,7 +300,10 @@ export async function resolveExternalLaunchers(params: {
   let blocksScript = params.wrapperArgv !== undefined;
   let loginTransport = false;
   const collect = async (argv: string[], position: "outer" | "wrapper" | "command") => {
-    const plan = resolveExecWrapperTrustPlan(argv);
+    const plan =
+      position === "command" && params.directPlan
+        ? params.directPlan
+        : resolveExecWrapperTrustPlan(argv);
     blocksScript ||= plan.policyBlocked;
     if (position === "outer" && plan.shellInlineCommand === null) {
       loginTransport = true;
@@ -327,7 +344,7 @@ export async function resolveExternalLaunchers(params: {
     await collect(params.wrapperArgv, "wrapper");
   }
   await collect(params.argv, "command");
-  return { launchers, blocksScript, loginTransport };
+  return { launchers, blocksScript, loginTransport, retainPrefix: Boolean(params.directPlan) };
 }
 
 function resolveExecutableCandidatePathFromResolution(

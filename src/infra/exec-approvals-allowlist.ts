@@ -37,7 +37,7 @@ import {
   type ExecAuthorizationPlan,
 } from "./exec-authorization-plan.js";
 import {
-  isInstalledGitShell,
+  isInstalledGitExecutable,
   isInstalledPowerShell,
   isPosixScriptShell,
   isShellApplet,
@@ -74,6 +74,7 @@ import {
   isDirectShellPositionalCarrierCommand,
   resolveInlineCommandMatch,
   resolvePowerShellFileOperand,
+  resolvePowerShellInvocation,
 } from "./shell-inline-command.js";
 import { resolvesToExistingFile } from "./system-run-mutable-file-policy.js";
 import {
@@ -344,10 +345,12 @@ async function resolveSegmentAllowlistMatch(params: {
     candidatePath && executableResolution
       ? { ...executableResolution, resolvedPath: candidatePath, resolvedRealPath: trustPath }
       : executableResolution;
-  const powerShellFile = resolvePowerShellFileOperand(effectiveArgv);
-  const inlineCommand = powerShellFile
-    ? null
-    : extractBindableShellWrapperInlineCommand(effectiveArgv);
+  const powerShell = resolvePowerShellInvocation(effectiveArgv, params.context.platform);
+  const powerShellFile = powerShell?.kind === "file" ? powerShell : undefined;
+  const inlineCommand =
+    powerShell && powerShell.kind !== "inline"
+      ? null
+      : extractBindableShellWrapperInlineCommand(effectiveArgv);
   const opaquePosixShellWrapper = isOpaquePosixShellWrapperSegment(allowlistSegment);
   const isShellWrapperInvocation = isShellWrapperSegment(allowlistSegment);
   const isPositionalCarrierInvocation =
@@ -701,7 +704,7 @@ async function evaluateAuthorizationPlan(params: {
       ((isPosixScriptShell(resolution.execution.rawExecutable) &&
         extractBindableShellWrapperInlineCommand(resolution.effectiveArgv ?? segment.argv) ===
           null) ||
-        resolvePowerShellFileOperand(resolution.effectiveArgv ?? segment.argv))
+        resolvePowerShellFileOperand(resolution.effectiveArgv ?? segment.argv, context.platform))
     ) {
       const shellLaunch = await resolveExternalLaunchers({
         argv: segment.argv,
@@ -970,6 +973,7 @@ async function matchRetainedShellLaunchers(
     return undefined;
   }
   const removesWrappers =
+    !launch?.retainPrefix &&
     allowlist &&
     context.enforcePlannedArgv &&
     !context.transportArgv &&
@@ -979,7 +983,12 @@ async function matchRetainedShellLaunchers(
     if (launch?.loginTransport && !path.isAbsolute(execution.rawExecutable)) {
       return undefined;
     }
-    if (await isTrustedSystemExecutable(execution.rawExecutable, execution)) {
+    const trusted =
+      launch?.retainPrefix && process.platform === "win32"
+        ? await isInstalledGitExecutable(execution, "env")
+        : (!launch?.retainPrefix || normalizeExecutableToken(execution.rawExecutable) === "env") &&
+          (await isTrustedSystemExecutable(execution.rawExecutable, execution));
+    if (trusted) {
       continue;
     }
     if (
@@ -1031,7 +1040,7 @@ async function resolveShellScriptCandidate(
   if (posix) {
     const interpreter = segment.resolution?.execution;
     const verified = isWindowsPlatform(context.platform ?? process.platform)
-      ? await isInstalledGitShell(interpreter)
+      ? await isInstalledGitExecutable(interpreter, "shell")
       : await isTrustedSystemExecutable(
           segment.argv[0] ?? "",
           interpreter,
@@ -1246,7 +1255,11 @@ async function collectAllowAlwaysPatterns(
     addAllowAlwaysPattern(out, candidatePath, argPattern);
     return;
   }
-  const powerShellFile = resolvePowerShellFileOperand(segment.argv);
+  const powerShell = resolvePowerShellInvocation(segment.argv, params.platform);
+  if (powerShell?.kind === "ambiguous") {
+    return;
+  }
+  const powerShellFile = powerShell?.kind === "file" ? powerShell : undefined;
   const inlineCommand = powerShellFile ? null : trustPlan.shellInlineCommand;
   if (inlineCommand && isOpaquePosixShellWrapperSegment(segment)) {
     return;

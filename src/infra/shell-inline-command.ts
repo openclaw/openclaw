@@ -14,81 +14,63 @@ export const NUSHELL_INLINE_COMMAND_FLAGS = new Set([
   "--execute",
 ]);
 
-function expandPowerShellSwitchPrefixForms(match: string, smallestMatch: string): string[] {
-  const forms: string[] = [];
-  for (let length = smallestMatch.length; length <= match.length; length += 1) {
-    const prefix = match.slice(0, length);
-    forms.push(`-${prefix}`, `--${prefix}`, `/${prefix}`);
+function powerShellPrefixes(name: string, shortest: string): string[] {
+  const forms = [];
+  for (let length = shortest.length; length <= name.length; length += 1) {
+    forms.push(name.slice(0, length));
   }
   return forms;
 }
 
-function expandPowerShellSwitchForms(names: readonly string[]): string[] {
-  return names.flatMap((name) => {
-    const normalized = normalizeLowercaseStringOrEmpty(name);
-    return [`-${normalized}`, `--${normalized}`, `/${normalized}`];
-  });
-}
-
-const POWERSHELL_COMMAND_FLAGS = [
-  ...expandPowerShellSwitchPrefixForms("command", "c"),
-  ...expandPowerShellSwitchPrefixForms("commandwithargs", "cwa"),
-  ...expandPowerShellSwitchForms(["cwa"]),
-];
-const POWERSHELL_FILE_FLAGS = expandPowerShellSwitchPrefixForms("file", "f");
-const POWERSHELL_INLINE_FILE_FLAGS = new Set(POWERSHELL_FILE_FLAGS);
-const POWERSHELL_NO_PROFILE_FLAGS = new Set(expandPowerShellSwitchPrefixForms("noprofile", "nop"));
+const POWERSHELL_COMMAND = new Set([
+  ...powerShellPrefixes("command", "c"),
+  "commandwithargs",
+  "cwa",
+]);
+const POWERSHELL_FILE = new Set(powerShellPrefixes("file", "f"));
+const POWERSHELL_ENCODED = new Set([...powerShellPrefixes("encodedcommand", "e"), "ec"]);
+const POWERSHELL_NO_PROFILE = new Set(powerShellPrefixes("noprofile", "nop"));
+const POWERSHELL_SWITCHES = new Set([
+  ...powerShellPrefixes("nologo", "nol"),
+  ...powerShellPrefixes("noninteractive", "noni"),
+]);
+const POWERSHELL_OPTIONS = new Set([
+  ...powerShellPrefixes("executionpolicy", "ex"),
+  "ep",
+  ...powerShellPrefixes("inputformat", "inp"),
+  "if",
+  ...powerShellPrefixes("outputformat", "o"),
+  "of",
+  ...powerShellPrefixes("windowstyle", "w"),
+  ...powerShellPrefixes("workingdirectory", "wo"),
+  "wd",
+]);
+const POWERSHELL_STARTUP_OPTIONS = new Set([
+  "configurationfile",
+  ...powerShellPrefixes("configurationname", "config"),
+  ...powerShellPrefixes("custompipename", "cus"),
+  ...powerShellPrefixes("encodedarguments", "encodeda"),
+  "ea",
+  ...powerShellPrefixes("settingsfile", "settings"),
+]);
 const POWERSHELL_STARTUP_SWITCHES = new Set([
-  ...expandPowerShellSwitchPrefixForms("nologo", "nol"),
-  ...expandPowerShellSwitchPrefixForms("noninteractive", "noni"),
+  ...powerShellPrefixes("interactive", "i"),
+  ...powerShellPrefixes("login", "l"),
+  ...powerShellPrefixes("namedpipeservermode", "nam"),
+  ...powerShellPrefixes("noexit", "noe"),
+  ...powerShellPrefixes("servermode", "s"),
+  ...powerShellPrefixes("socketservermode", "so"),
+  ...powerShellPrefixes("sshservermode", "sshs"),
 ]);
-const POWERSHELL_UNREVIEWED_STARTUP_FLAGS = new Set([
-  ...expandPowerShellSwitchPrefixForms("configurationfile", "conf"),
-  ...expandPowerShellSwitchPrefixForms("configurationname", "config"),
-  ...expandPowerShellSwitchPrefixForms("custompipename", "cus"),
-  ...expandPowerShellSwitchPrefixForms("encodedarguments", "encodeda"),
-  ...expandPowerShellSwitchForms(["ea"]),
-  ...expandPowerShellSwitchPrefixForms("interactive", "i"),
-  ...expandPowerShellSwitchPrefixForms("login", "l"),
-  ...expandPowerShellSwitchPrefixForms("namedpipeservermode", "nam"),
-  ...expandPowerShellSwitchPrefixForms("noexit", "noe"),
-  ...expandPowerShellSwitchPrefixForms("psconsolefile", "pscf"),
-  ...expandPowerShellSwitchForms(["pscf"]),
-  ...expandPowerShellSwitchPrefixForms("servermode", "s"),
-  ...expandPowerShellSwitchPrefixForms("settingsfile", "settings"),
-  ...expandPowerShellSwitchPrefixForms("socketservermode", "so"),
-  ...expandPowerShellSwitchPrefixForms("sshservermode", "ssh"),
-  ...expandPowerShellSwitchPrefixForms("v2socketservermode", "v2so"),
+const POWERSHELL_WINDOWS_OPTIONS = new Set([
+  ...powerShellPrefixes("token", "to"),
+  ...powerShellPrefixes("utctimestamp", "utc"),
 ]);
-const POWERSHELL_INLINE_ENCODED_COMMAND_FLAGS = new Set([
-  ...expandPowerShellSwitchPrefixForms("encodedcommand", "e"),
-  ...expandPowerShellSwitchPrefixForms("ec", "e"),
-]);
-
-const POWERSHELL_INLINE_COMMAND_FLAGS = new Set([
-  ...POWERSHELL_COMMAND_FLAGS,
-  ...POWERSHELL_FILE_FLAGS,
-  ...POWERSHELL_INLINE_ENCODED_COMMAND_FLAGS,
-]);
-
-const POWERSHELL_INLINE_REST_COMMAND_FLAGS = new Set(POWERSHELL_COMMAND_FLAGS);
-
-const POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES = new Set([
-  ...expandPowerShellSwitchPrefixForms("configurationfile", "conf"),
-  ...expandPowerShellSwitchPrefixForms("configurationname", "config"),
-  ...expandPowerShellSwitchPrefixForms("custompipename", "cus"),
-  ...expandPowerShellSwitchPrefixForms("encodedarguments", "encodeda"),
-  ...expandPowerShellSwitchPrefixForms("executionpolicy", "ex"),
-  ...expandPowerShellSwitchPrefixForms("inputformat", "inp"),
-  ...expandPowerShellSwitchPrefixForms("outputformat", "o"),
-  ...expandPowerShellSwitchPrefixForms("psconsolefile", "pscf"),
-  ...expandPowerShellSwitchPrefixForms("settingsfile", "settings"),
-  ...expandPowerShellSwitchPrefixForms("token", "to"),
-  ...expandPowerShellSwitchPrefixForms("utctimestamp", "utc"),
-  ...expandPowerShellSwitchPrefixForms("version", "v"),
-  ...expandPowerShellSwitchPrefixForms("windowstyle", "w"),
-  ...expandPowerShellSwitchPrefixForms("workingdirectory", "w"),
-  ...expandPowerShellSwitchForms(["ea", "ep", "if", "of", "pscf", "wd"]),
+const POWERSHELL_WINDOWS_SERVER = new Set(powerShellPrefixes("v2socketservermode", "v2so"));
+const POWERSHELL_LEGACY_OPTIONS = new Set([
+  "psconsolefile",
+  "pscf",
+  ...powerShellPrefixes("version", "v"),
 ]);
 
 const POSIX_SHELL_OPTIONS_WITH_SEPARATE_VALUES = new Set(["--init-file", "--rcfile"]);
@@ -238,19 +220,13 @@ export function advancePosixInlineOptionScan(token: string, shell: string): numb
   return 1;
 }
 
-function isPowerShellOptionToken(token: string): boolean {
-  return token.startsWith("-") || /^\/[A-Za-z][A-Za-z0-9]*$/.test(token);
-}
-
 export function resolveInlineCommandMatch(
   argv: readonly string[],
   flags: ReadonlySet<string>,
   options: {
     allowCombinedC?: boolean;
     isOptionToken?: (token: string) => boolean;
-    restValueFlags?: ReadonlySet<string>;
     stopAtFirstNonOption?: boolean;
-    valueOptions?: ReadonlySet<string>;
   } = {},
 ): { command: string | null; valueTokenIndex: number | null } {
   const shell = normalizeExecutableToken(argv[0] ?? "");
@@ -288,22 +264,11 @@ export function resolveInlineCommandMatch(
         }
       }
       const valueTokenIndex = !combined && commandIndex >= argv.length ? null : commandIndex;
-      const command =
-        exact && options.restValueFlags?.has(comparableToken)
-          ? argv
-              .slice(i + 1)
-              .map((arg) => arg.trim())
-              .join(" ")
-              .trim()
-          : argv[commandIndex]?.trim();
+      const command = argv[commandIndex]?.trim();
       return { command: command ? command : null, valueTokenIndex };
     }
     if (terminator) {
       break;
-    }
-    if (options.valueOptions?.has(lower)) {
-      i += 2;
-      continue;
     }
     const isOptionToken =
       options.isOptionToken?.(token) ?? (token.startsWith("-") || token.startsWith("+"));
@@ -329,93 +294,120 @@ export function isDirectShellPositionalCarrierCommand(command: string): boolean 
   ).test(trimmed);
 }
 
+function powerShellSwitchKey(token: string): string | undefined {
+  const text = token.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  const prefix = /^(?:([-\u2013-\u2015])\1?|\/)/u.exec(text);
+  return prefix ? text.slice(prefix[0].length).toLowerCase() : undefined;
+}
+
+function scanPowerShell(argv: readonly string[], platform?: string) {
+  const windows = platform === undefined || platform === "win32";
+  const legacy = platform === "win32" && normalizeExecutableToken(argv[0] ?? "") === "powershell";
+  const ambiguous = { kind: "ambiguous" } as const;
+  let profilesDisabled = false;
+  let startup = false;
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i] ?? "";
+    const key = powerShellSwitchKey(arg);
+    const explicit = key !== undefined && POWERSHELL_FILE.has(key);
+    const noProfile = profilesDisabled && !startup;
+    if (explicit || key === undefined || /[^a-z0-9?]/u.test(key)) {
+      const index = explicit ? i + 1 : i;
+      const token = argv[index];
+      return token && token !== "-" && (explicit || !legacy)
+        ? { kind: "file" as const, index, token: token.replaceAll("\\", "/"), explicit, noProfile }
+        : ambiguous;
+    }
+    if (POWERSHELL_COMMAND.has(key) || POWERSHELL_ENCODED.has(key)) {
+      return i + 1 < argv.length
+        ? { kind: "inline" as const, index: i + 1, rest: POWERSHELL_COMMAND.has(key), noProfile }
+        : ambiguous;
+    }
+    if (POWERSHELL_NO_PROFILE.has(key)) {
+      profilesDisabled = true;
+    } else if (
+      POWERSHELL_SWITCHES.has(key) ||
+      (!legacy && key === "noprofileloadtime") ||
+      (windows && (key === "sta" || key === "mta"))
+    ) {
+      continue;
+    } else if (
+      POWERSHELL_OPTIONS.has(key) ||
+      (windows && !legacy && POWERSHELL_WINDOWS_OPTIONS.has(key))
+    ) {
+      i++;
+    } else if (
+      POWERSHELL_STARTUP_OPTIONS.has(key) ||
+      (legacy && POWERSHELL_LEGACY_OPTIONS.has(key))
+    ) {
+      startup = true;
+      i++;
+    } else if (
+      POWERSHELL_STARTUP_SWITCHES.has(key) ||
+      (windows && !legacy && POWERSHELL_WINDOWS_SERVER.has(key))
+    ) {
+      startup = true;
+    } else {
+      return ambiguous;
+    }
+  }
+  return ambiguous;
+}
+
+export function resolvePowerShellInvocation(argv: readonly string[], platform?: string | null) {
+  const executable = normalizeExecutableToken(argv[0] ?? "");
+  return executable === "pwsh" || executable === "powershell"
+    ? scanPowerShell(argv, platform ?? process.platform)
+    : undefined;
+}
+
+export function resolvePowerShellFileOperand(argv: readonly string[], platform?: string | null) {
+  const invocation = resolvePowerShellInvocation(argv, platform);
+  return invocation?.kind === "file" ? invocation : undefined;
+}
+
 export function resolvePowerShellInlineCommandMatch(argv: string[]): {
   command: string | null;
   valueTokenIndex: number | null;
 } {
-  return resolveInlineCommandMatch(argv, POWERSHELL_INLINE_COMMAND_FLAGS, {
-    isOptionToken: isPowerShellOptionToken,
-    restValueFlags: POWERSHELL_INLINE_REST_COMMAND_FLAGS,
-    stopAtFirstNonOption: true,
-    valueOptions: POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES,
-  });
-}
-
-export function resolvePowerShellFileOperand(argv: string[]) {
-  const executable = normalizeExecutableToken(argv[0] ?? "");
-  if (executable !== "pwsh" && executable !== "powershell") {
-    return undefined;
+  const invocation = scanPowerShell(argv);
+  if (invocation.kind === "ambiguous" || (invocation.kind === "file" && !invocation.explicit)) {
+    return { command: null, valueTokenIndex: null };
   }
-  for (let i = 1; i < argv.length;) {
-    const arg = argv[i] ?? "";
-    const flag = normalizeLowercaseStringOrEmpty(arg);
-    const explicit = POWERSHELL_INLINE_FILE_FLAGS.has(flag);
-    if (explicit || !isPowerShellOptionToken(arg) || flag.endsWith(".ps1")) {
-      const index = explicit ? i + 1 : i;
-      const token = argv[index];
-      return token && token !== "-"
-        ? {
-            index,
-            token: token.replaceAll("\\", "/"),
-            noProfile: !hasPowerShellProfileStartupBeforeInlineCommand(argv, i + 1),
-          }
-        : undefined;
-    }
-    if (POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES.has(flag)) {
-      i += 2;
-    } else if (
-      POWERSHELL_NO_PROFILE_FLAGS.has(flag) ||
-      POWERSHELL_STARTUP_SWITCHES.has(flag) ||
-      POWERSHELL_UNREVIEWED_STARTUP_FLAGS.has(flag)
-    ) {
-      i += 1;
-    } else {
-      return undefined;
-    }
-  }
-  return undefined;
+  const command =
+    invocation.kind === "inline" && invocation.rest
+      ? argv
+          .slice(invocation.index)
+          .map((arg) => arg.trim())
+          .join(" ")
+          .trim()
+      : argv[invocation.index]?.trim();
+  return { command: command || null, valueTokenIndex: invocation.index };
 }
 
 export function hasPowerShellProfileStartupBeforeInlineCommand(
   argv: string[],
   valueTokenIndex: number | null = resolvePowerShellInlineCommandMatch(argv).valueTokenIndex,
 ): boolean {
-  let profilesDisabled = false;
-  const commandFlagIndex = valueTokenIndex === null ? argv.length : valueTokenIndex - 1;
-  for (let index = 1; index < commandFlagIndex;) {
-    const rawToken = argv[index] ?? "";
-    if (rawToken === "--") {
-      return true;
-    }
-    if (rawToken === "-") {
-      return true;
-    }
-    if (!isPowerShellOptionToken(rawToken)) {
-      return true;
-    }
-    const token = normalizeLowercaseStringOrEmpty(rawToken);
-    if (POWERSHELL_UNREVIEWED_STARTUP_FLAGS.has(token)) {
-      return true;
-    }
-    if (POWERSHELL_NO_PROFILE_FLAGS.has(token)) {
-      profilesDisabled = true;
-    }
-    index += POWERSHELL_OPTIONS_WITH_SEPARATE_VALUES.has(token) ? 2 : 1;
-  }
-
-  return valueTokenIndex === null || !profilesDisabled;
+  const invocation = resolvePowerShellInvocation(argv);
+  return (
+    !invocation ||
+    invocation.kind === "ambiguous" ||
+    invocation.index !== valueTokenIndex ||
+    !invocation.noProfile
+  );
 }
 
 export function isPowerShellInlineRestCommandFlag(token: string): boolean {
-  return POWERSHELL_INLINE_REST_COMMAND_FLAGS.has(normalizeLowercaseStringOrEmpty(token));
+  return POWERSHELL_COMMAND.has(powerShellSwitchKey(token) ?? "");
 }
 
 export function isPowerShellInlineFileCommandFlag(token: string): boolean {
-  return POWERSHELL_INLINE_FILE_FLAGS.has(normalizeLowercaseStringOrEmpty(token));
+  return POWERSHELL_FILE.has(powerShellSwitchKey(token) ?? "");
 }
 
 export function isPowerShellInlineEncodedCommandFlag(token: string): boolean {
-  return POWERSHELL_INLINE_ENCODED_COMMAND_FLAGS.has(normalizeLowercaseStringOrEmpty(token));
+  return POWERSHELL_ENCODED.has(powerShellSwitchKey(token) ?? "");
 }
 
 export function resolvePosixShellOptions(

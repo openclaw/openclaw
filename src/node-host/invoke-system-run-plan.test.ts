@@ -331,7 +331,7 @@ it("checks the PowerShell receiver and selected file across a prepared approval"
     [script, "report"],
     ["input.txt", "data"],
   ]);
-  const command = [receiver, "-File", script, "input.txt", ""];
+  const command = [receiver, "-NoProfileLoadTime", "-File", script, "input.txt", ""];
   const prepared = await buildSystemRunApprovalPlan({ command, cwd });
   requireSuccess(prepared);
   const snapshot = prepared.plan.mutableFileOperand;
@@ -348,6 +348,42 @@ it("checks the PowerShell receiver and selected file across a prepared approval"
   fs.writeFileSync(path.join(cwd, script), "updated report");
   expect(await current()).toBe(false);
 });
+
+it.skipIf(process.platform === "win32")(
+  "binds the prefix, PowerShell receiver and script at the original file index",
+  async () => {
+    const cwd = createFixtureDir("pwsh-prefix");
+    const prefix = path.join(cwd, "nice");
+    const receiver = path.join(cwd, "pwsh");
+    const script = path.join(cwd, "job.ps1");
+    for (const file of [prefix, receiver, script]) {
+      fs.writeFileSync(file, file, { mode: 0o755 });
+    }
+    const command = [prefix, "-n", "7", receiver, "-nop", "-File", script, ""];
+    const prepared = await buildSystemRunApprovalPlan({ command, cwd });
+    requireSuccess(prepared);
+    const snapshot = prepared.plan.mutableFileOperand;
+    expect(snapshot).toMatchObject({ path: fs.realpathSync(script), argvIndex: 6 });
+    if (!snapshot) {
+      throw new Error("missing script");
+    }
+    const current = () =>
+      revalidateApprovedMutableFileOperand({ snapshot, argv: prepared.plan.argv, cwd });
+    expect(await current()).toBe(true);
+    for (const file of [prefix, receiver, script]) {
+      fs.writeFileSync(file, "changed");
+      expect(await current(), file).toBe(false);
+      fs.writeFileSync(file, file);
+    }
+    for (const option of ["-token", "-pscf", "-conf", "-configurationf", "-ssh"]) {
+      const result = await buildSystemRunApprovalPlan({
+        command: [receiver, "-nop", option, "value", "-File", script],
+        cwd,
+      });
+      expect(result.ok, option).toBe(false);
+    }
+  },
+);
 
 describe("hardenApprovedExecutionPaths", () => {
   it.runIf(process.platform !== "win32")("handles approval hardening cases", async () => {

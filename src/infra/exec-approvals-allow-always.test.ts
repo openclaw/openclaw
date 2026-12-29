@@ -423,6 +423,17 @@ it("limits script grants to installed PowerShell without profile startup", async
   fs.mkdirSync(dir, { recursive: true });
   const installed = path.join(dir, "pwsh.exe");
   fs.writeFileSync(installed, "", { mode: 0o755 });
+  const git = path.join(f.dir, "Git");
+  const env = path.join(git, "usr", "bin", "env.exe");
+  for (const file of [
+    env,
+    path.join(git, "usr", "bin", "bash.exe"),
+    path.join(git, "cmd", "git.exe"),
+  ]) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "", { mode: 0o755 });
+  }
+  const privateEnv = f.write("env.exe", "", true);
   const custom = f.exe("pwsh");
   const script = f.write("report.ps1");
   f.write(" report.ps1");
@@ -431,6 +442,14 @@ it("limits script grants to installed PowerShell without profile startup", async
   await withMockedPlatform("win32", async () => {
     for (const [argv, allowed] of [
       [[installed, "-NoProfile", "-File", "report.ps1", ""], true],
+      [[installed, "-NoProfile", "-NoProfileLoadTime", "-File", "report.ps1"], true],
+      [[installed, "-NoProfileLoadTime", "-File", "report.ps1"], false],
+      [[installed, "-NoProfile", " -NoLogo", "-File", "report.ps1"], true],
+      [[installed, "-NoProfile", "\u2013NoLogo", "-File", "report.ps1"], true],
+      [[installed, "-NoProfile\uFEFF", "-File", "report.ps1"], false],
+      [[installed, "-NoProfile", "-STA", "-File", "report.ps1"], true],
+      [[env, installed, "-NoProfile", "/file", "report.ps1", ""], true],
+      [[privateEnv, installed, "-NoProfile", "/file", "report.ps1", ""], false],
       [[installed, "-nop", "-f", " report.ps1", ""], false],
       [[installed, "-File", "report.ps1", "-NoProfile"], false],
       [[installed, "-WorkingDirectory", "-NoProfile", "-File", "report.ps1"], false],
@@ -442,6 +461,19 @@ it("limits script grants to installed PowerShell without profile startup", async
     }
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "never saves a later file for uncertain PowerShell startup",
+  async () => {
+    const f = fixture();
+    const receiver = f.exe("pwsh");
+    const script = f.write("report.ps1");
+    for (const option of ["-token", "-pscf", "-conf", "-configurationf", "-ssh"]) {
+      const argv = [receiver, "-NoProfile", option, "value", "-File", script];
+      expect(await f.patterns(await f.analyze(argv)), option).toEqual([]);
+    }
+  },
+);
 
 it("extracts all inner binaries from reusable shell chains and deduplicates", async () => {
   if (process.platform === "win32") {

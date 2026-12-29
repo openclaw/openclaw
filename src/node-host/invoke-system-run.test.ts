@@ -1521,6 +1521,52 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "keeps an authorized PowerShell prefix and rechecks the file at direct dispatch",
+    async () => {
+      const cwd = fixtureDir("pwsh-direct-");
+      const prefix = executable(cwd, "nice");
+      const receiver = executable(cwd, "pwsh");
+      const script = path.join(cwd, "report.ps1");
+      fs.writeFileSync(script, "original");
+      const child = [receiver, "-NoProfile", "-File", script, ""];
+      const command = [prefix, "-n", "7", ...child];
+      const request = { security: "allowlist", ask: "off", cwd, command } as const;
+      const prefixRule = {
+        pattern: prefix,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(command, cwd),
+      };
+      const receiverRule = {
+        pattern: receiver,
+        argPattern: commandResolution.buildCwdBoundHashedArgPattern(child, cwd),
+      };
+      for (const allowlist of [[prefixRule, { pattern: script }], [receiverRule]]) {
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist } }),
+        );
+        const denied = await runLocal(request);
+        expect(denied.runCommand).not.toHaveBeenCalled();
+        expectError(denied.sendInvokeResult, "allowlist miss");
+      }
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [prefixRule, receiverRule] } }),
+      );
+      const unchanged = await runLocal(request);
+      expectOk(unchanged.sendInvokeResult);
+      expect(runArgv(unchanged.runCommand)).toEqual(command);
+      const changed = await runLocal({
+        ...request,
+        commitExecAuthorization: async (input) => {
+          const assertCurrent = await commitExecAuthorizationLocked(input);
+          fs.writeFileSync(script, "changed");
+          return assertCurrent;
+        },
+      });
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(changed.sendInvokeResult, "script operand changed before execution");
+    },
+  );
+
   it("revalidates approved script operands after authorization commit", async () => {
     const tmp = fixtureDir("openclaw-approval-script-post-commit-drift-");
     const fixture = createMutableScriptOperandFixture(tmp);
