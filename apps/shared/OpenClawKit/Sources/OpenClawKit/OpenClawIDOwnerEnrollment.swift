@@ -355,36 +355,51 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
             now: self.now())
     }
 
-    private func awaitAdmission(
+    func awaitAdmission(
         session: OpenClawIDDiscoverySession,
         claw: OpenClawIDDiscoveryClaw,
         rootFingerprint: String,
-        keys: OpenClawIDOwnerDeviceKeys) async throws -> OpenClawIDOwnerEnrolled
+        keys: OpenClawIDOwnerDeviceKeys,
+        timeout: TimeInterval = NativeTimeouts.seconds("id.ownerAdmissionWait", default: 120)) async throws
+        -> OpenClawIDOwnerEnrolled
     {
-        let budget = NativeTimeouts.seconds("id.ownerAdmissionWait", default: 120)
-        let deadline = Double(self.now()) + budget
-        while Double(self.now()) < deadline {
-            if let enrolled = try await self.admitted(
-                session: session,
-                claw: claw,
-                rootFingerprint: rootFingerprint,
-                keys: keys)
-            {
-                return enrolled
-            }
-            let remaining = max(0, deadline - Double(self.now()))
-            try await self.sleep(UInt64(min(3, remaining) * 1_000_000_000))
-        }
-        throw OpenClawIDOwnerEnrollmentError.expired
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        return try await AsyncTimeout.withTimeout(
+            seconds: timeout,
+            onTimeout: { OpenClawIDOwnerEnrollmentError.expired },
+            operation: {
+                while ContinuousClock.now < deadline {
+                    let enrolled = try await self.admitted(
+                        session: session,
+                        claw: claw,
+                        rootFingerprint: rootFingerprint,
+                        keys: keys,
+                        deadline: deadline)
+                    let remaining = ContinuousClock.now.duration(to: deadline)
+                    guard remaining > .zero else { break }
+                    if let enrolled { return enrolled }
+                    try await self.sleep(UInt64(min(.seconds(3), remaining) / .nanoseconds(1)))
+                }
+                throw OpenClawIDOwnerEnrollmentError.expired
+            })
     }
 
     private func admitted(
         session: OpenClawIDDiscoverySession,
         claw: OpenClawIDDiscoveryClaw,
         rootFingerprint: String,
-        keys: OpenClawIDOwnerDeviceKeys) async throws -> OpenClawIDOwnerEnrolled?
+        keys: OpenClawIDOwnerDeviceKeys,
+        deadline: ContinuousClock.Instant? = nil) async throws -> OpenClawIDOwnerEnrolled?
     {
+        func checkDeadline() throws {
+            guard let deadline else { return }
+            guard ContinuousClock.now < deadline else { throw OpenClawIDOwnerEnrollmentError.expired }
+            try Task.checkCancellation()
+        }
+
+        try checkDeadline()
         let response = try await self.discovery.descriptorAndSnapshot(session, clawID: claw.id)
+        try checkDeadline()
         try await self.deviceStore.prepareEnrollment(.init(
             hostname: claw.hostname,
             clawID: claw.id,
@@ -400,6 +415,7 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
             listed: (keys.peer.peerKey, Self.member(claw) ? .member : .owner),
             previous: self.deviceStore.load(hostname: claw.hostname),
             now: self.now())
+        try checkDeadline()
         if let observation = device.observation {
             try await self.deviceStore.observe(hostname: claw.hostname, state: observation)
         }
@@ -417,10 +433,12 @@ public struct OpenClawIDOwnerEnrollmentClient: Sendable {
                     previous: target.state,
                     now: self.now())
                 guard case let .success(listed) = nodeTarget.verdict else { return nil }
+                try checkDeadline()
                 try await nodeStore.commit(listed)
             }
             let role = try Self.member(claw)
                 ? OpenClawIDMemberJoinClient.role(of: keys.peer.peerKey, in: response) : nil
+            try checkDeadline()
             try await self.deviceStore.commit(target)
             return .init(
                 hostname: claw.hostname, clawID: claw.id, rootFingerprint: rootFingerprint, memberRole: role)

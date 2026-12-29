@@ -846,8 +846,12 @@ extension TalkModeRuntime {
         let requestDeadline = configuredMs == nil ? nil : deadline
         let poll: @Sendable () async -> String? = {
             await self.pollHistory(
-                sessionKey: sessionKey, runId: runId, generation: generation, route: route,
-                deadline: deadline, requestDeadline: requestDeadline)
+                sessionKey: sessionKey,
+                runId: runId,
+                generation: generation,
+                route: route,
+                deadline: deadline,
+                requestDeadline: requestDeadline)
         }
         guard let configuredMs else { return await poll() }
         return try? await AsyncTimeout.withTimeoutMs(
@@ -855,8 +859,12 @@ extension TalkModeRuntime {
     }
 
     private func pollHistory(
-        sessionKey: String, runId: String, generation: Int, route: GatewayConnection.Route,
-        deadline: Date, requestDeadline: Date?) async -> String?
+        sessionKey: String,
+        runId: String,
+        generation: Int,
+        route: GatewayConnection.Route,
+        deadline: Date,
+        requestDeadline: Date?) async -> String?
     {
         while Date() < deadline, self.isCurrent(generation), !Task.isCancelled {
             if let text = await latestAssistantText(

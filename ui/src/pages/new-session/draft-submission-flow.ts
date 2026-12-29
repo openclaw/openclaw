@@ -482,6 +482,12 @@ export class DraftSubmissionFlow {
         this.creationComposer.incognito = true;
       }
       const placementTarget = startup ? null : resolveDraftSessionPlacement(pending, this.place);
+      const placementCompletion = placementTarget
+        ? await import("./draft-session-placement-completion.ts")
+        : undefined;
+      if (requestSignal.aborted || this.gateway.client !== input.client) {
+        return;
+      }
       const remoteProject =
         !this.place.hostedEnvironment &&
         !startup &&
@@ -598,10 +604,8 @@ export class DraftSubmissionFlow {
         }
         return;
       }
-      if (placementTarget && submissionPlacementRecovery) {
-        const { completeDraftSessionPlacement } =
-          await import("./draft-session-placement-completion.ts");
-        await completeDraftSessionPlacement({
+      if (placementCompletion && submissionPlacementRecovery) {
+        await placementCompletion.completeDraftSessionPlacement({
           context,
           client: input.client,
           agentId: input.agentId,

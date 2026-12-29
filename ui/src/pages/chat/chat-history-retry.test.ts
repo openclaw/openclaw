@@ -140,6 +140,61 @@ const requestError = (code: string, message: string, retryable: boolean, retryAf
   new GatewayRequestError({ code, message, retryable, retryAfterMs });
 
 describe("shared chat history transient recovery", () => {
+  it.each([
+    [800, 4_000, 800],
+    [8_000, 4_000, 4_000],
+    [undefined, 4_000, 4_000],
+    [800, undefined, 800],
+    [undefined, undefined, 60_000],
+  ] as const)(
+    "retires the retained wire read at its own deadline (request=%s, retry=%s)",
+    async (perRead, retry, expected) => {
+      onTestFinished(
+        bindUiTimeouts((key) =>
+          key === "ui.chat.history-request"
+            ? perRead
+            : key === "ui.chat.history-retry"
+              ? retry
+              : undefined,
+        ),
+      );
+      const { client, socket, reads, timing } = await connectHistoryClient();
+      const controller = new AbortController();
+      const request = vi.spyOn(client, "request").mockRejectedValueOnce(timeout());
+      const loading = requestSharedHistory(
+        null,
+        client,
+        "retained",
+        "chat.history",
+        "main",
+        undefined,
+        {},
+        {
+          isCurrent: () => !controller.signal.aborted,
+          signal: controller.signal,
+          captureRun: () => ({ runId: "run", sessionId: "session", isCurrent: () => true }),
+        },
+      ).catch(() => {});
+      try {
+        await vi.advanceTimersByTimeAsync(500);
+        const wire = reads().filter((frame) => frame.method === "chat.history");
+        expect(wire).toHaveLength(1);
+        const id = wire[0].id;
+        expect(request.mock.calls[1]?.[2]?.timeoutMs).toBe(expected);
+        await vi.advanceTimersByTimeAsync(expected - 1);
+        expect(timing.mock.calls.filter(([event]) => event.id === id)).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(timing.mock.calls.filter(([event]) => event.id === id)).toEqual([
+          [expect.objectContaining({ errorCode: "CLIENT_TIMEOUT" })],
+        ]);
+        socket.emitMessage(gatewaySuccessFrame(id, { messages: [] }));
+      } finally {
+        controller.abort();
+        await loading;
+      }
+    },
+  );
+
   it.each([1_250, 90_000])(
     "passes only the remainder of a %s ms older-history budget on retry",
     async (budget) => {

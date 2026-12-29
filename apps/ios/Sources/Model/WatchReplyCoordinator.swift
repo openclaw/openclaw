@@ -326,12 +326,13 @@ final class WatchReplyCoordinator {
         while await canObserve() {
             let budgetMs = NativeTimeouts.overrideMilliseconds("ios.watch.replyObservation")
             let deadline = Date().addingTimeInterval(Double(budgetMs ?? 75000) / 1000)
-            let result: OpenClawChatGatewayPayloadCodec.AgentWaitResponse?
-            if let wait = Self.observationWait(budgetMs: budgetMs) {
-                result = await transport.waitForRunResult(
+            let result: OpenClawChatGatewayPayloadCodec.AgentWaitResponse? = if let wait = Self
+                .observationWait(budgetMs: budgetMs)
+            {
+                await transport.waitForRunResult(
                     runId: runID, timeoutMs: wait.waitMs, requestGraceMs: wait.graceMs, ifCurrentRoute: route)
             } else {
-                result = nil
+                nil
             }
             guard await canObserve(), budgetMs == nil || Date() < deadline else { return }
             if let side = result?.sideReply(for: runID) {

@@ -265,6 +265,28 @@ struct OpenClawIDOwnerEnrollmentTests {
         #expect(await discovery.rootStatements.isEmpty)
     }
 
+    @Test func `an expired admission read does not pin a listed device`() async throws {
+        let vectors = try Vectors()
+        let discovery = try Discovery(vectors: vectors)
+        try await discovery.publish(seq: 2, listed: true)
+        let held = AsyncStream<Void>.makeStream()
+        defer { held.continuation.finish() }
+        await discovery.onSnapshot {
+            for await _ in held.stream {}
+        }
+        let store = TrustStore()
+        let client = try OpenClawIDOwnerEnrollmentClient(
+            discoveryOrigin: #require(URL(string: "https://discovery.example.test")), deviceStore: store,
+            nodeStore: nil, http: discovery, now: { (try? vectors.now) ?? 0 })
+        await #expect(throws: OpenClawIDOwnerEnrollmentError.expired) {
+            try await client.awaitAdmission(
+                session: Self.session, claw: vectors.claw, rootFingerprint: vectors.text("kit", "root_fp"),
+                keys: vectors.keys, timeout: 0.05)
+        }
+        #expect(await discovery.snapshotReads == 1)
+        #expect(await store.saved == nil)
+    }
+
     @Test func `a kit for another claw signs nothing`() async throws {
         let vectors = try Vectors()
         let discovery = try Discovery(vectors: vectors)
@@ -563,6 +585,8 @@ struct OpenClawIDOwnerEnrollmentTests {
         private let now: Int64
         private var inbox: [OpenClawIDCanonicalJSON] = []
         private var cursor = 0
+        private(set) var snapshotReads = 0
+        private var snapshotHook: (@Sendable () async -> Void)?
         private var bindHook: (@Sendable () -> Void)?
         private var rootHook: RootHook?
         private var enrollmentHook: EnrollmentHook?
@@ -580,6 +604,10 @@ struct OpenClawIDOwnerEnrollmentTests {
                 rawRepresentation: OpenClawIDNodeIdentity.unhex(vectors.node["gateway_seed_hex"]!.text()))
             self.keys = try vectors.keys
             self.now = try vectors.now
+        }
+
+        func onSnapshot(_ hook: @escaping @Sendable () async -> Void) {
+            self.snapshotHook = hook
         }
 
         func onBind(_ hook: @escaping @Sendable () -> Void) {
@@ -647,7 +675,10 @@ struct OpenClawIDOwnerEnrollmentTests {
             switch (request.httpMethod ?? "GET", path) {
             case let ("GET", path)
                 where path.hasSuffix("/descriptor"): return ok(.object(["descriptor": self.descriptor]))
-            case let ("GET", path) where path.hasSuffix("/snapshot"): return ok(.object(["snapshot": self.snapshot]))
+            case let ("GET", path) where path.hasSuffix("/snapshot"):
+                self.snapshotReads += 1
+                await self.snapshotHook?()
+                return ok(.object(["snapshot": self.snapshot]))
             case ("POST", "/v1/devices"):
                 let body = try OpenClawIDCanonicalJSON.parse(request.httpBody ?? Data())
                     .fields(["device_pub", "peer_key", "label", "ts", "peer_key_proof"])

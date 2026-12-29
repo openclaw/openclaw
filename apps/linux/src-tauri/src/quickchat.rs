@@ -389,7 +389,12 @@ impl QuickChatState {
         if result.side_question || !result.completed_run() {
             if let Ok(receipt) = tokio::time::timeout_at(
                 deadline.into(),
-                gateway.chat_run_result(run_id.to_owned(), result.gateway_generation, 0),
+                gateway.chat_run_result(
+                    run_id.to_owned(),
+                    result.gateway_generation,
+                    0,
+                    Some(deadline),
+                ),
             )
             .await
             .map_err(|_| "Reply recovery timed out.")?
@@ -494,6 +499,7 @@ impl QuickChatState {
                                     run_id.to_owned(),
                                     result.gateway_generation,
                                     0,
+                                    Some(deadline),
                                 ),
                             )
                             .await

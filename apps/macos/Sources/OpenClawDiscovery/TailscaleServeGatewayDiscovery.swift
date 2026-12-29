@@ -36,7 +36,7 @@ enum TailscaleServeGatewayDiscovery {
         let window = probeWindow ?? timeouts.probeWindow("macos.discovery.serve", default: 3)
         let timeout = timeoutSeconds ?? window.seconds
         guard timeout > 0 else { return [] }
-        let overallDeadline = timeoutSeconds != nil || window.includesStatus ? Date().addingTimeInterval(timeout) : nil
+        let overallDeadline = timeoutSeconds == nil && window.includesStatus ? Date().addingTimeInterval(timeout) : nil
         guard let statusJson = await context.tailscaleStatus(
             overallDeadline, timeouts.seconds("macos.discovery.status", default: 1.0)),
             let status = try? JSONDecoder().decode(TailscaleStatus.self, from: Data(statusJson.utf8))

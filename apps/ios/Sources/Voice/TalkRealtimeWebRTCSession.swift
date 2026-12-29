@@ -1056,7 +1056,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             let remainingMs = now.duration(to: self.readUntil) / .milliseconds(1)
             let rpcMs = self.hasHistoryLimit
                 ? NativeTimeouts.overrideMilliseconds("chat.rpc.\(request.method)", defaults: defaults)
-                    .map(Double.init) ?? remainingMs
+                .map(Double.init) ?? remainingMs
                 : request.timeoutMs
             return .init(method: request.method, params: request.params, timeoutMs: min(rpcMs, remainingMs))
         }

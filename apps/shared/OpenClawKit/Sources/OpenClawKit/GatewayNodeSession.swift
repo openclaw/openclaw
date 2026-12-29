@@ -766,7 +766,10 @@ public actor GatewayNodeSession {
         reportSocketLoss: Bool = false) async throws -> Data
     {
         try await self.request(
-            method: method, params: params, requestTimeoutMs: nil, ifCurrentRoute: expectedRoute,
+            method: method,
+            params: params,
+            requestTimeoutMs: nil,
+            ifCurrentRoute: expectedRoute,
             distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange,
             reportSocketLoss: reportSocketLoss)
     }
@@ -780,7 +783,10 @@ public actor GatewayNodeSession {
         reportSocketLoss: Bool = false) async throws -> Data
     {
         try await self.request(
-            method: method, params: params, requestTimeoutMs: timeoutMs, ifCurrentRoute: expectedRoute,
+            method: method,
+            params: params,
+            requestTimeoutMs: timeoutMs,
+            ifCurrentRoute: expectedRoute,
             distinguishPreDispatchRouteChange: distinguishPreDispatchRouteChange,
             reportSocketLoss: reportSocketLoss)
     }
@@ -792,7 +798,10 @@ public actor GatewayNodeSession {
         ifCurrentRoute expectedRoute: GatewayNodeSessionRoute?) async throws -> Data
     {
         try await self.request(
-            method: method, params: params, requestTimeoutMs: timeoutMs, ifCurrentRoute: expectedRoute,
+            method: method,
+            params: params,
+            requestTimeoutMs: timeoutMs,
+            ifCurrentRoute: expectedRoute,
             distinguishPreDispatchRouteChange: false)
     }
 
@@ -827,7 +836,10 @@ public actor GatewayNodeSession {
         as type: Value.Type) async throws -> Value
     {
         try await self.request(
-            method: method, params: params, requestTimeoutMs: nil, ifCurrentRoute: expectedRoute,
+            method: method,
+            params: params,
+            requestTimeoutMs: nil,
+            ifCurrentRoute: expectedRoute,
             as: type)
     }
 
@@ -839,7 +851,10 @@ public actor GatewayNodeSession {
         as type: Value.Type) async throws -> Value
     {
         try await self.request(
-            method: method, params: params, requestTimeoutMs: timeoutMs, ifCurrentRoute: expectedRoute,
+            method: method,
+            params: params,
+            requestTimeoutMs: timeoutMs,
+            ifCurrentRoute: expectedRoute,
             as: type)
     }
 

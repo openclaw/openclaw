@@ -377,7 +377,6 @@ enum GatewayRequest {
         target: ChatRoutingTarget,
         generation: GatewayGeneration,
         offset: Option<u64>,
-        deadline: Instant,
     },
     #[cfg(target_os = "linux")]
     SuspendPrepare {
@@ -1075,6 +1074,7 @@ impl GatewayClient {
         run_id: String,
         generation: GatewayGeneration,
         timeout_ms: u64,
+        parent: Option<Instant>,
     ) -> Result<Value, String> {
         let budget =
             (timeout_ms != 0).then(|| terminal_receipt_budget(Duration::from_millis(timeout_ms)));
@@ -1086,6 +1086,7 @@ impl GatewayClient {
                     timeout_ms,
                 },
                 budget,
+                parent,
             )
             .await?;
         self.with_generation(generation, || {
@@ -1107,7 +1108,7 @@ impl GatewayClient {
             configured.min(end.saturating_duration_since(Instant::now()))
         });
         let receipt = self
-            .chat_run_result(run_id, generation, wait.as_millis() as u64)
+            .chat_run_result(run_id, generation, wait.as_millis() as u64, deadline)
             .await?;
         Ok(ConfirmedTerminalReply::from_receipt(&receipt))
     }
@@ -1127,9 +1128,9 @@ impl GatewayClient {
                     target: target.clone(),
                     generation,
                     offset,
-                    deadline,
                 },
                 Some(remaining),
+                Some(deadline),
             ),
         )
         .await
@@ -1187,6 +1188,7 @@ impl GatewayClient {
             self.request_with_budget(
                 GatewayRequest::SuspendPrepare { request_id, route },
                 Some(deadline.saturating_duration_since(Instant::now())),
+                Some(deadline),
             )
             .await
         })
@@ -1212,6 +1214,7 @@ impl GatewayClient {
                     route,
                 },
                 Some(deadline.saturating_duration_since(Instant::now())),
+                Some(deadline),
             )
             .await
         })
@@ -1292,13 +1295,14 @@ impl GatewayClient {
         &self,
         request: GatewayRequest,
     ) -> Result<T, RequestFailure> {
-        self.request_with_budget(request, None).await
+        self.request_with_budget(request, None, None).await
     }
 
     async fn request_with_budget<T: DeserializeOwned + Send + 'static>(
         &self,
         request: GatewayRequest,
         budget: Option<Duration>,
+        parent: Option<Instant>,
     ) -> Result<T, RequestFailure> {
         if !self.is_connected() {
             return Err("Gateway unreachable — retrying".to_string().into());
@@ -1325,6 +1329,7 @@ impl GatewayClient {
                     + Duration::from_secs(20)
             });
         let command = Instant::now() + command_wait;
+        let command = parent.map_or(command, |end| command.min(end));
         permit.send(DriverCommand::Request {
             request,
             deadline: RequestDeadlines { command, operation },
@@ -2135,10 +2140,7 @@ async fn perform_session_request(
     let authority = RequestDispatch {
         generation,
         connection_generation,
-        deadline: match &request {
-            GatewayRequest::ChatHistory { deadline: end, .. } => deadline.min(*end),
-            _ => deadline,
-        },
+        deadline,
         #[cfg(target_os = "linux")]
         sleep_route: None,
     };
@@ -2949,6 +2951,37 @@ pub(crate) mod tests {
                 assert_eq!(frame["params"]["idempotencyKey"], "same-key");
                 assert!(frame["params"].get("generation").is_none());
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn receipt_grace_and_snapshot_rpc_cannot_extend_recovery() {
+        let client = GatewayClient::new();
+        let (commands, mut receiver) = mpsc::channel(2);
+        *client.inner.commands.lock().unwrap() = Some(commands);
+        client
+            .inner
+            .connection_state
+            .store(GatewayConnectionState::Up as u64, Ordering::SeqCst);
+        let generation = client.generation();
+        let end = Instant::now() + Duration::from_secs(2);
+        let mut receipt =
+            Box::pin(client.confirm_terminal_reply("run".into(), generation, Some(end)));
+        let mut snapshot = Box::pin(client.chat_run_result("run".into(), generation, 0, Some(end)));
+        assert!(futures_util::poll!(receipt.as_mut()).is_pending());
+        assert!(futures_util::poll!(snapshot.as_mut()).is_pending());
+        for snapshot in [false, true] {
+            let DriverCommand::Request {
+                request: GatewayRequest::AgentWait { timeout_ms, .. },
+                deadline,
+                ..
+            } = receiver.try_recv().unwrap()
+            else {
+                panic!("expected a receipt check");
+            };
+            assert_eq!(timeout_ms == 0, snapshot);
+            assert!(timeout_ms <= 2000);
+            assert_eq!(deadline.at_dispatch(Instant::now()), end);
         }
     }
 

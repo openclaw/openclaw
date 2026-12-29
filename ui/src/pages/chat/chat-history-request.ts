@@ -259,8 +259,11 @@ export function requestSharedHistory(
           : await client.request<ChatHistoryResponse>(method, params, {
               signal: retain ? controller.signal : signal,
               ...(window.defaultTimeout &&
-                (retain || attemptBudget.defaultTimeout) && { defaultTimeout: true }),
-              timeoutMs: retain ? window.timeoutMs : Math.min(remainingMs, attemptBudget.timeoutMs),
+                attemptBudget.defaultTimeout && { defaultTimeout: true }),
+              timeoutMs:
+                retain && attemptBudget.defaultTimeout
+                  ? window.timeoutMs
+                  : Math.min(retain ? window.timeoutMs : remainingMs, attemptBudget.timeoutMs),
             }),
       );
       if (!(isHistoryCursor(response) && response.kind === "reset") && historyState) {

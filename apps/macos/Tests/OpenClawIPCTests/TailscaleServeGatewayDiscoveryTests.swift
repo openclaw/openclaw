@@ -53,23 +53,26 @@ struct TailscaleServeGatewayDiscoveryTests {
         #expect(beacons.first?.port == 443)
     }
 
-    @Test(arguments: [false, true])
-    func `only an overall deadline charges status time to the probe window`(configured: Bool) async {
+    @Test(arguments: [false, true], [nil, 2.0] as [TimeInterval?])
+    func `only an overall deadline charges status time to the probe window`(
+        configured: Bool, perCall: TimeInterval?) async
+    {
         let timeouts = DiscoveryTimeouts(milliseconds: { key in
             key == "macos.discovery.serve" && configured ? 2400 : nil
         })
         let context = TailscaleServeGatewayDiscovery.DiscoveryContext(
             tailscaleStatus: { deadline, statusTimeout in
-                #expect((deadline != nil) == configured)
+                #expect((deadline != nil) == (configured && perCall == nil))
                 #expect(statusTimeout == 1)
                 return #"{"Peer":{"gateway":{"DNSName":"gateway.example.test"}}}"#
             },
             probeHost: { host, timeout in
                 #expect(host == "gateway.example.test")
-                #expect(timeout == 2.4 * 0.45)
+                #expect(timeout == (perCall ?? 2.4) * 0.45)
                 return true
             })
         let beacons = await TailscaleServeGatewayDiscovery.discover(
+            timeoutSeconds: perCall,
             probeWindow: timeouts.probeWindow("macos.discovery.serve", default: 2.4),
             timeouts: timeouts,
             context: context)

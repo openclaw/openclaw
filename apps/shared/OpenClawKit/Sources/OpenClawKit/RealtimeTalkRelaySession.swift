@@ -963,19 +963,18 @@ extension RealtimeTalkRelaySession {
                             localized: "Realtime tool call did not return a run id"),
                     ])
                 }
-                let budget = NativeTimeouts.milliseconds("talk.toolChatCompletion", default: 120_000)
-                let deadline = ContinuousClock.now.advanced(by: .milliseconds(budget))
+                let window = ConsultWindow(completionMs: NativeTimeouts.overrideMilliseconds("talk.toolChatCompletion"))
                 let completion = await self.waitForChatCompletion(
                     runId: runId,
                     stream: completionStream,
-                    deadline: deadline)
+                    deadline: window.events)
                 try await self.ensureCurrentLifecycle(lifecycleGeneration)
                 let text = if completion.failed || completion.text != nil {
                     completion.text
                 } else {
                     try await self.terminalReplyText(
                         runId: runId,
-                        deadline: deadline,
+                        window: window,
                         lifecycleGeneration: lifecycleGeneration)
                 }
                 result = completion.failed
@@ -1054,14 +1053,32 @@ extension RealtimeTalkRelaySession {
             lifecycleGeneration: lifecycleGeneration)
     }
 
+    struct ConsultWindow {
+        let events: ContinuousClock.Instant
+        let terminalReply: ContinuousClock.Instant?
+
+        init(completionMs: Int?) {
+            self.events = ContinuousClock.now.advanced(by: .milliseconds(completionMs ?? 120_000))
+            self.terminalReply = completionMs == nil ? nil : self.events
+        }
+
+        func terminalBudget(waitMs: Int, graceMs: Int, now: ContinuousClock.Instant = .now)
+            -> (waitMs: Int, graceMs: Int)?
+        {
+            RealtimeTalkTerminalReply.waitBudget(
+                remaining: self.terminalReply.map { now.duration(to: $0) } ?? .milliseconds(waitMs + graceMs),
+                waitMs: waitMs,
+                graceMs: graceMs)
+        }
+    }
+
     private func terminalReplyText(
         runId: String,
-        deadline: ContinuousClock.Instant,
+        window: ConsultWindow,
         lifecycleGeneration: UInt64) async throws -> String?
     {
         try await self.ensureCurrentLifecycle(lifecycleGeneration)
-        guard let budget = RealtimeTalkTerminalReply.waitBudget(
-            remaining: ContinuousClock.now.duration(to: deadline),
+        guard let budget = window.terminalBudget(
             waitMs: NativeTimeouts.milliseconds("talk.terminalReplyWait", default: 10000),
             graceMs: NativeTimeouts.milliseconds("chat.agentWaitGrace", default: 5000))
         else { return nil }
@@ -1071,6 +1088,7 @@ extension RealtimeTalkRelaySession {
         ]
         let response = try? await self.transport.request("agent.wait", payload, Double(budget.waitMs + budget.graceMs))
         try await self.ensureCurrentLifecycle(lifecycleGeneration)
+        if let deadline = window.terminalReply, ContinuousClock.now >= deadline { return nil }
         return response.flatMap(RealtimeTalkTerminalReply.visibleText(fromAgentWait:))
     }
 

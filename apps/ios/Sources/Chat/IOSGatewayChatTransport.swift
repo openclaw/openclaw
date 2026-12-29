@@ -117,6 +117,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     static var transcriptTimeoutMs: Int {
         NativeTimeouts.milliseconds("ios.chat.transcript", default: 60000)
     }
+
     let gateway: GatewayNodeSession
     private let subscriptions: IOSChatMessageSubscriptions
     private let viewers: IOSChatSessionViewers
