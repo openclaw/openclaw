@@ -521,7 +521,7 @@ it("counts health responses only after receiving their complete bodies", async (
   }
   const request = once(server, "request");
   const worker = new Worker(
-    new URL("../../scripts/perf/sandbox-workspace-upgrade-health.mjs", import.meta.url),
+    new URL("../../scripts/perf/sandbox-workspace-upgrade-benchmark-health.mjs", import.meta.url),
     { workerData: { url: `http://127.0.0.1:${address.port}/healthz`, intervalMs: 10 } },
   );
   try {
@@ -672,8 +672,8 @@ else if (!process.argv.at(-1).startsWith("openclaw@")) {
         NPM_TOKEN: "test-registry-credential",
       };
       for (const [script, args] of [
-        ["sandbox-workspace-upgrade-measure.mjs", ["--after-only"]],
-        ["sandbox-native-admission-measure.mjs", native],
+        ["sandbox-workspace-upgrade-benchmark.mjs", ["--after-only"]],
+        ["sandbox-native-admission-benchmark.mjs", native],
       ] as const) {
         await fs.writeFile(trace, "");
         const result = await runNodeScript(
@@ -696,11 +696,11 @@ else if (!process.argv.at(-1).startsWith("openclaw@")) {
       };
       for (const [script, args] of [
         [
-          "sandbox-workspace-upgrade-measure.mjs",
+          "sandbox-workspace-upgrade-benchmark.mjs",
           [...useUnstamped(common, archive, digest), "--after-only"],
         ],
         [
-          "sandbox-native-admission-measure.mjs",
+          "sandbox-native-admission-benchmark.mjs",
           [...common, ...useUnstamped(native, before, beforeDigest)],
         ],
       ] as const) {
@@ -721,7 +721,7 @@ else if (!process.argv.at(-1).startsWith("openclaw@")) {
       );
       await fs.writeFile(trace, "");
       const cleanupDenied = await runNodeScript(
-        ["scripts/perf/sandbox-workspace-upgrade-measure.mjs", ...common, "--after-only"],
+        ["scripts/perf/sandbox-workspace-upgrade-benchmark.mjs", ...common, "--after-only"],
         environment,
         15_000,
       );
@@ -744,7 +744,7 @@ else if (!process.argv.at(-1).startsWith("openclaw@")) {
       await fs.writeFile(trace, "");
       const incompleteCleanup = await runNodeScript(
         [
-          "scripts/perf/sandbox-workspace-upgrade-measure.mjs",
+          "scripts/perf/sandbox-workspace-upgrade-benchmark.mjs",
           ...common,
           "--after-only",
           "--pairs",
@@ -772,7 +772,7 @@ else if (!process.argv.at(-1).startsWith("openclaw@")) {
       await fs.rm(discoveryFailure);
       await fs.rm(path.join(directory, "result.jsonl"));
       const result = await runNodeScript(
-        ["scripts/perf/sandbox-native-admission-measure.mjs", ...common, ...native],
+        ["scripts/perf/sandbox-native-admission-benchmark.mjs", ...common, ...native],
         environment,
         15_000,
       );

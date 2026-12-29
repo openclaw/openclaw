@@ -488,9 +488,12 @@ async function health() {
   return performance.now() - began;
 }
 async function startHealthSampler(intervalMs = 10) {
-  const worker = new Worker(new URL("./sandbox-workspace-upgrade-health.mjs", import.meta.url), {
-    workerData: { url: `${gatewayUrl}/healthz`, intervalMs },
-  });
+  const worker = new Worker(
+    new URL("./sandbox-workspace-upgrade-benchmark-health.mjs", import.meta.url),
+    {
+      workerData: { url: `${gatewayUrl}/healthz`, intervalMs },
+    },
+  );
   let resolveReady;
   let rejectReady;
   let resolveComplete;

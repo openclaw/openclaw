@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { parentPort, workerData } from "node:worker_threads";
 
-assert(parentPort, "Run this sampler through sandbox-workspace-upgrade-measure.mjs");
+assert(parentPort, "Run this sampler through sandbox-workspace-upgrade-benchmark.mjs");
 assert.equal(typeof workerData?.url, "string");
 const controller = new AbortController();
 parentPort.on("message", (message) => {

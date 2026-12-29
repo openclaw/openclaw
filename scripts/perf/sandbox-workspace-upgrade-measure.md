@@ -8,10 +8,10 @@ Build both packages with `scripts/package-openclaw-for-docker.mjs`. Supply their
 
 ## Native Docker and Podman
 
-Run `scripts/perf/sandbox-native-admission-measure.mjs` with the following arguments. For Docker also set `DOCKER_HOST` to the dedicated, nondefault Unix socket and pass `--docker-daemon-id` and `--docker-data-root`.
+Run `scripts/perf/sandbox-native-admission-benchmark.mjs` with the following arguments. For Docker also set `DOCKER_HOST` to the dedicated, nondefault Unix socket and pass `--docker-daemon-id` and `--docker-data-root`.
 
 ```bash
-node scripts/perf/sandbox-native-admission-measure.mjs \
+node scripts/perf/sandbox-native-admission-benchmark.mjs \
   --before /proof/packages/baseline.tgz --before-sha256 "$PROOF_BEFORE_SHA256" \
   --after /proof/packages/candidate.tgz --after-sha256 "$PROOF_AFTER_SHA256" \
   --stable "$PROOF_STABLE_VERSION" --backend podman --layout legacy \
@@ -28,7 +28,7 @@ To prove the shared upgrade on either engine, add `--shared-upgrade`. A smaller 
 
 ```bash
 DOCKER_HOST=unix:///proof/docker.sock \
-  node scripts/perf/sandbox-workspace-upgrade-measure.mjs \
+  node scripts/perf/sandbox-workspace-upgrade-benchmark.mjs \
   --docker-daemon-id "$PROOF_DOCKER_ID" --docker-data-root /proof/docker-data \
   --after /proof/packages/candidate.tgz --after-sha256 "$PROOF_AFTER_SHA256" \
   --after-only --pairs 1 --stable "$PROOF_STABLE_VERSION" \
