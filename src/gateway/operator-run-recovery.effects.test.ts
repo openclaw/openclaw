@@ -23,6 +23,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { linkEmail } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -163,6 +164,7 @@ it.each(["device revocation", "email reassignment", "email restoration"] as cons
 it("keeps a started cron turn running when its job is edited", () =>
   withRecovery(
     async (fixture, stateDir, profile) => {
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       setRuntimeConfigSnapshot({});
       const job: CronStoredJob = {
         ...makeCronJob({ enabled: false }),
