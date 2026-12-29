@@ -139,6 +139,30 @@ describe("Agent lifecycle and continuation", () => {
     );
   });
 
+  it("continues a saved split response only when independent results need a follow-up", async () => {
+    const message = {
+      ...makeAssistantMessage([{ type: "text", text: "Checking" }]),
+      openclawSplitAnswer: true as const,
+      endTurn: false,
+    };
+    const final = makeAssistantMessage([{ type: "text", text: "Complete" }]);
+    const resume = (tail: AssistantMessage) =>
+      runAgentLoopContinue(
+        { systemPrompt: "", messages: [tail] },
+        config,
+        () => {},
+        undefined,
+        () => reply(final),
+      );
+    await expect(resume(message)).resolves.toEqual([final]);
+    await expect(resume({ ...message, endTurn: true })).rejects.toMatchObject({
+      code: TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE,
+    });
+    await expect(resume({ ...message, openclawSplitAnswer: undefined })).rejects.toMatchObject({
+      code: TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE,
+    });
+  });
+
   it.each(["runner", "Agent"] as const)(
     "rejects an assistant-tail continuation through %s",
     async (entry) => {

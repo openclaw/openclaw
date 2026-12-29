@@ -272,6 +272,7 @@ export async function streamAgentResponse(
   const recoveryEnabled =
     Boolean(config.toolRepeatRecoveryAttempts) && config.toolRepeatGuard !== false;
   let responseHasDenial = false;
+  let repeatDecision: Promise<void> | undefined;
   const enqueueTools = (
     message: AssistantMessage,
     commitAssistant?: (hasDenial: boolean) => Promise<void>,
@@ -294,6 +295,9 @@ export async function streamAgentResponse(
     }
     const previousExecutions = executions;
     const previousAdmission = admissions;
+    const decision =
+      recoveryEnabled && !commitAssistant ? Promise.withResolvers<void>() : undefined;
+    repeatDecision = decision?.promise;
     // SAFETY: Promise construction assigns the admission release synchronously.
     let releaseAdmission!: () => void;
     admissions = new Promise<void>((resolve) => {
@@ -310,6 +314,7 @@ export async function streamAgentResponse(
           onRepeatDecision: recoveryEnabled
             ? (blocked) => {
                 responseHasDenial ||= blocked;
+                decision?.resolve();
                 return commitAssistant?.(responseHasDenial);
               }
             : undefined,
@@ -327,7 +332,10 @@ export async function streamAgentResponse(
         executionFailure = mergeToolExecutionFailure(executionFailure, error);
         executionAbort.abort(error);
       })
-      .finally(releaseAdmission);
+      .finally(() => {
+        decision?.resolve();
+        releaseAdmission();
+      });
     executions = Promise.all([previousExecutions, execution]).then(() => {});
   };
   let responseFailure: ExecutedToolCallBatch["fatal"];
@@ -606,8 +614,13 @@ export async function streamAgentResponse(
             )
           ) {
             const original = finalMessage;
+            commitAnswer = commitFragment;
             enqueueTools(original, async (hasDenial) => {
-              if (!hasDenial || executionFailure) {
+              if (executionFailure) {
+                return;
+              }
+              if (!hasDenial) {
+                commitAnswer = undefined;
                 await commitFragment(original);
                 return;
               }
@@ -630,14 +643,11 @@ export async function streamAgentResponse(
               };
             });
             await executions;
-            if (finalMessage !== original) {
-              commitAnswer = commitFragment;
-            }
           } else {
-            if (canFinish && committedContentCount > 0) {
-              await admissions;
+            if (canFinish && repeatDecision) {
+              await repeatDecision;
             }
-            if (canFinish && responseHasDenial) {
+            if (canFinish && (responseHasDenial || executionFailure)) {
               finalMessage = { ...finalMessage, openclawSplitAnswer: true };
               commitAnswer = commitFragment;
             } else {

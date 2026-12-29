@@ -195,6 +195,8 @@ it.each(
       ],
       {
         initialState: { model },
+        prepareNextTurnWithContext: ({ message }) =>
+          !terminal && message.openclawSplitAnswer ? { stop: true } : undefined,
         streamFn: () => {
           if (index === 2) {
             for (const message of agent.state.messages) {
@@ -218,6 +220,15 @@ it.each(
     );
     setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
     await agent.prompt("Where do I store my bag?");
+    if (!terminal) {
+      expect(requests).toHaveLength(2);
+      expect(agent.state.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        stopReason: "stop",
+        endTurn: false,
+      });
+      await agent.continue();
+    }
     expect(executed).toHaveLength(19);
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(requests).toHaveLength(terminal ? 2 : 3);
@@ -260,65 +271,77 @@ it.each(
   },
 );
 
-it("retains completed request usage without publishing the answer after fatal tool settlement", async () => {
-  const { emit, subscription } = createSubscribedSessionHarness({ runId: "failed-settlement" });
-  onTestFinished(() => subscription.unsubscribe());
-  const responses: Request[] = [
-    Array.from({ length: 19 }, (_, i) => syncLookup(i)),
-    {
-      terminalOnly: true,
-      items: [syncLookup(19), { ...lookupCall, async: false }, finalAnswer("msg_answer", answer)],
-    },
-  ];
-  const failure = new Error("attachment failed");
-  let actualFinal = false;
-  let count = 0;
-  await expect(
-    runAgentLoop(
-      [{ role: "user", content: "Find the counter.", timestamp: 1 }],
+it.each(["resolution", "attachment"])(
+  "retains completed request usage without publishing the answer after fatal tool %s",
+  async (stage) => {
+    const { emit, subscription } = createSubscribedSessionHarness({ runId: "failed-settlement" });
+    onTestFinished(() => subscription.unsubscribe());
+    const responses: Request[] = [
+      Array.from({ length: 19 }, (_, i) => syncLookup(i)),
       {
-        systemPrompt: "",
-        messages: [],
-        tools: [
-          { ...makeTool("read"), parameters: Type.Object({ path: Type.String() }) },
-          makeTool("lookup"),
-        ],
+        terminalOnly: true,
+        items: [syncLookup(19), { ...lookupCall, async: false }, finalAnswer("msg_answer", answer)],
       },
-      {
-        model,
-        toolRepeatRecoveryAttempts: 1,
-        convertToLlm: (history) =>
-          history.filter(
-            (m): m is Message =>
-              m.role === "user" || m.role === "assistant" || m.role === "toolResult",
-          ),
-      },
-      async (event) => {
-        if (
-          event.type === "message_end" &&
-          event.message.role === "toolResult" &&
-          event.message.toolName === "lookup"
-        ) {
-          throw failure;
-        }
-        if (
-          event.type === "message_end" &&
-          event.message.role === "assistant" &&
-          event.message.stopReason === "stop"
-        ) {
-          actualFinal = true;
-        }
-        emit(event);
-        await subscription.waitForPendingEvents();
-      },
-      undefined,
-      () => responsesStream("resp_" + count, responses[count++]!),
-    ),
-  ).rejects.toThrow("attachment failed");
-  expect(count).toBe(2);
-  expect(actualFinal).toBe(false);
-  expect(subscription.getUsageTotals()).toMatchObject({ input: 110, output: 22, total: 132 });
-});
+    ];
+    const failure = new Error(stage + " failed");
+    let actualFinal = false;
+    let count = 0;
+    await expect(
+      runAgentLoop(
+        [{ role: "user", content: "Find the counter.", timestamp: 1 }],
+        {
+          systemPrompt: "",
+          messages: [],
+          tools: [
+            { ...makeTool("read"), parameters: Type.Object({ path: Type.String() }) },
+            ...(stage === "resolution" ? [] : [makeTool("lookup")]),
+          ],
+        },
+        {
+          model,
+          resolveDeferredTool: () => {
+            throw failure;
+          },
+          toolRepeatRecoveryAttempts: 1,
+          convertToLlm: (history) =>
+            history.filter(
+              (m): m is Message =>
+                m.role === "user" || m.role === "assistant" || m.role === "toolResult",
+            ),
+        },
+        async (event) => {
+          if (
+            event.type === "message_end" &&
+            event.message.role === "toolResult" &&
+            event.message.toolName === "lookup"
+          ) {
+            throw failure;
+          }
+          if (
+            event.type === "message_end" &&
+            event.message.role === "assistant" &&
+            event.message.stopReason === "stop"
+          ) {
+            actualFinal = true;
+          }
+          emit(event);
+          await subscription.waitForPendingEvents();
+        },
+        undefined,
+        () => responsesStream("resp_" + count, responses[count++]!),
+        {
+          streamSimple: () => {
+            throw new Error("unexpected stream");
+          },
+          isLocalError: (error) => error === failure,
+        },
+      ),
+    ).rejects.toThrow(stage + " failed");
+    expect(count).toBe(2);
+    expect(actualFinal).toBe(false);
+    expect(subscription.getUsageTotals()).toMatchObject({ input: 110, output: 22, total: 132 });
+  },
+);
 
 const visible = (text: string): Scenario["reply"] => ({ disposition: "visible", text });
 const scenario = (name: string, overrides: Partial<Omit<Scenario, "name">> = {}): Scenario => ({

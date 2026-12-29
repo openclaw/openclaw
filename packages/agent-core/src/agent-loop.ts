@@ -68,6 +68,7 @@ import {
 import {
   appendInterruptedTurnMessage,
   createFailureMessage,
+  isPendingSplitAnswer,
   isTurnHandoffAbort,
 } from "./turn-interruption.js";
 import { createLoopTurnTaint } from "./turn-taint.js";
@@ -135,7 +136,7 @@ export async function runAgentLoopContinue(
   if (!lastMessage) {
     throw new Error("Cannot continue: no messages in context");
   }
-  if (lastMessage.role === "assistant") {
+  if (lastMessage.role === "assistant" && !isPendingSplitAnswer(lastMessage)) {
     throw new TranscriptNotContinuableError(lastMessage.role);
   }
   return runAgentLoop([], context, config, emit, signal, streamFn, runtime);
@@ -285,13 +286,14 @@ async function runLoop(
       const guidance = toolRepeatState.recovery?.pendingGuidance;
       if (
         guidance &&
-        !state.context.messages.some(
+        state.context.messages.findLast(
           (message) =>
-            isOpenClawSystemUpdateMessage(message) &&
-            message.role === "custom" &&
-            message.timestamp === guidance.timestamp &&
-            message.content === guidance.content,
-        )
+            message.role === "user" ||
+            (message.role === "custom" &&
+              isOpenClawSystemUpdateMessage(message) &&
+              message.timestamp === guidance.timestamp &&
+              message.content === guidance.content),
+        )?.role !== "custom"
       ) {
         promptContext.push(guidance);
       }

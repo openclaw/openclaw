@@ -1,5 +1,5 @@
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   captureAgent,
   finishMessageStream,
@@ -711,6 +711,8 @@ describe("agent loop repeat guard", () => {
   it.each(["steer", "followUp"] as const)(
     "resets a rebuilt agent's spent budget on queued %s input",
     async (queue) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+      onTestFinished(() => clock.mockRestore());
       const state = createToolRepeatState();
       const executed: string[] = [];
       const tools = [makeTool("read", executed)];

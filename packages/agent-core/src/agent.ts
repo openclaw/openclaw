@@ -28,6 +28,7 @@ import { createToolRepeatState, type ToolRepeatState } from "./tool-repeat-guard
 import {
   appendInterruptedTurnMessage,
   createFailureMessage,
+  isPendingSplitAnswer,
   isTurnHandoffAbort,
 } from "./turn-interruption.js";
 import type {
@@ -362,7 +363,8 @@ export class Agent {
     if (
       lastMessage.role === "assistant" &&
       lastMessage.stopReason !== "error" &&
-      lastMessage.stopReason !== "aborted"
+      lastMessage.stopReason !== "aborted" &&
+      !isPendingSplitAnswer(lastMessage)
     ) {
       throw new TranscriptNotContinuableError(lastMessage.role);
     }
