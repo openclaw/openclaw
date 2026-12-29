@@ -325,11 +325,15 @@ describe("createWorkerLiveRuntime", () => {
     expect(emitted.every((event) => JSON.stringify(event).length < text.length)).toBe(true);
   });
 
-  it("publishes attachment references only when the assistant message is complete", () => {
+  it.each([
+    { text: "MEDIA:./report.txt", mediaUrls: ["./report.txt"] },
+    { text: "MEDIA:art/cover other/detail.png", mediaUrls: ["art/cover", "other/detail.png"] },
+    { text: 'MEDIA:"art/cover other/detail.png"', mediaUrls: ["art/cover other/detail.png"] },
+  ])("publishes references only on completion of $text", ({ text, mediaUrls }) => {
     const { emitted, start, finish, update } = liveFixture();
-    const message = textMessage("MEDIA:./report.txt");
+    const message = textMessage(text);
     start(message);
-    update(message, "MEDIA:./report.txt");
+    update(message, text);
     expect(emitted).toEqual([
       expect.objectContaining({
         payload: expect.not.objectContaining({ mediaUrls: expect.anything() }),
@@ -338,13 +342,9 @@ describe("createWorkerLiveRuntime", () => {
     finish(message);
     expect(emitted.at(-1)).toMatchObject({
       kind: "assistant",
-      payload: {
-        text: "MEDIA:./report.txt",
-        delta: "",
-        mediaUrls: ["./report.txt"],
-      },
+      payload: { text, delta: "", mediaUrls },
     });
-    expect(message.content).toEqual([{ type: "text", text: "MEDIA:./report.txt" }]);
+    expect(message.content).toEqual([{ type: "text", text }]);
   });
 
   it("redacts media payloads from tool diagnostics before cloud egress", () => {

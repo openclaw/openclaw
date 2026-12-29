@@ -197,7 +197,9 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
     const protocol = createStreamingDirectiveAccumulator();
     protocol.consume(rawText, { final: complete });
     const text = protocol.sourceText;
-    const mediaUrls = complete ? parseReplyDirectives(text).mediaUrls : undefined;
+    const mediaUrls = complete
+      ? parseReplyDirectives(text, { preserveRelativeMediaBoundaries: true }).mediaUrls
+      : undefined;
     if (text === streamedText && phase === streamedPhase && !mediaUrls?.length) {
       return;
     }

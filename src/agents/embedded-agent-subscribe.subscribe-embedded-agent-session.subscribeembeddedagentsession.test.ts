@@ -248,6 +248,25 @@ it("blocks local MEDIA urls from case-variant tool names in verbose output", asy
   expect(payload.mediaUrls).toBeUndefined();
 });
 
+it("publishes separate assistant references while keeping a spaced path eligible for delivery", async () => {
+  const onAgentEvent = vi.fn();
+  const { emit, subscription, onBlockReply } = createDeliveryHarness({
+    onAgentEvent,
+    blockReplyBreak: "message_end",
+  });
+  const source = "art/cover other/detail.png";
+  emitMessageStartAndEndForAssistantText({ emit, text: `Ready\nMEDIA:${source}` });
+  await subscription.waitForPendingEvents();
+  const parts = ["art/cover", "other/detail.png"];
+  expect(extractAgentEventPayloads(onAgentEvent.mock.calls).at(-1)).toMatchObject({
+    text: "Ready",
+    mediaUrls: parts,
+  });
+  const block = expectDefined(onBlockReply.mock.calls.at(-1)?.[0], "final block");
+  expect(block.mediaUrls).toEqual([source]);
+  expect(getReplyPayloadMetadata(block)?.relativeMediaSplits?.get(source)?.parts).toEqual(parts);
+});
+
 it("delivers generated attachment metadata with the assistant reply", async () => {
   const { emit, subscription, onBlockReply } = createDeliveryHarness({
     blockReplyBreak: "message_end",
