@@ -151,7 +151,7 @@ fn saved_registration(
         .filter(|id| !id.is_empty() && *id != generated && Some(*id) != bare)
         .collect();
     let mut selected = false;
-    let assign = others.is_empty() && gio != generated && (!installed || gio.is_empty());
+    let assign = others.is_empty() && gio != generated;
     let user_default = glib::user_config_dir().join("mimeapps.list");
     let mut names: Vec<_> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()

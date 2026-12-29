@@ -352,6 +352,20 @@ class GatewaySwitchFixture(GatewayFixture):
         launcher.write_text(
             f"[Desktop Entry]\nType=Application\nName=OpenClaw\nExec={binary.name}\nMimeType={mime};\n"
         )
+
+        # A failed first write can also leave GIO using a system launcher
+        # that advertises the scheme but discards the URL.
+        preferences.unlink(missing_ok=True)
+        cache.unlink(missing_ok=True)
+        os.environ["XDG_DATA_DIRS"] = f"{installed}:/usr/local/share:/usr/share"
+        launcher.with_name("mimeinfo.cache").write_text(f"[MIME Cache]\n{mime}={launcher.name};\n")
+        expect_handler(launcher.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        record("restart recovers an unindexed handler beside a package that drops URLs")
+
         previous = Path.home() / "Previous install" / "OpenClaw.AppImage"
         previous.parent.mkdir()
         # Tauri quoted Exec and omitted the trailing MIME delimiter.
