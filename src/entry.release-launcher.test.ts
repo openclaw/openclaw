@@ -17,23 +17,24 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 
 it("runs CLI commands before activation and follows the selected release afterward", async () => {
   const root = dirs.make("entry-release-forward-");
-  const runtime = createBuiltRuntime(root);
-  const prefix = path.join(root, "git-install");
+  const runtime = createBuiltRuntime(path.join(root, "node_modules"));
+  const prefix = path.join(root, ".openclaw-work", "git-install");
   const launcher = await writeLauncher(prefix);
   const slot = path.join(prefix, "openclaw");
   fs.symlinkSync(runtime, slot, "junction");
-  const run = () =>
+  const run = (...args: string[]) =>
     runCliProcessChild({
       nodeExecutable: resolveTestNodeExecPath(),
-      nodeArgs: [path.join(runtime, "dist", "entry.js"), "--version"],
+      nodeArgs: [path.join(runtime, "dist", "entry.js"), ...args, "--version"],
       nodeArgsPolicy: "caller",
       cwd: runtime,
       env: {
         ...process.env,
         NODE_OPTIONS: "",
         OPENCLAW_RELEASE_LAUNCHER_FORWARDED: undefined,
-        OPENCLAW_STATE_DIR: path.join(root, "state"),
-        OPENCLAW_CONFIG_PATH: path.join(root, "openclaw.json"),
+        OPENCLAW_HOME: root,
+        OPENCLAW_STATE_DIR: undefined,
+        OPENCLAW_CONFIG_PATH: undefined,
       },
       timeoutMs: 15_000,
     });
@@ -46,7 +47,7 @@ it("runs CLI commands before activation and follows the selected release afterwa
   const { version } = JSON.parse(fs.readFileSync(path.join(runtime, "package.json"), "utf8"));
   expect(before.stdout).toContain(`OpenClaw ${version}`);
 
-  const selected = path.join(prefix, "releases", "selected");
+  const selected = path.join(prefix, "releases", "selected", "openclaw");
   fs.mkdirSync(path.join(selected, "dist"), { recursive: true });
   fs.writeFileSync(
     path.join(selected, "dist", "entry.js"),
@@ -57,6 +58,15 @@ it("runs CLI commands before activation and follows the selected release afterwa
   const after = await run();
   expect(after.stdout.trim(), after.stderr).toBe("selected release --version");
   expect(after.code).toBe(17);
+
+  const spare = await run("--profile", "spare");
+  expect.soft(spare.stdout, spare.stderr).toContain(`OpenClaw ${version}`);
+  fs.unlinkSync(path.join(runtime, ".openclaw-launcher"));
+  const work = await run("--profile", "work");
+  expect(work.stdout.trim(), work.stderr).toBe("selected release --profile work --version");
+  fs.appendFileSync(launcher, "// local edit");
+  const edited = await run("--profile=work");
+  expect(edited.stdout, edited.stderr).toContain(`OpenClaw ${version}`);
 });
 
 it("holds the release lease while a process started from a prepared release runs the CLI", async () => {

@@ -3,7 +3,6 @@
 // beside this tree, naming the launcher. Service definitions, PATH shims and scripts written
 // before the conversion keep naming this tree and reach the current release through it.
 // A tree inside the releases directory never forwards (it is what the launcher starts).
-// Reinstalling the package replaces the tree and drops the marker, so it runs itself again.
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -36,19 +35,6 @@ function readLauncher(root) {
     try {
       const launcher = readFileSync(marker, "utf8").trim();
       if (launcher && existsSync(launcher)) {
-        if (process.geteuid?.() === 0) {
-          const canonical = realpathSync(launcher);
-          if (
-            !rootControlsLauncherPath(launcher) ||
-            (canonical !== launcher && !rootControlsLauncherPath(canonical))
-          ) {
-            console.error(
-              `OpenClaw: Not forwarding to release launcher ${launcher}: root requires root-owned files and parent directories that are not group/other writable. Continuing with this installed package. Run as the service account with its existing state selectors, or have the deployment owner fix launcher ownership and permissions.`,
-            );
-            return null;
-          }
-          return canonical;
-        }
         return launcher;
       }
     } catch {}
@@ -82,9 +68,38 @@ export async function forwardToReleaseLauncher(rootUrl) {
     return false;
   }
   const root = fileURLToPath(rootUrl);
-  const launcher = readLauncher(root);
+  let launcher;
+  if (
+    path.basename(path.dirname(root)) === "node_modules" &&
+    process.argv.some((arg) => arg === "--profile" || arg.startsWith("--profile="))
+  ) {
+    const { resolveProfileLauncher } = await import(
+      new URL("dist/cli/profile-launcher.js", rootUrl).href
+    );
+    launcher = await resolveProfileLauncher();
+  }
+  if (launcher === undefined) {
+    launcher = readLauncher(root);
+  }
   if (!launcher || root.startsWith(path.join(path.dirname(launcher), "releases") + path.sep)) {
     return false;
+  }
+  if (process.geteuid?.() === 0) {
+    try {
+      const canonical = realpathSync(launcher);
+      if (
+        !rootControlsLauncherPath(launcher) ||
+        (canonical !== launcher && !rootControlsLauncherPath(canonical))
+      ) {
+        console.error(
+          `OpenClaw: Not forwarding to release launcher ${launcher}: root requires root-owned files and parent directories that are not group/other writable. Continuing with this installed package. Run as the service account with its existing state selectors, or have the deployment owner fix launcher ownership and permissions.`,
+        );
+        return false;
+      }
+      launcher = canonical;
+    } catch {
+      return false;
+    }
   }
   process.env[FORWARDED_ENV] = "1";
   // The launcher reads process.argv; argv[1] names it so its own classification applies.

@@ -6,10 +6,10 @@ title: "Older Linux profile services"
 ## Older Linux user services for named profiles
 
 `openclaw --profile work update` keeps `openclaw-work.service` when the saved
-name matches. Once that user service starts its own launcher, the update leaves
-the package command unchanged so other profiles keep their installed build.
-`openclaw --version` can still show the package version. To check the running
-Gateway, use `openclaw --profile work gateway status --require-rpc`.
+name matches. Once that service has its own launcher, use
+`openclaw --profile work --version` to check its version and
+`openclaw --profile work dashboard` to open its dashboard.
+Updating `work` leaves the version you get from `openclaw --version` unchanged.
 
 Older updaters may reject `OPENCLAW_SYSTEMD_UNIT` before reading
 the new package. Unsetting it in your shell leaves the saved name unchanged.
