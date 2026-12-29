@@ -32,7 +32,11 @@ import {
 } from "../../state/user-profile-events.js";
 import { listGatewayAgentsBasic } from "../agent-list.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
-import { loadUsageResultCached, type UsageCacheEntry } from "./usage-cache.js";
+import {
+  isUsageCacheEntryMatch,
+  loadUsageResultCached,
+  type UsageCacheEntry,
+} from "./usage-cache.js";
 import type { UsageOverviewUsage } from "./usage-overview-report.js";
 import type { UsageOverviewSqlSummary } from "./usage-overview-sql.js";
 import {
@@ -313,27 +317,52 @@ export async function loadSessionsUsageSnapshotCached(
   });
 }
 
-export async function loadCostUsageSummaryCached(params: {
+export type CostUsageSummaryParams = {
   startMs: number;
   endMs: number;
   dayBucket?: UsageDailyBucket;
   config: OpenClawConfig;
   agentId?: string;
   agentScope?: "all";
-}): Promise<CostUsageSummary> {
+};
+
+function resolveCostUsageSummaryCacheTarget(params: CostUsageSummaryParams) {
   const allAgents = params.agentScope === "all";
   const agentId = allAgents
     ? undefined
     : normalizeAgentId(params.agentId ?? resolveSessionAgentId({ config: params.config }));
   const dayBucketKey = usageDayBucketCacheKey(params.dayBucket);
-  const cacheKey = `${allAgents ? "all" : `agent:${agentId}`}:${params.startMs}-${params.endMs}:${dayBucketKey}`;
+  return {
+    allAgents,
+    agentId,
+    cacheKey: `${allAgents ? "all" : `agent:${agentId}`}:${params.startMs}-${params.endMs}:${dayBucketKey}`,
+    revision: `${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`,
+  };
+}
+
+export function readCachedCostUsageSummary(
+  params: CostUsageSummaryParams,
+): CostUsageSummary | undefined {
+  const { cacheKey, revision } = resolveCostUsageSummaryCacheTarget(params);
+  const entry = costUsageCache.get(cacheKey);
+  return isUsageCacheEntryMatch(entry, params.config, revision) ? entry.value : undefined;
+}
+
+export function isCompleteCostUsageSummary(result: CostUsageSummary): boolean {
+  return !result.cacheStatus || result.cacheStatus.status === "fresh";
+}
+
+export async function loadCostUsageSummaryCached(
+  params: CostUsageSummaryParams,
+): Promise<CostUsageSummary> {
+  const { allAgents, agentId, cacheKey, revision } = resolveCostUsageSummaryCacheTarget(params);
   return await loadUsageResultCached({
     cache: costUsageCache,
     shareInFlight: false,
     revisionOnly: true,
     cacheKey,
     configRef: params.config,
-    revision: `${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`,
+    revision,
     load: () =>
       allAgents
         ? loadAllAgentCostUsageSummary(params)
@@ -342,7 +371,7 @@ export async function loadCostUsageSummaryCached(params: {
             agentId: expectDefined(agentId, "non-aggregate usage agent id"),
             requestRefresh: true,
           }),
-    isComplete: (result) => !result.cacheStatus || result.cacheStatus.status === "fresh",
+    isComplete: isCompleteCostUsageSummary,
   });
 }
 

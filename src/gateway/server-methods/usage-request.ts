@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { CostUsageSummary } from "../../infra/session-cost-usage.types.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
@@ -14,7 +15,12 @@ import {
   type DateInterpretation,
   type DateRange,
 } from "./usage-date-range.js";
-import { loadCostUsageSummaryCached } from "./usage-result-cache.js";
+import {
+  isCompleteCostUsageSummary,
+  loadCostUsageSummaryCached,
+  readCachedCostUsageSummary,
+  type CostUsageSummaryParams,
+} from "./usage-result-cache.js";
 import { withUsageRequestBudget } from "./usage-session-loading.js";
 import { resolveSessionUsageTarget } from "./usage-session-selection.js";
 
@@ -70,6 +76,9 @@ export function resolveUsageDateRangeOrRespond(
   return { interpretation: interpretation.value, range: range.value };
 }
 
+const COST_DEADLINE_PARTIAL_HINT =
+  "Usage cost request exceeded its 15-second budget; returning retained incomplete totals. Retry with a narrower date range.";
+
 export const usageCostHandler = withUsageRequestBudget(
   async ({ respond, params, context, client }, budget) => {
     const dateRange = resolveUsageDateRangeOrRespond(params ?? {}, respond);
@@ -119,17 +128,28 @@ export const usageCostHandler = withUsageRequestBudget(
       }
       effectiveAgentId = requestedAgent.agentId;
     }
-    const summary = await budget.read(
-      () =>
-        loadCostUsageSummaryCached({
-          startMs,
-          endMs,
-          dayBucket: resolveDayBucket(dateInterpretation, range.civilDays),
-          config,
-          agentId: effectiveAgentId,
-          agentScope,
-        }),
-      () => undefined,
+    const costParams: CostUsageSummaryParams = {
+      startMs,
+      endMs,
+      dayBucket: resolveDayBucket(dateInterpretation, range.civilDays),
+      config,
+      agentId: effectiveAgentId,
+      agentScope,
+    };
+    const summary = await budget.read<CostUsageSummary | undefined>(
+      () => loadCostUsageSummaryCached(costParams),
+      () => {
+        const cached = readCachedCostUsageSummary(costParams);
+        if (!cached) {
+          return undefined;
+        }
+        return isCompleteCostUsageSummary(cached)
+          ? cached
+          : {
+              ...cached,
+              partial: { reason: "time-budget" as const, message: COST_DEADLINE_PARTIAL_HINT },
+            };
+      },
     );
     if (!summary) {
       respondError(respond, ErrorCodes.UNAVAILABLE, budget.hint);

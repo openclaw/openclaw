@@ -40,6 +40,14 @@ function setUsageCache<T extends object>(
   cache.set(cacheKey, entry);
 }
 
+export function isUsageCacheEntryMatch<T extends object>(
+  entry: UsageCacheEntry<T> | undefined,
+  configRef: object,
+  revision: string | number,
+): entry is UsageCacheEntry<T> {
+  return entry?.configRef === configRef && entry.revision === revision;
+}
+
 export async function loadUsageResultCached<T extends object>(params: {
   cache: Map<string, UsageCacheEntry<T>>;
   cacheKey: string;
@@ -56,8 +64,7 @@ export async function loadUsageResultCached<T extends object>(params: {
   const nowMonotonic = monotonicNow();
   const candidate = cache.get(cacheKey);
   const cached =
-    candidate?.configRef === configRef &&
-    candidate.revision === revision &&
+    isUsageCacheEntryMatch(candidate, configRef, revision) &&
     (!candidate.value || params.canReuse?.(candidate.value) !== false)
       ? candidate
       : undefined;

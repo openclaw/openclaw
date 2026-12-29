@@ -23,6 +23,10 @@ export function renderGatewayCostUsageSummary(
     );
   }
 
+  if (summary.partial?.message) {
+    lines.push(`${colorize(rich, theme.muted, "Note:")} ${summary.partial.message}`);
+  }
+
   const latest = summary.daily.at(-1);
   if (latest) {
     lines.push(

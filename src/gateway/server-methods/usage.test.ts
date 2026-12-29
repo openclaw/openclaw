@@ -317,6 +317,104 @@ it.each(["reply", "disconnect", "deadline"] as const)(
   },
 );
 
+it("replies with a cached incomplete summary when the cost deadline expires", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const scope = new AsyncWorkScope();
+  const controller = new AbortController();
+  const started = createDeferred<AbortSignal | undefined>();
+  const release = createDeferred();
+  const respond = vi.fn();
+  const params = { startDate: "2026-03-01", endDate: "2026-03-02" };
+  const config = {};
+  const incomplete = {
+    ...costSummary(3, 0.3),
+    cacheStatus: { status: "partial" as const, cachedFiles: 1, pendingFiles: 2, staleFiles: 0 },
+  };
+  loadCost
+    .mockResolvedValueOnce(incomplete)
+    .mockImplementationOnce(async () => {
+      started.resolve(getAsyncWorkSignal());
+      await release.promise;
+      return costSummary(7, 1);
+    });
+  const primed = scope.track(() => invokeUsage("usage.cost", params, config, { respond }));
+  await primed;
+  expectUsage(usageReply(respond), { cacheStatus: { status: "partial" } });
+  respond.mockClear();
+  const pending = scope.track(() =>
+    invokeUsage("usage.cost", params, config, { signal: controller.signal, respond }),
+  );
+  try {
+    const signal = await started.promise;
+    expect(signal).toBeDefined();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await pending;
+    expect(signal!.aborted).toBe(true);
+    expectUsage(usageReply(respond), {
+      totals: { totalTokens: 3, totalCost: 0.3 },
+      cacheStatus: { status: "partial" },
+      partial: {
+        reason: "time-budget",
+        message: expect.stringContaining("Retry with a narrower date range."),
+      },
+    });
+    const message = usageReply(respond)[1]?.partial?.message ?? "";
+    expect(message).not.toContain("select a session");
+  } finally {
+    release.resolve();
+    await Promise.allSettled([primed, pending]);
+    await scope.drain();
+    vi.useRealTimers();
+  }
+});
+
+it("leaves a complete cached summary unmarked when the cost deadline expires", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const scope = new AsyncWorkScope();
+  const controller = new AbortController();
+  const started = createDeferred<AbortSignal | undefined>();
+  const release = createDeferred();
+  const respond = vi.fn();
+  const publishRespond = vi.fn();
+  const params = { startDate: "2026-03-01", endDate: "2026-03-02" };
+  const config = {};
+  const incomplete = {
+    ...costSummary(3, 0.3),
+    cacheStatus: { status: "partial" as const, cachedFiles: 1, pendingFiles: 2, staleFiles: 0 },
+  };
+  const fresh = { ...costSummary(7, 1) };
+  loadCost
+    .mockResolvedValueOnce(incomplete)
+    .mockImplementationOnce(async () => {
+      started.resolve(getAsyncWorkSignal());
+      await release.promise;
+      return costSummary(9, 1.3);
+    })
+    .mockResolvedValueOnce(fresh);
+  const primed = scope.track(() => invokeUsage("usage.cost", params, config, { respond }));
+  await primed;
+  respond.mockClear();
+  const pending = scope.track(() =>
+    invokeUsage("usage.cost", params, config, { signal: controller.signal, respond }),
+  );
+  try {
+    const signal = await started.promise;
+    expect(signal).toBeDefined();
+    await scope.track(() => invokeUsage("usage.cost", params, config, { respond: publishRespond }));
+    expectUsage(usageReply(publishRespond), { totals: { totalTokens: 7, totalCost: 1 } });
+    await vi.advanceTimersByTimeAsync(15_000);
+    await pending;
+    expect(signal!.aborted).toBe(true);
+    expectUsage(usageReply(respond), { totals: { totalTokens: 7, totalCost: 1 } });
+    expect(usageReply(respond)[1]?.partial).toBeUndefined();
+  } finally {
+    release.resolve();
+    await Promise.allSettled([primed, pending]);
+    await scope.drain();
+    vi.useRealTimers();
+  }
+});
+
 it("reuses current cost facts after the former freshness timeout", async () => {
   const config = {};
   const clock = vi.spyOn(performance, "now").mockReturnValue(0);
