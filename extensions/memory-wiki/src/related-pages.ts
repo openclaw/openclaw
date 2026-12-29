@@ -14,6 +14,7 @@ const MAX_SHARED_SOURCE_FANOUT = 24;
 
 export type RelatedPageIndex = {
   candidatePages: WikiPageSummary[];
+  exactStems: Set<string>;
   pagesById: Map<string, WikiPageSummary>;
   positionsBySourceId: Map<string, number[]>;
   sourceIdOccurrences: Map<string, number>;
@@ -54,6 +55,12 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   const positionsByTitleSlug = new Map<string, number[]>();
   const positionsByAlias = new Map<string, number[]>();
   const filenames = new Set(allPages.flatMap((page) => wikiPathKeys(page.relativePath)));
+  const exactStems = new Set<string>();
+  for (const filename of filenames) {
+    if (/\.md$/i.test(filename)) {
+      exactStems.add(filename.slice(0, -3));
+    }
+  }
   const foldedFilenames = wikiFoldedFilenames(allPages);
   const literalAliases = new Set(allPages.flatMap(wikiLiteralAliases));
   candidatePages.forEach((candidate, position) => {
@@ -87,6 +94,7 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   });
   return {
     candidatePages,
+    exactStems,
     pagesById,
     positionsBySourceId,
     sourceIdOccurrences,
@@ -126,7 +134,9 @@ export function selectRelatedPages(
   const backlinks = uniquePages(
     collectCandidatePositions([
       positionsBySourceId.get(page.id ?? ""),
-      ...wikiPathKeys(page.relativePath).map((key) => positionsByLinkTarget.get(key)),
+      ...wikiPathKeys(page.relativePath, index.exactStems).map((key) =>
+        positionsByLinkTarget.get(key),
+      ),
       ...wikiLiteralAliases(page).map((alias) => positionsByAlias.get(alias)),
       title ? positionsByTitleSlug.get(slugifyWikiSegment(title)) : undefined,
     ]).flatMap((position) => {

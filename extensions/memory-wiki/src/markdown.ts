@@ -125,19 +125,29 @@ export function normalizeWikiFilename(target: string) {
     .trim();
 }
 
-export function wikiPathKeys(raw: string) {
+export function wikiPathKeys(raw: string, exactStems?: ReadonlySet<string>) {
   const filename = normalizeWikiFilename(raw);
-  const stem = filename.replace(/\.md$/i, "");
+  const rawStem = filename.replace(/\.md$/i, "");
+  const stem = rawStem.trimEnd();
   const keys = [filename, path.posix.basename(filename)];
   if (stem && stem !== filename && !/\.md$/i.test(stem)) {
-    keys.push(stem, path.posix.basename(stem));
+    for (const key of [stem, path.posix.basename(stem)]) {
+      if (stem === rawStem || !exactStems?.has(key)) {
+        keys.push(key);
+      }
+    }
   }
   return keys;
 }
 
 export function wikiFoldedFilenames(pages: WikiPageSummary[]) {
   const folded = new Set<string>();
+  const ambiguous = new Set<string>();
   for (const page of pages) {
+    const basename = normalizeLowercaseStringOrEmpty(path.posix.basename(page.relativePath));
+    if (folded.has(basename)) {
+      ambiguous.add(basename);
+    }
     for (const key of wikiPathKeys(page.relativePath)) {
       folded.add(normalizeLowercaseStringOrEmpty(key));
     }
@@ -146,9 +156,17 @@ export function wikiFoldedFilenames(pages: WikiPageSummary[]) {
     const basename = normalizeLowercaseStringOrEmpty(path.posix.basename(page.relativePath));
     for (const alias of wikiLiteralAliases(page)) {
       const filename = alias + ".md";
-      if (filename !== basename && !alias.includes("/") && !alias.includes("?")) {
+      if (filename !== basename && !alias.includes("/")) {
+        if (alias.includes("?") && alias !== basename) {
+          folded.delete(alias);
+        }
         folded.delete(filename);
       }
+    }
+    const title = normalizeLowercaseStringOrEmpty(normalizeWikiAlias(page.title));
+    const slug = slugifyWikiSegment(title);
+    if (title && slug !== title && !ambiguous.has(slug + ".md")) {
+      folded.delete(slug + ".md");
     }
   }
   return folded;

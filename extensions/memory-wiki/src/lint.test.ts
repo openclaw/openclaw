@@ -421,6 +421,39 @@ describe("lintMemoryWikiVault", () => {
     expect(await read("entities/Roadmap? V2.md")).not.toContain("Indexer");
   });
 
+  it.skipIf(process.platform === "win32").each([
+    ["Roadmap? V2", "roadmap? v2.md", "Archive", "milestone.md", "Roadmap? V2"],
+    ["Roadmap? V2.md", "roadmap? v2.md", "Archive", "milestone.md", "Roadmap? V2"],
+    ["Alpha-Database.md", "alpha-database.md", "Alpha Database", "", ""],
+    ["Meeting Notes", "Meeting Notes .md", "Agenda", "", ""],
+    ["Meeting Notes", "Meeting Notes .md", "Agenda", "Meeting Notes.md", "Exact"],
+    ["Meeting Notes .md", "Meeting Notes .md", "Agenda", "", ""],
+  ])(
+    "resolves the single-name link %s for lint and backlinks",
+    async (link, file, title, other, otherTitle) => {
+      const { config, page, read } = await createLintVault();
+      await page("entities/" + file, { pageType: "entity", id: "entity.first", title });
+      if (other) {
+        await page("entities/" + other, {
+          pageType: "entity",
+          id: "entity.second",
+          title: otherTitle,
+        });
+      }
+      await page(
+        "sources/indexer.md",
+        { pageType: "source", id: "source.indexer", title: "Indexer" },
+        `# Indexer\n\n[[${link}]]\n`,
+      );
+      const result = await lintMemoryWikiVault(config);
+      expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
+      expect(await read("entities/" + (other || file))).toContain("Indexer");
+      if (other) {
+        expect(await read("entities/" + file)).not.toContain("Indexer");
+      }
+    },
+  );
+
   it("falls back to a title when another filename only matches by case", async () => {
     const { config, page, read } = await createLintVault();
     await page("entities/milestone.md", {
