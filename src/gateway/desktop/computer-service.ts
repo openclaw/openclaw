@@ -6,6 +6,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/computer.js";
 import { ComputerTakeControlParamsSchema } from "../../agents/tools/computer-tool-control.js";
 import { isComputerObservationAction } from "../../agents/tools/computer-tool-shared.js";
+import { resolveConfigPath } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type { AgentRunDelegatedAuthority } from "../../infra/agent-run-authority.types.js";
@@ -23,6 +24,7 @@ import type {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { monotonicDeadlineAfter, remainingMonotonicMs } from "../../shared/monotonic-time.js";
 import { parseNodeWorkerComputerInput } from "../../worker/node-computer-protocol.js";
+import type { AcceptedGatewaySource } from "../config-reload-status.types.js";
 import { computerRunOwner } from "./computer-owner.js";
 import { DEFAULT_COMPUTER_INVOKE_TIMEOUT_MS } from "./computer-process-timeout.js";
 import { startComputerHostProcess, type ComputerHostProcess } from "./computer-process.js";
@@ -78,6 +80,7 @@ type HostRuntime = {
 
 export function createGatewayComputerService(options: {
   getConfig(): OpenClawConfig;
+  getAcceptedSource?(): AcceptedGatewaySource | undefined;
   getPluginRegistry(): PluginRegistry;
   hostDesktopService?: HostDesktopService;
 }) {
@@ -413,7 +416,7 @@ export function createGatewayComputerService(options: {
       }
     },
     async reconcileRuntimePolicy() {
-      desktopTests.reconcile(options.getConfig());
+      desktopTests.reconcile(options.getAcceptedSource?.()?.config ?? options.getConfig());
       if (
         provisioning &&
         (provisioning.target !== configuredDesktopTarget() ||
@@ -468,6 +471,11 @@ export function createGatewayComputerService(options: {
         }
         signal?.throwIfAborted();
         const config = options.getConfig();
+        const source = options.getAcceptedSource?.();
+        const path = resolveConfigPath();
+        if (source && source.path !== path) {
+          throw new Error("Gateway desktop profile changed. Refresh status.");
+        }
         const runtime = current;
         const ready = Boolean(
           runtime?.computerUse &&
@@ -479,16 +487,29 @@ export function createGatewayComputerService(options: {
           !paused &&
           !stopped,
         );
-        const desktop = await readDesktopSetupStatus(config, desktopTests, ready, signal);
+        const desktop = await readDesktopSetupStatus(
+          source?.config ?? config,
+          config,
+          path,
+          desktopTests,
+          ready,
+          signal,
+        );
         signal?.throwIfAborted();
-        if (config !== options.getConfig()) {
+        if (
+          config !== options.getConfig() ||
+          path !== resolveConfigPath() ||
+          source !== options.getAcceptedSource?.()
+        ) {
           throw new Error("Gateway desktop settings changed. Refresh status.");
         }
         if (runtime !== current || runtime?.closed) {
           desktop.availability = "unknown";
         }
         return {
-          configured: configuredProvider() !== undefined || config.desktop?.computer !== undefined,
+          configured:
+            configuredProvider() !== undefined ||
+            (source?.config ?? config).desktop?.computer !== undefined,
           available: desktop.availability === "available",
           desktop,
         };

@@ -14,7 +14,14 @@ export type GatewayDeferredChannelReload = {
   publicationPending: boolean;
 };
 
+export type AcceptedGatewaySource = {
+  path: string;
+  hash: string | null;
+  config: import("../config/types.openclaw.js").OpenClawConfig;
+};
+
 export type GatewayConfigReloader = {
+  getAcceptedSource: () => AcceptedGatewaySource;
   ready: Promise<void>;
   isReady: () => boolean;
   stop: () => Promise<void>;

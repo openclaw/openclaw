@@ -1861,6 +1861,73 @@ describe("startGatewayConfigReloader", () => {
     },
   );
 
+  it("projects accepted desktop settings without applying a reload-off candidate", async () => {
+    const { createGatewayComputerService } = await import("./desktop/computer-service.js");
+    const consent = await import("./desktop/computer-consent.js");
+    const { createEmptyPluginRegistry } = await import("../plugins/registry.js");
+    const initialConfig: OpenClawConfig = {
+      gateway: { reload: { mode: "off" } },
+      plugins: { entries: { "cua-computer": { enabled: true } } },
+    };
+    const harness = await createReadyWriteReloader({ initialConfig });
+    const registry = createEmptyPluginRegistry();
+    const service = createGatewayComputerService({
+      getConfig: () => initialConfig,
+      getPluginRegistry: () => registry,
+      getAcceptedSource: () => harness.reloader.getAcceptedSource(),
+    });
+    const status = async () =>
+      (await service.status({ probe: false, includeDesktop: true })).desktop;
+    using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockResolvedValue(false);
+    using capture = vi.spyOn(consent, "captureComputerConsent").mockResolvedValue(async () => true);
+    try {
+      await withEnvAsync({ OPENCLAW_CONFIG_PATH: "/tmp/openclaw.json" }, async () => {
+        for (const [computer, hash] of [
+          ["fixture-selection", "enabled"],
+          ["off", "disabled"],
+        ] as const) {
+          const next = { ...initialConfig, desktop: { computer } };
+          harness.emitWrite(makeWrite(next, hash));
+          await flushReload(harness.reloader);
+          expect(harness.onConfigAccepted).toHaveBeenLastCalledWith(
+            expect.anything(),
+            expect.anything(),
+            next,
+            expect.objectContaining({ runtimeApplied: false }),
+          );
+          const result = await status();
+          expect(result).toMatchObject({
+            selection: computer === "off" ? "off" : "on",
+            target: "manual",
+            availability: "unknown",
+          });
+          if (computer !== "off") {
+            expect(result?.actions).toContain("off");
+          } else {
+            expect(result?.actions).toEqual(["setup"]);
+          }
+          expect(harness.reloader.getAcceptedSource()).toMatchObject({
+            path: "/tmp/openclaw.json",
+            hash,
+            config: next,
+          });
+        }
+        expect(stored).toHaveBeenCalledExactlyOnceWith("/tmp/openclaw.json");
+        if (process.platform === "win32") {
+          expect(capture).not.toHaveBeenCalled();
+        } else {
+          expect(capture).toHaveBeenCalledExactlyOnceWith(
+            "fixture-selection",
+            "/tmp/openclaw.json",
+          );
+        }
+        expectCalls(0, harness.onHotReload, harness.onRestart);
+      });
+    } finally {
+      await service.close();
+    }
+  });
+
   it("updates reload owners only for accepted off/on policy, including skipped runtime apply", async () => {
     const initialConfig: OpenClawConfig = {
       gateway: { reload: { mode: "hybrid" } },

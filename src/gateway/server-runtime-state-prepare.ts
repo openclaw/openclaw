@@ -144,6 +144,7 @@ export async function prepareGatewayKernelState(params: {
     getConfig: () => getRuntimeConfig().desktop?.host,
     registry: desktopSessionRegistry,
   });
+  const runtimeStateRef: { current: GatewayServerLiveState | null } = { current: null };
   const gatewayComputerService = (
     await startupTrace.measure(
       "computer.runtime-import",
@@ -151,6 +152,7 @@ export async function prepareGatewayKernelState(params: {
     )
   ).createGatewayComputerService({
     getConfig: getRuntimeConfig,
+    getAcceptedSource: () => runtimeStateRef.current?.configReloader.getAcceptedSource?.(),
     getPluginRegistry: () => pluginRuntime.registry,
     hostDesktopService,
   });
@@ -435,7 +437,6 @@ export async function prepareGatewayKernelState(params: {
   const systemAgentSessions: GatewayRequestContext["systemAgentSessions"] = new Map();
 
   const deps = createDefaultDeps();
-  const runtimeStateRef: { current: GatewayServerLiveState | null } = { current: null };
   const cronStartState = { handled: false };
   const gatewayTls = await startupTrace.measure("tls.runtime", () =>
     loadGatewayTlsServerRuntime(cfgAtStart.gateway?.tls, log.child("tls")),

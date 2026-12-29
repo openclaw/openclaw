@@ -7,7 +7,7 @@ import type {
 import { resolveConfigPath, resolveIsConfigReadOnly } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
-import { resolveGatewayComputerTarget } from "./computer-target.js";
+import { hasManagedComputerOverride, resolveGatewayComputerTarget } from "./computer-target.js";
 
 function targetKey(config: OpenClawConfig, path: string) {
   return JSON.stringify([
@@ -38,14 +38,19 @@ export function createDesktopTestFacts() {
 
 export async function readDesktopSetupStatus(
   config: OpenClawConfig,
+  runtime: OpenClawConfig,
+  path: string,
   facts: ReturnType<typeof createDesktopTestFacts>,
   ready: boolean,
   signal?: AbortSignal,
 ): Promise<GatewayDesktopStatus> {
-  const path = resolveConfigPath();
   const computer = config.desktop?.computer;
   const selection = computer === "off" ? "off" : computer ? "on" : "unset";
-  const route = resolveGatewayComputerTarget(config);
+  const route = resolveGatewayComputerTarget(runtime);
+  const runtimeEnabled = runtime.plugins?.entries?.["cua-computer"]?.enabled === true;
+  const aligned =
+    route === resolveGatewayComputerTarget(config) && runtime.desktop?.computer === computer;
+  const managed = hasManagedComputerOverride(config);
   const manual = Boolean(process.env.OPENCLAW_CUA_DRIVER_ENDPOINT);
   const enabled = config.plugins?.entries?.["cua-computer"]?.enabled === true;
   const target =
@@ -55,13 +60,14 @@ export async function readDesktopSetupStatus(
         ? "managed"
         : manual
           ? "manual"
-          : selection === "on"
+          : runtime.desktop?.computer
             ? "interactive"
-            : enabled
+            : runtimeEnabled
               ? "manual"
               : "none";
   let approval: GatewayDesktopStatus["approval"] = "unknown";
-  let stored = false;
+  const writable = !resolveIsConfigReadOnly() && !manual && config.gateway?.mode !== "remote";
+  let canTurnOff = selection === "on" || (selection === "unset" && enabled && !managed);
   try {
     const consent = await import("./computer-consent.js");
     signal?.throwIfAborted();
@@ -78,10 +84,12 @@ export async function readDesktopSetupStatus(
         approval = "missing";
       }
     } else if (selection !== "on") {
-      stored = await racePromiseWithAbortSignal(
-        () => consent.hasStoredComputerConsent(path),
-        signal,
-      );
+      if (writable && !canTurnOff) {
+        canTurnOff = await racePromiseWithAbortSignal(
+          () => consent.hasStoredComputerConsent(path),
+          signal,
+        );
+      }
       approval = "missing";
     }
   } catch {
@@ -93,8 +101,7 @@ export async function readDesktopSetupStatus(
   }
   const ids: DesktopPermissionId[] = ["accessibility", "screenRecording", "eventPosting"];
   const actions: GatewayDesktopStatus["actions"] = [];
-  const writable = !resolveIsConfigReadOnly() && !manual && config.gateway?.mode !== "remote";
-  if (route !== "managed" && !manual && config.gateway?.mode !== "remote") {
+  if (!managed && !manual && config.gateway?.mode !== "remote") {
     if (selection === "on" && approval !== "missing" && enabled) {
       actions.push("test");
       if (process.platform === "darwin" && writable && approval === "valid") {
@@ -104,11 +111,25 @@ export async function readDesktopSetupStatus(
       actions.push("setup");
     }
   }
-  if (
-    writable &&
-    (selection === "on" || stored || (selection === "unset" && enabled && route !== "managed"))
-  ) {
+  if (writable && canTurnOff) {
     actions.push("off");
+  }
+  let availability: GatewayDesktopStatus["availability"] = "unknown";
+  if (ready && target === "manual") {
+    availability = "available";
+  } else if (aligned && target === "none") {
+    availability = "unavailable";
+  } else if (aligned && target === "interactive") {
+    if (
+      !runtimeEnabled ||
+      !enabled ||
+      approval === "missing" ||
+      (lastTest?.outcome === "failed" && lastTest.step === "policy")
+    ) {
+      availability = "unavailable";
+    } else if (ready && approval === "valid") {
+      availability = "available";
+    }
   }
   return {
     hostName: hostname(),
@@ -116,16 +137,7 @@ export async function readDesktopSetupStatus(
     target,
     selection,
     approval,
-    availability:
-      target === "none" ||
-      (target === "interactive" &&
-        (!enabled ||
-          approval === "missing" ||
-          (lastTest?.outcome === "failed" && lastTest.step === "policy")))
-        ? "unavailable"
-        : ready && target === "interactive" && approval === "valid"
-          ? "available"
-          : "unknown",
+    availability,
     permissions: ids.map((id) => ({
       id,
       state:

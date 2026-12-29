@@ -411,6 +411,75 @@ describe("Gateway computer service", () => {
     f.config.desktop = { computer: logicalId };
   }
 
+  it("skips redundant identity lookups for manual and read-only profiles but checks cleanup live", async () => {
+    selectInteractive();
+    f.config.desktop = undefined;
+    using stored = vi
+      .spyOn(consent, "hasStoredComputerConsent")
+      .mockResolvedValueOnce(true)
+      .mockResolvedValue(false);
+    const actions = async () =>
+      (await f.service.status({ probe: false, includeDesktop: true })).desktop?.actions;
+    expect(await actions()).toEqual(["setup", "off"]);
+    f.config.desktop = { computer: "off" };
+    await withEnvAsync({ OPENCLAW_CONFIG_READONLY: "1" }, async () => {
+      expect(await actions()).toEqual([]);
+    });
+    expect(stored).not.toHaveBeenCalled();
+    expect(await actions()).toEqual(["setup", "off"]);
+    expect(await actions()).toEqual(["setup"]);
+    expect(stored).toHaveBeenCalledTimes(2);
+    expect(startHost).not.toHaveBeenCalled();
+  });
+
+  it("keeps live manual availability separate from saved Off and rejects stale source reads", async () => {
+    const { resolveConfigPath } = await import("../../config/paths.js");
+    selectInteractive();
+    f.config.desktop = undefined;
+    const path = resolveConfigPath();
+    let source = { path, hash: "saved-off", config: { ...f.config, desktop: { computer: "off" } } };
+    const service = createGatewayComputerService({
+      getConfig: () => f.config,
+      getPluginRegistry: () => f.registry,
+      getAcceptedSource: () => source,
+    });
+    using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockResolvedValue(false);
+    const passive = () => service.status({ probe: false, includeDesktop: true });
+    try {
+      expect((await service.status()).available).toBe(true);
+      expect(await passive()).toMatchObject({
+        available: true,
+        desktop: {
+          target: "manual",
+          selection: "off",
+          availability: "available",
+          actions: ["setup"],
+        },
+      });
+      stored.mockImplementationOnce(async () => {
+        source = { ...source, hash: "next" };
+        return false;
+      });
+      await expect(passive()).rejects.toThrow("settings changed");
+      source = { ...source, path: path + ".other" };
+      await expect(passive()).rejects.toThrow("profile changed");
+      expect(stored).toHaveBeenCalledTimes(2);
+      expect(startHost).toHaveBeenCalledOnce();
+      expect(f.children[0]?.close).not.toHaveBeenCalled();
+    } finally {
+      await service.close();
+    }
+  });
+
+  it("does not offer inert setup over a managed desktop with explicit Off", async () => {
+    f.config.desktop!.computer = "off";
+    using stored = vi.spyOn(consent, "hasStoredComputerConsent").mockResolvedValue(false);
+    const status = await f.service.status({ probe: false, includeDesktop: true });
+    expect(status.desktop).toMatchObject({ selection: "off", target: "none", actions: [] });
+    expect(stored).toHaveBeenCalledOnce();
+    expect(startHost).not.toHaveBeenCalled();
+  });
+
   it("projects desktop evidence only for the tested profile and target without launching", async () => {
     const { resolveConfigPath } = await import("../../config/paths.js");
     selectInteractive();

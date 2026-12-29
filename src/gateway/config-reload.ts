@@ -108,13 +108,17 @@ export function startGatewayConfigReloader(
   const initialSourceConfig = opts.initialCompareConfig ?? opts.initialConfig;
   let currentConfig = opts.initialConfig;
   let currentCompareConfig = initialSourceConfig;
-  let currentSourceConfig = initialSourceConfig;
+  let acceptedSource = {
+    path: opts.watchPath,
+    hash: opts.initialSnapshotRawHash,
+    config: initialSourceConfig,
+  };
   let currentSshSource =
     opts.initialSshSource ?? coerceConfig(opts.initialAuthoredConfig).gateway?.nodes?.ssh;
   const acceptedSshSource = (): OpenClawConfig => {
-    const machines = currentSourceConfig.gateway?.nodes?.ssh;
+    const machines = acceptedSource.config.gateway?.nodes?.ssh;
     if (!machines || !currentSshSource) {
-      return currentSourceConfig;
+      return acceptedSource.config;
     }
     const ssh = Object.fromEntries(
       Object.entries(machines).map(([name, settings]) => {
@@ -134,10 +138,10 @@ export function startGatewayConfigReloader(
       }),
     );
     return {
-      ...currentSourceConfig,
+      ...acceptedSource.config,
       gateway: {
-        ...currentSourceConfig.gateway,
-        nodes: { ...currentSourceConfig.gateway?.nodes, ssh },
+        ...acceptedSource.config.gateway,
+        nodes: { ...acceptedSource.config.gateway?.nodes, ssh },
       },
     };
   };
@@ -311,11 +315,11 @@ export function startGatewayConfigReloader(
   ) => {
     const carriedSshWrites = candidate?.carriedSshWrites;
     const authoredSource = sourceSnapshot.authoredConfig ?? coerceConfig(sourceSnapshot.parsed);
-    if (currentSourceConfig.gateway?.nodes?.ssh) {
+    if (acceptedSource.config.gateway?.nodes?.ssh) {
       const moved = findSshMachineWithMovedCredential({
         snapshot: {
-          config: currentSourceConfig,
-          sourceConfig: currentSourceConfig,
+          config: acceptedSource.config,
+          sourceConfig: acceptedSource.config,
           authoredConfig: acceptedSshSource(),
         },
         submitted: authoredSource.gateway?.nodes?.ssh
@@ -507,7 +511,11 @@ export function startGatewayConfigReloader(
         committedRuntimeConfig = runtimeConfig;
         acceptedSourceSnapshot = undefined;
         if (!independent) {
-          currentSourceConfig = nextSourceConfig;
+          acceptedSource = {
+            path: opts.watchPath,
+            hash: persistedHash ?? null,
+            config: nextSourceConfig,
+          };
           currentSshSource = authoredSource.gateway?.nodes?.ssh;
         }
         publishRuntimeBaseline(runtimeConfig);
@@ -581,7 +589,11 @@ export function startGatewayConfigReloader(
         await checkpoint();
         await updateAcceptedSnapshot(hashConfigRaw(sourceSnapshot.raw), sourceSnapshot.parsed);
         await checkpoint();
-        currentSourceConfig = nextSourceConfig;
+        acceptedSource = {
+          path: opts.watchPath,
+          hash: persistedHash ?? null,
+          config: nextSourceConfig,
+        };
         currentSshSource = authoredSource.gateway?.nodes?.ssh;
         acceptedSourceSnapshot = sourceSnapshot;
         if (!runtimeApplied) {
@@ -797,7 +809,7 @@ export function startGatewayConfigReloader(
     await opts.onConfigAccepted?.(
       sourceOnly?.config ?? currentConfig,
       ownership,
-      sourceOnly?.sourceConfig ?? currentSourceConfig,
+      sourceOnly?.sourceConfig ?? acceptedSource.config,
       { runtimeApplied },
     );
     assertLeaseOwned();
@@ -942,7 +954,7 @@ export function startGatewayConfigReloader(
         await appliedRevision.flush(currentConfig);
         return;
       }
-      const externalChangedPaths = diffConfigPaths(currentSourceConfig, snapshot.sourceConfig);
+      const externalChangedPaths = diffConfigPaths(acceptedSource.config, snapshot.sourceConfig);
       const fingerprintedAuthoredChangedPaths = diffConfigPaths(
         currentFingerprintedAuthoredConfig,
         await fingerprintConfigSnapshotAuthoredConfig(snapshot.parsed),
@@ -1278,7 +1290,7 @@ export function startGatewayConfigReloader(
       initialReconcile = reconcileInitialConfigSource({
         source,
         isCurrent,
-        getAcceptedSource: () => ({ rawHash: currentRawHash, config: currentSourceConfig }),
+        getAcceptedSource: () => ({ rawHash: currentRawHash, config: acceptedSource.config }),
         initialIncludedPaths: opts.initialIncludedPaths,
         log: opts.log,
       });
@@ -1411,6 +1423,7 @@ export function startGatewayConfigReloader(
   return {
     ready,
     isReady: () => readyCompleted,
+    getAcceptedSource: () => acceptedSource,
     applyPluginLifecycleChange,
     isReloading: () => activeReloads.size > 0,
     stop: async () => {
