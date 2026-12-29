@@ -589,7 +589,7 @@ async function markRunningToolCalls(
 
 type SessionForkOutcome =
   | { ok: true; result: EmbeddedAgentRunResult }
-  | { ok: false; error: unknown; cancelled: boolean };
+  | { ok: false; error: unknown; cancelled: boolean; result?: EmbeddedAgentRunResult };
 
 export async function runSessionFork<T>(
   params: SessionForkRunParams,
@@ -601,8 +601,9 @@ export async function runSessionFork<T>(
   return await runWithGatewayDetachedWorkAdmission(
     async () => {
       let outcome: SessionForkOutcome;
+      let result: EmbeddedAgentRunResult | undefined;
       try {
-        const result = await runSessionForkInner(params, abortSignal).catch((error: unknown) => {
+        result = await runSessionForkInner(params, abortSignal).catch((error: unknown) => {
           if (
             params.sideForkHistory === "recent" &&
             error instanceof SessionForkContextLimitError &&
@@ -619,6 +620,7 @@ export async function runSessionFork<T>(
         outcome = {
           ok: false,
           error,
+          ...(result ? { result } : {}),
           cancelled:
             abortSignal.aborted ||
             isExpectedRunCancellation(error) ||

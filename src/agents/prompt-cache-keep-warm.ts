@@ -134,7 +134,7 @@ import { SessionManager } from "./sessions/session-manager.js";
 import { resolveAgentTimeoutMs } from "./timeout.js";
 import { isResumingAlreadyPendingSessionsYieldResult } from "./tools/sessions-yield-tool.js";
 import { resolveTranscriptPolicy } from "./transcript-policy.js";
-import type { NormalizedUsage } from "./usage.js";
+import { hasNonzeroUsage, type NormalizedUsage } from "./usage.js";
 
 const log = createSubsystemLogger("agents/prompt-cache-keep-warm");
 
@@ -969,6 +969,11 @@ async function summarizeIdleSession(params: {
         },
         async (settled) => settled,
       ).finally(() => clearTimeout(stallTimer));
+      const replied = outcome.result?.meta.agentMeta;
+      usage = replied?.lastCallUsage ?? replied?.usage;
+      if (hasNonzeroUsage(usage)) {
+        params.onUsage?.(usage);
+      }
       if (!outcome.ok) {
         failure ??=
           stall.signal.aborted && !requestSignal.aborted
@@ -977,10 +982,6 @@ async function summarizeIdleSession(params: {
         throw outcome.error;
       }
       endedAt = Date.now();
-      usage = outcome.result.meta.agentMeta?.lastCallUsage ?? outcome.result.meta.agentMeta?.usage;
-      if (usage) {
-        params.onUsage?.(usage);
-      }
       if (readWarmPrefix(usage, params.series.promptTokens)) {
         expiresAt = sentAt + params.series.ttlMs;
       }

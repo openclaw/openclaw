@@ -51,7 +51,8 @@ let contextWindow = WINDOW;
 let timeoutSeconds: number | undefined;
 let plugins: "memory" | undefined;
 let retention: "short" | "none" = "short";
-let summaries: "hold" | "write" | "fail" | "fail once" | "too long" | "unusable" = "hold";
+let summaries: "hold" | "write" | "fail" | "fail once" | "break once" | "too long" | "unusable" =
+  "hold";
 let outputTokens = 20;
 let maxTokens = 4_096;
 let background = true;
@@ -61,7 +62,7 @@ let cached = true;
 let overflows = 0;
 let notes: "write" | "hold" | "fail" = "write";
 
-const write = (response: ServerResponse, text: string, promptTokens: number) => {
+const write = (response: ServerResponse, text: string, promptTokens: number, breaks = false) => {
   const send = (type: string, data: object = {}) =>
     response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
   response.writeHead(200, { "content-type": "text/event-stream" });
@@ -81,6 +82,11 @@ const write = (response: ServerResponse, text: string, promptTokens: number) => 
       },
     },
   });
+  if (breaks) {
+    send("error", { error: { type: "api_error", message: "reply broke off" } });
+    response.end();
+    return;
+  }
   send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
   send("content_block_delta", { index: 0, delta: { type: "text_delta", text } });
   send("content_block_stop", { index: 0 });
@@ -184,6 +190,11 @@ const chat = createChatFixture("background-compaction", {
         return undefined;
       }
       const size = measured;
+      if (summaries === "break once") {
+        summaries = "write";
+        write(response, "", size, true);
+        return undefined;
+      }
       const finish = () =>
         write(response, summaries === "unusable" ? "No sections here." : CHECKPOINT, size);
       if (summaries !== "hold") {
@@ -1462,6 +1473,17 @@ it("writes a new summary for a request with instructions", async () => {
   expect(requests).toEqual(["summary"]);
   expect(summaryBodies[0]).toContain("Focus on the heron");
   expect(compactions(key)).toBe(1);
+}, 180_000);
+
+it("records a cached summary reply that broke off", async () => {
+  await start();
+  const key = "agent:main:manual-broken";
+  await fill(key, 100_000);
+  await waitForSessionMaintenance(key);
+  summaries = "break once";
+  expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
+  expect(requests).toEqual(["answer", "summary", "summary"]);
+  expect(await billedSummaries(key)).toHaveLength(2);
 }, 180_000);
 
 it("records a paid summary reply when the compaction is stopped before the next one", async () => {
