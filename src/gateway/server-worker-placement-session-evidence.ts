@@ -3,6 +3,7 @@ import { readPlacementSessionIdentityEvidence } from "../config/sessions/session
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { keepForHiddenSession } from "../state/agent-database-admission.js";
 import { resolveSessionStoreAgentId, resolveSessionStoreKey } from "./session-store-key.js";
 import type { WorkerSessionPlacementIdentity } from "./worker-environments/placement-record.js";
 import type {
@@ -92,7 +93,10 @@ export async function createWorkerPlacementSessionEvidenceResolver(
       ) {
         return "unknown";
       }
-      return subject.evidence;
+      return subject.evidence === "absent" &&
+        keepForHiddenSession(cfg, "remote machines", subject.sessionKey)
+        ? "unknown"
+        : subject.evidence;
     };
   } catch (error) {
     signal?.throwIfAborted();

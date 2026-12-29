@@ -4,6 +4,15 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 
 function probe() {
+  // The standalone version probe also runs as Mantis's first child. If its
+  // controller exited before setpriv armed the signal, fail before loading TDLib.
+  const parent = process.env.TELEGRAM_PROOF_PARENT_PID;
+  if (
+    parent !== undefined &&
+    (process.platform !== "linux" || process.ppid <= 1 || String(process.ppid) !== parent)
+  ) {
+    throw new Error("Trusted proof owner is no longer active");
+  }
   const prebuilt = require("../runtime/node_modules/prebuilt-tdlib");
   const tdl = require("../runtime/node_modules/tdl");
   const path = prebuilt.getTdjson();

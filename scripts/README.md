@@ -43,6 +43,34 @@ new directory taxonomy.
 | Commits         | `git add <files...>` then `git commit -m "<message>"`                          | Stage only the intended files for each commit.                                                                      |
 | Remote proof    | `node scripts/crabbox-wrapper.mjs ...`                                         | Use when the current host lacks the required isolation, OS, device, or capacity; sync each run and reuse the lease. |
 
+## Seal an install smoke candidate
+
+From a trusted harness checkout, `node scripts/install-smoke-candidate-payload.mts seal`
+requires Go 1.20 or newer on `PATH` to build its standard-library archive reader offline.
+To seal on a host with only Node, supply a reader built for that host's OS and
+architecture from the same trusted harness revision. On a matching build host, run:
+
+```sh
+CGO_ENABLED=0 GO111MODULE=off GOTOOLCHAIN=local GOPROXY=off \
+  go build -trimpath -o install-smoke-archive-reader scripts/docker/install-sh-smoke/archive-reader.go
+```
+
+Transfer that executable through your trusted tooling channel. Set `ARCHIVE_READER`
+to its absolute path. Supply the source archive, the directory containing
+`candidate.tgz`, an empty output directory, and the producer's identity:
+
+```sh
+node scripts/install-smoke-candidate-payload.mts seal \
+  --archive-reader "$ARCHIVE_READER" --archive "$SOURCE_ARCHIVE" \
+  --package-dir "$PACKAGE_DIR" --output-dir "$OUTPUT_DIR" \
+  --repository "$TARGET_REPOSITORY" --target-sha "$TARGET_SHA" \
+  --harness-repository "$HARNESS_REPOSITORY" --harness-sha "$HARNESS_SHA" \
+  --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT"
+```
+
+The workflow's `candidate-packager` image already contains the matching reader at
+`/usr/local/bin/install-smoke-archive-reader`. The `verify` command needs only Node.
+
 ## Compare packaged SDK runtime exports
 
 Run `node scripts/report-plugin-sdk-runtime-exports.mts stable.tgz candidate.tgz`

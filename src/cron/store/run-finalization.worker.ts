@@ -112,6 +112,7 @@ export function finalizeCronRunsInWorker(
               resolveUserTimezone: () => policy.userTimezone,
               log: createCronMutationLogger(outcome.logs),
             },
+            failureAlertTargetMatches: policy.failureAlertTargetMatches,
           };
           for (const [outcomeIndex, completed] of policy.outcomes.entries()) {
             const receipt = completed.runReceipt;

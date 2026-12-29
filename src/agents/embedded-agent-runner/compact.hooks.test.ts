@@ -2406,6 +2406,77 @@ describe("compactEmbeddedAgentSession hooks (ownsCompaction engine)", () => {
     },
   );
 
+  it.each([
+    { runtime: "embedded", next: "message" },
+    { runtime: "embedded", next: "compaction" },
+    { runtime: "codex", next: "message" },
+    { runtime: "codex", next: "compaction" },
+  ] as const)(
+    "reports a failed $runtime compaction in a reply and holds the next $next until cleanup ends",
+    async ({ runtime, next }) => {
+      const { withSessionTurn } = await import("../../sessions/session-controller.admission.js");
+      const { runWithAsyncWorkResources } = await import("../../shared/async-work-resources.js");
+      mockContextEngine(runtime === "embedded");
+      if (runtime === "codex") {
+        useCodexPolicy();
+      }
+      const cleanup = createDeferred();
+      const events: string[] = [];
+      const failCompaction = async () =>
+        await runWithAsyncWorkResources(async (onAcquired) => {
+          events.push("compaction started");
+          onAcquired({
+            release: async () => {
+              await cleanup.promise;
+              events.push("cleanup ended");
+            },
+          });
+          return { ok: false, compacted: false, reason: "compaction failed" };
+        });
+      const compactionMock =
+        runtime === "embedded" ? contextEngineCompactMock : maybeCompactAgentHarnessSessionMock;
+      compactionMock.mockImplementation(failCompaction);
+      const compactInReply = async () =>
+        await withSessionTurn(wrappedCompactionArgs(), async (admitted) => {
+          const { abortSignal } = expectDefined(admitted, "admitted reply");
+          const args = { abortSignal, trigger: "manual" } as const;
+          const result = await compactQueued(
+            runtime === "codex" ? codexArgs({ model: "gpt-5.4", ...args }) : args,
+          );
+          events.push(result.ok ? "success reported" : "failure reported");
+        });
+
+      const failedReply = compactInReply();
+      let nextTurn: Promise<unknown> | undefined;
+      try {
+        await vi.waitFor(
+          () => {
+            expect(events).toEqual(["compaction started", "failure reported"]);
+          },
+          { timeout: 10_000 },
+        );
+        nextTurn =
+          next === "compaction"
+            ? compactInReply()
+            : withSessionTurn(wrappedCompactionArgs(), async () => {
+                events.push("message started");
+              });
+        await new Promise((resolve) => {
+          setTimeout(resolve, 50);
+        });
+        expect(events).toEqual(["compaction started", "failure reported"]);
+      } finally {
+        cleanup.resolve(undefined);
+        await Promise.all([failedReply, nextTurn]);
+      }
+      expect(events.slice(2, 4)).toEqual([
+        "cleanup ended",
+        next === "compaction" ? "compaction started" : "message started",
+      ]);
+      expect(compactionMock).toHaveBeenCalledTimes(next === "compaction" ? 2 : 1);
+    },
+  );
+
   it("borrows the exact active reply operation for manual preflight compaction", async () => {
     const { withSessionTurn } = await import("../../sessions/session-controller.admission.js");
     await withSessionTurn(wrappedCompactionArgs(), async (admitted) => {

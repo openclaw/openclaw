@@ -272,6 +272,20 @@ describe("resolvePluginSkillRoots", () => {
     f.use({ skills: symlink ? ["./skills-link"] : ["./skills", path.relative(f.p, outside)] });
     expect(f.resolve()).toStrictEqual(symlink ? [] : [{ dir: f.s, rejectHardlinks: true }]);
   });
+  it("watches missing skill roots only below the physical plugin root", async () => {
+    await fs.symlink(f.o, path.join(f.p, "outside-link"), symlinkType);
+    f.use({ skills: ["./skills", "./nested/skills", "./outside-link/skills"] });
+    const watchedSkillRoots = new Set<string>();
+    expect(
+      resolvePluginSkillRoots({
+        workspaceDir: f.w,
+        pluginSkillsDir: f.m,
+        config: f.config,
+        watchedSkillRoots,
+      }),
+    ).toStrictEqual([]);
+    expect([...watchedSkillRoots]).toStrictEqual([f.s, path.join(f.p, "nested", "skills")]);
+  });
   it.each([false, true])("cleans generated links (active workspace=%s)", async (active) => {
     const stale = path.join(f.o, "stale-skill");
     await fs.mkdir(stale);
