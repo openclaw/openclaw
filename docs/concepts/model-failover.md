@@ -46,7 +46,7 @@ After tools finish, if a usage limit blocks the next step before any output and 
 
 If the provider is overloaded, returns a server error, or drops the connection after tools finish, OpenClaw retries the same model, then continues on the fallback. After an overload or server error, it tries another eligible account before the fallback. If the provider asks for a wait that is too long, OpenClaw skips the retries. Each step continues from the recorded results, so finished actions do not run again.
 
-OpenClaw stops if an action that is unsafe to repeat may still be running, or if the final answer was already written or sent. It skips CLI backends and native runtimes that cannot continue from finished tool calls.
+OpenClaw does not switch models if an action that is unsafe to repeat may still be running, or if the final answer was already written or sent. It skips CLI backends and native runtimes that cannot continue from finished tool calls.
 
 ## Automatic cyber-policy escalation
 
