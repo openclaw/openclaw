@@ -16,6 +16,8 @@ import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../../shared/run-failure-noti
 import {
   deferBoundaryMaintenanceOnce,
   isEngineCompactionDeclined,
+  endHeldSummaryWait,
+  skipsHeldSummary,
 } from "../../context-pressure.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
@@ -514,7 +516,9 @@ export function createRequestBoundaryCompaction(params: {
         const boundarySafe = params.isToolBoundarySafe?.() === true;
         const covers = coversCompactionTrigger(idle, softTriggerTokens);
         const mayApply =
-          !ineligible && boundarySafe && (active ? covers : Date.now() > idle.expiresAt);
+          !ineligible &&
+          boundarySafe &&
+          (active ? covers : Date.now() > idle.expiresAt && !skipsHeldSummary(params.runId));
         if (mayApply && !idle.applicationAttempted) {
           await readSourceAndCheckRequest();
         } else if (!ineligible) {
@@ -552,19 +556,14 @@ export function createRequestBoundaryCompaction(params: {
             announced,
             ...(active ? { tokensBefore: outgoing.estimatedPromptTokens } : {}),
           });
-          if (unapplied) {
-            log.info(
-              `Prepared summary not applied for ${redactIdentifier(sessionKey)}: ${unapplied.message}`,
-            );
-          }
+          log.info(
+            `Prepared summary not applied for ${redactIdentifier(sessionKey)}: ${unapplied?.message ?? "nothing was committed"}`,
+          );
           if (unapplied instanceof CheckpointFitError) {
             discard();
-            return;
+          } else if (!unapplied || idle.applicationAttempted) {
+            await reconcile();
           }
-          if (unapplied && !idle.applicationAttempted) {
-            return;
-          }
-          await reconcile();
         }
       }
     };
@@ -603,6 +602,16 @@ export function createRequestBoundaryCompaction(params: {
             resolveOutputTokens: params.resolveOutputTokens,
           };
     await applyHeldSummary(false, transportBudget);
+    // The history was left whole for a held summary. Whatever kept it from applying, sending that
+    // history would pay for all of it again, so the request is rebuilt as a bounded view. A summary
+    // that is still valid stays held for a later compaction.
+    if (endHeldSummaryWait(params.runId)) {
+      log.info(
+        `Rebuilding a cold return without its idle summary for ${redactIdentifier(sessionKey)}`,
+      );
+      params.onCompacted();
+      throw new RequestBoundaryCompactedSignal();
+    }
     // Provider usage covers the fixed input, including hosted tools. Only an
     // estimate from local messages still needs their declaration added here.
     const unmeasuredInput =
