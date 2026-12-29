@@ -2,8 +2,25 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { resolvePromptHistoryLimit } from "./number-runtime.js";
+
+const loadTimeoutSettings = vi.hoisted(() => vi.fn());
+vi.mock(
+  import("../../packages/normalization-core/src/timeout-defaults.ts"),
+  async (importOriginal) => {
+    loadTimeoutSettings();
+    return await importOriginal();
+  },
+);
+
+it("keeps runtime timeout settings out of ordinary numeric imports", async () => {
+  const numeric = await import("./number-runtime.js");
+  expect(numeric.clamp(9, 0, 4)).toBe(4);
+  expect.soft(loadTimeoutSettings).not.toHaveBeenCalled();
+  expect.soft(numeric).not.toHaveProperty("resolveTimeoutMs");
+  expect.soft(numeric).not.toHaveProperty("resolveTimeoutSeconds");
+});
 
 it("keeps numeric helper bundles browser-safe", async () => {
   const result = await build({

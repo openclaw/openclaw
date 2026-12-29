@@ -201,6 +201,9 @@ type ControlUiFilePreviewRenderer = {
 };
 
 export type ControlUiPanel = {
+  openReference?: (
+    reference: BoardGetParams & { detail: Readonly<Record<string, string>> },
+  ) => boolean;
   id: string;
   label: string;
   icon?: string;

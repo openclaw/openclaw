@@ -34,12 +34,14 @@ For requested updates, keep [skills](#manage-installed-skills) in their original
 scope. Check the plugin's saved spec with `openclaw plugins inspect <id> --json`
 and preview with `openclaw plugins update <id> --dry-run`. Ask before changing
 or removing a pin. For an applicable update, have the operator stop that Gateway,
-rerun without `--dry-run`, then restart it. For skipped sources, check the updater.
+rerun without `--dry-run`, then restart it. If the preview skips the source,
+check the plugin’s documented update procedure. Get owner approval before
+changing the source or accepting new permissions.
 
-Use the [exact handoff](#exact-handoff) for every reinstall (direct or through
-an updater), specific releases, external install-only references and shared
-skill installs. For other installs, offer a card with `message` for the user
-to review and install. Omit `channel` and `target`:
+For reinstalls, specific releases, external install-only references and shared
+skill installs, give the owner the [exact handoff](#exact-handoff) to review and
+run. For other installs, offer a card with `message` for the user to review and
+install. Omit `channel` and `target`:
 
 - A named app: `message(action: "send", clawhub: {query: "Gmail", kind: "app"})`.
   Pass the app name, not the whole request.

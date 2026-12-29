@@ -1960,6 +1960,9 @@ class ChatComposerLayoutTest {
 
   @Test
   fun unavailableDictationOffersExplicitVoiceNoteRecoveryWithoutChangingTheDraft() {
+    val height = mutableStateOf(640.dp)
+    val permission = Manifest.permission.RECORD_AUDIO
+    val permissionWasGranted = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     prefs.gatewayRegistry.upsert(
       GatewayRegistryEntry(
         stableId = AndroidScreenshotFixture.gatewayId,
@@ -1971,7 +1974,7 @@ class ChatComposerLayoutTest {
     val recognitionAvailable = SpeechRecognizer.isOnDeviceRecognitionAvailable(app)
     ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(false)
     try {
-      val viewModel = showChat(viewportWidth = 320.dp)
+      val viewModel = showChat(viewportWidth = 320.dp, viewportHeight = { height.value }, useChatShell = true)
       composeRule.runOnIdle {
         controller.handleGatewayEvent(
           "agent",
@@ -1995,12 +1998,41 @@ class ChatComposerLayoutTest {
       editor.assertTextEquals("Existing draft")
 
       val recovery = composeRule.onNodeWithText(nativeString("Record voice note")).assertIsDisplayed().assertHasClickAction()
-      recovery.performClick()
+      applyChatImeInsets()
+      composeRule.runOnIdle { height.value = 360.dp }
+      composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed().performClick()
+      recovery.performScrollTo().assertIsDisplayed().performClick()
 
       composeRule.onNodeWithText("Microphone permission is required to record a voice note.").assertIsDisplayed()
       composeRule.onNodeWithText(nativeString("On-device speech recognition is unavailable.")).assertDoesNotExist()
       composeRule.onNodeWithText(nativeString("Record voice note")).assertDoesNotExist()
+      composeRule.onNodeWithContentDescription(nativeString("Close")).performClick()
+      composeRule.runOnIdle { height.value = 640.dp }
       editor.assertTextEquals("Existing draft")
+
+      shadowOf(app).grantPermissions(permission)
+      val lifecycleOwner =
+        object : LifecycleOwner {
+          override val lifecycle = LifecycleRegistry(this).apply { currentState = Lifecycle.State.RESUMED }
+        }
+      composeRule.runOnIdle { viewModel.attachRuntimeUi(lifecycleOwner, app.permissionRequester) }
+      dictation.performClick()
+      composeRule.runOnIdle { height.value = 360.dp }
+      composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed().performClick()
+      composeRule
+        .onNodeWithText(nativeString("Record voice note"))
+        .performScrollTo()
+        .assertIsDisplayed()
+        .performClick()
+      composeRule.onNodeWithContentDescription(nativeString("Finish voice note")).assertIsDisplayed().assertIsEnabled()
+      composeRule
+        .onNodeWithContentDescription(nativeString("Cancel voice note"))
+        .assertIsDisplayed()
+        .assertIsEnabled()
+        .performClick()
+      composeRule.onNodeWithContentDescription(nativeString("Cancel voice note")).assertDoesNotExist()
+      composeRule.runOnIdle { height.value = 640.dp }
+      editor.assertIsDisplayed().assertTextEquals("Existing draft")
 
       composeRule.runOnIdle { viewModel.forgetGateway(AndroidScreenshotFixture.gatewayId) }
       composeRule.waitUntil {
@@ -2019,6 +2051,7 @@ class ChatComposerLayoutTest {
       editor.assertTextEquals("Draft after forgetting")
     } finally {
       ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(recognitionAvailable)
+      if (!permissionWasGranted) shadowOf(app).denyPermissions(permission)
     }
   }
 

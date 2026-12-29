@@ -154,9 +154,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   let replyDispatchRun: ReplyDispatchRun | undefined;
   const isRunCurrent = () =>
     !activeRunAbort.controller.signal.aborted && isRpcSourceRegistered(activeRunAbort.entry);
-  const mediaRequester = client?.internal?.agentToolCaller?.workerMessageOwner
-    ? { ...ctx, workerPermissions: { permissionMode: entry?.permissionMode } }
-    : ctx;
+  const mediaRequester = {
+    ...ctx,
+    participationCeiling: admission.operatorAuthority?.participationCeiling,
+    ...(client?.internal?.agentToolCaller?.workerMessageOwner && {
+      workerPermissions: { permissionMode: entry?.permissionMode },
+    }),
+  };
   const replyDispatch = createChatSendReplyDispatch({
     getRuntimeConfig: context.getRuntimeConfig,
     assertWorkCurrent: admission.assertWorkAdmissionCurrent,
@@ -349,7 +353,20 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     assertDashboardReadCurrent,
   });
   const phase = diagnostics.scope("dispatch");
-  const titleScope = { agentId, cfg, context, sessionKey, trackTitle: params.trackTitle };
+  const titleEntry = admission.admittedSessionEntry ?? admission.initialSessionEntry ?? entry;
+  const titleScope = {
+    agentId,
+    cfg,
+    context,
+    sessionKey,
+    storePath,
+    admittedSessionId,
+    admittedOccurrence: titleEntry && {
+      sessionId: titleEntry.sessionId,
+      lifecycleRevision: titleEntry.lifecycleRevision,
+    },
+    trackTitle: params.trackTitle,
+  };
   const titleInput = userTurn.titleInput;
   if (titleInput) {
     void titleInput.then(({ anchor, message }) => {
@@ -377,9 +394,8 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       scheduleChatDashboardSessionTitle(
         {
           ...titleScope,
-          admittedSessionId: anchor.sessionId,
+          recordedInputStorePath: session.sessionTarget.storePath,
           confirmedRecording: Boolean(message["__openclaw"]?.chatSendRuntime?.recordingRevision),
-          storePath: anchor.storePath,
           request: { rawMessage, normalizedAttachments },
         },
         titleTurn.promise,
@@ -388,7 +404,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     });
   } else if (titleInput !== null) {
     scheduleChatDashboardSessionTitle(
-      { ...titleScope, admittedSessionId, storePath, request },
+      { ...titleScope, request },
       titleTurn.promise,
       userTurnRecorder.getAdmissionReceipt(),
     );

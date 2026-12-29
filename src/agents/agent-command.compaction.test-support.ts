@@ -112,16 +112,16 @@ vi.mock("./model-selection-config.js", async (importOriginal) => ({
 }));
 
 vi.mock("./model-catalog.js", async () => {
-  const { buildPreparedModelCatalogSnapshot } =
-    await vi.importActual<typeof import("./model-catalog.js")>("./model-catalog.js");
+  const actual = await vi.importActual<typeof import("./model-catalog.js")>("./model-catalog.js");
   return {
-    buildPreparedModelCatalogSnapshot,
+    ...actual,
     loadManifestModelCatalog: (params: LoadManifestModelCatalogParams) =>
       compactionTestState.loadManifestModelCatalogMock(params),
   };
 });
 
-vi.mock("./model-catalog.runtime.js", () => ({
+vi.mock("./model-catalog.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./model-catalog.runtime.js")>()),
   loadProviderScopedThinkingCatalog: vi.fn(async () => []),
   loadPreparedModelCatalogSnapshot: vi.fn(async () => ({
     entries: [],
@@ -129,20 +129,24 @@ vi.mock("./model-catalog.runtime.js", () => ({
   })),
 }));
 
-vi.mock("./provider-model-normalization.runtime.js", () => ({
+vi.mock("./provider-model-normalization.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-model-normalization.runtime.js")>()),
   normalizeProviderModelIdWithRuntime: (params: {
     provider: string;
     context: { modelId: string };
   }) => compactionTestState.normalizeProviderModelIdWithRuntimeMock(params),
 }));
 
-vi.mock("./harness/runtime-plugin.js", () => ({
+vi.mock("./harness/runtime-plugin.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./harness/runtime-plugin.js")>()),
   ensureSelectedAgentHarnessPlugin: vi.fn(async () => undefined),
 }));
 
-vi.mock("./runtime-plugins.js", async () => {
+vi.mock("./runtime-plugins.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./runtime-plugins.js")>();
   const { createEmptyPluginRegistry } = await import("../plugins/registry-empty.js");
   return {
+    ...actual,
     withAgentPluginRegistry: ({ run }: { run: () => unknown }) => run(),
     loadAgentRuntimePluginRegistryHandle: () => createEmptyPluginRegistry(),
     acquireAgentRuntimePluginRegistry: async () => {
@@ -152,7 +156,8 @@ vi.mock("./runtime-plugins.js", async () => {
   };
 });
 
-vi.mock("./workspace.js", () => ({
+vi.mock("./workspace.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./workspace.js")>()),
   ensureAgentWorkspace: vi.fn(async () => undefined),
 }));
 
@@ -175,11 +180,13 @@ vi.mock("../acp/control-plane/manager.js", () => ({
   }),
 }));
 
-vi.mock("../skills/runtime/remote.js", () => ({
+vi.mock("../skills/runtime/remote.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../skills/runtime/remote.js")>()),
   getRemoteSkillEligibility: () => ({ enabled: false, reason: "test" }),
 }));
 
-vi.mock("../skills/runtime/session-snapshot.js", () => ({
+vi.mock("../skills/runtime/session-snapshot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../skills/runtime/session-snapshot.js")>()),
   resolveReusableWorkspaceSkillSnapshot: () => ({
     shouldRefresh: true,
     snapshot: {
@@ -192,7 +199,8 @@ vi.mock("../skills/runtime/session-snapshot.js", () => ({
 }));
 
 // mock-isolation: Compaction fixtures must not open the host approval store or discover executable nodes.
-vi.mock("./exec-defaults.js", () => ({
+vi.mock("./exec-defaults.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./exec-defaults.js")>()),
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
 }));
 

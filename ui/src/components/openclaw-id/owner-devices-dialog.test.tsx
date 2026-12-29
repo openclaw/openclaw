@@ -7,6 +7,7 @@ import { ensureOwnerDeviceSigner } from "../../lib/openclaw-id/device-key.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
 import "../../lib/toast-host.tsx";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
+import "../modal-dialog.tsx";
 import { showOwnerDevicesDialog } from "./owner-devices-dialog.tsx";
 
 let endFeature = () => {};

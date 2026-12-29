@@ -195,7 +195,7 @@ it("keeps admitted creation alive after Gateway retirement", async ({ signal }) 
     expect(createdAdmission).toBeDefined();
     expect(createdRecorder.getPersistedMessage?.()).toMatchObject({
       content: "Continue independently",
-      provenance: { kind: "inter_session", sourceTool: "sessions_spawn" },
+      provenance: { kind: "inter_session", sourceTool: "sessions_create" },
     });
     expect(createdAbortEntry.input.abortSignal.aborted).toBe(false);
 

@@ -1,4 +1,4 @@
-import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { asNonArrayRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { requireValidExecTarget } from "../infra/exec-approvals-core.js";
 import {
@@ -156,6 +156,7 @@ export function copyCronScheduledToolProjection(source: AnyAgentTool, target: An
 export function pinExecToolTarget(tool: AnyAgentTool, target: PinnedExecToolTarget): AnyAgentTool {
   const pinnedNode = target.host === "node" ? target.node?.trim() : undefined;
   const pinArgs = (args: unknown) => pinExecToolArgs(args, target, pinnedNode);
+  const finalizedArgs = new WeakSet<object>();
   const prepare = tool.prepareBeforeToolCallParams;
   const finalize = tool.finalizeBeforeToolCallParams;
   const getExecutionTimeoutMs = tool.getExecutionTimeoutMs;
@@ -173,12 +174,17 @@ export function pinExecToolTarget(tool: AnyAgentTool, target: PinnedExecToolTarg
       : {}),
     ...(finalize
       ? {
-          finalizeBeforeToolCallParams: (params, preparedParams) =>
-            finalize(pinArgs(params), preparedParams),
+          finalizeBeforeToolCallParams: (params, preparedParams) => {
+            const finalized = asNonArrayRecord(finalize(pinArgs(params), preparedParams));
+            finalizedArgs.add(finalized);
+            return finalized;
+          },
         }
       : {}),
-    execute: (toolCallId, args, signal, onUpdate) =>
-      tool.execute(toolCallId, pinArgs(args), signal, onUpdate),
+    execute: (toolCallId, args, signal, onUpdate) => {
+      const finalized = isRecord(args) && finalizedArgs.has(args);
+      return tool.execute(toolCallId, finalized ? args : pinArgs(args), signal, onUpdate);
+    },
   };
   Object.defineProperty(pinned, pinnedTargetArguments, {
     value: pinArgs,
@@ -214,7 +220,9 @@ function pinExecToolArgs(
     return { ...rest, host: "gateway", ...(target.ask ? { ask: target.ask } : {}) };
   }
   const nodeArgs = Object.fromEntries(
-    Object.entries(rest).filter(([name]) => NODE_EXEC_PARAMETER_NAMES.has(name)),
+    Object.entries(rest).filter(
+      ([name]) => NODE_EXEC_PARAMETER_NAMES.has(name) || name === "cwd" || name === "timeout",
+    ),
   );
   const node = pinnedNode ?? (typeof requestedNode === "string" ? requestedNode.trim() : "");
   return {

@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "test": "node --test check.mjs"
+    "test": "node --test check.mjs ../scripts/telegram-recorder.test.mjs"
   },
   "dependencies": {
     "prebuilt-tdlib": "0.1008071.0",

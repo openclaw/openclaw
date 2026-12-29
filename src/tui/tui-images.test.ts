@@ -40,6 +40,7 @@ function createHarness(
   messages: unknown[] = [],
   loadImage = vi.fn<(request: TuiImageRequest) => Promise<TuiImageData>>(async () => imageData),
   overrides: {
+    withoutLoader?: boolean;
     state?: Parameters<typeof createBaseState>[0];
     loadHistory?: Parameters<typeof createEventHandlers>[0]["loadHistory"];
   } = {},
@@ -51,13 +52,18 @@ function createHarness(
     ...overrides.state,
   });
   const tui = makeTui();
-  const chatLog = new ChatLog(180, {
-    loadImage,
-    getScope: () => ({ sessionKey: state.currentSessionKey, agentId: state.currentAgentId }),
-    requestRender: () => tui.requestRender(),
-  });
+  const chatLog = new ChatLog(
+    180,
+    overrides.withoutLoader
+      ? undefined
+      : {
+          loadImage,
+          getScope: () => ({ sessionKey: state.currentSessionKey, agentId: state.currentAgentId }),
+          requestRender: () => tui.requestRender(),
+        },
+  );
   const client = makeTuiBackend({
-    loadImage,
+    loadImage: overrides.withoutLoader ? undefined : loadImage,
     loadHistory: vi.fn(async () => ({
       messages,
       sessionId: state.currentSessionId,
@@ -183,6 +189,98 @@ it("renders peer/tool images and reuses unchanged tool previews", async () => {
   harness.chatLog.setToolsExpanded(true);
   expect(harness.render()).toContain(png);
   expect(harness.loadImage).toHaveBeenCalledTimes(2);
+});
+
+it.each(["kitty", null] as const)(
+  "labels each stored image without a preview on %s",
+  async (images) => {
+    setCapabilityOverrides({ images });
+    const saved = { type: "image", omitted: true, bytes: 68 };
+    const harness = await loadHarness([
+      makeMessage("user", [{ type: "text", text: "Compare these" }, saved, saved], { id: "pair" }),
+      makeMessage(
+        "user",
+        [
+          { type: "text", text: "File reference" },
+          { type: "image", omitted: true },
+        ],
+        {
+          id: "file-reference",
+        },
+      ),
+    ]);
+    expect(harness.visible()).toContain("Compare these");
+    expect(harness.visible().match(/Attached image/g)).toHaveLength(3);
+    expect(harness.loadImage).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { images: "kitty", withoutLoader: false, preview: true },
+  { images: "kitty", withoutLoader: true, preview: false },
+  { images: null, withoutLoader: false, preview: false },
+] as const)(
+  "shows one cue with $images and withoutLoader=$withoutLoader",
+  async ({ images, withoutLoader, preview }) => {
+    setCapabilityOverrides({ images });
+    const harness = await loadHarness(
+      [
+        makeMessage("user", "Look here", {
+          id: "managed",
+          media: [{ kind: "image", url: "media://inbound/photo.png" }],
+        }),
+      ],
+      undefined,
+      { withoutLoader },
+    );
+    expect(harness.visible().includes("Attached image")).toBe(!preview);
+    if (preview) {
+      await vi.waitFor(() => expect(harness.render()).toContain(png));
+    } else {
+      expect(harness.loadImage).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it.each(["kitty", null] as const)(
+  "uses a single cue for each managed block on %s",
+  async (images) => {
+    setCapabilityOverrides({ images });
+    const harness = await loadHarness([
+      makeMessage(
+        "user",
+        [
+          { type: "text", text: "One" },
+          { type: "image", url: "media://inbound/one.png", omitted: true, bytes: 68 },
+        ],
+        { id: "one" },
+      ),
+      makeMessage(
+        "user",
+        [
+          { type: "text", text: "Two" },
+          { type: "image", url: "media://inbound/two.png" },
+        ],
+        { id: "two" },
+      ),
+    ]);
+    expect(harness.visible().match(/Attached image/g) ?? []).toHaveLength(images ? 0 : 2);
+    await vi.waitFor(() => expect(harness.loadImage).toHaveBeenCalledTimes(images ? 2 : 0));
+  },
+);
+
+it("labels the picture beyond the preview limit", async () => {
+  const harness = await loadHarness([
+    makeMessage("user", "Five pictures", {
+      id: "five",
+      media: Array.from({ length: 5 }, (_, i) => ({
+        kind: "image",
+        url: `media://inbound/${i}.png`,
+      })),
+    }),
+  ]);
+  expect(harness.visible().match(/Attached image/g)).toHaveLength(1);
+  await vi.waitFor(() => expect(harness.loadImage).toHaveBeenCalledTimes(4));
 });
 
 it("keeps attachment labels without fetching on unsupported terminals", async () => {

@@ -23,11 +23,13 @@ import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-
 import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
+import { waitForHeldSummary } from "../../context-pressure.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import {
   type ContextHandoffRecord,
   mayUseSwitchView,
+  hasConfiguredHandoffCap,
   resolveHandoffMaxBytes,
   selectSwitchView,
 } from "../../harness/context-handoff.js";
@@ -545,17 +547,29 @@ export async function prepareEmbeddedAttemptHistory(
         held.route.model === attempt.modelId
           ? held
           : undefined;
+      const awaitsSummary =
+        !cacheReadFork &&
+        waitForHeldSummary(
+          attempt.runId,
+          ownHeld !== undefined &&
+            Date.now() > ownHeld.expiresAt &&
+            (await appliesOwnIdleSummary(ownHeld, sessionManager, attempt.abortSignal, viewTarget)),
+        );
       const compaction = attempt.config?.agents?.defaults?.compaction;
+      const readsHistory = () => capabilityToolNames.has("sessions_history");
+      const automation = attempt.trigger === "cron" || attempt.bootstrapContextRunKind === "cron";
       const idleReturn =
         !cacheReadFork &&
         sessionEntry &&
-        isPromptCacheKeepWarmSessionKey(sessionKey) &&
+        // Automations, in a chat's session too, and other sessions only when they can read back
+        // what a view omits (leaf subagents cannot); a forked child's history starts with its
+        // parent's, so its own request is not the first one.
+        (isPromptCacheKeepWarmSessionKey(sessionKey)
+          ? !automation || readsHistory()
+          : readsHistory() && !sessionEntry.forkSource) &&
         compaction?.idle !== false &&
         compaction?.enabled !== false &&
-        !(
-          ownHeld &&
-          (await appliesOwnIdleSummary(ownHeld, sessionManager, attempt.abortSignal, viewTarget))
-        )
+        !awaitsSummary
           ? {
               minPromptTokens: IDLE_COMPACTION_MIN_PROMPT_TOKENS,
               cacheExpiresAt: sessionEntry.promptCacheExpiresAt,
@@ -588,12 +602,15 @@ export async function prepareEmbeddedAttemptHistory(
             retention: transport.effectivePromptCacheRetention,
             promptCacheTtl: transport.effectiveExtraParams.promptCacheTtl,
           }),
-        maxBytes: resolveHandoffMaxBytes({
-          contextTokens: attempt.contextTokenBudget ?? attempt.model.contextWindow,
-          config: attempt.config,
-          maxActiveTranscriptBytes: transcriptMaxBytes,
-        }),
+        maxBytes: (bytesPerToken) =>
+          resolveHandoffMaxBytes({
+            contextTokens: attempt.contextTokenBudget ?? attempt.model.contextWindow,
+            config: attempt.config,
+            maxActiveTranscriptBytes: transcriptMaxBytes,
+            bytesPerToken,
+          }),
         transcriptMaxBytes,
+        strictMaxBytes: hasConfiguredHandoffCap(attempt.config),
         recorded: replaySource,
         pointer: () => {
           // A prewarm may execute no tool, so its lookup guidance comes from the tools its
