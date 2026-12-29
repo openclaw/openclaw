@@ -28,6 +28,7 @@ import {
   isClaudeCliAuthError,
   isExactUnknownNoDetailsError,
   isGenericUnknownStreamErrorMessage,
+  isOpenRouterDataPolicyRefusal,
   isReplayInvalidErrorMessage,
   isUnsupportedImageInputErrorMessage,
   toPluginClassification,
@@ -285,12 +286,16 @@ export function classifyFailoverSignalCore(
     (signal.code === "400" || signal.code === undefined)
       ? readPrimaryApiErrorCode(signal.message)
       : undefined;
-  // Provider-attributed 401/403/429 text is ambiguous enough to consult only the
+  // Auth, quota, and explicit OpenRouter refusal text can consult only the
   // scoped owner hook. Passing the inferred status also fences unresolved ids
   // from the descriptor-free broad scan in provider-runtime.
   const providerHookStatus =
     explicitStatus ??
-    (signal.provider && (inferredStatus === 401 || inferredStatus === 403 || inferredStatus === 429)
+    (signal.provider &&
+    (inferredStatus === 401 ||
+      inferredStatus === 403 ||
+      inferredStatus === 429 ||
+      (inferredStatus === 404 && isOpenRouterDataPolicyRefusal(signal.provider, signal.message)))
       ? inferredStatus
       : undefined);
   // Pure table matches are also the cheap runtime-load gate. Structured,

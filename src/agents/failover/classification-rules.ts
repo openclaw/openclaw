@@ -180,6 +180,16 @@ export function failoverReasonFromClassification(
   }
   return classification.kind === "reason" ? classification.reason : "context_overflow";
 }
+export function isOpenRouterDataPolicyRefusal(
+  provider: string | undefined,
+  message: string | undefined,
+): boolean {
+  return (
+    normalizeOptionalLowercaseString(provider) === "openrouter" &&
+    /\bno endpoints (?:found )?match(?:ing)? your data policy\b/i.test(message ?? "")
+  );
+}
+
 export function classifyFailoverClassificationFromHttpStatus(
   status: number | undefined,
   message: string | undefined,
@@ -257,7 +267,13 @@ export function classifyFailoverClassificationFromHttpStatus(
     return messageClassification;
   }
   if (status === 404) {
-    if (PRESERVED_NOT_FOUND_OR_GONE_REASONS.has(messageReason) || messageReason === "format") {
+    if (
+      PRESERVED_NOT_FOUND_OR_GONE_REASONS.has(messageReason) ||
+      messageReason === "format" ||
+      (opts?.preserveProviderSignalClassification &&
+        messageReason === "route_unavailable" &&
+        isOpenRouterDataPolicyRefusal(provider, message))
+    ) {
       return messageClassification;
     }
     return toReasonClassification("model_not_found");

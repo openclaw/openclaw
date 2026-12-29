@@ -496,6 +496,13 @@ export default defineSingleProviderPluginEntry({
         ) {
           return "billing";
         }
+        // Privacy settings exclude the endpoints, not the model itself.
+        if (
+          (status === undefined || status === 404) &&
+          /\bno endpoints (?:found )?match(?:ing)? your data policy\b/i.test(errorMessage)
+        ) {
+          return "route_unavailable";
+        }
         return /provider returned error/i.test(errorMessage) ? "timeout" : undefined;
       },
       buildReplayPolicy: ({ modelId }) => ({

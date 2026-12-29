@@ -46,6 +46,24 @@ describe("provider failover hook structured signals", () => {
     hook.mockReset();
   });
 
+  it("preserves only provider-confirmed OpenRouter data-policy refusals on 404", () => {
+    const message = "No endpoints found matching your data policy (Free model publication).";
+    const signal = { provider: "openrouter", status: 404, message };
+    hook.mockReturnValue(null);
+    expectReason("model_not_found", signal);
+    hook.mockReturnValue("route_unavailable");
+    expectReason("route_unavailable", signal);
+    expectReason("route_unavailable", { provider: "openrouter", message: `404 ${message}` });
+    expect(hook).toHaveBeenLastCalledWith(
+      expect.objectContaining({ context: expect.objectContaining({ status: 404 }) }),
+    );
+    expectReason("model_not_found", { ...signal, provider: "custom-route" });
+    expectReason("model_not_found", {
+      ...signal,
+      message: "No endpoints found for example/missing.",
+    });
+  });
+
   it("gives prepared context policy precedence without rediscovery", () => {
     expect(
       userCopy(refusal("PROVIDER_TYPE", "unknown_parameter", "403 fixture refusal"), {
