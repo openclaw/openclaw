@@ -64,7 +64,10 @@ function applyCronStreamOperatorSource(params: {
 type CronJobMutationContext = Pick<
   CronSchedulerConfig,
   "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone"
-> & { nowMs: number };
+> & {
+  nowMs: number;
+  checkDeclarationMatch?: (job: CronStoredJob) => void;
+};
 
 function commandDeclarationDefinition(job: CronStoredJob): unknown {
   const {
@@ -270,6 +273,7 @@ export function planCronJobMutation(
         );
       }
       if (previousJob) {
+        snapshot.checkDeclarationMatch?.(previousJob);
         nextJob = cloneCronJobForMutation(previousJob);
         applyDeclarativeJobSpec(nextJob, mutation.input, {
           ...validation,

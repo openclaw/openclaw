@@ -77,6 +77,7 @@ import {
   assertSharedOwnerAssignment,
   assertHumanCronExecutionAccess,
   assertHumanCronTargetAccess,
+  canTakeCronJobOwnership,
   captureHumanCronAccess,
   cronViewerAccess,
   humanCronUpdatePatch,
@@ -269,14 +270,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         cronConfig: cfg.cron,
       });
     if (adminRewrite) {
-      if (
-        currentJob.requiresOperatorSource ||
-        currentJob.runtimeAuthority ||
-        currentJob.streamOperatorSource ||
-        currentJob.payload.kind === "command" ||
-        currentJob.schedule.kind === "stream" ||
-        currentJob.schedule.kind === "on-exit"
-      ) {
+      if (!canTakeCronJobOwnership(currentJob)) {
         respondUpdateError(new AutomationEditError("ownAuthorization"));
         return;
       }
@@ -543,13 +537,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     try {
       if (
         (takingOwnership || Boolean(offerOwnerProfileId)) &&
-        (currentJob.requiresOperatorSource ||
-          currentJob.runtimeAuthority ||
-          currentJob.streamOperatorSource ||
-          currentJob.streamSandbox ||
-          currentJob.payload.kind === "command" ||
-          currentJob.schedule.kind === "stream" ||
-          currentJob.schedule.kind === "on-exit")
+        !canTakeCronJobOwnership(currentJob)
       ) {
         throw new TypeError(
           "This automation has a separate script, app, or process authorization. The current owner and schedule have not changed.",

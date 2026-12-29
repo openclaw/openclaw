@@ -23,7 +23,11 @@ import type { CronDeliveryPreview, CronJobCreate } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { OperatorRefusalError, operatorRefusalText } from "../operator-refusal.js";
+import {
+  AutomationEditError,
+  OperatorRefusalError,
+  operatorRefusalText,
+} from "../operator-refusal.js";
 import { assertScheduledAutomationHostAllowed } from "../operator-run-recovery.js";
 import {
   applyCronCreateCallerScopeDefault,
@@ -38,6 +42,7 @@ import {
 } from "./cron-caller-scope.js";
 import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
+import { canTakeCronJobOwnership, isAnotherPersonsCronJob } from "./cron-human-owner.js";
 import {
   captureCronCreatorSession,
   requiresExplicitAgentRuntimeToolsAllow,
@@ -308,6 +313,16 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
       mutate: (streamExecApproval) =>
         context.cron.add(jobCreate, {
           streamExecApproval,
+          checkDeclarationMatch:
+            callerScope || !creatorProfileId
+              ? undefined
+              : (existing) => {
+                  if (isAnotherPersonsCronJob(existing, creatorProfileId)) {
+                    throw new AutomationEditError(
+                      canTakeCronJobOwnership(existing) ? "takeOwnership" : "ownAuthorization",
+                    );
+                  }
+                },
           validateJob: (job) => {
             if (job.enabled && job.payload.kind === "command" && creatorAuthority) {
               assertScheduledAutomationHostAllowed(creatorAuthority, "create this automation");
@@ -362,6 +377,10 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
           retryable: false,
         }),
       );
+      return;
+    }
+    if (err instanceof AutomationEditError) {
+      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, err.message));
       return;
     }
     if (

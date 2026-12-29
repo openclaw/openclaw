@@ -245,6 +245,7 @@ export async function add(
       (previousJob, nextJob) => {
         mutation.options.declaredAlert = prepareDeclaredFailureAlert(state, previousJob, nextJob);
       },
+      opts?.checkDeclarationMatch,
     )
       .then((prepared) => {
         if (prepared.job) {

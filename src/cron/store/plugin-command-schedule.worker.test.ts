@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { loseFirstCronMutationReply } from "../../../test/helpers/cron/runtime-mutation.js";
 import {
@@ -24,6 +24,7 @@ import {
   type PluginCommandScheduleHost,
 } from "../plugin-command-schedule.types.js";
 import type { CronJob, CronJobCreate, CronStoredJob } from "../types.js";
+import { planCronJobMutation } from "./job-mutations.js";
 import type { CronJobMutation } from "./job-mutations.types.js";
 import { readCronRunHistoryCandidates } from "./read-only.js";
 import {
@@ -509,6 +510,26 @@ it("keeps an identical declaration and consumed counter unchanged; refuses rewri
   await expect(mutate(key, { kind: "add", input, options })).rejects.toThrow(
     /cannot be changed or rearmed/,
   );
+});
+
+it("keeps the immutable-declaration refusal ahead of a declaration replacement check", () => {
+  const declared = commandJob("declared", {
+    declarationKey: "plugin:watcher:declared",
+    ownerProfileId: "alice",
+  });
+  const checkDeclarationMatch = vi.fn();
+  expect(() =>
+    planCronJobMutation(
+      { version: 1, jobs: [declared] },
+      {
+        kind: "add",
+        input: commandCreate("replacement", "plugin:watcher:declared"),
+        options: { captured: false },
+      },
+      { nowMs: now + 1, checkDeclarationMatch },
+    ),
+  ).toThrow(/plugin command declaration already exists/);
+  expect(checkDeclarationMatch).not.toHaveBeenCalled();
 });
 
 it("rejects caller-authored run accounting on ordinary add and update paths", async () => {

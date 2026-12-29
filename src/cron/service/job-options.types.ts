@@ -22,6 +22,7 @@ export type CronAddOptions = {
   streamOperatorSource?: CronStoredJob["streamOperatorSource"];
   skillLibrarySelections?: CronStoredJob["skillLibrarySelections"];
   matchesExisting?: (job: CronJob) => boolean;
+  checkDeclarationMatch?: (job: CronStoredJob) => void;
   keepDeclarationFor?: { agentId: string; sessionKey: string; accountId: string };
   enabledExplicit?: boolean;
   validateJob?: (job: CronStoredJob) => void;
