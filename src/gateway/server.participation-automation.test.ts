@@ -30,6 +30,7 @@ it.each(["isolated", "current"] as const)(
         let sequence = 0;
         let planned = false;
         let tools: string[] = [];
+        const turns: string[] = [];
         const text = (response: ServerResponse, value: string) => {
           const id = `guest-automation-${++sequence}`;
           writeOpenAiResponsesText(response, {
@@ -46,6 +47,7 @@ it.each(["isolated", "current"] as const)(
           const last = request.input.at(-1);
           const output =
             last?.type === "function_call_output" ? JSON.stringify(last.output) : undefined;
+          turns.push(JSON.stringify(last).slice(0, 300));
           if (body.includes("WATER_THE_GARDEN_RUN") && !body.includes("SCHEDULE_THE_GARDEN")) {
             if (output) {
               ran.resolve({ tools, output });
@@ -102,7 +104,16 @@ it.each(["isolated", "current"] as const)(
         expect(job).toMatchObject({ enabled: true, ownerProfileId: carol.id });
         expect(job).not.toHaveProperty("guestLimit");
 
-        await sender.request("cron.run", { id, mode: "force" }, { signal });
+        const started = await sender.request("cron.run", { id, mode: "force" }, { signal });
+        await expect
+          .poll(async () => (await read()).state.lastRunStatus, { timeout: 45_000 })
+          .toBeDefined()
+          .catch(async (error: unknown) => {
+            throw new Error(JSON.stringify({ started, state: (await read()).state, turns }), {
+              cause: error,
+            });
+          });
+        expect(tools, JSON.stringify({ state: (await read()).state, turns })).not.toEqual([]);
         const result = await withinTest(ran.promise, signal);
         expect(result.tools).toContain("read");
         expect(result.tools).not.toContain("write");
@@ -168,7 +179,7 @@ it("lets a guest change their own automation through the agent", async () => {
           writeToolCall(response, "automations", {
             action: "update",
             id,
-            patch: { payload: { kind: "agentTurn", message: "Water it twice" } },
+            job: { payload: { kind: "agentTurn", message: "Water it twice" } },
           });
           return;
         } else if (body.includes("SCHEDULE_THE_GARDEN") && !answered) {
