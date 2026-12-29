@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { getDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
 import { withStateDatabaseColdAdmissionAsync } from "../infra/gateway-state-owner-cold-admission.js";
 import {
   throwSqliteLifecycleErrors,
@@ -50,7 +51,7 @@ export function prepareStateReadAdmission<T>(
   signal: AbortSignal,
   prepare: () => Promise<T>,
 ): () => Promise<T> {
-  return isStartupConfigStateRead()
+  return isStartupConfigStateRead() || getDatabaseProcessRole() === "cli-oneshot"
     ? () =>
         withStateDatabaseColdAdmissionAsync(
           { databasePath, signal, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },

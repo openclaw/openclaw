@@ -1,7 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { lstatSync } from "node:fs";
+import { isMainThread } from "node:worker_threads";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
+import {
+  getDatabaseProcessRole,
+  withEngineStoreAdmission,
+} from "../infra/database-engine/admission-scope.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js";
 import { SqliteCoordinatorError } from "../infra/sqlite-lifecycle-errors.js";
@@ -366,11 +370,17 @@ function withFreshOpenClawStateDatabaseReadOnly<T>(
   pathname: string,
 ): T {
   const env = options.env ?? process.env;
-  withStateDatabaseColdAdmission(
-    { databasePath: pathname, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
-    () =>
-      openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(pathname, env),
-  );
+  const admit = () =>
+    openClawStateDatabaseCache.assertOpenClawStateDatabaseFreshOpenAllowedAtPath(pathname, env);
+  const role = getDatabaseProcessRole();
+  if (role === "cli-oneshot" || (role === undefined && !isMainThread)) {
+    withStateDatabaseColdAdmission(
+      { databasePath: pathname, busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
+      admit,
+    );
+  } else {
+    admit();
+  }
   if (synchronousReadSnapshots.currentAuthorityPath === pathname) {
     const maintained = withMaintenanceOpenClawStateDatabaseReadOnly(operation, pathname);
     if (maintained.reused) {

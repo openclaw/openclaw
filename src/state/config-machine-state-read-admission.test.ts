@@ -2,12 +2,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as databaseProcess from "../infra/database-engine/admission-scope.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
-import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
+import {
+  StateDatabaseAdmissionPendingError,
+  StateDatabaseOfflineMaintenanceError,
+} from "../infra/gateway-state-owner-errors.js";
 import { resolveGatewayStateOwnerPath } from "../infra/gateway-state-owner.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { readConfigMachineStateAsync } from "./config-machine-state-async.js";
 import { writeConfigMachineState } from "./config-machine-state-write.js";
 import { readConfigMachineState } from "./config-machine-state.js";
+import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 
 const ownerPaths: string[] = [];
@@ -22,7 +28,8 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   });
 });
 
-async function seedClosedState() {
+async function seedClosedState(role: databaseProcess.DatabaseProcessRole = "cli-oneshot") {
+  vi.spyOn(databaseProcess, "getDatabaseProcessRole").mockReturnValue(role);
   const options = { env: { ...process.env, OPENCLAW_STATE_DIR: tempDirs.make("machine-read-") } };
   writeConfigMachineState("fixture.mode", { mode: "seeded" }, options);
   await closeStateDatabaseForTest();
@@ -60,6 +67,40 @@ it("waits for another CLI's transient schema lease before a read-only state read
   expect(wait).toHaveBeenCalledOnce();
 });
 
+it("waits for a schema lease while preparing a CLI worker read", async () => {
+  const { options, databasePath } = await seedClosedState();
+  const ownerPath = publishForeignOwner(databasePath, "schema");
+  const check = openClawStateDatabaseCache.assertOpenClawStateDatabaseOpenAllowed;
+  vi.spyOn(
+    openClawStateDatabaseCache,
+    "assertOpenClawStateDatabaseOpenAllowed",
+  ).mockImplementationOnce((...args) => {
+    try {
+      check(...args);
+    } finally {
+      fs.rmSync(ownerPath);
+    }
+  });
+
+  await expect(readConfigMachineStateAsync("fixture.mode", options)).resolves.toEqual({
+    mode: "seeded",
+  });
+});
+
+it("does not block gateway reads on a schema lease", async () => {
+  const { options, databasePath } = await seedClosedState("gateway");
+  publishForeignOwner(databasePath, "schema");
+  const wait = vi.spyOn(Atomics, "wait");
+
+  expect(() => readConfigMachineState("fixture.mode", options)).toThrow(
+    StateDatabaseAdmissionPendingError,
+  );
+  expect(wait).not.toHaveBeenCalled();
+  await expect(readConfigMachineStateAsync("fixture.mode", options)).rejects.toThrow(
+    StateDatabaseAdmissionPendingError,
+  );
+});
+
 it("still refuses a read-only state read during offline maintenance without waiting", async () => {
   const { options, databasePath } = await seedClosedState();
   publishForeignOwner(databasePath, "offline-maintenance");
@@ -72,4 +113,7 @@ it("still refuses a read-only state read during offline maintenance without wait
     /undergoing offline maintenance by sqlite-maintenance process/,
   );
   expect(wait).not.toHaveBeenCalled();
+  await expect(readConfigMachineStateAsync("fixture.mode", options)).rejects.toThrow(
+    StateDatabaseOfflineMaintenanceError,
+  );
 });
