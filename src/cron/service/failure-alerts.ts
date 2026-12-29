@@ -1081,7 +1081,9 @@ function maybeEmitFailureAlert(
               ...(accessHint ? [accessHint] : []),
             ]
           : [
-              `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
+              params.hadPotentialSideEffects
+                ? `⚠️ Automation "${params.job.name || params.job.id}" failed.`
+                : `⚠️ Automation "${params.job.name || params.job.id}" could not run: no account is signed in for its model.`,
               ...warning,
               terminal
                 ? params.hadPotentialSideEffects

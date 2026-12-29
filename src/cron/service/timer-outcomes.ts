@@ -678,8 +678,9 @@ export function applyJobResult(
           : normalNext !== undefined
             ? Math.max(normalNext, backoffNext)
             : backoffNext;
-      if (retryFloorMs > result.endedAt && !job.trigger && job.state.nextRunAtMs !== undefined) {
-        const boundary = computeNaturalNext(true, result.endedAt);
+      if (!job.trigger && job.state.nextRunAtMs !== undefined) {
+        const boundary =
+          retryFloorMs > result.endedAt ? computeNaturalNext(true, result.endedAt) : normalNext;
         if (boundary !== undefined && boundary < job.state.nextRunAtMs) {
           recordRetry(job.state.nextRunAtMs, boundary);
         }

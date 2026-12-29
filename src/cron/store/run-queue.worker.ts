@@ -545,9 +545,6 @@ function drainCronQueueInDatabase(
       transferCronEventInDatabase(db, job, context.event, runReceipt, input.nowMs);
     }
     delete job.state.queuedAtMs;
-    if (context.mode === "scheduled") {
-      delete job.state.pendingRetry;
-    }
     job.state.runningAtMs = runReceipt.startedAtMs;
     job.state.runningReceiptId = runReceipt.receiptId;
     delete job.state.runSlotWaitReceiptId;

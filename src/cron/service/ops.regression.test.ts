@@ -444,6 +444,37 @@ it.each(["direct", "quiet", "undelivered", "edited"] as const)(
   },
 );
 
+it("retires a busy retry after a successful Run Now", async () => {
+  const start = Date.parse("2026-03-02T09:00:00Z");
+  let now = start;
+  const job = recurringJob("busy-retry", start, { delivery: { mode: "none" } });
+  const runner = vi
+    .fn<NonNullable<CronServiceDeps["runIsolatedAgentJob"]>>()
+    .mockResolvedValueOnce({
+      status: "error",
+      executionStarted: false,
+      error: "preflight failed",
+      errorClassification: { kind: "transient-preflight" },
+    })
+    .mockResolvedValueOnce({ status: "skipped", admissionDeferred: true, executionStarted: false })
+    .mockResolvedValue({ status: "ok" });
+  const state = await prepareJob(job, { nowMs: () => now, runIsolatedAgentJob: runner });
+  await onTimer(state);
+  now += 30000;
+  await onTimer(state);
+  expect(
+    (await loadCronStore(state.deps.storePath)).jobs[0]?.state.admissionDeferred,
+  ).toBeDefined();
+  now += 1000;
+  await run(state, job.id, "force");
+  now += 1000;
+  await onTimer(state);
+  expect(runner).toHaveBeenCalledTimes(3);
+  expect((await loadCronStore(state.deps.storePath)).jobs[0]?.state.nextRunAtMs).toBe(
+    start + 60000,
+  );
+});
+
 it("preserves an unmarked early time from an older scheduler", async () => {
   const start = Date.parse("2026-03-02T09:00:00Z");
   const job = recurringJob("unmarked", start, {
