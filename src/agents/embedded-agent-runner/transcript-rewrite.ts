@@ -139,28 +139,27 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
     return unchangedRewrite("no replacements requested");
   }
 
-  const activeBranch = params.sessionManager[sessionManagerReadTranscriptBranch]();
-  if (activeBranch.length === 0) {
+  // Unchanged requests stay cheap: no write admission, no preparation.
+  const loadedBranch = params.sessionManager[sessionManagerReadTranscriptBranch]();
+  const loadedMatches = findTranscriptRewriteMatches(loadedBranch, replacementsById);
+  if (loadedBranch.length === 0 || loadedMatches.matchedIndices.length === 0) {
+    return unchangedRewrite(
+      loadedBranch.length === 0 ? "empty session" : "no changed matching message entries",
+    );
+  }
+  const rewrite = await params.sessionManager.prepareTranscriptRewriteAsync({
+    firstChangedEntryId: loadedBranch[loadedMatches.matchedIndices[0]!]?.id,
+  });
+  const rewriteManager = rewrite.sessionManager;
+  const branch = rewriteManager[sessionManagerReadTranscriptBranch]();
+  if (branch.length === 0) {
     return unchangedRewrite("empty session");
   }
 
-  const { matchedIndices, bytesFreed } = findTranscriptRewriteMatches(
-    activeBranch,
-    replacementsById,
-  );
+  const { matchedIndices, bytesFreed } = findTranscriptRewriteMatches(branch, replacementsById);
 
   if (matchedIndices.length === 0) {
     return unchangedRewrite("no changed matching message entries");
-  }
-
-  const rewrite = await params.sessionManager.prepareTranscriptRewriteAsync();
-  const rewriteManager = rewrite.sessionManager;
-  const branch = rewriteManager[sessionManagerReadTranscriptBranch]();
-  if (
-    branch.length !== activeBranch.length ||
-    branch.some((entry, index) => entry.id !== activeBranch[index]?.id)
-  ) {
-    throw new Error("Session transcript changed before rewrite preparation");
   }
 
   const firstMatchedIndex = matchedIndices.at(0);

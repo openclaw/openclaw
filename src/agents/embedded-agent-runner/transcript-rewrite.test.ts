@@ -31,6 +31,7 @@ import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { sessionManagerReadInitialContext } from "../sessions/session-manager-current-turn.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { textToolResult } from "../test-helpers/sparse-transcript.test-support.js";
+import { resolveEmbeddedSessionContextLimits } from "./run/session-context-limits.js";
 import { repairRejectedThinkingReplayInSessionManager } from "./thinking-replay-repair.js";
 import { rewriteTranscriptEntriesInSessionManager } from "./transcript-rewrite.js";
 import {
@@ -245,6 +246,254 @@ function getBranchMessages(sessionManager: SessionManager): AgentMessage[] {
 function assistant(text: string, timestamp: number) {
   return asAppendMessage({ role: "assistant", content: createTextContent(text), timestamp });
 }
+
+it("keeps entries the bounded view omits when a thinking repair rewrites the branch", async () => {
+  const { target, directory } = await persistedTarget("bounded-repair-loss");
+  const seed = await SessionManager.openAsync(target, directory);
+  const usage = {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  const storedAssistant = (content: unknown[], extra: Record<string, unknown> = {}) =>
+    asAppendMessage({
+      role: "assistant",
+      content,
+      timestamp: 1,
+      api: "anthropic-messages",
+      provider: "anthropic",
+      model: "m",
+      stopReason: "stop",
+      usage,
+      ...extra,
+    });
+  for (const message of [
+    asAppendMessage({ role: "user", content: "question", timestamp: 1 }),
+    storedAssistant([
+      { type: "thinking", thinking: "t", thinkingSignature: "sig" },
+      { type: "toolCall", id: "c1", name: "exec", arguments: {} },
+    ]),
+    asAppendMessage({
+      role: "toolResult",
+      toolCallId: "c1",
+      toolName: "exec",
+      content: [{ type: "text", text: "ok" }],
+      isError: false,
+      timestamp: 1,
+    }),
+    asAppendMessage({
+      role: "custom",
+      customType: "openclaw.nested-tool.v1",
+      content: "",
+      display: true,
+      excludeFromContext: true,
+      details: {},
+      timestamp: 1,
+    }),
+    storedAssistant([{ type: "text", text: "answer" }]),
+    asAppendMessage({ role: "user", content: "/status", timestamp: 1, excludeFromContext: true }),
+    storedAssistant([{ type: "text", text: "status reply" }], { excludeFromContext: true }),
+    asAppendMessage({ role: "user", content: "next question", timestamp: 1 }),
+  ]) {
+    await seed.appendMessageAsync(message);
+  }
+  await waitForSessionTranscriptProjection(target);
+
+  const describe = (manager: SessionManager) =>
+    manager
+      .getBranch()
+      .filter((entry) => entry.type === "message")
+      .map((entry) => {
+        const message = entry.message as { role: string; content: unknown };
+        const content = message.content;
+        return `${message.role}:${
+          typeof content === "string"
+            ? content
+            : (content as Array<{ type: string; text?: string }>)
+                .map((block) => (block.type === "text" ? block.text : block.type))
+                .join("+")
+        }`;
+      });
+  const before = describe(await SessionManager.openAsync(target, directory));
+  expect(before).toHaveLength(8);
+
+  // The embedded runner repairs from a bounded view that omits tool activity
+  // and excludeFromContext entries; the rewrite must not drop them.
+  const view = await SessionManager.openAsync(
+    target,
+    directory,
+    resolveEmbeddedSessionContextLimits({}),
+  );
+  await expect(
+    repairRejectedThinkingReplayInSessionManager({
+      sessionManager: view,
+      sessionKey: target.sessionKey,
+    }),
+  ).resolves.toMatchObject({ repaired: true });
+  // The published manager view stays bounded: replay-only entries are not
+  // exposed to the model context after repair.
+  expect(describe(view)).toEqual([
+    "user:question",
+    "assistant:toolCall",
+    "toolResult:ok",
+    "assistant:answer",
+    "user:next question",
+  ]);
+
+  // A follow-up rewrite on the same bounded manager must keep the preserved
+  // entries too, without treating replayed entries as omitted gaps.
+  const last = view.getBranch().at(-1);
+  if (last?.type !== "message" || last.message.role !== "user") {
+    throw new Error("missing repaired tail");
+  }
+  await rewrite(view, last.id, { ...last.message, content: "next question (edited)" });
+  const after = describe(await SessionManager.openAsync(target, directory));
+  expect(after).toEqual([
+    "user:question",
+    "assistant:toolCall",
+    "toolResult:ok",
+    "custom:",
+    "assistant:answer",
+    "user:/status",
+    "assistant:status reply",
+    "user:next question (edited)",
+  ]);
+});
+
+it("repairs the selected branch when the append parent is on a sibling branch", async () => {
+  const { target, directory } = await persistedTarget("bounded-repair-selected-branch");
+  const seed = await SessionManager.openAsync(target, directory);
+  const questionId = await seed.appendMessageAsync(
+    asAppendMessage({ role: "user", content: "question", timestamp: 1 }),
+  );
+  await seed.appendMessageAsync(
+    asAppendMessage({
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "t", thinkingSignature: "sig" },
+        { type: "text", text: "answer" },
+      ],
+      timestamp: 1,
+    }),
+  );
+  await seed.appendMessageAsync(
+    asAppendMessage({
+      role: "custom",
+      customType: "openclaw.nested-tool.v1",
+      content: "",
+      display: true,
+      excludeFromContext: true,
+      details: {},
+      timestamp: 1,
+    }),
+  );
+  const tailId = await seed.appendMessageAsync(
+    asAppendMessage({ role: "user", content: "follow-up", timestamp: 1 }),
+  );
+  // Sibling branch off the question; then select the original branch while
+  // the append parent stays on the sibling.
+  await seed.branchAsync(expectDefined(questionId, "question entry"));
+  const siblingId = await seed.appendMessageAsync(
+    asAppendMessage({ role: "user", content: "sibling", timestamp: 2 }),
+  );
+  seed.appendLeafControl({
+    targetId: expectDefined(tailId, "tail entry"),
+    appendParentId: expectDefined(siblingId, "sibling entry"),
+    appendMode: "side",
+  });
+  await waitForSessionTranscriptProjection(target);
+
+  const view = await SessionManager.openAsync(
+    target,
+    directory,
+    resolveEmbeddedSessionContextLimits({}),
+  );
+  await expect(
+    repairRejectedThinkingReplayInSessionManager({
+      sessionManager: view,
+      sessionKey: target.sessionKey,
+    }),
+  ).resolves.toMatchObject({ repaired: true });
+
+  const reopened = await SessionManager.openAsync(target, directory);
+  expect(
+    reopened
+      .getBranch()
+      .filter((entry) => entry.type === "message")
+      .map((entry) => {
+        const message = entry.message as { role: string; content: unknown };
+        return `${message.role}:${
+          typeof message.content === "string"
+            ? message.content
+            : (message.content as Array<{ type: string; text?: string }>)
+                .map((block) => (block.type === "text" ? block.text : block.type))
+                .join("+")
+        }`;
+      }),
+  ).toEqual(["user:question", "assistant:answer", "custom:", "user:follow-up"]);
+});
+
+it("does not reactivate a taken-back continuation when repairing the selected answer", async () => {
+  const { target, directory } = await persistedTarget("bounded-repair-rewound");
+  const seed = await SessionManager.openAsync(target, directory);
+  await seed.appendMessageAsync(
+    asAppendMessage({ role: "user", content: "question", timestamp: 1 }),
+  );
+  const answerId = await seed.appendMessageAsync(
+    asAppendMessage({
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "t", thinkingSignature: "sig" },
+        { type: "text", text: "answer" },
+      ],
+      timestamp: 1,
+    }),
+  );
+  await seed.appendMessageAsync(
+    asAppendMessage({
+      role: "custom",
+      customType: "openclaw.nested-tool.v1",
+      content: "",
+      display: true,
+      excludeFromContext: true,
+      details: {},
+      timestamp: 1,
+    }),
+  );
+  const laterId = await seed.appendMessageAsync(
+    asAppendMessage({ role: "user", content: "later turn", timestamp: 1 }),
+  );
+  await waitForSessionTranscriptProjection(target);
+
+  const view = await SessionManager.openAsync(
+    target,
+    directory,
+    resolveEmbeddedSessionContextLimits({}),
+  );
+  // Select the earlier answer; the append parent stays on the later turn.
+  view.appendLeafControl({
+    targetId: expectDefined(answerId, "answer entry"),
+    appendParentId: expectDefined(laterId, "later entry"),
+    appendMode: "side",
+  });
+  await expect(
+    repairRejectedThinkingReplayInSessionManager({
+      sessionManager: view,
+      sessionKey: target.sessionKey,
+    }),
+  ).resolves.toMatchObject({ repaired: true });
+
+  const reopened = await SessionManager.openAsync(target, directory);
+  expect(
+    reopened
+      .getBranch()
+      .filter((entry) => entry.type === "message")
+      .map((entry) => (entry.message as { role: string }).role),
+  ).toEqual(["user", "assistant"]);
+});
 
 async function expectReaderContexts(
   target: Parameters<typeof SessionManager.open>[0],
