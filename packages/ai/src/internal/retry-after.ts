@@ -456,6 +456,13 @@ const HTTP_DIAGNOSTIC_FIELDS = [
 ] as const;
 
 const MAX_HTTP_DIAGNOSTIC_DEPTH = 16;
+const GOOGLE_DIAGNOSTIC_DETAIL_FIELDS = new Set([
+  "reason",
+  "domain",
+  "metadata",
+  "message",
+  "@type",
+]);
 
 type HttpResponseClassification = {
   parameterRejected: boolean;
@@ -484,6 +491,14 @@ function selectHttpMessage(
   }
 }
 
+function retainedHttpDetails(value: unknown): unknown[] {
+  return Array.isArray(value)
+    ? value.slice(0, MAX_GOOGLE_ERROR_DETAILS)
+    : value === undefined
+      ? []
+      : [value];
+}
+
 function normalizeHttpDetails(value: unknown, remaining: number): unknown {
   if (remaining <= 0) {
     return undefined;
@@ -494,7 +509,14 @@ function normalizeHttpDetails(value: unknown, remaining: number): unknown {
   }
   const entries = details.map(timingDetails);
   const hasType = (entry: unknown) => typeof ownDataValue(entry, "@type") === "string";
-  const isProviderList = entries.some(hasType);
+  const isNamedDetail = (entry: unknown) => {
+    const detail = asOptionalRecord(entry);
+    return (
+      typeof detail?.reason === "string" &&
+      Object.keys(detail).every((key) => GOOGLE_DIAGNOSTIC_DETAIL_FIELDS.has(key))
+    );
+  };
+  const isProviderList = entries.some((entry) => hasType(entry) || isNamedDetail(entry));
   const unambiguous =
     entries.length === 1 ||
     entries.every((entry) => {
@@ -502,6 +524,7 @@ function normalizeHttpDetails(value: unknown, remaining: number): unknown {
       return (
         typeof entry === "string" ||
         hasType(entry) ||
+        isNamedDetail(entry) ||
         (isProviderList &&
           description &&
           Object.keys(description).length === 1 &&
@@ -510,7 +533,9 @@ function normalizeHttpDetails(value: unknown, remaining: number): unknown {
     });
   const selected = unambiguous
     ? entries
-    : entries.filter((entry) => ownDataValue(entry, "@type") === GOOGLE_RETRY_INFO_TYPE);
+    : entries.filter(
+        (entry) => ownDataValue(entry, "@type") === GOOGLE_RETRY_INFO_TYPE || isNamedDetail(entry),
+      );
   return selected.map((entry) => normalizeHttpRetryRecord(entry, remaining) ?? entry);
 }
 
@@ -570,7 +595,11 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     const attemptError = asOptionalRecord(selectedAttempt?.error);
     const hasPayloadLabels = hasHttpDiagnosticLabels(payloadError);
     const nested = [payload, selectedAttempt].flatMap((record) =>
-      HTTP_DIAGNOSTIC_FIELDS.map((key) => collect(record?.[key], depth + 1)),
+      HTTP_DIAGNOSTIC_FIELDS.map((key) => collect(record?.[key], depth + 1)).concat(
+        retainedHttpDetails(record?.details).map((detail) =>
+          collect(timingDetails(detail), depth + 1),
+        ),
+      ),
     );
     const selectedNested = nested.find((entry) => entry?.attemptLabels !== undefined);
     if (selectedNested) {
@@ -620,18 +649,32 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     return maxDefined(parseRetryTextFloorSeconds(text, nowMs), googleRetryDelayTextSeconds(text));
   };
   const recordDelay = (record: Record<string, unknown>, descend = false): number | undefined => {
+    const { payload, selectedAttempt } = selectedTimingRecord(record);
+    const hasActiveHeadlineWait =
+      selectedAttempt !== undefined &&
+      [
+        asOptionalRecord(payload.error),
+        payload,
+        asOptionalRecord(selectedAttempt.error),
+        selectedAttempt,
+      ].some(
+        (owner) =>
+          owner &&
+          (messageDelay(owner, owner.message) !== undefined ||
+            messageDelay(owner, owner.error_description) !== undefined),
+      );
     const delays = HTTP_DIAGNOSTIC_FIELDS.map((key) => {
+      if (hasActiveHeadlineWait && (key === "message" || key === "error_description")) {
+        return undefined;
+      }
       const field = record[key];
       const child = descend ? asOptionalRecord(field) : undefined;
       return child ? recordDelay(child, true) : messageDelay(record, field);
     });
-    if (record.details !== undefined) {
-      const details = Array.isArray(record.details) ? record.details : [record.details];
-      for (const value of details.slice(0, MAX_GOOGLE_ERROR_DETAILS)) {
-        const decodedDetail = timingDetails(value);
-        const detail = asOptionalRecord(decodedDetail);
-        delays.push(detail ? recordDelay(detail, true) : messageDelay(record, decodedDetail));
-      }
+    for (const value of retainedHttpDetails(record.details)) {
+      const decodedDetail = timingDetails(value);
+      const detail = asOptionalRecord(decodedDetail);
+      delays.push(detail ? recordDelay(detail, true) : messageDelay(record, decodedDetail));
     }
     if (descend) {
       const attempt = asOptionalRecord(lastProviderAttempt(record.attempts));

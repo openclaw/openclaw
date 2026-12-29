@@ -821,6 +821,51 @@ describe("recoverEmbeddedRunAttempt", () => {
       "unknown_parameter",
     ],
     [
+      "stale outer headline when the final attempt supplies its own",
+      JSON.stringify({
+        error: {
+          message: "Retry after 75 seconds",
+          attempts: [{ status: 503, details: { error: { message: "Retry after 2 seconds" } } }],
+        },
+      }),
+      true,
+      503,
+      2000,
+    ],
+    [
+      "explicit rejection code in a retained detail",
+      JSON.stringify({ error: { details: { error: { code: "unknown_parameter" } } } }),
+      false,
+      503,
+      2000,
+    ],
+    [
+      "stale daily-limit preview cannot veto selected rate limit retry",
+      JSON.stringify({
+        attempts: [
+          {
+            message: "Daily request limit reached",
+            details: { error: { message: "Resource exhausted" } },
+          },
+        ],
+      }),
+      true,
+      429,
+    ],
+    [
+      "a daily limit in the selected error still vetoes the retry",
+      JSON.stringify({
+        attempts: [
+          {
+            message: "Resource exhausted",
+            details: { error: { message: "Daily request limit reached" } },
+          },
+        ],
+      }),
+      false,
+      429,
+    ],
+    [
       "only body wait in the outer message",
       JSON.stringify({ message: "Retry after 12s", error: { code: "service_unavailable" } }),
       true,

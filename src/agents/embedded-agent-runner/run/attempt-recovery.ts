@@ -1,4 +1,8 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
+import {
+  readProviderFailure,
+  retryTimingText,
+} from "../../../../packages/ai/src/utils/provider-failure.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import type { AgentRunContext } from "../../../infra/agent-run-registry.types.js";
@@ -717,10 +721,16 @@ export async function recoverEmbeddedRunAttempt(input: {
       ? classificationSignal(assistantSignal).signal
       : assistantSignal;
   const message = promptError ? formatErrorMessage(promptError) : retrySignal?.message;
+  const selectedFailure =
+    !promptError && recoveryReason === "rate_limit" && assistantSignal?.message
+      ? readProviderFailure(assistantSignal, assistantSignal.message)
+      : undefined;
   const retryMessage =
     promptError && message && recoveryReason === "rate_limit"
       ? promptRetryMessage(message, promptError)
-      : message;
+      : selectedFailure?.retryTimingResolved && selectedFailure.rejection?.message
+        ? retryTimingText(selectedFailure.rejection.message, selectedFailure.rejection)
+        : message;
   const rejectedWithoutOutput =
     canResumeStep &&
     !outputLimitFailure &&

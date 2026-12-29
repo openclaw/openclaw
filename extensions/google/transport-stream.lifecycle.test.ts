@@ -588,6 +588,39 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         rejected: true,
       },
       {
+        body: {
+          error: {
+            details: [
+              { reason: "CAPACITY", message: "Retry after 75 seconds" },
+              { reason: "REGION", message: "Regional capacity" },
+            ],
+          },
+        },
+        status: 503,
+        header: "2",
+        expected: 75000,
+        rejected: false,
+      },
+      {
+        body: {
+          error: {
+            message: "Retry after 75 seconds",
+            attempts: [{ status: 503, details: { error: { message: "Retry after 2 seconds" } } }],
+          },
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+        rejected: false,
+      },
+      {
+        body: { error: { details: { error: { code: "unknown_parameter" } } } },
+        status: 503,
+        header: "2",
+        expected: 2000,
+        rejected: true,
+      },
+      {
         body: rawRejection,
         status: 503,
         header: "2",
