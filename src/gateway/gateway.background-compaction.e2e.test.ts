@@ -55,7 +55,7 @@ const held: Array<() => void> = [];
 const helperReplies = new Map<number, () => void>();
 let helpers = 0;
 let measured = 1_000;
-let reply = "Short answer.";
+let answerText = "Short answer.";
 let contextWindow = WINDOW;
 let timeoutSeconds: number | undefined;
 let plugins: "memory" | undefined;
@@ -321,7 +321,7 @@ const chat = createChatFixture("background-compaction", {
       );
       return undefined;
     }
-    write(response, reply, measured);
+    write(response, answerText, measured);
     return undefined;
   },
 });
@@ -378,7 +378,7 @@ beforeEach(async () => {
   compactionPhases.length = 0;
   held.length = 0;
   helpers = 0;
-  reply = "Short answer.";
+  answerText = "Short answer.";
   helperReplies.clear();
 }, 120_000);
 let running: string | undefined;
@@ -521,11 +521,11 @@ it.each([
 it("summarizes behind a turn that ends without a visible reply", async () => {
   await start();
   const key = "agent:main:ends-silently";
-  reply = "NO_REPLY";
+  answerText = "NO_REPLY";
   await fill(key, ABOVE_EARLY_MARK);
   await until(() => expect(requests).toEqual(["answer", "summary"]));
 
-  reply = "Short answer.";
+  answerText = "Short answer.";
   await send(key, "Asked during the summary", ABOVE_TRIGGER);
   expect(compactions(key)).toBe(0);
   held.shift()?.();
