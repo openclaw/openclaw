@@ -315,7 +315,11 @@ describe("cron ownership access matrix", () => {
       const heirId = ensureProfileForEmail("heir@example.test").id;
       const heir = createOperatorClient({ profileId: heirId, scopes: ["operator.write"] });
       const script = { kind: "script", script: "return {}" } as const;
-      const offered = { ownerProfileId: heirId, ownerTransferPending: true, enabled: false } as const;
+      const offered = {
+        ownerProfileId: heirId,
+        ownerTransferPending: true,
+        enabled: false,
+      } as const;
       for (const changed of [
         { payload: script },
         {},
@@ -326,8 +330,8 @@ describe("cron ownership access matrix", () => {
           getRuntimeConfig,
         );
         for (const client of [previous, heir]) {
-          const reply = (await invokeCron("cron.run", { id: "cron-1" }, { context, client })).respond
-            .mock.calls[0];
+          const reply = (await invokeCron("cron.run", { id: "cron-1" }, { context, client }))
+            .respond.mock.calls[0];
           expect(reply?.[0]).toBe(false);
           expect(reply?.[2]).toMatchObject({
             message: expect.stringMatching(/new owner .* turn it on/),

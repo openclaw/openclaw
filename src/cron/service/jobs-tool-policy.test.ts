@@ -140,7 +140,7 @@ const throughOpenClawId = {
 it.each([
   ["a person", { profileId: "alice" }, { kind: "gateway" }],
   ["an OpenClaw ID", throughOpenClawId, { kind: "openclaw-id", lineage }],
-  ["nobody known", undefined, { kind: "gateway" }],
+  ["nobody known", undefined, { kind: "gateway", unsigned: true }],
 ] as const)("records how a new automation was signed in: %s", (_name, saver, expected) => {
   const job = toolJob(["read"]);
   applyCronSaver({ job, saver: saver && structuredClone(saver) });
