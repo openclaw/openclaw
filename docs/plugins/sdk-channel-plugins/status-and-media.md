@@ -91,8 +91,8 @@ Set `outbound.sendPayloadGroupsMedia: true` only when your sender groups several
 Otherwise each attachment is sent separately. A grouped sender must check `signal` before each send.
 
 Set `outbound.alwaysUploadsMedia: true` only when your sender uploads every attachment, never posts a link
-instead, and reports every message it sends. When a receipt lists only text, chat history then marks the
-attachments as not sent.
+instead, and lists every message it sends in the receipt. When a receipt lists only text, chat history then
+marks the attachments as not sent.
 
 When you call `sendDurableMessageBatch(...)`, pass on `onPlatformSendDispatch`,
 `assertDirectAdapterHandoff`, and `skipQueue` from the host's context:
