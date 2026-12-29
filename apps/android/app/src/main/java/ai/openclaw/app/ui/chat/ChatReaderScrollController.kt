@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -61,6 +62,13 @@ internal data class ChatReaderState(
   val previousPosition: PreviousChatPosition? = null,
 ) {
   val waitingForResults: Boolean get() = (previousPosition?.openResults ?: 0) > 0
+}
+
+private class ChatReaderSession(
+  initial: ChatReaderState,
+) {
+  var pendingResults by mutableStateOf(initial.takeIf { it.waitingForResults })
+  val current = mutableStateOf(if (initial.waitingForResults) initial.copy(previousPosition = null) else initial)
 }
 
 internal fun chatReaderOwnerKey(parts: List<String>): String = parts.joinToString("") { "${it.length}:$it" }
@@ -285,11 +293,20 @@ internal fun rememberChatReaderScrollController(
   val currentTimeline by rememberUpdatedState(timeline)
   val fromCache by rememberUpdatedState(historyFromCache)
   val currentItemIndexOffset by rememberUpdatedState(itemIndexOffset)
-  val readerStateSaver = remember(ownerKey) { createChatReaderStateSaver(ownerKey, legacySessionKey = sessionKey) { currentTimeline } }
-  var readerState by
-    rememberSaveable(ownerKey, stateSaver = readerStateSaver) {
-      mutableStateOf(previousReader?.state?.takeIf { it.ownerSessionKey == ownerKey } ?: ChatReaderState(ownerSessionKey = ownerKey))
+  val sessionSaver =
+    remember(ownerKey) {
+      val saver = createChatReaderStateSaver(ownerKey, legacySessionKey = sessionKey) { currentTimeline }
+      Saver<ChatReaderSession, Any>(
+        save = { session -> with(saver) { save(session.pendingResults ?: session.current.value) } },
+        restore = { saved -> saver.restore(saved)?.let(::ChatReaderSession) },
+      )
     }
+  val session by
+    rememberSaveable(ownerKey, stateSaver = sessionSaver) {
+      val initial = previousReader?.state?.takeIf { it.ownerSessionKey == ownerKey } ?: ChatReaderState(ownerSessionKey = ownerKey)
+      mutableStateOf(ChatReaderSession(initial))
+    }
+  var readerState by session.current
   var isUserScrolling by remember(sessionKey) { mutableStateOf(false) }
   var restoring by remember(sessionKey) { mutableStateOf(readerState.readingItemKey != null && readerState.followTarget == null) }
   var restoringLiveEdge by remember(ownerKey) { mutableStateOf(readerState.followTarget == ChatScrollFollowTarget.LatestContent) }
@@ -309,6 +326,7 @@ internal fun rememberChatReaderScrollController(
         restoring = false
         restoringLiveEdge = false
         manualCachePosition = null
+        session.pendingResults = null
         readerState = readerState.copy(followTarget = null, hasNewerContent = true, previousPosition = null)
       }
     }
@@ -337,6 +355,7 @@ internal fun rememberChatReaderScrollController(
           if (source == NestedScrollSource.UserInput && available.y != 0f) {
             navigation.anchors.invalidate()
             manualCachePosition = null
+            session.pendingResults = null
             restoring = false
             restoringLiveEdge = false
             readerState = readerState.copy(followTarget = null, previousPosition = null)
@@ -352,6 +371,7 @@ internal fun rememberChatReaderScrollController(
     coroutineScope {
       readerState = transition.state
       if (transition.state.followTarget != null) {
+        session.pendingResults = null
         manualCachePosition = null
         restoring = false
         navigation.anchors.clearReading()
@@ -375,26 +395,33 @@ internal fun rememberChatReaderScrollController(
   // LazyList's saver stores an index, which can point at another row after live
   // updates during recreation. Restore a stable row key before resuming observation.
   val canLoadOlder = onRestoreOlderHistory != null
-  val awaitingReader = restoring || readerState.waitingForResults
-  val readingIndex = if (awaitingReader) remember(timeline, readerState, olderComplete) { timeline.readingIndex(readerState, olderComplete) } else -1
+  val restoreTarget = session.pendingResults ?: readerState.takeIf { restoring }
+  val readingIndex = if (restoreTarget == null) -1 else remember(timeline, restoreTarget, olderComplete) { timeline.readingIndex(restoreTarget, olderComplete) }
   val reopenTools =
     (timeline.items.getOrNull(readingIndex) as? ChatTimelineItem.ToolActivity)?.let { group ->
       if (!restoring || expandedTools[group] != null) return@let null
       val limit = group.restoredToolLimit(readerState.readingToolLimit, readerState.readingToolBoundary)
       if (limit > 0) group to limit else null
     }
-  LaunchedEffect(ownerKey, timeline, restoring, historyLoading, historyFromCache, olderPagesLoaded, windowRevision, canLoadOlder, olderComplete, olderRestoreFailed, reopenTools, readerState.previousPosition) {
+  LaunchedEffect(ownerKey, timeline, restoring, historyLoading, historyFromCache, olderPagesLoaded, windowRevision, canLoadOlder, olderComplete, olderRestoreFailed, reopenTools, session.pendingResults) {
     expandedTools.reconcile()
-    if (readerState.waitingForResults) {
+    val pending = session.pendingResults
+    if (pending != null) {
       val group = timeline.items.getOrNull(readingIndex) as? ChatTimelineItem.ToolActivity
       val disclosure = group?.let { expandedTools[it] }
+      val settled = !historyFromCache && !historyLoading
       if (group != null && disclosure != null) {
-        val restored = readerState.restoreResults(group, disclosure, timeline, historySettled = !historyFromCache && !historyLoading)
-        if (restored != readerState) {
-          if (disclosure.openResults.isNotEmpty()) restoring = true
-          readerState = restored
+        val restored = pending.restoreResults(group, disclosure, timeline, historySettled = settled)
+        if (restored != pending) {
+          session.pendingResults = restored.takeIf { it.waitingForResults }
+          if (disclosure.openResults.isNotEmpty()) {
+            restoring = true
+            readerState = restored
+          }
           return@LaunchedEffect
         }
+      } else if (!restoring && settled) {
+        session.pendingResults = null
       }
     }
     if (historyFromCache) {
@@ -483,8 +510,8 @@ internal fun rememberChatReaderScrollController(
 
   // Loading only changes empty-timeline transitions. A populated-history refresh
   // must not cancel a moving scroll after its content version has been recorded.
-  LaunchedEffect(ownerKey, timeline, historyLoading && timeline.items.isEmpty(), awaitingReader, historyFromCache && restoringLiveEdge) {
-    if (awaitingReader) return@LaunchedEffect
+  LaunchedEffect(ownerKey, timeline, historyLoading && timeline.items.isEmpty(), restoring, historyFromCache && restoringLiveEdge) {
+    if (restoring) return@LaunchedEffect
     if (restoringLiveEdge) {
       if (timeline.items.isEmpty()) return@LaunchedEffect
       applyTransition(initialChatReaderTransition(timeline, ownerSessionKey = ownerKey))
@@ -534,7 +561,7 @@ internal fun rememberChatReaderScrollController(
         navigation.anchors.revision,
         listState.layoutInfo,
         listState.canScrollBackward || listState.canScrollForward,
-        navigation.isNavigating || restoring || readerState.waitingForResults,
+        navigation.isNavigating || restoring,
       )
     }.collect { viewport ->
       // Observe geometry during navigation without replaying its suppressed resize later.
@@ -558,6 +585,7 @@ internal fun rememberChatReaderScrollController(
       }
       if (readerState.followTarget == null) rememberPosition(index, offset)
       if (readerState.followTarget != null) {
+        session.pendingResults = null
         navigation.anchors.clearReading()
       } else if (navigation.anchors.needsCorrection()) {
         navigation

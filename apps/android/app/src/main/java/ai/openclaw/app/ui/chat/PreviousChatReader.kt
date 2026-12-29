@@ -88,7 +88,10 @@ internal class PreviousChatReader private constructor(
   }
 }
 
-internal fun PreparedChatHistory.matchPreviousWork(previousKeys: Set<String>): Map<String, String?> {
+internal fun PreparedChatHistory.matchPreviousWork(
+  previousKeys: Set<String>,
+  historySettled: Boolean = true,
+): Map<String, String?> {
   if (previousKeys.isEmpty() || workSpans.isEmpty()) return emptyMap()
   return buildMap {
     for (span in workSpans) {
@@ -97,6 +100,7 @@ internal fun PreparedChatHistory.matchPreviousWork(previousKeys: Set<String>): M
         if (key in previousKeys) put(key, if (containsKey(key)) null else workDisclosureKey(span))
       }
     }
+    if (!historySettled) values.removeAll { it == null }
   }
 }
 
@@ -134,9 +138,13 @@ internal fun ChatReaderState.restoreResults(
   val calls = visible.mapNotNull { it.activity.toolCallId?.takeIf(String::isNotBlank) }.toSet()
   if (calls.size != visible.size || calls.size > pending.openResults || !calls.containsAll(pending.observedCalls)) return copy(previousPosition = null)
   val changed = latestContentVersion != null && (timeline == null || !matchesPreviousHistory(timeline))
-  if (changed && calls.size == pending.openResults) return if (historySettled) copy(previousPosition = null) else this
   if (calls.size < pending.openResults || visible.any { !completedToolResultPresentation(it.activity).expandable }) {
     return copy(previousPosition = pending.copy(observedCalls = calls))
+  }
+  if (changed) {
+    if (!historySettled) return this
+    if (visible.any { it.activity.result == null && !it.activity.hasFailedOutcome }) return copy(previousPosition = pending.copy(observedCalls = calls))
+    return copy(previousPosition = null)
   }
   for (entry in visible) disclosure.toggle(group.resultKey(entry))
   return copy(previousPosition = null)

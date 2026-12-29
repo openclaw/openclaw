@@ -1859,12 +1859,15 @@ private fun ChatMessageList(
   val workOwner = listOf(fullMessageOwner.gatewayStableId.orEmpty(), fullMessageOwner.agentId.orEmpty(), sessionKey)
   val workSaver =
     listSaver<Set<String>, String>(
-      save = { if (it.isEmpty()) emptyList() else workOwner + it },
+      save = { workOwner + it },
       restore = { if (it.take(workOwner.size) == workOwner) it.drop(workOwner.size).toSet() else emptySet() },
     )
   var savedWorkKeys by rememberSaveable(fullMessageOwner, stateSaver = workSaver) { mutableStateOf(emptySet()) }
   var previousWork by rememberSaveable(fullMessageOwner, stateSaver = workSaver) { mutableStateOf(previousReader?.expandedWorkKeys.orEmpty()) }
-  val migrated = remember(history, previousWork) { history.matchPreviousWork(previousWork) }
+  val fromCache = historyFromCache || gatewayOffline || historyPaging.awaitingReconnect
+  val loadingHistory = historyLoading || historyPaging.loading || historyPaging.failed
+  val workSettled = !fromCache && !loadingHistory
+  val migrated = remember(history, previousWork, workSettled) { history.matchPreviousWork(previousWork, workSettled) }
   val expandedWorkKeys = if (migrated.isEmpty()) savedWorkKeys else savedWorkKeys + migrated.values.filterNotNull()
   if (migrated.isNotEmpty()) {
     SideEffect {
@@ -1890,8 +1893,8 @@ private fun ChatMessageList(
     rememberChatReaderScrollController(
       sessionKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|"),
       timeline = timeline,
-      historyLoading = historyLoading || historyPaging.loading || historyPaging.failed,
-      historyFromCache = historyFromCache || gatewayOffline || historyPaging.awaitingReconnect,
+      historyLoading = loadingHistory,
+      historyFromCache = fromCache,
       ownerKey = remember(workOwner) { chatReaderOwnerKey(workOwner) },
       previousReader = previousReader,
       olderPagesLoaded = historyPaging.olderPagesLoaded,
