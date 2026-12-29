@@ -1158,7 +1158,7 @@ it.each(
         partFrames.flatMap((second) => {
           const histories = added.length ? ["original"] : ["original", "empty", "reversed"];
           if (!added.length && first === "content_part.added" && second === first) {
-            histories.push("interleaved", "populated");
+            histories.push("interleaved", "populated", "readded");
           }
           if (!added.length) {
             histories.push("repeated", "repeated done");
@@ -1182,6 +1182,7 @@ it.each(
     const liveText = "A answer, B answer";
     const repeated = history.startsWith("repeated");
     const populated = history === "populated";
+    const readded = history === "readded";
     const item = {
       id: "text",
       type: "message",
@@ -1211,10 +1212,22 @@ it.each(
                     ? null
                     : populated
                       ? [block("old answer x"), block("answer"), block("end")]
-                      : [],
+                      : readded
+                        ? [block("draft answer")]
+                        : [],
               },
       };
-      const order = populated ? [] : history === "reversed" ? [1, 0] : [0, 1];
+      if (readded) {
+        clock.mockReturnValue(start + 40);
+        yield {
+          type: "response.content_part.added",
+          item_id: "text",
+          output_index: 0,
+          content_index: 0,
+          part: block("answer"),
+        };
+      }
+      const order = populated || readded ? [] : history === "reversed" ? [1, 0] : [0, 1];
       for (const [arrival, index] of order.entries()) {
         const text = repeated
           ? index === 0
@@ -9562,6 +9575,7 @@ const displacedSnapshots: Array<{
   trailing?: string;
   revised?: string;
   reversed?: boolean;
+  competing?: boolean;
   initialContent?: "omitted" | "null";
   initializeAgain?: boolean;
   confirmedReasoning?: boolean;
@@ -10251,6 +10265,19 @@ const displacedSnapshots: Array<{
       bound: 60,
     })),
   ),
+  ...(["output_text", "content_part"] as const).map((revision) => ({
+    name: "competing finalized sources " + revision,
+    seed: "ready",
+    delta: "",
+    competing: true,
+    revision,
+    revisionIndex: 1,
+    revised: "ready draft",
+    raw: "ready",
+    from: "unused",
+    visible: "ready",
+    bound: 80,
+  })),
   {
     name: "near duplicate sibling grows",
     seed: "AB",
@@ -10472,11 +10499,13 @@ it.each(
               role: "assistant",
               ...(example.initialContent === "null" ? { content: null } : {}),
             }
-          : item(
-              example.reversed && !part
-                ? ["header", seed]
-                : [...(prefix ? [prefix] : []), ...(part || !seed ? [] : [seed])],
-            ),
+          : example.competing
+            ? item(part ? [""] : ["", seed])
+            : item(
+                example.reversed && !part
+                  ? ["header", seed]
+                  : [...(prefix ? [prefix] : []), ...(part || !seed ? [] : [seed])],
+              ),
         output_index: 0,
       };
       if (part) {
@@ -10484,7 +10513,7 @@ it.each(
           type: "response.content_part.added",
           output_index: 0,
           item_id: "m",
-          content_index: prefix || example.reversed ? 1 : 0,
+          content_index: prefix || example.reversed || example.competing ? 1 : 0,
           part: block(seed),
         };
         if (example.reversed) {
@@ -10549,6 +10578,16 @@ it.each(
           ...(revision === "output_text"
             ? { type: "response.output_text.done", text }
             : { type: "response.content_part.done", part: block(text) }),
+        };
+      }
+      if (example.competing) {
+        clock.mockReturnValue(start + 80);
+        yield {
+          type: "response.output_text.done",
+          item_id: "m",
+          output_index: 0,
+          content_index: 0,
+          text: "ready",
         };
       }
       for (const [i, sibling] of [later, trailing].entries()) {

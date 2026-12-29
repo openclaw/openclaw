@@ -627,14 +627,18 @@ function alignTextSnapshots(
     ordered.push(part);
   }
   let terminal: ReturnType<typeof alignTextParts> | undefined;
-  return (seed: SnapshotPart, fragment: string, inside: number, compactable = false) => {
+  const singleFrame = parts.length === 1 && entries.every((entry) => entry.compactable);
+  return (seed: SnapshotPart, fragment: string, inside: number) => {
     let source = seed.revision ? seed : original.get(seed.index);
     const slot = slots.get(seed.index);
     if (!source || inside < 0 || slot === undefined) {
       return undefined;
     }
-    const offset = snapshotOffset(source, seed);
-    if (offset === undefined) {
+    const offset =
+      !projected && source.refusal === seed.refusal
+        ? source.text.indexOf(seed.text)
+        : snapshotOffset(source, seed);
+    if (offset === undefined || offset < 0) {
       return undefined;
     }
     let at = offset + inside;
@@ -659,16 +663,16 @@ function alignTextSnapshots(
     if (!projected && retained) {
       return indexed;
     }
+    terminal ??= alignTextParts(ordered, parts);
+    const match = terminal(slot, fragment, at);
     if (
-      compactable &&
-      parts.length === 1 &&
+      match === undefined &&
+      singleFrame &&
       parts[0]?.refusal === seed.refusal &&
       parts[0].text === fragment
     ) {
       return 0;
     }
-    terminal ??= alignTextParts(ordered, parts);
-    const match = terminal(slot, fragment, at);
     if (
       match === undefined &&
       retained &&
@@ -1091,7 +1095,7 @@ export function createResponsesOutputTracker(
         }
         if (alignment && (seed.revision || original?.has(seed.index))) {
           let retained = seed.text;
-          let at = alignment(seed, retained, 0, candidate.compactable);
+          let at = alignment(seed, retained, 0);
           if (at === undefined && project) {
             trimmed ??= recoverTrimmedSeeds(entries, project);
             const fragment = trimmed.get(seed);
