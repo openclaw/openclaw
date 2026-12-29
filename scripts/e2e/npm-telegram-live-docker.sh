@@ -463,7 +463,6 @@ else
 fi
 
 command -v openclaw
-openclaw --version
 EOF
 
 

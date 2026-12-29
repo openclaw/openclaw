@@ -86,10 +86,19 @@ function runHotpathCandidate({
   candidateVersion?: string;
 }) {
   const root = mkTempRoot();
-  const afterManifest = script.slice(
-    script.indexOf("\n", script.indexOf("export OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION=")),
-    script.indexOf('\nsut_command="/npm-global/bin/openclaw"'),
+  const installStart = script.indexOf('npm_install_timeout="');
+  const install = script.slice(installStart, script.indexOf("\nEOF", installStart));
+  const manifest = script
+    .slice(
+      script.indexOf("export OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION="),
+      script.indexOf('\nsut_command="/npm-global/bin/openclaw"'),
+    )
+    .replace('"/npm-global/', 'process.env.FIXTURE_ROOT + "/');
+  const smoke = script.slice(
+    script.indexOf('test -x "$sut_command"'),
+    script.indexOf("\nmkdir -p /app/node_modules"),
   );
+  writeFixture(root, "lib/node_modules/openclaw/package.json", { version: installedVersion });
   writeFileSync(path.join(root, "argv.log"), "");
   const hotpath = script
     .slice(
@@ -115,10 +124,19 @@ fi
       `set -Eeuo pipefail
 source scripts/lib/openclaw-e2e-instance.sh
 openclaw_e2e_run_command() { "$@"; }
-${afterManifest}
+export PATH="$FIXTURE_ROOT:$PATH"
+(
+  npm() { [[ "$1" == install ]]; }
+  install_source="$OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC"
+  OPENCLAW_E2E_NPM_INSTALL_TIMEOUT=0
+  OPENCLAW_NPM_TELEGRAM_INSTALL_PUBLISHED_BASELINE=0
+  ${install}
+)
+${manifest}
 runtime_home="$FIXTURE_ROOT/runtime"
 mkdir -p "$runtime_home"
 sut_command="$FIXTURE_ROOT/openclaw"
+${smoke}
 ${hotpath}`,
     ],
     {
@@ -132,7 +150,6 @@ ${hotpath}`,
         OPENAI_API_KEY: "",
         OPENCLAW_NPM_TELEGRAM_SKIP_HOTPATH: skipHotpath ? "1" : "0",
         OPENCLAW_NPM_TELEGRAM_PACKAGE_SPEC: packageSpec,
-        OPENCLAW_NPM_TELEGRAM_PACKAGE_VERSION: installedVersion,
         OPENCLAW_QA_PACKAGE_SOURCE_KIND: sourceKind,
         OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: candidateVersion ? root : "",
         OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: candidateVersion ?? "",
@@ -147,8 +164,9 @@ ${hotpath}`,
     expect(calls).toEqual([]);
     throw result.error ?? new Error(result.stderr);
   }
+  expect(calls.filter(([command]) => command === "--version")).toEqual([["--version"]]);
   if (skipHotpath) {
-    expect(calls).toEqual([]);
+    expect(calls).toEqual([["--version"]]);
     return [];
   }
   const onboard = calls.findIndex(([command]) => command === "onboard");
