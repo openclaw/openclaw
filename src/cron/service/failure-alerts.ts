@@ -14,6 +14,7 @@ import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
 import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins/optional-public-artifact.js";
+import { getLoadedChannelPlugin } from "../../channels/plugins/registry.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
 import {
@@ -120,10 +121,14 @@ function matchFailureAlertTarget(
   to: string | undefined,
   threadId: string | number | undefined,
   decided: FailureAlertTargetMatches | undefined,
+  loadedChannelsOnly: boolean | undefined,
 ) {
   const key = JSON.stringify([channel, primary.to, primary.threadId, to, threadId]);
   if (decided && Object.hasOwn(decided, key)) {
     return decided[key] ?? undefined;
+  }
+  if (loadedChannelsOnly && !getLoadedChannelPlugin(channel)) {
+    return undefined;
   }
   const match = decideFailureAlertTarget(channel, primary, to, threadId);
   if (decided) {
@@ -226,7 +231,7 @@ export function decideFailureAlertTargets(
 ): FailureAlertTargetMatches {
   const failureAlertTargetMatches: FailureAlertTargetMatches = {};
   for (const job of jobs) {
-    resolveFailureAlert({ deps, failureAlertTargetMatches }, job);
+    resolveFailureAlert({ deps, failureAlertTargetMatches, loadedChannelsOnly: true }, job);
   }
   return failureAlertTargetMatches;
 }
@@ -239,6 +244,7 @@ export function resolveFailureAlert(
     >;
     preparedFailureAlert?: CronJobPolicyContext["preparedFailureAlert"];
     failureAlertTargetMatches?: FailureAlertTargetMatches;
+    loadedChannelsOnly?: boolean;
   },
   job: Pick<CronJob, "delivery" | "failureAlert"> &
     Partial<
@@ -359,6 +365,7 @@ export function resolveFailureAlert(
         to,
         explicitThread,
         state.failureAlertTargetMatches,
+        state.loadedChannelsOnly,
       )
     : undefined;
   const accountId =
