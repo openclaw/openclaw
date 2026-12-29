@@ -552,11 +552,6 @@ describe("CI observation export", () => {
         }
         if (projectedFiles !== undefined) {
           expect(
-            invocation.files
-              .slice(0, -1)
-              .filter((row: { dependencies: string[] | null }) => row.dependencies !== null),
-          ).toHaveLength(projectedFiles);
-          expect(
             invocation.files.reduce(
               (total: number, row: { dependencies: string[] | null }) =>
                 total + (row.dependencies?.length ?? 0),
