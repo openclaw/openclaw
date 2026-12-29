@@ -1,4 +1,4 @@
-import { Writable } from "node:stream";
+import { createInterface, type Key } from "node:readline";
 import { confirm as clackConfirm, isCancel } from "@clack/prompts";
 import {
   listSandboxBrowsers,
@@ -39,6 +39,62 @@ function displayUsage(container: SandboxContainerInfo, runtime: RuntimeEnv): voi
 
 function formatRecreateRuntimeLabel(container: SandboxContainerInfo): string {
   return `${container.runtimeLabel ?? container.containerName} [${container.backendId ?? "docker"}]`;
+}
+
+async function confirmRecreate(): Promise<boolean | symbol | undefined> {
+  const input = process.stdin;
+  if (input.readableEnded || input.destroyed) {
+    return undefined;
+  }
+  if (!input.isTTY) {
+    const lines = createInterface({ input, crlfDelay: Infinity, terminal: false });
+    const close = () => lines.close();
+    input.once("close", close);
+    try {
+      for await (const line of lines) {
+        const answer = line.trim().toLowerCase();
+        if (answer === "y" || answer === "yes") {
+          return true;
+        }
+        if (answer === "n" || answer === "no" || answer === "\u0003") {
+          return false;
+        }
+        return undefined;
+      }
+      return undefined;
+    } finally {
+      input.off("close", close);
+      lines.close();
+    }
+  }
+
+  const eof = new AbortController();
+  let pendingEof: NodeJS.Immediate | undefined;
+  const inputClosed = () => {
+    pendingEof ??= setImmediate(() => eof.abort());
+  };
+  const onKeypress = (text: string | undefined, key: Key | undefined) => {
+    if (text === "\u0004" || (key?.ctrl === true && key.name === "d")) {
+      inputClosed();
+    }
+  };
+  input.once("end", inputClosed);
+  input.once("close", inputClosed);
+  input.on("keypress", onKeypress);
+  try {
+    const answer = await clackConfirm({
+      message: "This will stop and remove these containers. Continue?",
+      initialValue: false,
+      input,
+      signal: eof.signal,
+    });
+    return isCancel(answer) && eof.signal.aborted ? undefined : answer;
+  } finally {
+    clearImmediate(pendingEof);
+    input.off("end", inputClosed);
+    input.off("close", inputClosed);
+    input.off("keypress", onKeypress);
+  }
 }
 
 export async function sandboxListCommand(
@@ -160,34 +216,8 @@ export async function sandboxRecreateCommand(
       runtime.log(`\nTotal: ${containers.length} runtime(s)`);
 
       if (!selected.force) {
-        const input = process.stdin;
-        const eof = new AbortController();
-        let pendingEof: NodeJS.Immediate | undefined;
-        const inputClosed = () => {
-          pendingEof ??= setImmediate(() => eof.abort());
-        };
-        input.once("end", inputClosed);
-        input.once("close", inputClosed);
-        if (input.readableEnded || input.destroyed) {
-          inputClosed();
-        }
-        let answer: Awaited<ReturnType<typeof clackConfirm>>;
-        try {
-          answer = await clackConfirm({
-            message: "This will stop and remove these containers. Continue?",
-            initialValue: false,
-            input,
-            output: input.isTTY
-              ? undefined
-              : new Writable({ write: (_chunk, _encoding, callback) => callback() }),
-            signal: eof.signal,
-          });
-        } finally {
-          clearImmediate(pendingEof);
-          input.off("end", inputClosed);
-          input.off("close", inputClosed);
-        }
-        if (isCancel(answer) && eof.signal.aborted) {
+        const answer = await confirmRecreate();
+        if (answer === undefined) {
           runtime.error(
             `Sandbox recreate needs a confirmation answer. Run ${formatCliCommand(`openclaw sandbox list${selected.browser ? " --browser" : ""}`)} to inspect active runtimes, then confirm in a terminal or add --force to remove them non-interactively.`,
           );

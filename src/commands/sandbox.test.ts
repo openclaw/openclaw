@@ -61,18 +61,25 @@ function createBrowser(overrides: Partial<SandboxBrowserInfo>): SandboxBrowserIn
 }
 
 let originalExitCode: typeof process.exitCode;
+const originalStdin = Object.getOwnPropertyDescriptor(process, "stdin")!;
+
+function setStdin(stream: PassThrough) {
+  Object.defineProperty(process, "stdin", { configurable: true, get: () => stream });
+}
 
 const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
 beforeEach(() => {
   vi.clearAllMocks();
   originalExitCode = process.exitCode;
   process.exitCode = undefined;
+  setStdin(Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() }));
   mocks.listSandboxContainers.mockResolvedValue([]);
   mocks.listSandboxBrowsers.mockResolvedValue([]);
   clackConfirm.mockResolvedValue(true);
 });
 afterEach(() => {
   process.exitCode = originalExitCode;
+  Object.defineProperty(process, "stdin", originalStdin);
 });
 
 function expectOutput(kind: "log" | "error", ...texts: string[]) {
@@ -196,15 +203,14 @@ describe("sandboxRecreateCommand", () => {
       mocks.listSandboxContainers.mockResolvedValue([container]);
       mocks.listSandboxBrowsers.mockResolvedValue([browserContainer]);
       const remove = browser ? mocks.removeSandboxBrowserContainer : mocks.removeSandboxContainer;
-      const original = Object.getOwnPropertyDescriptor(process, "stdin")!;
       const input = async (answer: string) => {
         const stream = new PassThrough();
-        Object.defineProperty(process, "stdin", { configurable: true, get: () => stream });
+        setStdin(stream);
         stream.end(answer);
         await recreate({ all: true, browser });
       };
-      try {
-        await input("");
+      for (const answer of ["", "x", "maybe\n", "\r\n", "yes please\n"]) {
+        await input(answer);
         expectOutput(
           "error",
           "needs a confirmation answer",
@@ -215,33 +221,40 @@ describe("sandboxRecreateCommand", () => {
         expect(remove).not.toHaveBeenCalled();
         process.exitCode = undefined;
         runtime.error.mockClear();
-        await input("x");
-        expectOutput("error", "needs a confirmation answer");
-        expect(process.exitCode).toBe(1);
-        expect(remove).not.toHaveBeenCalled();
-        process.exitCode = undefined;
-        runtime.error.mockClear();
-        await input("n\n");
-        expectOutput("log", "Cancelled.");
-        expect(runtime.error).not.toHaveBeenCalled();
-        await input("\u0003");
-        expectOutput("log", "Cancelled.");
-        expect(runtime.error).not.toHaveBeenCalled();
-        expect(remove).not.toHaveBeenCalled();
-        await input("y");
-        expect(remove.mock.calls).toEqual([
-          [browser ? browserContainer.containerName : container.containerName],
-        ]);
-        expect(process.exitCode).toBeUndefined();
-        clackConfirm.mockClear();
-        await recreate({ all: true, browser, force: true });
-        expect(clackConfirm).not.toHaveBeenCalled();
-        expect(remove).toHaveBeenCalledTimes(2);
-      } finally {
-        Object.defineProperty(process, "stdin", original);
       }
+      for (const answer of ["n\n", "NO\r\n", "\u0003"]) {
+        await input(answer);
+        expectOutput("log", "Cancelled.");
+        expect(runtime.error).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+      }
+      await input("y");
+      await input("YES\r\n");
+      const name = browser ? browserContainer.containerName : container.containerName;
+      expect(remove.mock.calls).toEqual([[name], [name]]);
+      expect(process.exitCode).toBeUndefined();
+      await recreate({ all: true, browser, force: true });
+      expect(clackConfirm).not.toHaveBeenCalled();
+      expect(remove).toHaveBeenCalledTimes(3);
     },
   );
+
+  it("reports terminal Ctrl-D as missing confirmation", async () => {
+    const { confirm } = await vi.importActual<typeof import("@clack/prompts")>("@clack/prompts");
+    clackConfirm.mockImplementation(confirm);
+    mocks.listSandboxContainers.mockResolvedValue([createContainer()]);
+    const terminal = Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() });
+    setStdin(terminal);
+    using output = vi.spyOn(process.stdout, "write");
+    output.mockImplementation(() => true);
+    const attempt = recreate({ all: true });
+    await vi.waitFor(() => expect(terminal.listenerCount("keypress")).toBeGreaterThan(0));
+    terminal.write("\u0004");
+    await attempt;
+    expectOutput("error", "needs a confirmation answer", "--force");
+    expect(process.exitCode).toBe(1);
+    expect(mocks.removeSandboxContainer).not.toHaveBeenCalled();
+  });
 
   it("should cancel on clack cancel symbol", async () => {
     mocks.listSandboxContainers.mockResolvedValue([createContainer()]);
