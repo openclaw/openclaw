@@ -5,7 +5,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { saveSkillLibrary } from "../../skills/library/service.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
-import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   cleanupSessionStateForTest,
@@ -149,71 +149,84 @@ it("keeps a linked owner's accepted work when the person's stored role changes",
     personal.release();
   }));
 
-it("lets a person's other v2 device answer for a run that an admitted v2 browser started", () =>
-  withOpenClawTestState({ scenario: "minimal" }, async () => {
-    const person = ensureProfileForEmail("linked-owner-approval@example.test");
-    const authority = { v: 2 as const, clawId: "claw", generation: "1", grantId: "grant" };
-    const device = (id: string, byte: string) => {
-      const principal = {
-        kind: "owner" as const,
-        peerKey: `iroh:${byte.repeat(32)}`,
-        authority,
-      };
-      return {
-        principal,
-        client: {
-          connId: id,
-          connectionSignal: new AbortController().signal,
-          connect: {
-            minProtocol: 1,
-            maxProtocol: 1,
-            client: {
-              id: "openclaw-control-ui",
-              version: "dev",
-              platform: "test",
-              mode: "webchat",
+it.each(["linked", "shared"] as const)(
+  "lets a %s owner's other v2 device answer for a run that an admitted v2 browser started",
+  (owner) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const profileId =
+        owner === "linked"
+          ? ensureProfileForEmail("linked-owner-approval@example.test").id
+          : ensureGatewayOwnerProfile(null).id;
+      const authority = { v: 2 as const, clawId: "claw", generation: "1", grantId: "grant" };
+      const device = (
+        id: string,
+        byte: string,
+        scope = "operator.approvals",
+        grantId = "grant",
+      ) => {
+        const principal = {
+          kind: "owner" as const,
+          peerKey: `iroh:${byte.repeat(32)}`,
+          authority: { ...authority, grantId },
+        };
+        return {
+          principal,
+          client: {
+            connId: id,
+            connectionSignal: new AbortController().signal,
+            connect: {
+              minProtocol: 1,
+              maxProtocol: 1,
+              client: {
+                id: "openclaw-control-ui",
+                version: "dev",
+                platform: "test",
+                mode: "webchat",
+              },
+              device: { id },
+              role: "operator",
+              scopes: [scope],
             },
-            device: { id },
-            role: "operator",
-            scopes: ["operator.admin"],
-          },
-          authenticatedUserProfile: dispatchProfile(person.id),
-          internal: {
-            authenticatedOperator: true,
-            operatorRoleActor: { kind: "system" },
-            openclawIdPrincipal: principal,
-          },
-        } as unknown as GatewayWsClient,
+            authenticatedUserProfile: dispatchProfile(profileId),
+            internal: {
+              authenticatedOperator: true,
+              operatorRoleActor: { kind: "system" },
+              openclawIdPrincipal: principal,
+            },
+          } as unknown as GatewayWsClient,
+        };
       };
-    };
-    const laptop = device("laptop", "4a");
-    const phone = device("phone", "4b");
-    const listed = [laptop.principal, phone.principal];
-    setOpenClawIdTunnelPrincipalLookup((peerKey) => listed.find((p) => p.peerKey === peerKey));
-    const context = createDirectChatContext({
-      getRuntimeConfig: () => ({}),
-      getCommittedRuntimeConfig: () => ({}),
-    });
-    const run = expectDefined(
-      await prepareGatewayOperatorRunAuthority({ client: laptop.client, context }),
-      "captured run authority",
-    );
-    const raise = (id: string, reviewer: string) => {
-      const record = {
-        id,
-        request: { command: "ok" },
-        createdAtMs: Date.now(),
-        expiresAtMs: Date.now() + 60_000,
-        approvalReviewerDeviceIds: [reviewer],
-      };
-      bindApprovalRequesterMetadata({
-        record,
-        client: { ...laptop.client, internal: { operatorRunAuthority: run.authority } },
+      const laptop = device("laptop", "4a", "operator.admin");
+      const phone = device("phone", "4b");
+      const otherOwner = device("other-owner", "4c", "operator.approvals", "other-grant");
+      const listed = [laptop.principal, phone.principal, otherOwner.principal];
+      setOpenClawIdTunnelPrincipalLookup((peerKey) => listed.find((p) => p.peerKey === peerKey));
+      const context = createDirectChatContext({
+        getRuntimeConfig: () => ({}),
+        getCommittedRuntimeConfig: () => ({}),
       });
-      acceptRemoteApprovalRequester(record);
-      return isRemoteApprovalRequester(id, phone.client);
-    };
-    expect(raise("to-the-starting-device", "laptop")).toBe(true);
-    expect(raise("to-another-device", "tablet")).toBe(false);
-    run.release();
-  }));
+      const run = expectDefined(
+        await prepareGatewayOperatorRunAuthority({ client: laptop.client, context }),
+        "captured run authority",
+      );
+      const raise = (id: string, reviewer: string) => {
+        const record = {
+          id,
+          request: { command: "ok" },
+          createdAtMs: Date.now(),
+          expiresAtMs: Date.now() + 60_000,
+          approvalReviewerDeviceIds: [reviewer],
+        };
+        bindApprovalRequesterMetadata({
+          record,
+          client: { ...laptop.client, internal: { operatorRunAuthority: run.authority } },
+        });
+        acceptRemoteApprovalRequester(record);
+        expect(isRemoteApprovalRequester(id, otherOwner.client)).toBe(false);
+        return isRemoteApprovalRequester(id, phone.client);
+      };
+      expect(raise("to-the-starting-device", "laptop")).toBe(true);
+      expect(raise("to-another-device", "tablet")).toBe(false);
+      run.release();
+    }),
+);

@@ -574,8 +574,8 @@ describe("operator approval session events", () => {
       authority,
     };
     guardBrowserChannel(principal, () => true);
-    const aliceDevice = (connId: string, scopes: string[]) => {
-      const client = Object.assign(createClient({ connId, scopes, deviceId: connId }), {
+    const aliceDevice = (connId: string, scopes: string[], deviceId = "phone") => {
+      const client = Object.assign(createClient({ connId, scopes, deviceId }), {
         preparedSessionProfile: { profileId: "alice", aliases: new Set(["alice"]), role: null },
         authenticatedUserProfile: dispatchProfile("alice"),
         internal: { authenticatedOperator: true, openclawIdPrincipal: principal },
@@ -585,13 +585,15 @@ describe("operator approval session events", () => {
     };
     const phone = aliceDevice("phone", ["operator.approvals"]);
     const readOnly = aliceDevice("read-only", ["operator.read"]);
+    const readOnlyTablet = aliceDevice("read-only-tablet", ["operator.read"], "tablet");
     const unrelated = createReviewer();
     const { runtime } = createRuntime({
-      clients: [phone, readOnly, unrelated],
+      clients: [phone, readOnly, readOnlyTablet, unrelated],
       now: () => 5_000,
     });
     const phoneReplay = await runtime.replay(SOURCE_SESSION_KEY, phone);
     const readOnlyReplay = await runtime.replay(SOURCE_SESSION_KEY, readOnly);
+    const tabletReplay = await runtime.replay(SOURCE_SESSION_KEY, readOnlyTablet);
     const unrelatedReplay = await runtime.replay(SOURCE_SESSION_KEY, unrelated);
     const record = await insertPendingApproval({
       databaseOptions,
@@ -613,6 +615,7 @@ describe("operator approval session events", () => {
     expect(phoneReplay.isCurrent()).toBe(false);
     expect(unrelatedReplay.isCurrent()).toBe(true);
     expect(readOnlyReplay.isCurrent()).toBe(true);
+    expect(tabletReplay.isCurrent()).toBe(true);
   });
 
   it("publishes committed expiry to ancestor recipients", async () => {

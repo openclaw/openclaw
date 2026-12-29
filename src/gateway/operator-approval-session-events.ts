@@ -207,12 +207,12 @@ export function createOperatorApprovalSessionEventRuntime(params: {
           scope.execApprovalSelection?.exclude.includes(event.record.id) ||
           scope.reviewerDeviceId === undefined ||
           matchesOperatorApprovalReviewerBinding(event.record, scope.reviewerDeviceId) ||
-          [...params.clients].some(
-            (client) =>
-              client.connect.device?.id?.trim() === scope.reviewerDeviceId &&
-              canReviewOperatorApproval(client) &&
-              isRemoteApprovalRequester(event.record.id, client),
-          ))
+          (scope.execApprovalSelection?.ordinary !== false &&
+            [...params.clients].some(
+              (client) =>
+                client.connect.device?.id?.trim() === scope.reviewerDeviceId &&
+                isRemoteApprovalRequester(event.record.id, client),
+            )))
       ) {
         scope.revision += 1;
         scope.preparation = undefined;
