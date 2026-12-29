@@ -133,7 +133,7 @@ service and run `openclaw doctor --fix`.
 
 | Code                                        | Meaning and fix                                                                                                                                                 |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid-config`                            | The config is not valid. Fix a syntax error or a broken `$include` in the named file. For unknown keys, run `openclaw doctor --fix`, then correct what remains. |
+| `invalid-config`                            | The config is not valid. Fix a syntax error or a broken `$include` in the named file. For unknown keys, copy the recovery command from the refusal (it selects the update's profile), then correct what remains. |
 | `config-read-failed`                        | Config file unreadable, with a filesystem error code when known.                                                                                                |
 | `gateway-ownership-unverified`              | A Gateway is using the state. Stop it and retry.                                                                                                                |
 | `gateway-maintenance-busy`                  | Maintenance is running. Wait, or stop it.                                                                                                                       |
