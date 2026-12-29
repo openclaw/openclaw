@@ -226,14 +226,8 @@ export default definePluginEntry({
         refreshLiveConfigFromRuntime();
         const liveConfig = readCurrentConfig();
         const timeoutAgentId = resolveStatusUpdateAgentId(ctx);
-        const timeoutModelRef =
-          (timeoutAgentId
-            ? getModelRef(liveConfig, timeoutAgentId, config, {
-                modelProviderId: ctx.modelProviderId,
-                modelId: ctx.modelId,
-              })
-            : { provider: ctx.modelProviderId, model: ctx.modelId }) ?? {};
         const currentConfig = config;
+        const configuredRecallMs = resolveTimeoutMs("plugin.active-memory.recall", 0, liveConfig);
         const recoveryGraceMs = hookRecoveryGraceMs(liveConfig);
         const preflightMs = resolveTimeoutMs(
           "plugin.active-memory.preflight",
@@ -242,10 +236,7 @@ export default definePluginEntry({
         );
         const hookMaximumMs = Math.min(
           MAX_TIMER_TIMEOUT_MS,
-          Math.max(
-            MAX_TIMEOUT_MS,
-            resolveTimeoutMs("plugin.active-memory.recall", MAX_TIMEOUT_MS, liveConfig),
-          ) +
+          Math.max(MAX_TIMEOUT_MS, configuredRecallMs) +
             MAX_SETUP_GRACE_TIMEOUT_MS +
             recoveryGraceMs +
             preflightMs,
@@ -260,29 +251,53 @@ export default definePluginEntry({
         );
         try {
           return await racePromiseWithAbortSignal(async () => {
-            const cliDispatchEligibility =
-              await api.runtime.agent.resolveCliBackendDispatchEligibilityAsync({
-                provider: timeoutModelRef.provider,
-                model: timeoutModelRef.model,
-                config: liveConfig,
-                ...(timeoutAgentId
-                  ? {
-                      agentId: timeoutAgentId,
-                      agentDir: resolveAgentDir(liveConfig, timeoutAgentId),
-                      workspaceDir: resolveAgentWorkspaceDir(liveConfig, timeoutAgentId),
-                    }
-                  : {}),
-              });
+            const authorityAllowedRecallTools = currentConfig.toolsAllow.filter((toolName) =>
+              toolAuthority.allows(toolName),
+            );
+            let eligibleForCliDefault = false;
+            if (
+              currentConfig.timeoutMsIsDefault &&
+              !configuredRecallMs &&
+              currentConfig.enabled &&
+              currentConfig.mode !== "off" &&
+              authorityAllowedRecallTools.length > 0 &&
+              isEligibleInteractiveSession(ctx) &&
+              (event.currentUserMessage === undefined || event.currentUserMessage.trim()) &&
+              (!ctx.sessionKey || isAllowedChatId(currentConfig, ctx)) &&
+              (!timeoutAgentId ||
+                isEnabledForAgent(currentConfig, timeoutAgentId) ||
+                resolveRememberAcrossConversations(liveConfig, timeoutAgentId))
+            ) {
+              const timeoutModelRef =
+                (timeoutAgentId
+                  ? getModelRef(liveConfig, timeoutAgentId, currentConfig, {
+                      modelProviderId: ctx.modelProviderId,
+                      modelId: ctx.modelId,
+                    })
+                  : { provider: ctx.modelProviderId, model: ctx.modelId }) ?? {};
+              const eligibility = await api.runtime.agent.resolveCliBackendDispatchEligibilityAsync(
+                {
+                  provider: timeoutModelRef.provider,
+                  model: timeoutModelRef.model,
+                  config: liveConfig,
+                  ...(timeoutAgentId
+                    ? {
+                        agentId: timeoutAgentId,
+                        agentDir: resolveAgentDir(liveConfig, timeoutAgentId),
+                        workspaceDir: resolveAgentWorkspaceDir(liveConfig, timeoutAgentId),
+                      }
+                    : {}),
+                },
+              );
+              eligibleForCliDefault = eligibility !== undefined;
+            }
             hookDeadline.assertActive();
             ctx.hookInvocation?.assertActive();
             toolAuthority.assertActive();
             const invocationConfig = applyCliRuntimeRecallTimeoutDefault(
               currentConfig,
-              cliDispatchEligibility !== undefined,
-              liveConfig,
-            );
-            const authorityAllowedRecallTools = invocationConfig.toolsAllow.filter((toolName) =>
-              toolAuthority.allows(toolName),
+              eligibleForCliDefault,
+              configuredRecallMs,
             );
             const liveRecallTimeoutMs = Math.min(
               MAX_TIMER_TIMEOUT_MS,

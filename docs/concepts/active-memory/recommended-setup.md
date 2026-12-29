@@ -57,9 +57,13 @@ for that. It defaults to `0`:
 }
 ```
 
-CLI and sign-in checks count toward the overall wait. The session preflight
-starts afterward and defaults to 1,500 ms. Neither phase uses the recall
-`timeoutMs`. To cap all phases together, including cold-start grace, set
+Recall defaults to 15 seconds, or 45 seconds for a CLI backend. An explicit
+`timeoutMs` or `plugin.active-memory.recall` setting skips the CLI check used to
+choose that default. The plugin setting wins if you set both.
+
+When needed, CLI and sign-in checks count toward the overall wait. Session
+preflight starts afterward and defaults to 1,500 ms. Neither phase uses the
+recall budget. To cap all phases together, including cold-start grace, set
 `plugin.active-memory.before-prompt-hook` in [operation timeouts](/gateway/configuration-reference#operation-timeouts).
 A shorter limit can leave the first reply without recalled context.
 

@@ -264,17 +264,15 @@ export function normalizeActiveMemoryFastMode(fastMode: unknown): ActiveMemoryFa
 export function applyCliRuntimeRecallTimeoutDefault(
   config: ResolvedActiveRecallPluginConfig,
   cliDispatchEligible: boolean,
-  cfg?: OpenClawConfig,
+  configuredRecallMs?: number,
 ): ResolvedActiveRecallPluginConfig {
   if (!config.timeoutMsIsDefault) {
     return config;
   }
-  const timeoutMs = resolveTimeoutMs(
-    "plugin.active-memory.recall",
-    cliDispatchEligible
+  const timeoutMs =
+    configuredRecallMs ||
+    (cliDispatchEligible
       ? Math.max(config.timeoutMs, DEFAULT_CLI_RUNTIME_RECALL_TIMEOUT_MS)
-      : config.timeoutMs,
-    cfg,
-  );
+      : config.timeoutMs);
   return timeoutMs === config.timeoutMs ? config : { ...config, timeoutMs };
 }

@@ -739,6 +739,7 @@ describe("active-memory plugin", () => {
     expect(hoisted.getActiveMemorySearchManager).not.toHaveBeenCalled();
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
     expect(hasInfoLine("active-memory: recall skipped reason=policy-disabled")).toBe(true);
+    expect(resolveCliBackendDispatchEligibility).not.toHaveBeenCalled();
   });
 
   it("skips recall for subagent_settle deliveries that reuse the user trigger", async () => {
@@ -754,6 +755,7 @@ describe("active-memory plugin", () => {
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
     expect(hoisted.getActiveMemorySearchManager).not.toHaveBeenCalled();
     expect(hasInfoLine("active-memory: recall skipped reason=session-ineligible")).toBe(true);
+    expect(resolveCliBackendDispatchEligibility).not.toHaveBeenCalled();
   });
 
   it("runs bounded external-user recall on an isolated lane and auth policy", async () => {
@@ -1141,6 +1143,13 @@ describe("active-memory plugin", () => {
     }
   });
 
+  it("skips CLI eligibility when the agent has neither kind of recall enabled", async () => {
+    syncRuntimePluginConfig({ agents: [] });
+    await expect(runRecall()).resolves.toBeUndefined();
+    expect(resolveCliBackendDispatchEligibility).not.toHaveBeenCalled();
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  });
+
   it("runs product recall by default for a personal install without Active Memory config", async () => {
     configFile = {
       agents: {
@@ -1164,6 +1173,7 @@ describe("active-memory plugin", () => {
       channelId: "owner",
     });
 
+    expect(resolveCliBackendDispatchEligibility).toHaveBeenCalledOnce();
     expect(lastRecallParams()).toMatchObject({
       toolsAllow: ["memory_search"],
       workspaceDir: "/tmp/live-personal-workspace",
@@ -2312,6 +2322,20 @@ describe("active-memory plugin", () => {
     expectRecallContains(await result, "User usually orders ramen.");
     expectLinesToContain(getActiveMemoryLines(sessionKey), "Active Memory: status=ok");
   });
+
+  it.each(["plugin", "root"] as const)(
+    "skips CLI eligibility when the %s already supplies the recall timeout",
+    async (source) => {
+      if (source === "plugin") {
+        syncRuntimePluginConfig({ agents: ["main"], timeoutMs: 20_000 });
+      } else {
+        configFile.timeouts = { "plugin.active-memory.recall": 20_000 };
+      }
+      expectRecallContains(await runRecall(), "lemon pepper wings");
+      expect(lastRecallParams().timeoutMs).toBe(20_000);
+      expect(resolveCliBackendDispatchEligibility).not.toHaveBeenCalled();
+    },
+  );
 
   it("injects CLI recall after a two-second eligibility lookup and a full preflight window", async () => {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
