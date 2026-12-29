@@ -215,6 +215,25 @@ test("sessions.create refuses top-level placement for a hidden subagent run", as
   expect(loadSessionEntry({ sessionKey: key, storePath })).toBeUndefined();
 });
 
+test.each([
+  { parent: "agent:main:dashboard:project", params: { sidebarRoot: false }, placed: true },
+  { parent: "agent:main:dashboard:project", params: {}, placed: false },
+  {
+    parent: "agent:main:dashboard:project",
+    params: { sidebarRoot: false, category: "Work" },
+    placed: false,
+  },
+  { parent: "agent:main:main", params: { sidebarRoot: false }, placed: false },
+])("sessions.create files a child of $parent with $params", async ({ parent, params, placed }) => {
+  await seedMain("placement-parent", undefined, parent);
+  const created = await createSession({ parentSessionKey: parent, ...params }, adminClient());
+  expect(created.ok, JSON.stringify(created.error)).toBe(true);
+  const child = readEntry(created.payload?.key);
+  expect(child?.parentSessionKey).toBe(parent);
+  expect(child?.$sidebarParentKey).toBe(placed ? parent : undefined);
+  expect(child?.sidebarRoot).toBeUndefined();
+});
+
 test("concurrent sessions.create requests adopt one canonical keyed session", async () => {
   const key = "agent:main:dashboard:concurrent-keyed-session";
   const created = await Promise.all(Array.from({ length: 4 }, () => createSession({ key })));
