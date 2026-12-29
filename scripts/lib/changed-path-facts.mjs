@@ -82,9 +82,20 @@ export function isTestSupportFileTarget(arg) {
   return /(?:^|[._-])(?:suite|test-(?:helpers|support))(?:[._-]|$)/u.test(basename);
 }
 
+const ANDROID_SCREENSHOT_HARNESS_PATHS = new Set([
+  "apps/android/scripts/capture-session-snooze.mjs",
+  "apps/android/scripts/diagnose-session-snooze.sh",
+  "apps/android/scripts/verify-snooze-emulator-exit.mjs",
+  "scripts/android-screenshots.sh",
+  "scripts/android-sips-linux.sh",
+  "scripts/lib/android-screenshot-diagnostics.sh",
+]);
+
 /** @param {string} file */
-export function isLiveTestHarness(file) {
+export function isTimeoutTestHarness(file) {
   return (
+    isTestOnlyPath(file) ||
+    ANDROID_SCREENSHOT_HARNESS_PATHS.has(file) ||
     file === "src/gateway/live-agent-probes.ts" ||
     /^src\/gateway\/[^/]+\.live-(?:probe-)?helpers\.ts$/u.test(file) ||
     /^scripts\/(?:lib\/)?(?:[^/]+-)?live-docker[.-]/u.test(file)
@@ -104,8 +115,7 @@ export function isConfigurableTimeoutSource(file) {
     !/(?:Tests?\/|(?:Test|Tests)\.(?:swift|kt)$|\/test_[^/]+\.py$|\/(?:androidTest|testFixtures)\/)/u.test(
       file,
     ) &&
-    !isTestOnlyPath(file) &&
-    !isLiveTestHarness(file) &&
+    !isTimeoutTestHarness(file) &&
     !/(?:^|\/)(?:__tests__|tests?|fixtures|test-utils|e2e)\/|\.(?:generated|fixture|e2e|d)\./u.test(
       file,
     )

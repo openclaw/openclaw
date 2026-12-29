@@ -365,20 +365,21 @@ if (require.main === module) {
 afterEach(cleanupCorepackPnpmShimDir);
 
 describe("scripts/changed-lanes", () => {
-  it.each([
-    "apps/ios/Client.swift",
-    "apps/android/Client.kt",
-    "crates/client/src/request.rs",
-    "scripts/download.sh",
-    "Dockerfile",
-  ])("checks operation deadlines when only %s changes", (file) => {
+  it.each(
+    Object.entries({
+      "apps/ios/Client.swift": true,
+      "apps/android/Client.kt": true,
+      "crates/client/src/request.rs": true,
+      "scripts/download.sh": true,
+      Dockerfile: true,
+      "scripts/lib/android-screenshot-diagnostics.sh": false,
+      "apps/android/scripts/capture-session-snooze.mjs": true,
+    }),
+  )("selects deadline checks when only %s changes", (file, selected) => {
     const plan = createChangedCheckPlan(detectChangedLanes([file]), { staged: true });
-    expect(plan.commands.map(({ args }) => args)).toContainEqual([
-      "check:configurable-timeouts",
-      "--staged",
-      "--base",
-      "HEAD",
-    ]);
+    expect(checkArgs(plan, "check:configurable-timeouts")).toEqual(
+      selected ? ["check:configurable-timeouts", "--staged", "--base", "HEAD"] : undefined,
+    );
   });
 
   it.each(

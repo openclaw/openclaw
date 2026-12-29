@@ -1,8 +1,38 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildTimeoutCatalog } from "../../scripts/generate-operation-timeout-catalog.mts";
+import { isConfigurableTimeoutSource } from "../../scripts/lib/changed-path-facts.mjs";
 
 describe("operation timeout catalog", () => {
+  it.each(
+    Object.entries({
+      "scripts/android-screenshots.sh": false,
+      "scripts/lib/android-screenshot-diagnostics.sh": false,
+      "scripts/android-sips-linux.sh": false,
+      "apps/android/scripts/diagnose-session-snooze.sh": false,
+      "apps/android/scripts/capture-session-snooze.mjs": false,
+      "apps/android/scripts/verify-snooze-emulator-exit.mjs": false,
+      "scripts/lib/android-fastlane.sh": true,
+      "apps/android/scripts/build-release-artifacts.ts": true,
+      "extensions/browser/src/browser-tool.screenshot.ts": true,
+      "src/cli/nodes-screen.ts": true,
+    }),
+  )("checks and catalogs capture budgets only in production: %s", (file, production) => {
+    const key = "OPENCLAW_CAPTURE_TIMEOUT_MS";
+    const text = file.endsWith(".sh")
+      ? 'wait="${OPENCLAW_CAPTURE_TIMEOUT_MS:-3000}"'
+      : "const wait = process.env.OPENCLAW_CAPTURE_TIMEOUT_MS ?? 3000;";
+    expect({
+      checked: isConfigurableTimeoutSource(file),
+      rows: buildTimeoutCatalog([{ file, text }]),
+    }).toEqual({
+      checked: production,
+      rows: production
+        ? [{ surface: "env", key, unit: "ms", fallback: 3000, locations: [file + ":1"] }]
+        : [],
+    });
+  });
+
   it("publishes Gateway and QA controls but not live test harness budgets", () => {
     const files = [
       "src/gateway/live-agent-probes.ts",

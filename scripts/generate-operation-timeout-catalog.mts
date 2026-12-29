@@ -4,7 +4,7 @@ import { posix } from "node:path";
 import { parse } from "@babel/parser";
 import traverse, { type Scope } from "@babel/traverse";
 import * as t from "@babel/types";
-import { isLiveTestHarness, isTestOnlyPath } from "./lib/changed-path-facts.mjs";
+import { isTimeoutTestHarness } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 
 const OUTPUT = "docs/reference/operation-timeouts.json";
@@ -56,8 +56,7 @@ function eligible(file: string) {
   }
   return (
     file !== SCRIPT &&
-    !isTestOnlyPath(file) &&
-    !isLiveTestHarness(file) &&
+    !isTimeoutTestHarness(file) &&
     !/(?:^|[./_-])(?:e2e|smoke|vitest|testkit|fixtures?|benchmarks?)(?:[./_-]|$)/iu.test(file) &&
     !/(?:^|\/)(?:\.|Tests(?:[^/]*Tests)?\/|[^/]*Tests\/|__tests__\/|__fixtures__\/|fixtures\/|e2e\/|docs\/|examples\/|contributing\/|test-utils\/|testkit\/|vendor\/|ThirdParty\/|generated\/)|(?:^|\/)(?:test[-_]|bench[-.]|vitest[.-])|(?:Tests?|_test)\.(?:swift|kt|rs|py|go)$|\.(?:e2e|fixture|generated|d)\./u.test(
       file,

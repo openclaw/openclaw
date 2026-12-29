@@ -1820,6 +1820,90 @@ it("reads the actual positive duration operand of shell timeout", async () => {
   ]);
 });
 
+it("compares proven shell deadlines by duration and keeps unparsed PowerShell advisory", async () => {
+  const { root, write, git } = timeoutFixture();
+  const run = (duration: string) => `timeout ${duration} worker`;
+  const cases = [
+    [
+      "scripts/lib/android-screenshot-diagnostics.sh",
+      "timeout --kill-after=2s 3s worker",
+      "timeout --kill-after=2s 4s worker",
+    ],
+    ["scripts/new.sh", "", run("11"), ["1 fixed timeout 11"]],
+    ["scripts/unchanged.sh", run("7"), run("7") + " # unchanged"],
+    ["scripts/seconds.sh", run("30"), run("30s")],
+    ["scripts/minutes.sh", run("60.00s"), run('"01.000m"')],
+    ["scripts/hours.sh", run("'001.50h'"), run("90m")],
+    ["scripts/days.sh", run(".125d"), run("03.h")],
+    ["scripts/fraction.sh", run(".00000000000000000003m"), run(".0000000000000000018s")],
+    [
+      "scripts/changed.sh",
+      run("9007199254740992.001s"),
+      run("9007199254740992.002s"),
+      ["1 fixed timeout 9007199254740992.002s"],
+    ],
+    [
+      "scripts/duplicate.sh",
+      run("2m"),
+      run("120s") + "\n" + run("2.00m"),
+      ["2 fixed timeout 2.00m"],
+    ],
+    ["scripts/owner.sh", "curl --max-time 60 example.test", run("1m"), ["1 fixed timeout 1m"]],
+    ["scripts/promoted.sh", "echo 'timeout 60 worker'", run("60"), ["1 fixed timeout 60"]],
+    ["scripts/invalid.sh", "", "timeout 12ms worker; timeout .0m worker; timeout 0 worker"],
+    ["Dockerfile", "RUN timeout 60 worker", 'RUN ["timeout","1m","worker"]'],
+    [
+      "scripts/install.ps1",
+      "",
+      [
+        "if ($Help) {",
+        '    @"',
+        "  Example: Invoke-WebRequest -TimeoutSec 31",
+        '"@ | Write-Output',
+        "    return",
+        "}",
+        "Write-Verbose 'Example: -TimeoutSec 30'",
+        'Write-Host "Sample: -TimeoutSec 32" # -TimeoutSec 33',
+        "Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $OutFile -TimeoutSec 34",
+        "# Example: -TimeoutSec 35",
+      ].join("\n"),
+      [],
+      [
+        "3 fixed -TimeoutSec 31",
+        "7 fixed -TimeoutSec 30",
+        "8 fixed -TimeoutSec 32",
+        "8 fixed -TimeoutSec 33",
+        "9 fixed -TimeoutSec 34",
+        "10 fixed -TimeoutSec 35",
+      ],
+    ],
+  ] as const;
+  for (const [file, before] of cases) {
+    if (before) {
+      write(file, before);
+    }
+  }
+  git("add", ".");
+  git("commit", "-m", "base");
+  for (const [file, , after] of cases) {
+    write(file, after);
+  }
+  git("add", ".");
+  git("commit", "-m", "head");
+  const warnings: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD^"], (hit) =>
+    warnings.push(hit),
+  );
+  for (const row of cases) {
+    const file = row[0];
+    const blocks = row[3] ?? [];
+    const advice = row[4] ?? [];
+    const forFile = (hits: string[]) => hits.filter((hit) => hit.startsWith(file + ":"));
+    expect.soft(forFile(findings), file).toEqual(blocks.map((hit) => file + ":" + hit));
+    expect.soft(forFile(warnings), file).toEqual(advice.map((hit) => file + ":" + hit));
+  }
+});
+
 it("only blocks native timeout operands in code, not examples beside them", async () => {
   const { root, write, git } = timeoutFixture();
   git("commit", "--allow-empty", "-m", "base");

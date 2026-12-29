@@ -888,6 +888,30 @@ function shellCommandString(shell: string, words: ShellWord[], from: number) {
   return undefined;
 }
 
+const shellUnitSeconds = new Map([
+  ["m", 60n],
+  ["h", 3600n],
+  ["d", 86400n],
+]);
+
+function shellDuration(literal: string) {
+  const match = /^(\d+(?:\.\d*)?|\.\d+)([smhd]?)$/u.exec(literal);
+  if (!match) {
+    return undefined;
+  }
+  const [whole, fraction = ""] = match[1]!.split(".");
+  const scaled = BigInt(whole! + fraction) * (shellUnitSeconds.get(match[2]!) ?? 1n);
+  if (scaled === 0n) {
+    return undefined;
+  }
+  const digits = scaled.toString().padStart(fraction.length + 1, "0");
+  const point = digits.length - fraction.length;
+  const decimal = digits.slice(point).replace(/0+$/u, "");
+  return { literal, seconds: digits.slice(0, point) + (decimal && "." + decimal) };
+}
+
+type ShellArguments = Map<number, ReturnType<typeof shellDuration>>;
+
 async function shellScanner(resources: DisposableStack) {
   const { Language, Parser } = await import("web-tree-sitter");
   await Parser.init();
@@ -926,12 +950,8 @@ async function shellScanner(resources: DisposableStack) {
       tree.delete();
     }
   }
-  return function argumentsIn(
-    text: string,
-    argv?: ShellWord[],
-    pathOnly = false,
-  ): Map<number, string> {
-    const argumentsAt = new Map<number, string>();
+  return function argumentsIn(text: string, argv?: ShellWord[], pathOnly = false): ShellArguments {
+    const argumentsAt: ShellArguments = new Map();
     for (const words of argv ? [[...argv]] : commandsIn(text)) {
       let restricted = pathOnly;
       let commandBuiltin = false;
@@ -963,10 +983,9 @@ async function shellScanner(resources: DisposableStack) {
               }
               continue;
             }
-            if (/^(?:\d+(?:\.\d*)?|\.\d+)[smhd]?$/u.test(value)) {
-              if (words[index + 1] && Number.parseFloat(value) > 0) {
-                argumentsAt.set(durationAt, value);
-              }
+            const duration = words[index + 1] && shellDuration(value);
+            if (duration) {
+              argumentsAt.set(durationAt, duration);
             }
             durationAt = undefined;
             continue;
@@ -1025,7 +1044,7 @@ async function shellScanner(resources: DisposableStack) {
         } else {
           const explicitUnit = /^--(?:[a-z-]+-)?timeout-(?:ms|seconds)(?:=|$)/u.test(value);
           if ((takesValue || explicitUnit) && value.startsWith("--") && !/\s/u.test(value)) {
-            argumentsAt.set(start, "");
+            argumentsAt.set(start, undefined);
           }
           operand = takesValue?.test(value) ?? /^--[^=]+$/u.test(value);
         }
@@ -1036,7 +1055,7 @@ async function shellScanner(resources: DisposableStack) {
 }
 
 function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shellScanner>>) {
-  const offsets = new Map<number, string>();
+  const offsets: ShellArguments = new Map();
   const logicalLines = text.replace(/\\[ \t]*\r?\n(?:[ \t]*(?:#[^\n]*)?\r?\n)*/gu, (continuation) =>
     " ".repeat(continuation.length),
   );
@@ -1159,7 +1178,7 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
   return offsets;
 }
 
-async function nativeTimeouts(file: string, text: string, shellArguments?: Map<number, string>) {
+async function nativeTimeouts(file: string, text: string, shellArguments?: ShellArguments) {
   const hits: TimeoutHit[] = [];
   const language = nativeLanguages.get(extname(file));
   const code = language && (await nativeCode(text, language));
@@ -1197,7 +1216,12 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Map<n
       const at = lineStart + hit.index;
       const duration = shellArguments?.get(at);
       if (duration) {
-        hits.push({ label: "timeout " + duration, line: index + 1, advisory: false });
+        hits.push({
+          label: "timeout " + duration.literal,
+          api: "shell.timeout",
+          amount: duration.seconds,
+          line: index + 1,
+        });
         continue;
       }
       const literal = hit[1] ?? hit[2] ?? hit[3];
@@ -1209,14 +1233,10 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Map<n
         code !== undefined && memberAssignment.test(code)
           ? (provenMembers?.has(at) ?? false)
           : provenMembers?.has(at) || operands?.has(at);
-      if (commentLine && !operand) {
+      if (commentLine && operand === false) {
         continue;
       }
-      const advisory =
-        operand !== undefined
-          ? !operand
-          : /^\w+\s*[:=]/u.test(hit[0]) && !/(?:\.|--)\s*$/u.test(line.slice(0, hit.index));
-      hits.push({ label: hit[0].replaceAll(/\s+/gu, " "), line: index + 1, advisory });
+      hits.push({ label: hit[0].replaceAll(/\s+/gu, " "), line: index + 1, advisory: !operand });
     }
   }
   return hits;
@@ -4593,7 +4613,7 @@ function fixedTimeouts(
         }
       }
       hits.push({
-        label,
+        label: label + ": " + fixed,
         amount: fixed,
         api,
         consumers: uses ? consumers : undefined,
@@ -4894,8 +4914,7 @@ export async function findNewFixedTimeouts(
         }
       }
       if (advisory !== undefined) {
-        const value = hit.amount === undefined ? hit.label : hit.label + ": " + hit.amount;
-        const message = file + ":" + hit.line + " fixed " + value;
+        const message = file + ":" + hit.line + " fixed " + hit.label;
         if (advisory) {
           onAdvisory?.(message);
         } else {

@@ -957,6 +957,12 @@ describe("ci workflow guards", () => {
     it.each([
       { file: "apps/ios/Sources/SessionKey.swift", ratchets: true },
       { file: "apps/android/app/src/main/java/ai/openclaw/app/SessionKey.kt", ratchets: true },
+      {
+        file: "apps/android/app/src/main/java/ai/openclaw/app/AndroidScreenshotMode.kt",
+        ratchets: true,
+      },
+      { file: "apps/android/scripts/diagnose-session-snooze.sh", ratchets: false, node: true },
+      { file: "apps/android/scripts/capture-session-snooze.mjs", ratchets: true, node: true },
       { file: "apps/ios/Tests/ActiveChatSessionPresentationTests.swift", ratchets: false },
       { file: "apps/android/app/src/test/java/ai/openclaw/app/SessionKeyTest.kt", ratchets: false },
       { file: "apps/macos/README.md", ratchets: false },
@@ -966,8 +972,8 @@ describe("ci workflow guards", () => {
         bot: true,
       },
     ])(
-      "routes hosted native baseline ratchets without Node fanout: $file",
-      ({ file, ratchets, bot }) => {
+      "routes hosted native baseline ratchets without changing Node selection: $file",
+      ({ file, ratchets, bot, node = false }) => {
         const scope = runCiChangedScopeFixture([file], "pull_request");
         const outputPath = path.join(tempDirs.make("ci-native-ratchets-"), "manifest.out");
         const result = runWorkflowCommand(testNodeExecPath, ["scripts/ci-build-manifest.mjs"], {
@@ -990,14 +996,15 @@ describe("ci workflow guards", () => {
         const outputs = readWorkflowOutputs(outputPath);
         expect(outputs).toMatchObject({
           run_baseline_ratchets: String(ratchets),
-          run_node: "false",
+          run_node: String(node),
           run_checks_fast_core: "false",
-          run_check: "false",
+          run_check: String(node),
           run_checks_node_core_dist: "false",
-          run_checks_node_core_nondist: "false",
+          run_checks_node_core_nondist: String(node),
         });
+        const check = node ? "check:baseline-ratchets" : "check:configurable-timeouts";
         expect(runHostedRatchets(outputs)).toEqual(
-          ratchets ? [`check:configurable-timeouts ${preparedRatchetArgs}`] : [],
+          ratchets ? [`${check} ${preparedRatchetArgs}`] : [],
         );
         if (file === "apps/ios/Sources/SessionKey.swift") {
           expect(runHostedRatchets(outputs, { wrongBase: true })).toEqual([]);

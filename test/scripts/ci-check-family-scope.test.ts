@@ -34,6 +34,8 @@ it.each(
     "apps/android/app/src/androidTest/java/ai/openclaw/app/SettingsTest.kt": {
       baselineRatchets: false,
     },
+    "apps/android/scripts/diagnose-session-snooze.sh": { baselineRatchets: false },
+    "apps/android/scripts/capture-session-snooze.mjs": { baselineRatchets: true, types: true },
     "apps/macos/README.md": { baselineRatchets: false },
     [`${kit}/OpenClawNativeState/OpenClawNativeStateSQLite.swift`]: {
       additionalGroups: ["boundaries"],
@@ -66,6 +68,7 @@ it.each([
   "test/helpers/fixture.ts",
   "src/agents/session.test-support.ts",
   "scripts/lib/source-file-scan-cache.mts",
+  "scripts/lib/android-screenshot-diagnostics.sh",
   "extensions/telegram/tsconfig.json",
   "new-owner/data.json",
 ])("falls back to the full checks for %s", (file) => {
