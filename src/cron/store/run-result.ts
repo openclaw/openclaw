@@ -24,9 +24,7 @@ export function cronRunResultEvent(
     job.schedule.kind === "at" &&
     job.state.oneShotEnded
   ) {
-    summary = [summary, ONE_TIME_RENEWAL_STEP]
-      .filter(Boolean)
-      .join("\n");
+    summary = [summary, ONE_TIME_RENEWAL_STEP].filter(Boolean).join("\n");
   }
   return {
     jobId: job.id,

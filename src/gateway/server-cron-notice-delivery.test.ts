@@ -449,8 +449,8 @@ it.each([
         expect(enqueue).not.toHaveBeenCalled();
         const text = [
           'Automation "Health check" did not start.',
-                          "The creator's channel is missing.",
-                'In the creator\'s conversation, ask the agent to save the same tool list from the original account. Set toolsAllowMode to "exact" to exclude default tools.',
+          "The creator's channel is missing.",
+          'In the creator\'s conversation, ask the agent to save the same tool list from the original account. Set toolsAllowMode to "exact" to exclude default tools.',
           ...(belowThreshold ? [] : [oneTimeStep]),
         ].join("\n");
         expect(await readProjectedMessages(SESSION)).toMatchObject([
@@ -498,9 +498,7 @@ it.each([
       expect(post).toHaveBeenCalledOnce();
       expect(handoff).not.toHaveBeenCalled();
       const text = enqueue.mock.calls[0]?.[0];
-      expect(text).toContain(
-        'toolsAllowMode to "exact"',
-      );
+      expect(text).toContain('toolsAllowMode to "exact"');
       expect(text).toContain(oneTimeStep);
       expect(
         await drainFormattedSystemEvents({

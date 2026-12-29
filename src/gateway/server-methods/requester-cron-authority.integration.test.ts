@@ -459,18 +459,17 @@ describe("requester continuation persisted automation management", () => {
               creator,
               senderIsOwner: false,
             });
-            await tools
-              .invoke(AUTOMATIONS_TOOL_NAME, {
-                action: "add",
-                job: {
-                  name: "Replacement",
-                  enabled: false,
-                  schedule: { kind: "every", everyMs: 60000 },
-                  sessionTarget: "isolated",
-                  payload: { kind: "agentTurn", message: "Check status" },
-                  delivery: { mode: "none" },
-                },
-              });
+            await tools.invoke(AUTOMATIONS_TOOL_NAME, {
+              action: "add",
+              job: {
+                name: "Replacement",
+                enabled: false,
+                schedule: { kind: "every", everyMs: 60000 },
+                sessionTarget: "isolated",
+                payload: { kind: "agentTurn", message: "Check status" },
+                delivery: { mode: "none" },
+              },
+            });
           } finally {
             clearGatewayContextResolver(admitted);
           }

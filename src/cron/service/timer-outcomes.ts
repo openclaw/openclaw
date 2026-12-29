@@ -404,10 +404,7 @@ export function applyJobResult(
         job: cronNotificationJob(job),
         text: `Automation "${job.name || job.id}" is finished and now off. Its last run in Automations says why.\nTo start it again, ask here or turn it back on in Automations.`,
       });
-    } else if (
-      permanentFailure &&
-      (isPluginCommandCronJob(job) || (ownerRefused && !canRecover))
-    ) {
+    } else if (permanentFailure && (isPluginCommandCronJob(job) || (ownerRefused && !canRecover))) {
       job.enabled = false;
       job.state.nextRunAtMs = undefined;
       job.state.startupCatchupAtMs = undefined;
