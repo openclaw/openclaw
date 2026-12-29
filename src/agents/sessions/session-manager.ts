@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   buildSessionContext as buildCoreSessionContext,
   iterateSessionContextEntries,
@@ -157,13 +156,7 @@ function loadedModelWindow(
   const skipped = context.skippedPromptCheckpoints?.length ?? 0;
   const complete =
     boundary?.type === "compaction"
-      ? !context.omittedAfterBoundary &&
-        kept !== undefined &&
-        !kept.truncated &&
-        branch.every(
-          (entry, index) =>
-            entry.id === asOptionalRecord(context.events.at(index - branch.length))?.id,
-        )
+      ? !context.omittedAfterBoundary && kept !== undefined && !kept.truncated
       : boundary
         ? context.completeActivePath === true && loaded + skipped === context.totalEvents
         : !context.truncated;

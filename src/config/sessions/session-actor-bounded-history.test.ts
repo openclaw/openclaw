@@ -406,6 +406,47 @@ it.each([
   },
 );
 
+it.each([
+  { stored: ["summary", "question", "answer", "next"] },
+  { stored: ["answer", "question", "summary", "next"] },
+])("gives no kept range for rows stored as $stored", ({ stored }) => {
+  const chat = new Map<string, object>([
+    ["question", message("question", "old")],
+    ["answer", message("answer", "question")],
+    [
+      "summary",
+      {
+        type: "compaction",
+        id: "summary",
+        parentId: "answer",
+        firstKeptEntryId: "question",
+        summary: "Earlier work.",
+        tokensBefore: 100,
+        timestamp,
+      },
+    ],
+    ["next", message("next", "summary")],
+  ]);
+  const events = [
+    message("old", null),
+    ...stored.map((id) => ({ ...chat.get(id), appendMode: "side" })),
+    {
+      type: "leaf",
+      id: "selected",
+      parentId: "next",
+      targetId: "next",
+      appendParentId: "next",
+      timestamp,
+    },
+  ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
+  const { snapshot } = readSessionActorBoundedHistory(
+    { hot: hotState(5), events },
+    { maxBytes: 4096, maxEvents: 4 },
+  );
+  expect(snapshot.events).toHaveLength(4);
+  expect(snapshot.firstKeptRanges.has("summary")).toBe(false);
+});
+
 it("keeps a summary-only checkpoint restored at the event limit", () => {
   const prompt = (id: string, parentId: string) => ({
     type: "custom",

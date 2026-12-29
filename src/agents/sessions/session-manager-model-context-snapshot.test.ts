@@ -10,9 +10,9 @@ import { makeUserMessage as userMessage } from "../../../test/helpers/user-messa
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveDefaultSessionStorePath } from "../../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { importSqliteSessionRows } from "../../config/sessions/session-accessor.sqlite-import.test-support.js";
 import { readTranscriptEventRows } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
-import { withTranscriptWriteSequence } from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
 import type { SessionActor } from "../../config/sessions/session-actor-contract.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import { readSessionActorTranscriptReplica } from "../../config/sessions/session-actor-replica.js";
@@ -550,9 +550,24 @@ it.each([
   }),
 );
 
-it("keeps messages stored after the summary that kept them", () =>
-  withTranscriptState("summary-stored-first", async ({ scope: target }) => {
-    await seedUser(target);
+it.each([
+  [
+    "the summary before its kept messages",
+    "kept question",
+    ["summary", "kept question", "kept reply", "follow-up"],
+  ],
+  [
+    "a hidden first kept entry after the summary",
+    "hidden",
+    ["kept question", "kept reply", "summary", "hidden", "follow-up"],
+  ],
+  [
+    "a kept message before a hidden first kept entry",
+    "hidden",
+    ["kept question", "hidden", "kept reply", "summary", "follow-up"],
+  ],
+] as const)("keeps every kept message with %s in storage", (_name, firstKeptEntryId, stored) =>
+  withTranscriptState("stored-out-of-order", async ({ scope: target }) => {
     const timestamp = "2026-08-30T00:00:00.000Z";
     const entry = (id: string, parentId: string | null, fields: object) => ({
       id,
@@ -561,36 +576,51 @@ it("keeps messages stored after the summary that kept them", () =>
       appendMode: "side",
       ...fields,
     });
-    const user = (id: string, parentId: string | null) =>
-      entry(id, parentId, { type: "message", message: userMessage(id, 1) });
-    await withTranscriptWriteSequence(target, (writer) =>
-      writer.replaceEvents([
-        { type: "session", version: CURRENT_SESSION_VERSION, id: target.sessionId },
-        ...Array.from({ length: 30 }, (_, index) =>
-          user(`old ${index}`, index === 0 ? null : `old ${index - 1}`),
-        ),
-        entry("summary", "kept reply", {
-          type: "compaction",
-          firstKeptEntryId: "kept question",
-          summary: "Earlier work",
-          tokensBefore: 100,
-        }),
-        user("kept question", "old 29"),
-        entry("kept reply", "kept question", {
-          type: "message",
-          message: assistantText("kept reply"),
-        }),
-        user("follow-up", "summary"),
-        {
-          type: "leaf",
-          id: "selected",
-          parentId: "follow-up",
-          targetId: "follow-up",
-          appendParentId: "follow-up",
-          timestamp,
-        },
-      ]),
-    );
+    const message = (id: string, parentId: string | null, value: object) =>
+      entry(id, parentId, { type: "message", message: value });
+    const recent = {
+      hidden: message("hidden", "old 29", {
+        ...assistantText("hidden"),
+        excludeFromContext: true,
+      }),
+      "kept question": message(
+        "kept question",
+        firstKeptEntryId === "hidden" ? "hidden" : "old 29",
+        userMessage("kept question", 1),
+      ),
+      "kept reply": message("kept reply", "kept question", assistantText("kept reply")),
+      summary: entry("summary", "kept reply", {
+        type: "compaction",
+        firstKeptEntryId,
+        summary: "Earlier work",
+        tokensBefore: 100,
+      }),
+      "follow-up": message("follow-up", "summary", userMessage("follow-up", 1)),
+    };
+    await importSqliteSessionRows({
+      ...target,
+      entry: { sessionId: target.sessionId, updatedAt: 1 },
+      readTranscriptEvents: (append) =>
+        [
+          { type: "session", version: CURRENT_SESSION_VERSION, id: target.sessionId },
+          ...Array.from({ length: 30 }, (_, index) =>
+            message(
+              `old ${index}`,
+              index === 0 ? null : `old ${index - 1}`,
+              userMessage(`old ${index}`, 1),
+            ),
+          ),
+          ...stored.map((id) => recent[id]),
+          {
+            type: "leaf",
+            id: "selected",
+            parentId: "follow-up",
+            targetId: "follow-up",
+            appendParentId: "follow-up",
+            timestamp,
+          },
+        ].forEach(append),
+    });
     await waitForSessionTranscriptProjection(target);
     await withActor(target, async () => {
       const manager = await openCohort(target);
@@ -602,7 +632,8 @@ it("keeps messages stored after the summary that kept them", () =>
         { role: "user", content: "follow-up" },
       ]);
     });
-  }));
+  }),
+);
 
 it("reloads a durable sibling transcript under the parent writer without borrowing its actor", () =>
   withOpenClawTestState({ label: "sibling-transcript-reload" }, async (state) => {
