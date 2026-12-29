@@ -207,6 +207,41 @@ export function resolvePendingInputReplayRequest(
   return original;
 }
 
+// Old transcripts did not record attachment sources. Compare without the new
+// fields only for those records; never grant a source to the stored message.
+function matchesLegacyCommittedMedia(
+  prepared: Record<string, unknown>,
+  committed: Record<string, unknown>,
+  expected: string,
+) {
+  const old = asOptionalRecord(committed["__openclaw"]);
+  const next = asOptionalRecord(prepared["__openclaw"]);
+  if (
+    !old ||
+    !next ||
+    "mediaSourceRecorded" in old ||
+    !Array.isArray(old.media) ||
+    !old.media.length ||
+    !Array.isArray(next.media) ||
+    old.media.some((item) => Object.hasOwn(asOptionalRecord(item) ?? {}, "source"))
+  ) {
+    return false;
+  }
+  const metadata = { ...next };
+  if (metadata.mediaSourceRecorded === true) {
+    delete metadata.mediaSourceRecorded;
+  }
+  metadata.media = next.media.map((item) => {
+    const fact = asOptionalRecord(item);
+    if (fact?.source !== "quote") {
+      return item;
+    }
+    const { source: _source, ...legacy } = fact;
+    return legacy;
+  });
+  return stableStringify({ ...prepared, __openclaw: metadata }) === expected;
+}
+
 export function resolveCommittedPendingInputRequestHash(
   options: PendingInputRequest,
   committedMessage: PersistedUserTurnMessage,
@@ -250,7 +285,11 @@ export function resolveCommittedPendingInputRequestHash(
     ? prepareUserTurnTranscriptAnnotation(storedPrepared, annotation, options.runId)
     : storedPrepared;
   const { timestamp: _committedTimestamp, ...stableCommitted } = committedMessage;
-  if (stableStringify(stablePrepared) !== stableStringify(stableCommitted)) {
+  const expected = stableStringify(stableCommitted);
+  if (
+    stableStringify(stablePrepared) !== expected &&
+    !matchesLegacyCommittedMedia(stablePrepared, stableCommitted, expected)
+  ) {
     throw new Error("Input completion retry conflicts with the committed input");
   }
   return candidate.requestHash;
