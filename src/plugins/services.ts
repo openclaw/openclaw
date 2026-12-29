@@ -487,12 +487,9 @@ async function startPreparedPluginServices({
         instance,
         lease,
       });
-      const fastModeProviders = registry.providers
-        .filter(
-          ({ pluginId, provider }) =>
-            pluginId === entry.pluginId && provider.resolveFastModeSupport,
-        )
-        .map(({ provider }) => provider);
+      const fastModeProviders = registry.providers.filter(
+        ({ pluginId, provider }) => pluginId === entry.pluginId && provider.resolveFastModeSupport,
+      );
       return createPluginServiceScheduler(scheduler, (work) =>
         runScheduled(async () => {
           instance?.markServiceSchedulerCall();

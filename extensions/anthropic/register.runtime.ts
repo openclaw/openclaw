@@ -597,11 +597,7 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
     stopped: () => scheduler?.signal.aborted === true,
     onChange: () => {
       if (scheduler && !scheduler.signal.aborted) {
-        scheduler.schedule({
-          id: "changed",
-          delayMs: 0,
-          run: () => fastModeUnsupported.saveUnsaved(),
-        });
+        scheduler.schedule({ id: "changed", delayMs: 0, run: () => {} });
       }
     },
   });

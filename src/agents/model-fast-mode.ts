@@ -40,17 +40,20 @@ export function createModelSpeedPolicyResolver(params: {
           (provider) => {
             const registered = params.pluginRegistry?.providers.find(({ provider: candidate }) =>
               matchesProviderPluginRef(candidate, provider),
-            )?.provider;
+            );
             const policy = resolveProviderPolicySurface(provider, {
               manifestRegistry: params.metadataSnapshot.manifestRegistry,
             });
             return [
               provider,
               {
-                fastModeProvider: registered?.resolveFastModeSupport ? registered : undefined,
+                fastModeProvider: registered?.provider.resolveFastModeSupport
+                  ? registered
+                  : undefined,
                 resolveFastModeSupport:
-                  registered?.resolveFastModeSupport ?? policy?.resolveFastModeSupport,
-                resolveServiceTiers: registered?.resolveServiceTiers ?? policy?.resolveServiceTiers,
+                  registered?.provider.resolveFastModeSupport ?? policy?.resolveFastModeSupport,
+                resolveServiceTiers:
+                  registered?.provider.resolveServiceTiers ?? policy?.resolveServiceTiers,
               },
             ] as const;
           },
@@ -118,7 +121,13 @@ export function createModelSpeedPolicyResolver(params: {
     const answer = policy.fastModeProvider
       ? answerFastModeSupport(policy.fastModeProvider, params.cfg, context)
       : { support: policy.resolveFastModeSupport?.(context) };
-    return () => ({ supportsFastMode: answer.support, ...stable });
+    let current: ModelSpeedPolicy = { supportsFastMode: answer.support, ...stable };
+    return () => {
+      if (current.supportsFastMode !== answer.support) {
+        current = { ...current, supportsFastMode: answer.support };
+      }
+      return current;
+    };
   };
   const prepared = new WeakMap<
     ModelCatalogEntry,

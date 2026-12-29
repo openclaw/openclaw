@@ -270,10 +270,14 @@ describe("startPluginServices", () => {
       resolveFastModeSupport: vi.fn(() => supported),
     });
     const provider = createProvider();
-    const replaced = createProvider();
+    const otherCopy = createProvider();
     const config = {};
     const answer = (modelId = "fixture", asked = provider) =>
-      answerFastModeSupport(asked, config, { provider: "fixture", modelId } as never);
+      answerFastModeSupport({ pluginId: "plugin:test", provider: asked }, config, {
+        provider: "fixture",
+        modelId,
+        requestCapabilities: { endpointClass: "default", allowsAnthropicServiceTier: false },
+      });
     let runJob: (job?: () => void) => Promise<void> = async () => {};
     const registry = createRegistry([
       {
@@ -297,7 +301,7 @@ describe("startPluginServices", () => {
     registry.providers.push({ pluginId: "plugin:test", source: "test", provider });
     const handle = await start(registry);
     const listed = answer();
-    answer("fixture", replaced);
+    const listedByOtherCopy = answer("other-copy", otherCopy);
     await runJob();
     expect(published).not.toHaveBeenCalled();
 
@@ -310,14 +314,14 @@ describe("startPluginServices", () => {
     });
     await runJob();
     expect(published).toHaveBeenCalledOnce();
-
     expect(listed.support).toBe(true);
+    expect(listedByOtherCopy.support).toBe(true);
 
     supported = false;
     answer();
     await runJob();
     expect(published).toHaveBeenCalledTimes(2);
-    expect(replaced.resolveFastModeSupport).toHaveBeenCalledOnce();
+    expect(otherCopy.resolveFastModeSupport).toHaveBeenCalledOnce();
 
     for (let index = 0; index < 1_100; index++) {
       answer(`other-${index}`);
