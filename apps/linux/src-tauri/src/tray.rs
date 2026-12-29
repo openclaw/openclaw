@@ -369,15 +369,7 @@ pub fn open_dashboard(app: &AppHandle) {
             if state.is_quitting() {
                 return;
             }
-            let presented = state
-                .return_from_connection_settings(&current_app)
-                .and_then(|returned| {
-                    if returned {
-                        Ok(true)
-                    } else {
-                        state.present_remote_dashboard(&current_app)
-                    }
-                });
+            let presented = state.present_dashboard(&current_app);
             show_window(&current_app);
             match presented {
                 Ok(true) => {}

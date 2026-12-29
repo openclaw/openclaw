@@ -682,6 +682,14 @@ impl Routing {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn can_restore_remote_main(&self) -> bool {
+        !self.closing
+            && self.primary_ownership == Some(GatewayOwnership::Remote)
+            && self.primary.is_some()
+            && !self.windows.contains_key("main")
+    }
+
     fn follows_primary(&self) -> bool {
         self.windows.get("main").is_none_or(|route| {
             route.recovery.is_none() && route.target == PRIMARY && route.pending.is_none()
@@ -1460,6 +1468,26 @@ impl GatewayWindows {
                 .windows
                 .get("main")
                 .is_some_and(|route| route.target != PRIMARY)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn restore_remote_main(&self, app: &AppHandle) -> Result<bool, String> {
+        let client = app.state::<crate::gateway_ws::GatewayClient>();
+        let (generation, connected) = client.desktop_state();
+        if !connected {
+            return Ok(false);
+        }
+        client.with_desktop_route(generation, |_| {
+            let route = {
+                let state = self.routing.lock().map_err(|_| STALE)?;
+                if !state.can_restore_remote_main() {
+                    return Ok(false);
+                }
+                state.primary_route(Some(&client))?
+            };
+            replace_document(app, "main", PRIMARY, route)?;
+            Ok(true)
         })
     }
 
@@ -5366,6 +5394,24 @@ mod tests {
             ["gateway-committed", "main"]
         );
         assert!(state.current(&main));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_missing_remote_main_can_be_restored() {
+        let mut state = starting_primary();
+        state.primary_ownership = Some(GatewayOwnership::Remote);
+        assert!(!state.can_restore_remote_main());
+        state.windows.remove("main");
+        assert!(state.can_restore_remote_main());
+        state.begin("main", "saved-b", None);
+        assert!(!state.can_restore_remote_main());
+        state.windows.remove("main");
+        state.primary_ownership = Some(GatewayOwnership::Local);
+        assert!(!state.can_restore_remote_main());
+        state.primary_ownership = Some(GatewayOwnership::Remote);
+        state.closing = true;
+        assert!(!state.can_restore_remote_main());
     }
 
     #[test]

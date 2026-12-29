@@ -460,6 +460,41 @@ impl NavigationState {
         self.remote_dashboard && self.remote_presentation_generation == Some(self.watch_generation)
     }
 
+    #[cfg(target_os = "linux")]
+    fn reopen_failed_remote(
+        &mut self,
+        recovery: &Url,
+        settings: &Url,
+        present: impl FnOnce(&Url) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        // A failed edit advances the queue without replacing the committed page.
+        // Reopen that page without retiring a newer preparation that may still publish.
+        if !self.remote_presentation_is_current()
+            || !self
+                .remote_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.phase == "remoteError")
+        {
+            return Ok(false);
+        }
+        let expected = match &self.settings_return {
+            None => recovery,
+            Some(previous)
+                if previous.generation == self.watch_generation
+                    && matches!(&previous.target, SettingsReturnTarget::Local(url) if url == recovery) =>
+            {
+                settings
+            }
+            _ => return Ok(false),
+        };
+        if !present(expected)? {
+            return Ok(false);
+        }
+        self.finish_settings_handoff();
+        self.remote_snapshot = Some(GatewaySnapshot::remote_opening());
+        Ok(true)
+    }
+
     fn remote_page_is_current(&self, generation: u64) -> bool {
         self.remote_dashboard
             && self.watch_generation == generation
@@ -771,8 +806,28 @@ impl DesktopState {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn present_remote_dashboard(&self, app: &AppHandle) -> Result<bool, String> {
-        if self.is_quitting()
+    pub(crate) fn present_dashboard(&self, app: &AppHandle) -> Result<bool, String> {
+        if self.is_quitting() {
+            return Ok(true);
+        }
+        let restored = self
+            .inner
+            .navigation
+            .lock()
+            .expect("navigation")
+            .reopen_failed_remote(
+                &self.local_url("remoteError"),
+                &self.local_url("connectionSettings"),
+                |expected| {
+                    if !main_window(app)?.url().is_ok_and(|url| url == *expected) {
+                        return Ok(false);
+                    }
+                    app.state::<gateway_windows::GatewayWindows>()
+                        .restore_remote_main(app)
+                },
+            )?;
+        if restored
+            || self.return_from_connection_settings(app)?
             || app
                 .state::<gateway_windows::GatewayWindows>()
                 .present_main_dashboard(app)?
@@ -2232,6 +2287,104 @@ mod navigation_tests {
 
     fn remote_target() -> SettingsReturnTarget {
         SettingsReturnTarget::Remote(Url::parse("https://gateway.example.com/").unwrap())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_restores_a_failed_remote_document_from_settings_or_after_back() {
+        let recovery = Url::parse("tauri://localhost/?mode=remoteError").unwrap();
+        let settings = Url::parse("tauri://localhost/?mode=connectionSettings").unwrap();
+        for back in [false, true] {
+            let mut navigation = NavigationState::default();
+            navigation.select_remote();
+            let generation = navigation.watch_generation;
+            navigation.remote_presentation_generation = Some(generation);
+            navigation
+                .begin_settings(5, SettingsReturnTarget::Local(recovery.clone()))
+                .unwrap();
+            navigation.remote_snapshot = Some(GatewaySnapshot::remote_error("load failed"));
+            if back {
+                navigation.finish_settings_return();
+            }
+            assert!(!navigation
+                .reopen_failed_remote(&recovery, &settings, |_| Ok(false))
+                .unwrap());
+            assert_eq!(navigation.settings_detail().as_deref(), Some("load failed"));
+            assert!(navigation
+                .reopen_failed_remote(&recovery, &settings, |url| {
+                    assert_eq!(url, if back { &recovery } else { &settings });
+                    Ok(true)
+                })
+                .unwrap());
+            assert!(navigation.settings_return.is_none());
+            assert_eq!(
+                navigation.remote_snapshot.as_ref().unwrap().phase,
+                "remoteOpening"
+            );
+            assert_eq!(
+                navigation
+                    .record_remote_page_load(generation, true)
+                    .unwrap()
+                    .phase,
+                "remoteDashboard"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_after_a_failed_edit_uses_the_committed_page_and_preserves_newer_work() {
+        let queue = GatewayOperationQueue::new(|_, _| unreachable!(), |_| {});
+        let recovery = Url::parse("tauri://localhost/?mode=remoteError").unwrap();
+        let settings = Url::parse("tauri://localhost/?mode=connectionSettings").unwrap();
+        let mut navigation = NavigationState::default();
+        navigation.select_remote();
+        let generation = navigation.watch_generation;
+        navigation.remote_presentation_generation = Some(generation);
+        navigation
+            .begin_settings(
+                queue.current_selection(),
+                SettingsReturnTarget::Local(recovery.clone()),
+            )
+            .unwrap();
+        navigation.remote_snapshot = Some(GatewaySnapshot::remote_error("load failed"));
+        queue.invalidate_recovery();
+        assert!(
+            !navigation.record_remote_failure(GatewaySnapshot::remote_error("invalid edit"), None)
+        );
+        assert_eq!(
+            navigation.settings_detail().as_deref(),
+            Some("invalid edit")
+        );
+        assert!(navigation
+            .reopen_failed_remote(&recovery, &settings, |url| Ok(url == &settings))
+            .unwrap());
+        assert!(navigation.remote_page_is_current(generation));
+        assert!(navigation.preparation_is_current(generation, queue.current_selection()));
+        assert!(!navigation.preparation_is_current(generation, 0));
+        assert!(navigation.settings_return.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_does_not_reuse_a_retired_remote_or_discard_an_unrelated_editor() {
+        let recovery = Url::parse("tauri://localhost/?mode=remoteError").unwrap();
+        let settings = Url::parse("tauri://localhost/?mode=connectionSettings").unwrap();
+        for target in [remote_target(), SettingsReturnTarget::SavedGateway] {
+            let mut navigation = NavigationState::default();
+            navigation.select_remote();
+            navigation.remote_presentation_generation = Some(navigation.watch_generation);
+            navigation.begin_settings(3, target.clone()).unwrap();
+            navigation.remote_snapshot = Some(GatewaySnapshot::remote_error("connection lost"));
+            assert!(!navigation
+                .reopen_failed_remote(&recovery, &settings, |_| unreachable!())
+                .unwrap());
+            assert_eq!(navigation.settings_return.as_ref().unwrap().target, target);
+            navigation.select_remote();
+            assert!(!navigation
+                .reopen_failed_remote(&recovery, &settings, |_| unreachable!())
+                .unwrap());
+        }
     }
 
     #[test]
