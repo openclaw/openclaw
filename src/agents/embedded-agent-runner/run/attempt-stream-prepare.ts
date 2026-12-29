@@ -422,7 +422,17 @@ function prepareStream(
     hasRepliedRef: attempt.hasRepliedRef,
     internalEvents: attempt.internalEvents,
     compactionCountOwner: attempt.compactionCountOwner,
-    onContextAccountingEvent: attempt.onContextAccountingEvent,
+    onContextAccountingEvent: (event) => {
+      // The placeholder reply that ends a yielded turn made no request, so the last count stands.
+      if (
+        event.kind === "model" &&
+        event.contextTokens === undefined &&
+        input.getRunState().yieldDetected
+      ) {
+        return;
+      }
+      attempt.onContextAccountingEvent?.(event);
+    },
     builtinToolNames: agentSession.builtinToolNames,
     coreBuiltinToolNames: agentSession.coreBuiltinToolNames,
     replaySafeToolNames: agentSession.replaySafeToolNames,
