@@ -852,6 +852,19 @@ describe("memory-wiki cli", () => {
       );
     });
 
+    it("refuses a rewritten --agent for shared-memory search and get", async () => {
+      const { config } = await createCliVault({ config: { vault: { scope: "global" } } });
+      const agent = ["--agent", "Marketing中文", "--backend", "shared"];
+      for (const args of [
+        ["search", "hello", ...agent, "--corpus", "memory"],
+        ["get", "notes", ...agent, "--corpus", "all"],
+      ]) {
+        await expect(runWiki(config, args, appConfig, true)).rejects.toThrow(
+          'Invalid --agent id "Marketing中文".',
+        );
+      }
+    });
+
     it("keeps --agent inert for global vault initialization", async () => {
       const { rootDir, config } = await createCliVault({ config: { vault: { scope: "global" } } });
       await runWiki(config, ["init", "--agent", "Support Team"], appConfig, true);
