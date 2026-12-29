@@ -8,7 +8,11 @@ import {
   type StoredAttachment,
 } from "./attachment-storage.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
-import { openControlUiDatabase, transactionComplete } from "./control-ui-database.runtime.ts";
+import {
+  openControlUiDatabase,
+  requestResult,
+  transactionComplete,
+} from "./control-ui-database.runtime.ts";
 
 export const OUTBOX_PAYLOAD_STORE = "outboxPayloads";
 const MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;
@@ -145,14 +149,42 @@ export async function removeOutboxPayloads(references: readonly PayloadReference
     const database = await openControlUiDatabase();
     const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite");
     const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
-    for (const reference of owned) {
-      store.delete(reference.key);
-    }
-    await transactionComplete(transaction);
+    await Promise.all([
+      transactionComplete(transaction),
+      ...owned.map(async ({ key }) => {
+        const row: unknown = await requestResult(store.get(key));
+        if (isRecord(row) && isRecord(row.owner) && row.owner.tabId === tabId) {
+          store.delete(key);
+        }
+      }),
+    ]);
   } catch {}
 }
 
+export async function transferOutboxPayloads(
+  references: readonly PayloadReference[],
+): Promise<void> {
+  if (!references.length) {
+    return;
+  }
+  const database = await openControlUiDatabase();
+  const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite", {
+    durability: "strict",
+  });
+  const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
+  await Promise.all([
+    transactionComplete(transaction),
+    ...references.map(async ({ key, tabId }) => {
+      const row: unknown = await requestResult(store.get(key));
+      if (isRecord(row) && isRecord(row.owner)) {
+        store.put({ ...row, owner: { ...row.owner, tabId } });
+      }
+    }),
+  ]);
+}
+
 const TAB_STORAGE_KEY = "openclaw.control.outboxTab.v1";
+export const outboxTabLockName = (tabId: string) => `openclaw-outbox:${tabId}`;
 let tabPromise: Promise<string> | null = null;
 export function outboxPayloadTab(): Promise<string> {
   return (tabPromise ??= (async () => {
@@ -169,7 +201,7 @@ export function outboxPayloadTab(): Promise<string> {
     const claim = (id: string) =>
       new Promise<boolean>((resolve, reject) => {
         void locks
-          .request(`openclaw-outbox:${id}`, { ifAvailable: true }, (lock) => {
+          .request(outboxTabLockName(id), { ifAvailable: true }, (lock) => {
             resolve(Boolean(lock));
             return lock ? new Promise<void>(() => {}) : undefined;
           })
