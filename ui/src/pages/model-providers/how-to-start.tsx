@@ -12,8 +12,20 @@ export function HowToStart(props: {
   onDiscover: () => void;
 }) {
   return (
-    <div class="model-providers__start" data-models-how-to-start>
-      <SettingsSection title={t("modelProviders.start.title")}>
+    <div data-models-how-to-start>
+      <SettingsSection
+        title={
+          <span
+            style={{
+              "font-size": "var(--control-ui-text-lg)",
+              "letter-spacing": "0",
+              "text-transform": "none",
+            }}
+          >
+            {t("modelProviders.start.title")}
+          </span>
+        }
+      >
         <SettingsNavRow
           info
           title={t("modelProviders.start.subscription")}
