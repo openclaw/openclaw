@@ -8,6 +8,7 @@ import {
   textResult,
 } from "./chrome-mcp.test-support.js";
 import { browserOpenTab } from "./client.js";
+import * as navigation from "./navigation-guard.js";
 import { createRouteFixture } from "./routes/request.test-support.js";
 import { registerBrowserTabRoutes } from "./routes/tabs.js";
 import { createBrowserRouteContext } from "./server-context.js";
@@ -204,6 +205,27 @@ describe("Chrome MCP open-tab budgets", () => {
       error: expect.stringMatching(cause === "caller" ? /caller stopped/i : /timed out/i),
     });
     expect(callTool.mock.calls.map(([call]) => call.name)).not.toContain("new_page");
+  });
+
+  it("closes only the new page when the deadline expires during final URL validation", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.browser.client.open-tab": 1_000 }));
+    const { routes, callTool, pages } = setup();
+    const validate = navigation.assertBrowserNavigationResultAllowed;
+    vi.spyOn(navigation, "assertBrowserNavigationResultAllowed").mockImplementationOnce(
+      async (options) => {
+        vi.advanceTimersByTime(1_001);
+        await validate(options);
+      },
+    );
+    const response = await routes.request("post", "/tabs/open", { body: { url } });
+    expect(response.body).toMatchObject({ error: expect.stringMatching(/timed out/i) });
+    expect(
+      callTool.mock.calls
+        .filter(([call]) => call.name === "close_page")
+        .map(([call]) => call.arguments),
+    ).toEqual([{ pageId: 2 }]);
+    expect(pages).toEqual([{ id: 1, url: "about:blank" }]);
   });
 
   it("does not start navigation when the overall budget expires during page creation", async () => {

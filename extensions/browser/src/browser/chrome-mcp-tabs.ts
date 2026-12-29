@@ -333,10 +333,13 @@ async function openChromeMcpTabWithLease(
           "Chrome MCP created page identity changed before navigation completed.",
         );
       }
+      const resolvedUrl = page.url ?? targetUrl;
+      await options.assertResultUrlAllowed?.(resolvedUrl, options.signal);
+      options.signal?.throwIfAborted();
       return {
         targetId: created.targetId,
         title: "",
-        url: page.url ?? targetUrl,
+        url: resolvedUrl,
         type: "page",
         ownership: captured.ownership,
       };

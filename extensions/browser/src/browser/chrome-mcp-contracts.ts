@@ -46,6 +46,7 @@ export type ChromeMcpOperationOptions = {
 
 export type ChromeMcpOpenOptions = ChromeMcpOperationOptions & {
   deadline?: number;
+  assertResultUrlAllowed?: (url: string, signal?: AbortSignal) => Promise<void>;
   cdpPolicy: SsrFPolicy;
   cdpTimeouts?: CdpActionTimeouts;
 };

@@ -409,13 +409,10 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
         signal: opts?.signal,
         timeoutMs: opts?.timeoutMs,
         deadline: opts?.chromeMcpDeadline,
+        assertResultUrlAllowed: (resultUrl, signal) =>
+          assertBrowserNavigationResultAllowed({ url: resultUrl, ...ssrfPolicyOpts, signal }),
         cdpPolicy,
         ...(cdpTimeouts ? { cdpTimeouts } : {}),
-      });
-      await assertBrowserNavigationResultAllowed({
-        url: page.url,
-        ...ssrfPolicyOpts,
-        signal: opts?.signal,
       });
       return adoptValidatedTab(page, { ...opts, label: normalizedLabel });
     }
