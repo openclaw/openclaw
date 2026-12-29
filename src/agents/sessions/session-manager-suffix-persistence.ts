@@ -51,7 +51,10 @@ import {
 const isPendingResultEntry = (entry: SessionEntry) =>
   entry.type === "message" && isPendingBackgroundResultMessage(entry.message);
 
-type TrimOptions = { preserveTrailing?(entry: SessionEntry): boolean; [keepPendingResults]?: true };
+export type TrimOptions = {
+  preserveTrailing?(entry: SessionEntry): boolean;
+  [keepPendingResults]?: true;
+};
 
 export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
   /** @deprecated Await removeTrailingEntriesAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
@@ -156,20 +159,15 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
   ): Generator<SessionPersistenceStep, number, void> {
     this.assertTranscriptWriteActive();
     const activeBranch = this.getBranch();
-    let candidatePreservedStart = activeBranch.length;
-    while (candidatePreservedStart > 0) {
-      const entry = activeBranch[candidatePreservedStart - 1];
-      if (!entry || !options?.preserveTrailing?.(entry)) {
-        break;
-      }
-      candidatePreservedStart -= 1;
-    }
     const removableEntryIds = new Set<string>();
-    let scanStart = candidatePreservedStart;
-    let candidateRemoveStart = candidatePreservedStart;
+    let scanStart = activeBranch.length;
+    let candidateRemoveStart = scanStart;
     while (scanStart > 0) {
       const entry = activeBranch[scanStart - 1];
-      const kept = entry && options?.[keepPendingResults] && isPendingResultEntry(entry);
+      const kept =
+        entry &&
+        ((options?.[keepPendingResults] && isPendingResultEntry(entry)) ||
+          (!removableEntryIds.size && options?.preserveTrailing?.(entry)));
       if (!entry || (!kept && !predicate(entry))) {
         break;
       }
