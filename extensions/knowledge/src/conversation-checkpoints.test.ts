@@ -501,3 +501,27 @@ it("retains scoped window identity when it publishes a refresh alongside a legac
     truncatedCount: 2,
   });
 });
+
+it("keeps distinct exact tab keys even when one ends with punctuation", () => {
+  const punctuated = key + ".";
+  const later = through + 10_000;
+  const body = `${key}\t${iso}\n${punctuated}\t${new Date(later).toISOString()}\n`;
+  const resolve = conversationCheckpoints(new Map([[1, note(1, body)]]), receipts);
+  expect(resolve(key).cursor?.through).toBe(through);
+  expect(resolve(punctuated).cursor?.through).toBe(later);
+});
+
+it("owns a receiptless main tab row independently of its annotation", () => {
+  const row = `main\t${iso}\tsee ${key}`;
+  const resolve = conversationCheckpoints(new Map([[1, note(1, row + "\n")]]), receipts);
+  expect(resolve("main").cursor?.through).toBe(through);
+  expect(resolve(key).cursor).toBeUndefined();
+});
+
+it("does not use an older receipt to suppress two conflicting newer legacy boundaries", () => {
+  const later = new Date(through + 10_000).toISOString();
+  const newest = new Date(through + 20_000).toISOString();
+  const body = `${key}\t${iso}\t${through + 1}\t${original}\n\`${key}\`\t${later}\n\`${key}\`\t${newest}\n`;
+  const resolve = conversationCheckpoints(new Map([[1, note(1, body)]]), receipts);
+  expect(() => resolve(key)).toThrow("is ambiguous");
+});

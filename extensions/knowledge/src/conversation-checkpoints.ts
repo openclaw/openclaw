@@ -141,7 +141,7 @@ function tabCursor(line: string, receipts: Receipts) {
   const mentions =
     owned !== undefined
       ? [owned]
-      : exact && (first.length > 0 || requestId || /^\d{13}$/u.test(activity ?? ""))
+      : exact && (legacyKey || key === "main" || requestId || /^\d{13}$/u.test(activity ?? ""))
         ? [key]
         : tokens(line).filter((name) => name.startsWith("agent:"));
   const names = mentions.length ? mentions : bare ? [key] : [];
@@ -164,13 +164,11 @@ function tabCursor(line: string, receipts: Receipts) {
         meta.length === Number(Boolean(scope)) + Number(Boolean(truncation))
       : !next) &&
     !remarks.some(Boolean);
-  const legacyNames = legacyKey
-    ? /[:.]$/u.test(key)
-      ? [key, ...legacyKeys(key)]
-      : [key]
-    : names.flatMap(legacyKeys);
+  const suffixAlias = legacyKey && !structured && /[:.]$/u.test(key) ? key.slice(0, -1) : undefined;
   return {
-    names: owned !== undefined ? [owned] : structured ? [key] : legacyNames,
+    names: owned !== undefined || direct ? names : names.flatMap(legacyKeys),
+    owner: owned ?? (direct ? key : undefined),
+    suffixAlias: owned === undefined ? suffixAlias : undefined,
     competing: provenAliases.length > 1 || new Set(names).size > 1,
     skip:
       skipStatus.test(activity?.trim() ?? "") ||
@@ -325,7 +323,11 @@ function readPage({ lines }: Page, key: string, positions: number[], receipts: R
     ) {
       throw ambiguous(key);
     }
-    candidates = legacyTabs.filter((entry) => entry.through === verifiedThrough);
+    const ahead = legacyTabs.filter((entry) => entry.through > verifiedThrough);
+    if (ahead.some((entry) => entry.through !== ahead[0]?.through)) {
+      throw ambiguous(key);
+    }
+    candidates = legacyTabs.filter((entry) => entry.through >= verifiedThrough);
   }
   const newest = candidates.reduce(
     (max, entry) => Math.max(max, entry.through),
@@ -424,7 +426,8 @@ function replaceOrAppend({ page: { note, lines }, rows }: Location, row: string)
 }
 
 export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receipts: Receipts) {
-  const index = new Map<string, Map<Page, number[]>>();
+  const index = new Map<string, Map<Page, { line: number; alias: boolean }[]>>();
+  const owned = new Set<string>();
   let last: Page | undefined;
   let nextPart = 1;
   for (const [part, note] of [...notes].toSorted(([a], [b]) => b - a)) {
@@ -436,10 +439,16 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
       const tab = partial ? undefined : tabCursor(line, receipts);
       const exact = partial?.key ?? (tab ? undefined : exactLegacySkipKey(line));
       const keys = new Set(exact !== undefined ? [exact] : (tab?.names ?? legacyKeys(line)));
+      if (tab?.owner !== undefined) {
+        owned.add(tab.owner);
+      }
+      if (tab?.suffixAlias !== undefined) {
+        keys.add(tab.suffixAlias);
+      }
       for (const key of keys) {
-        const pages = index.get(key) ?? new Map<Page, number[]>();
+        const pages = index.get(key) ?? new Map<Page, { line: number; alias: boolean }[]>();
         const positions = pages.get(page) ?? [];
-        positions.push(n);
+        positions.push({ line: n, alias: key === tab?.suffixAlias });
         pages.set(page, positions);
         index.set(key, pages);
       }
@@ -453,7 +462,13 @@ export function conversationCheckpoints(notes: ReadonlyMap<number, Note>, receip
     const partialLocations = new Map<Page, Location & { cursor: Partial }>();
     const completedLocations = new Map<Page, Location>();
     const entries: Entry[] = [];
-    for (const [page, positions] of index.get(key) ?? []) {
+    for (const [page, indexed] of index.get(key) ?? []) {
+      const positions = indexed
+        .filter((position) => !position.alias || !owned.has(key))
+        .map((position) => position.line);
+      if (!positions.length) {
+        continue;
+      }
       const parsed = readPage(page, key, positions, receipts);
       skippedAt = Math.max(skippedAt, parsed.skippedAt);
       if (parsed.partial) {
