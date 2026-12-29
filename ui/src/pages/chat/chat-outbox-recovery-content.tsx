@@ -143,7 +143,7 @@ function* executeRecoveryMutation(context: RecoveryMutationContext): ReturnType<
         before.writeId,
         () =>
           isCurrent() &&
-          JSON.stringify(captureChatOutboxRecoveryDestination(host, scope)) ===
+          JSON.stringify(captureChatOutboxRecoveryDestination(host, scope, entry)) ===
             JSON.stringify(destination),
         destination.revision,
       );

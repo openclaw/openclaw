@@ -305,6 +305,10 @@ function isFoldedChatDraft(record: StoredDurableComposerDraft): boolean {
   return Boolean(scope && needsSeparateDraftKey(scope.sessionKey));
 }
 
+function consumedRecovery(record: StoredDurableComposerDraft) {
+  return tombstone(record, Date.now(), isFoldedChatDraft(record) ? record.revision : undefined);
+}
+
 function isRecoverableChatDraft(
   record: StoredDurableComposerDraft,
   folded?: FoldedDraftSources,
@@ -385,7 +389,7 @@ export async function prepareDurableComposerRecovery(
         }
         continue;
       }
-      if (tab?.draftRevision && tab.draftRevision > record.revision && tab.draftAttachmentVersion) {
+      if (tab?.draftRevision && tab.draftRevision > record.revision) {
         if (!context?.isCurrent()) {
           store.transaction.abort();
           return { status: "storage-failed" };
@@ -414,9 +418,10 @@ export async function prepareDurableComposerRecovery(
       if (
         tab?.draftRevision &&
         hasStoredComposerDraftInput(tab) &&
-        tab.draftAttachmentVersion === (record.attachmentVersion ?? record.writeId) &&
         (record.revision > tab.draftRevision ||
-          (record.revision === tab.draftRevision && record.text === (tab.draft ?? "")))
+          (record.revision === tab.draftRevision &&
+            tab.draftAttachmentVersion === (record.attachmentVersion ?? record.writeId) &&
+            record.text === (tab.draft ?? "")))
       ) {
         mirrored.add(record.scopeKey);
       }
@@ -513,7 +518,7 @@ export async function discardDurableComposerRecovery(
       store.transaction.abort();
       return { status: "conflict" };
     }
-    store.put(tombstone(original, Date.now()));
+    store.put(consumedRecovery(original));
     await transactionComplete(store.transaction);
     notifyDurableComposerDraftChanges();
     return { status: "discarded" };
@@ -562,7 +567,7 @@ export async function restoreDurableComposerRecovery(
       writeId: `recovered:${revision}`,
       updatedAt: Date.now(),
     });
-    store.put(tombstone(original, Date.now()));
+    store.put(consumedRecovery(original));
     await transactionComplete(store.transaction);
     notifyDurableComposerDraftChanges();
     return { status: "persisted", revision };

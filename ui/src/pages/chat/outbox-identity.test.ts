@@ -12,7 +12,7 @@ import {
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes as listOutboxes } from "../../lib/chat/outbox-store-projection.ts";
-import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
+import { outboxStorageScope, storedChatDraftScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import {
   captureChatOutboxAdmission as captureAdmission,
   readStoredOutboxStore,
@@ -373,6 +373,100 @@ it.each([
   expect(resumed.entries.slice(-2).map(({ session }) => session.draft)).toEqual(["$ab", "$cd"]);
   expect(listOutboxes(state)).toEqual([expectedOutbox(item)]);
 });
+
+it("distinguishes a Matrix retirement from a queue with a draft revision", () => {
+  const retired = "agent:main:main:thread:$ab\u0000agent:main";
+  const queued = "agent:main:main:thread:$cd\u0000agent:main";
+  const drained = "agent:main:main:thread:$ef\u0000agent:main";
+  const marker = { draftRevision: 2, updatedAt: 2 };
+  const held = { ...marker, draft: "Pending caption", draftAttachmentVersion: "file" };
+  seed(
+    4,
+    {
+      [retired]: marker,
+      [queued]: { ...marker, queue: [queueItem()] },
+      [drained]: marker,
+    },
+    storageTargetForComposer(state).key,
+    { "draft:held": { sourceVersion: 4, sourceScopeKey: drained, session: held } },
+  );
+
+  const folded = readRecovery(state).folded;
+  expect(folded?.get(retired)).toEqual(marker);
+  expect(folded?.has(queued)).toBe(false);
+  expect(folded?.get(drained)).toEqual(held);
+});
+
+it.each([
+  { others: 18, route: "$Ab", result: "restored" },
+  { others: 19, route: "$Ab", result: "restored" },
+  { others: 18, route: "$Ab", paired: "$Cd", result: "restored" },
+  { others: 19, route: "$ab", result: "storage-failed" },
+  { others: 19, route: undefined, result: "storage-failed" },
+  { others: 19, route: "$Ab", agentId: "other", result: "storage-failed" },
+  { others: 19, route: "$Ab", paired: "$ab", result: "storage-failed" },
+])(
+  "restores the twentieth Matrix draft alongside its submitted queue %j",
+  ({ others, route, paired, agentId: routeAgent, result }) => {
+    const thread = (id: string) => `agent:main:main:thread:${id}`;
+    const key = (id: string) => `${thread(id.toLowerCase())}\u0000agent:main`;
+    const pending = (id: string, agentId = "main") =>
+      queueItem({
+        id,
+        agentId,
+        sessionKey: thread(id.toLowerCase()),
+        routingSessionKey: thread(id),
+        sendState: "waiting-reconnect",
+        sendRunId: `pending-${id}`,
+        storageScope: outboxStorageScope(state),
+      });
+    const kept = Object.fromEntries(
+      Array.from({ length: others }, (_, i) => [
+        `agent:main:kept-${i}\u0000agent:main`,
+        { draft: `kept ${i}`, draftRevision: i + 1, updatedAt: i + 1 },
+      ]),
+    );
+    const submitted = [route ? pending(route, routeAgent) : queueItem()];
+    const sessions: Record<string, unknown> = {
+      ...kept,
+      [key("$Ab")]: { queue: submitted, draft: "Legacy caption", draftRevision: 21, updatedAt: 21 },
+    };
+    if (paired) {
+      sessions[storedChatDraftScopeKey({ sessionKey: thread(paired) })] = {
+        draft: "Other",
+        updatedAt: 1,
+      };
+      if (key(paired) === key("$Ab")) {
+        submitted.push(pending(paired));
+      } else {
+        sessions[key(paired)] = { queue: [pending(paired)], updatedAt: 1 };
+      }
+    }
+    const target = storageTargetForComposer(state);
+    seed(4, sessions, target.key, {});
+    const before = listOutboxes(state);
+    const entry = readRecovery(state).entries[0]!;
+    const destination = thread("$Ab");
+    const scope = { sessionKey: destination, agentId: "main" };
+    const captured = captureDestination(state, scope);
+    expect(captureDestination(state, scope, { text: "Durable caption" })).toEqual(
+      result === "restored" ? captured : null,
+    );
+    expect(restoreRecovery(state, entry, captured!)).toBe(result);
+    if (result === "restored") {
+      expect(loadComposer(state, destination).snapshot?.draft).toBe("Legacy caption");
+      expect(persistComposer(state, destination, { draft: "Edited" })).toBe(true);
+      expect(loadComposer(state, destination).snapshot?.draft).toBe("Edited");
+    } else {
+      expect(readRecovery(state).entries).toEqual([entry]);
+    }
+    if (paired) {
+      expect(loadComposer(state, thread(paired)).snapshot?.draft).toBe("Other");
+    }
+    expect(readStoredOutboxStore(sessionStorage, target).sessions).toMatchObject(kept);
+    expect(listOutboxes(state)).toEqual(before);
+  },
+);
 
 it("keeps a deferred Matrix draft when restoring a queue frees a recovery slot", () => {
   const thread = "agent:main:main:thread:$Ab";

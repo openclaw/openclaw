@@ -14,6 +14,7 @@ import type {
   ChatReplyTarget,
   HumanMention,
 } from "./chat-types.ts";
+import { storeGoalDraft } from "./goal-draft.ts";
 import { findChatSubmissionMessage } from "./history-message-identity.ts";
 import {
   TRANSFER_PREFIX,
@@ -36,6 +37,7 @@ import {
   parseStoredChatOutboxScope,
   readStoredOutboxStore,
   planPendingComposerSessions,
+  planRetainedOutboxSessions,
   storedChatOutboxScopeKey,
   storageTargetForGateway,
   storageTargetForComposer,
@@ -91,6 +93,7 @@ class RecoveryConflict extends Error {
 export function captureChatOutboxRecoveryDestination(
   state: RecoveryHost,
   scope: StoredChatOutboxScope,
+  incoming?: { text: string; goalMode?: ChatGoalDraftMode; replyTarget?: ChatReplyTarget },
 ) {
   const storage = getSafeSessionStorage();
   const recoveryScope = readOfflineStorageScope(state);
@@ -116,6 +119,21 @@ export function captureChatOutboxRecoveryDestination(
     ? storedChatDraftScopeKey(liveScope)
     : storeSessionKey;
   const session = store.sessions[draftKey] ?? null;
+  if (incoming) {
+    const draft = {
+      ...session,
+      draft: incoming.text,
+      ...storeGoalDraft(incoming.goalMode),
+      replyTarget: incoming.replyTarget,
+      updatedAt: Date.now(),
+    };
+    if (
+      hasStoredComposerDraftInput(draft) &&
+      !planRetainedOutboxSessions({ ...store.sessions, [draftKey]: draft }, draftKey)
+    ) {
+      return null;
+    }
+  }
   return {
     scope,
     liveScope,

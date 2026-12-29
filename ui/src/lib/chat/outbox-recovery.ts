@@ -117,7 +117,10 @@ export function readChatOutboxRecovery(state: ChatComposerScope): {
     if (scope && needsSeparateDraftKey(scope.sessionKey)) {
       if (hasStoredComposerDraftInput(session)) {
         folded.set(key, "deferred");
-      } else if (session.draftAttachmentVersion !== undefined) {
+      } else if (
+        session.draftAttachmentVersion !== undefined ||
+        (!session.queue?.length && !folded.has(key))
+      ) {
         folded.set(key, session);
       }
     }

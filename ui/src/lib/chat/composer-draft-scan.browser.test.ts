@@ -2,6 +2,7 @@ import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "v
 import { server } from "vitest/browser";
 import type { StoredDurableComposerDraft } from "./composer-draft-store-codec.ts";
 import {
+  discardDurableComposerRecovery,
   listDurableChatDraftPresence,
   prepareDurableComposerRecovery,
   readDurableComposerDraft,
@@ -344,6 +345,7 @@ it.each([
   { text: "Updated caption", version: "file", keep: true },
   { text: "", version: "file", keep: true },
   { text: "Updated caption", version: "removed", keep: false },
+  { text: "Updated caption", version: undefined, keep: false },
   { text: "", version: "removed", keep: false },
   { text: "", version: "text-only", keep: false },
 ])("reconciles an interrupted Matrix edit ($version, '$text')", async ({ text, version, keep }) => {
@@ -394,6 +396,78 @@ it.each([
     text,
     attachments: original.attachments,
   });
+});
+
+it("keeps only the newer Matrix replacement without merging independent edits", async () => {
+  const source = "agent:main:main:thread:$ab\u0000agent:main";
+  const legacy = `chat:v3:${source}`;
+  const latest = record(legacy, {
+    revision: 2,
+    text: "Latest caption",
+    attachmentVersion: "replacement",
+    attachments: [attachment(true)],
+  });
+  await seed([latest]);
+  const prepare = (draftRevision: number, draft: string, draftAttachmentVersion: string) =>
+    prepareDurableComposerRecovery(owner, {
+      folded: new Map([[source, { draftRevision, draft, draftAttachmentVersion, updatedAt: 1 }]]),
+      isCurrent: () => true,
+    });
+  const first = await prepare(1, "Old caption", "old");
+  assert(first.status === "ready");
+  expect(first.mirrored).toEqual(new Set([legacy]));
+  expect(first.entries).toMatchObject([{ text: latest.text, revision: 2 }]);
+  const independent = { status: "ready", entries: first.entries };
+  expect(await prepare(2, latest.text, "old")).toEqual(independent);
+  expect(await prepare(2, "Old caption", "replacement")).toEqual(independent);
+  const destination = {
+    ...owner,
+    scopeKey: `chat:v3:${storedChatDraftScopeKey({ sessionKey: "agent:main:main:thread:$Ab" })}`,
+  };
+  const restored = await restoreDurableComposerRecovery(
+    destination,
+    first.entries[0]!,
+    0,
+    undefined,
+    () => true,
+    0,
+  );
+  expect(restored.status).toBe("persisted");
+  expect(await stored(destination.scopeKey)).toMatchObject({
+    text: latest.text,
+    attachments: latest.attachments,
+  });
+  const consumed = { status: "ready", entries: [] };
+  expect(await prepare(2, "Old caption", "replacement")).toEqual(consumed);
+  await seed([latest]);
+  expect(await discardDurableComposerRecovery(owner, first.entries[0]!, () => true)).toEqual({
+    status: "discarded",
+  });
+  expect(await prepare(2, latest.text, "old")).toEqual(consumed);
+});
+
+it("honors a newer revision-only Matrix retirement after a failed write", async () => {
+  const source = "agent:main:main:thread:$ab\u0000agent:main";
+  const original = record(`chat:v3:${source}`, { attachments: [attachment(true)] });
+  await seed([original]);
+  const marker = { draftRevision: 1, updatedAt: 2 };
+  const prepare = (current = true) =>
+    prepareDurableComposerRecovery(owner, {
+      folded: new Map([[source, marker]]),
+      isCurrent: () => current,
+    });
+  expect(await prepare()).toMatchObject({ status: "ready", entries: [{ text: original.text }] });
+  marker.draftRevision = 2;
+  await prepare(false);
+  expect(await stored(original.scopeKey)).toEqual(original);
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(() => {
+    throw new DOMException("Full", "QuotaExceededError");
+  });
+  expect(await prepare()).toEqual({ status: "storage-failed" });
+  expect(await stored(original.scopeKey)).toEqual(original);
+  expect(await prepare()).toEqual({ status: "ready", entries: [] });
+  expect(await prepare()).toEqual({ status: "ready", entries: [] });
+  expect(await stored(original.scopeKey)).toMatchObject({ revision: 2, text: "", attachments: [] });
 });
 
 it("retires only older Matrix tab text after a clear reached IndexedDB alone", async () => {

@@ -9,6 +9,7 @@ import { getSafeSessionStorage } from "../../local-storage.ts";
 import { listen } from "../reactive/listener.ts";
 import {
   normalizeAgentId,
+  normalizeStoredUiSessionKey,
   parseAgentSessionKey,
   hasUiSessionDefaults,
   resolveStoredUiConversationIdentity,
@@ -717,28 +718,44 @@ export function addInlineOutboxFailureRuns(
   }
 }
 
-export function writeStoredOutboxStore(
-  storage: Storage,
-  target: ComposerStorageTarget,
-  store: StoredComposerState,
-  options: {
-    requiredSessionKey?: string;
-    beforeCommit?: () => void;
-    afterCommit?: () => void;
-  } = {},
-): void {
-  if (target.unavailable) {
-    throw new Error("Offline account recovery is unavailable");
+function retainActiveDrafts(
+  drafts: [string, StoredComposerSession][],
+  sessions: StoredComposerState["sessions"],
+  slots: number,
+) {
+  if (drafts.length <= slots) {
+    return drafts;
   }
-  // Invalidate before fallible reads or retirement so a failed commit cannot cache a move.
-  projectedStoreByStorage.get(storage)?.delete(target.key);
-  retireStoredIncognitoDrafts(store);
-  retireEmptyComposerRecovery(store);
-  const previous = storage.getItem(target.key);
-  if (Object.keys(store.recovery).length > MAX_RECOVERY_ROWS) {
-    throw new Error("Chat outbox recovery limit reached; legacy source retained");
-  }
-  const entries = Object.entries(store.sessions);
+  const paired = new Set<string>();
+  let remaining = slots;
+  return drafts.filter(([key]) => {
+    const scope = key.startsWith(CHAT_DRAFT_PREFIX) && parseStoredChatOutboxScope(key);
+    if (scope) {
+      const outboxKey = storedChatOutboxScopeKey({
+        ...scope,
+        sessionKey: normalizeStoredUiSessionKey(scope.sessionKey),
+      });
+      if (
+        !paired.has(outboxKey) &&
+        sessions[outboxKey]?.queue?.some(
+          (item) =>
+            item.routingSessionKey === scope.sessionKey &&
+            hasValidQueuedRoutingSessionKey(item, scope),
+        )
+      ) {
+        paired.add(outboxKey);
+        return true;
+      }
+    }
+    return remaining-- > 0;
+  });
+}
+
+export function planRetainedOutboxSessions(
+  sessions: StoredComposerState["sessions"],
+  requiredSessionKey?: string,
+) {
+  const entries = Object.entries(sessions);
   const outboxes = entries.filter(([, session]) => session.queue?.length);
   if (outboxes.length > MAX_STORED_SESSIONS) {
     throw new Error("Chat outbox session limit reached");
@@ -763,29 +780,54 @@ export function writeStoredOutboxStore(
       )
       .toSorted(byNewest),
   ].slice(0, MAX_STORED_SESSIONS);
+  const activeDrafts = drafts
+    .filter(([key, session]) => key !== unresolvedGlobalKey && hasStoredComposerDraftInput(session))
+    .toSorted(byNewest);
+  const slots = MAX_STORED_SESSIONS - outboxes.length;
   const retained = [
-    ...[
-      ...outboxes.toSorted(byNewest),
-      ...drafts
-        .filter(
-          ([sessionKey, session]) =>
-            sessionKey !== unresolvedGlobalKey && hasStoredComposerDraftInput(session),
-        )
-        .toSorted(byNewest),
-    ].slice(0, MAX_STORED_SESSIONS),
+    ...outboxes.toSorted(byNewest),
+    ...retainActiveDrafts(activeDrafts, sessions, slots),
     ...protectedDrafts,
   ];
-  if (options.requiredSessionKey !== undefined) {
+  if (requiredSessionKey !== undefined) {
     const retainedKeys = new Set(retained.map(([key]) => key));
     if (
-      !retainedKeys.has(options.requiredSessionKey) ||
+      !retainedKeys.has(requiredSessionKey) ||
       entries.some(
         ([key, session]) =>
           (session.queue?.length || hasStoredComposerDraftInput(session)) && !retainedKeys.has(key),
       )
     ) {
-      throw new Error("Required chat outbox destination exceeds retention; source retained");
+      return null;
     }
+  }
+  return retained;
+}
+
+export function writeStoredOutboxStore(
+  storage: Storage,
+  target: ComposerStorageTarget,
+  store: StoredComposerState,
+  options: {
+    requiredSessionKey?: string;
+    beforeCommit?: () => void;
+    afterCommit?: () => void;
+  } = {},
+): void {
+  if (target.unavailable) {
+    throw new Error("Offline account recovery is unavailable");
+  }
+  // Invalidate before fallible reads or retirement so a failed commit cannot cache a move.
+  projectedStoreByStorage.get(storage)?.delete(target.key);
+  retireStoredIncognitoDrafts(store);
+  retireEmptyComposerRecovery(store);
+  const previous = storage.getItem(target.key);
+  if (Object.keys(store.recovery).length > MAX_RECOVERY_ROWS) {
+    throw new Error("Chat outbox recovery limit reached; legacy source retained");
+  }
+  const retained = planRetainedOutboxSessions(store.sessions, options.requiredSessionKey);
+  if (!retained) {
+    throw new Error("Required chat outbox destination exceeds retention; source retained");
   }
   const retiredFailureRuns = normalizeOutboxFailureRetirements(store.retiredFailureRuns ?? {});
   const hasRetiredFailureRuns = Object.keys(retiredFailureRuns).length > 0;
@@ -802,7 +844,7 @@ export function writeStoredOutboxStore(
     retireRemovedOutboxPayloads(storage, target, previous, null);
     return;
   }
-  if (pendingLegacyTransfers.has(store) && retained.length < entries.length) {
+  if (pendingLegacyTransfers.has(store) && retained.length < Object.keys(store.sessions).length) {
     throw new Error("Chat outbox migration exceeds retention; source retained");
   }
   const retainedStore: StoredComposerState = {
