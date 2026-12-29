@@ -1176,6 +1176,133 @@ it("attributes Axios defaults to requests that inherit each field", async () => 
   expect(warnings.toSorted()).toEqual(expected.advisory.toSorted());
 });
 
+it("classifies inherited Axios deadlines by the field that actually reaches each request", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const defaults = "{timeout:5000,signal:AbortSignal.timeout(6000)}";
+  const assign = "const d=axios.defaults; d.timeout=5000; d.signal=AbortSignal.timeout(6000);";
+  const setups = [
+    ["default", assign + "const client=axios;"],
+    ["instance", `const client=axios.create(${defaults});`],
+    ["derived", `const parent=axios.create(${defaults}); const client=parent.create();`],
+  ] as const;
+  const cases = [
+    ["always", "client.get(url);", [5000, 6000]],
+    [
+      "guarded-timeout",
+      "client.get(url,cfg.timeoutMs===undefined ? {} : {timeout:cfg.timeoutMs});",
+      [6000],
+    ],
+    [
+      "guarded-signal",
+      "const s=cfg.signal; const patch=s!=null ? {signal:s} : {}; client.get(url,{...patch});",
+      [5000],
+    ],
+    [
+      "field-choice",
+      "const ms=cfg.timeoutMs; client.get(url,{timeout:ms===undefined ? undefined : ms,signal:ms!=null ? AbortSignal.timeout(ms) : undefined});",
+      [],
+    ],
+    [
+      "sibling",
+      "client.get(url,cfg.signal===undefined ? {} : {timeout:cfg.timeoutMs,signal:cfg.signal});",
+      [5000],
+    ],
+    [
+      "independent",
+      "client.get(url,fast ? {} : {timeout:cfg.timeoutMs,signal:cfg.signal});",
+      [5000, 6000],
+    ],
+    [
+      "reversed",
+      "client.get(url,cfg.timeoutMs!==undefined ? {} : {timeout:cfg.timeoutMs});",
+      [5000, 6000],
+    ],
+    [
+      "short-spread",
+      "const {timeoutMs:ms,signal}=cfg; client.get(url,{...(ms!==undefined && {timeout:cfg.timeoutMs}),...(cfg.signal!=null && {signal})});",
+      [],
+    ],
+    [
+      "nullish-field",
+      "client.get(url,{timeout:cfg.timeoutMs ?? undefined,signal:cfg.signal ?? undefined});",
+      [],
+    ],
+    [
+      "independent-nullish",
+      "const choice=useConfig ? cfg.timeoutMs : undefined; client.get(url,{timeout:choice ?? undefined,signal:null});",
+      [5000],
+    ],
+    [
+      "same-container",
+      "const settings={duration:input,other:flag}; client.get(url,settings.other===undefined ? {} : {timeout:settings.duration});",
+      [5000, 6000],
+    ],
+    [
+      "compound",
+      "client.get(url,(cfg.signal && cfg.timeoutMs)===undefined ? {} : {timeout:cfg.timeoutMs});",
+      [5000, 6000],
+    ],
+    [
+      "not-absence",
+      "client.get(url,cfg.timeoutMs>1000 ? {} : {timeout:cfg.timeoutMs});",
+      [5000, 6000],
+    ],
+    [
+      "factory-guard",
+      "client.create(cfg.timeoutMs===undefined ? {} : {timeout:cfg.timeoutMs}).get(url,{signal:null});",
+      [],
+    ],
+    ["unrelated", "exec(cmd,{}); fetch(url);", []],
+    ["disabled", "client.get(url,{timeout:0,signal:null});", []],
+    ["opaque", "client.get(url,opts);", []],
+  ] as const;
+  const expected = new Map<string, readonly number[]>();
+  const advisory = new Map<string, readonly number[]>();
+  function fixture(name: string, body: string, blocked: readonly number[]) {
+    const file = `src/${name}.ts`;
+    write(file, 'import axios from "axios"; import {exec} from "node:child_process";\n' + body);
+    expected.set(file, blocked);
+  }
+  for (const [owner, setup] of setups) {
+    for (const [name, call, blocked] of cases) {
+      const file = `src/${owner}-${name}.ts`;
+      fixture(`${owner}-${name}`, setup + call, blocked);
+      if (["guarded-timeout", "guarded-signal", "field-choice", "sibling"].includes(name)) {
+        advisory.set(
+          file,
+          [5000, 6000].filter((ms) => !blocked.some((n) => n === ms)),
+        );
+      }
+    }
+  }
+  fixture("source-after", "axios.get(url);" + assign, []);
+  fixture(
+    "source-snapshot",
+    assign + "const child=axios.create(); d.timeout=7500; d.signal=null; child.get(url);",
+    [5000, 6000],
+  );
+  fixture("source-shadow", assign + "function send(axios){axios.get(url);}", []);
+  const warnings: string[] = [];
+  const found = await findNewFixedTimeouts(root, ["--base", "HEAD"], (msg) => warnings.push(msg));
+  for (const [messages, fixtures] of [
+    [found, expected],
+    [warnings, advisory],
+  ] as const) {
+    for (const [file, amounts] of fixtures) {
+      expect
+        .soft(
+          messages
+            .filter((hit) => hit.startsWith(file + ":"))
+            .map((hit) => Number(hit.split(" ").at(-1)))
+            .toSorted((a, b) => a - b),
+          file,
+        )
+        .toEqual(amounts);
+    }
+  }
+});
+
 it("reads the last proven Axios defaults writes at each request or derived instance creation", async () => {
   const { root, write, git } = timeoutFixture();
   git("commit", "--allow-empty", "-m", "base");
