@@ -16,6 +16,7 @@ import {
 } from "solid-js";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
@@ -27,8 +28,8 @@ import {
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
-import { assistantMessageIsInterrupted } from "../chat-assistant-reply.ts";
 import "../../../components/solid/person-reference.tsx";
+import { assistantMessageIsInterrupted } from "../chat-assistant-reply.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { AsyncQuestionSummary } from "./chat-async-question-summary.tsx";
@@ -410,6 +411,11 @@ function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messa
   const disclosureId = () => `reasoning:${props.messageKey}`;
   const open = () => props.options.isUserMessageExpanded?.(disclosureId()) ?? false;
   const thinking = () => props.options.isStreaming && !props.state().bodyMarkdown;
+  const content = createMemo(() =>
+    toSanitizedMarkdownHtml(props.state().reasoningMarkdown ?? "", {
+      codeBlockInteraction: "interactive",
+    }),
+  );
   return (
     <div class="chat-reasoning">
       <button
@@ -427,17 +433,23 @@ function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messa
           <Icon name="chevronRight" />
         </span>
       </button>
-      <MarkdownText
-        class={
-          open()
-            ? "chat-thinking"
-            : `chat-thinking chat-thinking--preview${thinking() ? " text-shimmer" : ""}`
+      <Show
+        when={thinking() && !open()}
+        fallback={
+          <MarkdownText
+            class={open() ? "chat-thinking" : "chat-thinking chat-thinking--preview"}
+            inert={!open()}
+            content={content()}
+          />
         }
-        inert={!open()}
-        content={toSanitizedMarkdownHtml(props.state().reasoningMarkdown ?? "", {
-          codeBlockInteraction: "interactive",
-        })}
-      />
+      >
+        <div class="chat-thinking--live text-shimmer" inert>
+          <MarkdownText class="chat-thinking chat-thinking--preview" content={content()} />
+          <ShimmerLight active>
+            <MarkdownText class="chat-thinking chat-thinking--preview" content={content()} />
+          </ShimmerLight>
+        </div>
+      </Show>
     </div>
   );
 }

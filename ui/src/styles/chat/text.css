@@ -14,6 +14,11 @@
   grid-column: 2 / -1;
 }
 
+.chat-thinking--live {
+  grid-area: 1 / 2;
+  min-width: 0;
+}
+
 .chat-thinking--preview {
   display: -webkit-box;
   grid-area: 1 / 2;

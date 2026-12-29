@@ -16,7 +16,7 @@ const MARKS = new Set([
   "text-shimmer",
 ]);
 
-const MOTION_GROUP = ".chat-reading-indicator, .session-glyph__trace";
+const MOTION_GROUP = ".chat-reading-indicator, .session-glyph__trace, .text-shimmer";
 
 function motionTarget(element: Element) {
   return element.closest(MOTION_GROUP) ?? element;

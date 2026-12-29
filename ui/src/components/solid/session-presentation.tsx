@@ -121,15 +121,24 @@ export function SessionGlyph(props: {
             />
           }
         >
-          <svg
+          <span
             class={["session-glyph__trace", { "session-glyph__trace--queued": props.queued }]}
-            viewBox="-16 -11 32 22"
             role="img"
             aria-label={label()}
           >
-            <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
-            <path class="session-glyph__trace-run" d={PAIR_TRACE_PATH} pathLength="100" />
-          </svg>
+            <svg viewBox="-16 -11 32 22" aria-hidden="true">
+              <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
+              <Show when={props.queued}>
+                <path class="session-glyph__trace-still" d={PAIR_TRACE_PATH} pathLength="100" />
+              </Show>
+            </svg>
+            <Show when={!props.queued}>
+              <span class="session-glyph__trace-run" />
+              <span class="session-glyph__trace-run" />
+              <span class="session-glyph__trace-run" />
+              <span class="session-glyph__trace-run" />
+            </Show>
+          </span>
         </Show>
       </Show>
       {props.badge}

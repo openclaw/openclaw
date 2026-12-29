@@ -1,4 +1,5 @@
 import { createMemo, For, Show } from "solid-js";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatSessionSharingEnglish } from "../../../i18n/locales/en-chat-session-sharing.ts";
 import { resolveIdentityHue } from "../../../lib/identity-avatar.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
@@ -133,6 +134,10 @@ function TypingRow(props: { actor: ChatTypingActorView; avatarPlacement: AvatarP
                     ? "chat.sessionSuggestions.pausedDraftState"
                     : "chat.sessionSuggestions.typingDraftState",
                 )}
+                <ShimmerLight
+                  active={!props.actor.paused}
+                  text={t("chat.sessionSuggestions.typingDraftState")}
+                />
               </span>
             </div>
           </div>
@@ -220,6 +225,7 @@ export function ChatTypingIndicator(props: {
                 <span class="agent-chat__typing-summary">
                   <span class="agent-chat__typing-text text-shimmer" data-typing="">
                     {groupLabel()?.content}
+                    <ShimmerLight active>{groupLabel()?.content}</ShimmerLight>
                   </span>
                 </span>
               </div>
