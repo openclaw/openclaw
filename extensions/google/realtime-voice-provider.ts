@@ -957,8 +957,8 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     incomplete = false,
   ): void {
     try {
-      if (incomplete && this.config.reportIncompleteTranscripts) {
-        this.config.onTranscript?.(role, text, isFinal, { incomplete: true });
+      if (incomplete && this.config.onIncompleteTranscript) {
+        this.config.onIncompleteTranscript(text);
       } else {
         this.config.onTranscript?.(role, text, isFinal);
       }

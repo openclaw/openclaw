@@ -269,8 +269,8 @@ export class DiscordRealtimeSpeakerSession {
           this.harness.flushOutput(() => this.playback.clearOutputAudio("provider-clear-audio"));
         },
       },
-      reportIncompleteTranscripts: true,
-      onTranscript: (role, text, isFinal, metadata) => {
+      onIncompleteTranscript: () => this.recording.endReply(),
+      onTranscript: (role, text, isFinal) => {
         if (this.lifecycle.status === "stopped") {
           return;
         }
@@ -281,7 +281,6 @@ export class DiscordRealtimeSpeakerSession {
           const duplicate = this.playback.suppressDuplicateControlSpeech(text);
           if (
             !duplicate &&
-            !metadata?.incomplete &&
             !this.playback.isDiscardedUnheard() &&
             this.outputEnabled &&
             !this.policy.handlesAgentConsult &&
@@ -398,7 +397,7 @@ export class DiscordRealtimeSpeakerSession {
         this.bridge = null;
         this.realtimeProviderId = undefined;
       };
-      this.recording.finish();
+      this.recording.finish(disposition === "detach");
       dispose();
       return undefined;
     };

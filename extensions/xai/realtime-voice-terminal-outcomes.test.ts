@@ -11,6 +11,7 @@ import { type WebSocket, WebSocketServer } from "ws";
 import { buildXaiRealtimeVoiceProvider } from "./realtime-voice-provider.js";
 
 type CaptureRealtimeOutcomeOptions = {
+  onIncompleteTranscript?: (text: string) => void;
   closeOnToolCall?: boolean;
   completeQueuedResponse?: boolean;
   queuedUserMessage?: string;
@@ -61,6 +62,9 @@ async function captureRealtimeOutcome(
   const port = (wss.address() as AddressInfo).port;
   const bridge = buildXaiRealtimeVoiceProvider().createBridge({
     providerConfig: { apiKey: "fixture-value", baseUrl: `http://127.0.0.1:${port}/v1` },
+    ...(options.onIncompleteTranscript
+      ? { onIncompleteTranscript: options.onIncompleteTranscript }
+      : {}),
     onAudio() {},
     onClearAudio() {},
     onError: (error) => errors.push(error.message),
@@ -268,3 +272,16 @@ it.each([
     expect(actual.callbackOrder.slice(-2)).toEqual(["outcome", "terminal"]);
   }
 });
+
+it.each(["failed", "incomplete"])(
+  "separates unfinished assistant text on %s for opted-in recorders",
+  async (status) => {
+    const fragments: string[] = [];
+    const result = await captureRealtimeOutcome(
+      terminal(status, { output: [assistantAudio("Unfinished")] }),
+      { onIncompleteTranscript: (text) => fragments.push(text) },
+    );
+    expect(result.transcripts).toEqual([]);
+    expect(fragments).toEqual(["Unfinished"]);
+  },
+);

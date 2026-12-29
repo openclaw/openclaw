@@ -122,6 +122,7 @@ export class DiscordRealtimeRecording {
   private readonly unsettled = new Set<number>();
   private inputSequence = 0;
   private draining = false;
+  private detached = false;
   private readonly registeredWith = new Set<RecordingDrains>();
   private drained: ReturnType<typeof createDeferred<void>> | undefined;
   private responding?: { input?: DiscordRealtimeRecordingInput; speech?: RetainedSpeech };
@@ -328,9 +329,15 @@ export class DiscordRealtimeRecording {
     return this.drained.promise;
   };
 
-  finish(): void {
+  finish(detached = false): void {
     if (!this.draining) {
       this.keep((row) => !row.reply || row.capture.isCurrent());
+    }
+    if (detached && !this.draining) {
+      // Stop and leave can still drain this queue through the recording owner.
+      this.detached = true;
+      void this.publish();
+      return;
     }
     void this.drain();
   }
@@ -373,7 +380,7 @@ export class DiscordRealtimeRecording {
         return;
       }
       this.rows.shift();
-      const current = row.capture.isCurrent() && this.params.isCurrent();
+      const current = row.capture.isCurrent() && (this.detached || this.params.isCurrent());
       if ((!this.draining && !current) || (row.input && !row.input.replyCapture)) {
         row.saved.resolve(false);
         continue;

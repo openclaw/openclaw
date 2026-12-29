@@ -44,7 +44,7 @@ describe("Google Live transcript finality", () => {
   it("marks assistant finals that the model cut off before audio or a close flushed", async () => {
     const onTranscript = vi.fn();
     const bridge = buildGoogleRealtimeVoiceProvider().createBridge({
-      reportIncompleteTranscripts: true,
+      onIncompleteTranscript: (text) => onTranscript("assistant", text, true, { incomplete: true }),
       providerConfig: { apiKey: "test-key" },
       audioFormat: REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
       onAudio: vi.fn(),

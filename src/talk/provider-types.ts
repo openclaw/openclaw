@@ -180,13 +180,13 @@ export type RealtimeVoiceBridgeCallbacks = {
   getPlaybackState?: () => readonly RealtimeVoicePlaybackItem[];
   onClearAudio: (reason?: RealtimeVoiceAudioClearReason) => void;
   onMark?: (markName: string, acknowledge?: () => void) => void;
-  /** Report buffered text flushed without a complete reply. */
-  reportIncompleteTranscripts?: boolean;
+  /** Receive unfinished assistant text instead of a final transcript. */
+  onIncompleteTranscript?: (text: string) => void;
   onTranscript?: (
     role: RealtimeVoiceRole,
     text: string,
     isFinal: boolean,
-    metadata?: { textMode?: "snapshot"; incomplete?: true },
+    metadata?: { textMode: "snapshot" },
   ) => void;
   handleDelegationInput?: (
     text: string,

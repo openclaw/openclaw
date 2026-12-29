@@ -75,12 +75,12 @@ defineDiscordVoiceTests((harness) => {
   it("leaves out an incomplete final and records the next reply once", async () => {
     const { f, batch, provider, rows } = await askWithPendingBatch();
     provider.onTranscript?.("assistant", "Thursday", false);
-    provider.onTranscript?.("assistant", "Thursday", true, { incomplete: true });
+    provider.onIncompleteTranscript?.("Thursday");
     provider.onTranscript?.("assistant", "In the main room.", true);
     batch.resolve();
     await f.entry.processingQueue;
     lastRealtimeBridge().session.close.mockImplementationOnce(async () => {
-      provider.onTranscript?.("assistant", "Bring the", true, { incomplete: true });
+      provider.onIncompleteTranscript?.("Bring the");
     });
     await f.manager.leave({ guildId: "g1" });
     await vi.waitFor(() =>
@@ -265,6 +265,35 @@ defineDiscordVoiceTests((harness) => {
     expect(f.sink.mock.calls.map(([row]) => row.text)).not.toContain("Later answer.");
   });
 
+  it("keeps a pending question ahead of its answer across voice detachment", async () => {
+    resolveConfiguredRealtimeVoiceProviderMock.mockImplementation((params) => ({
+      provider: { id: "openai" },
+      capabilities: { supportsActivationNameGating: true, voices: ["marin", "cedar"] },
+      providerConfig: {
+        model: "gpt-realtime-2",
+        voice: "marin",
+        ...params?.providerConfigOverrides,
+      },
+    }));
+    const { f, batch, provider, rows } = await askWithPendingBatch();
+    try {
+      provider.onTranscript?.("assistant", "Thursday at two.", true);
+      const selection = registerRealtimeVoiceSelectionMock.mock.calls.at(-1)![0];
+      await selection.changeVoice("cedar", { assertCurrent: () => {} });
+      expect(lastRealtimeBridgeParams()).not.toBe(provider);
+      expect(rows()).toEqual([]);
+    } finally {
+      batch.resolve();
+      await f.entry.processingQueue;
+    }
+    await vi.waitFor(() =>
+      expect(rows()).toEqual([
+        ["Owner", "When is the review?"],
+        ["Assistant", "Thursday at two."],
+      ]),
+    );
+  });
+
   async function askThenChangeVoice(
     beforeChange: (setup: {
       f: Awaited<ReturnType<typeof fixture>>;
@@ -377,6 +406,51 @@ defineDiscordVoiceTests((harness) => {
     replacement.onTranscript?.("assistant", "Thursday at two.", true);
     await stopTranscripts();
     expect(nextSink).not.toHaveBeenCalled();
+    expect(replies()).toEqual([]);
+  });
+
+  it("does not give a pending consult to a new recording before voice transfer", async () => {
+    const answer = createDeferred<{ payloads: Array<{ text: string }> }>();
+    agentCommandMock.mockReturnValueOnce(answer.promise);
+    const nextSink = vi.fn();
+    let consult: Promise<unknown> | undefined;
+    let before = 0;
+    const { replies } = await askThenChangeVoice(async ({ f, provider }) => {
+      consult = Promise.resolve(
+        provider.onToolCall?.(
+          {
+            itemId: "first-item",
+            callId: "first-call",
+            name: "openclaw_agent_consult",
+            args: { question: "When is the review?" },
+          },
+          lastRealtimeBridge().session,
+        ),
+      );
+      await vi.waitFor(() => expect(agentCommandMock).toHaveBeenCalled());
+      await startTranscripts(f.manager, nextSink, "notes-2");
+      transcribeAudioFileMock.mockResolvedValue({ text: "Second meeting question" });
+      const previous = f.streams.get(OWNER);
+      const receiving = f.begin(OWNER);
+      await vi.waitFor(() => expect(f.streams.get(OWNER)).not.toBe(previous));
+      f.streams.get(OWNER)!.end(Buffer.alloc(96000, 2));
+      await receiving;
+      await f.entry.processingQueue;
+      await vi.waitFor(() => expect(nextSink).toHaveBeenCalled());
+      before = harness.createRealtimeVoiceBridgeSessionMock.mock.calls.length;
+    });
+    answer.resolve({ payloads: [{ text: "Thursday at two." }] });
+    await consult;
+    const connections = harness.createRealtimeVoiceBridgeSessionMock.mock.calls
+      .slice(before)
+      .map((_, i) => harness.realtimeBridgeAt(before + i));
+    const targets = connections.filter((c) =>
+      sentUserMessages(c.session).some((text) => text.includes("Thursday at two.")),
+    );
+    expect(targets).toHaveLength(1);
+    targets[0]!.bridgeParams.onTranscript?.("assistant", "Thursday at two.", true);
+    await stopTranscripts();
+    expect(nextSink.mock.calls.map(([row]) => row.text)).toEqual(["Second meeting question"]);
     expect(replies()).toEqual([]);
   });
 

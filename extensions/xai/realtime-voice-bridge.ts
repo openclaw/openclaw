@@ -490,7 +490,10 @@ export class XaiRealtimeVoiceBridge
                     : "",
               )
               .join("");
-            this.flushAssistantTranscript(terminalTranscript);
+            this.flushAssistantTranscript(
+              terminalTranscript,
+              outcome.status === "failed" || outcome.status === "incomplete",
+            );
           }
           if (this.outputResponse) {
             this.outputResponse.ended = true;
@@ -626,13 +629,17 @@ export class XaiRealtimeVoiceBridge
     this.config.onTranscript?.("assistant", delta, false);
   }
 
-  private flushAssistantTranscript(finalTranscript?: string): void {
+  private flushAssistantTranscript(finalTranscript?: string, incomplete = false): void {
     if (this.assistantTranscriptFinalized) {
       return;
     }
     const transcript = finalTranscript || this.assistantTranscriptBuffer;
     if (transcript) {
-      this.config.onTranscript?.("assistant", transcript, true);
+      if (incomplete && this.config.onIncompleteTranscript) {
+        this.config.onIncompleteTranscript(transcript);
+      } else {
+        this.config.onTranscript?.("assistant", transcript, true);
+      }
       this.assistantTranscriptFinalized = true;
     }
     this.assistantTranscriptBuffer = "";
