@@ -133,11 +133,40 @@ it.each(["work", "default"])(
         initialChannel: "whatsapp",
       });
 
+      expect(prompter.note).toHaveBeenCalledWith(
+        `openclaw --profile ${profile} channels status --probe`,
+        "Check the connection",
+      );
       expect(prompter.outro).toHaveBeenCalledWith(
-        `Channel settings saved. To check that they connect, run openclaw --profile ${profile} channels status --probe.`,
+        "Channel settings saved. Run the command above to check that they connect.",
       );
     } finally {
       vi.unstubAllEnvs();
     }
   },
 );
+
+it("sends remote-mode terminal setup to the Gateway host for the connection check", async () => {
+  const prompter = createWizardPrompter({ confirm: vi.fn(async () => true) });
+
+  await runChannelsAddWizardFlow({
+    writeSnapshot: {
+      snapshot: createTestConfigSnapshot({
+        gateway: { mode: "remote", remote: { url: "wss://gateway.example.test" } },
+      }),
+      writeOptions: {},
+    },
+    agentId: "main",
+    runtime,
+    prompter,
+    initialChannel: "whatsapp",
+  });
+
+  expect(prompter.note).toHaveBeenCalledWith(
+    "openclaw channels status --probe",
+    "Check on the Gateway host",
+  );
+  expect(prompter.outro).toHaveBeenCalledWith(
+    "Channel settings saved on this computer. This CLI uses a remote Gateway, which reads its own settings, so set up the channel on the Gateway host and run the check there.",
+  );
+});

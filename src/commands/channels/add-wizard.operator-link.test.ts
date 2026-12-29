@@ -66,7 +66,11 @@ it("links the operator account to the administrator only after config commits", 
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     const ada = ensureProfileForEmail("ada@example.test");
     await runFlow(ada.id);
-    expect(events).toEqual(["config committed", "note: Linked discord:100000000000000001 to Ada."]);
+    expect(events).toEqual([
+      "config committed",
+      "note: Linked discord:100000000000000001 to Ada.",
+      "note: openclaw channels status --probe",
+    ]);
     expect(resolveUserChannelIdentity(identity)?.profileId).toBe(ada.id);
   });
 });
@@ -80,6 +84,7 @@ it("reports, and keeps, a link owned by another person", async () => {
     expect(events).toEqual([
       "config committed",
       "note: discord:100000000000000001 is already linked to another profile. Unlink it from that profile first.",
+      "note: openclaw channels status --probe",
     ]);
     expect(resolveUserChannelIdentity(identity)?.profileId).toBe(grace.id);
   });

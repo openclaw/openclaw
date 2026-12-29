@@ -381,8 +381,15 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
     })),
   );
   if (!clientHosted) {
+    const remote = nextConfig.gateway?.mode === "remote";
+    await prompter.note(
+      formatRecoveryCommand("openclaw channels status --probe"),
+      remote ? "Check on the Gateway host" : "Check the connection",
+    );
     await prompter.outro(
-      `Channel settings saved. To check that they connect, run ${formatRecoveryCommand("openclaw channels status --probe")}.`,
+      remote
+        ? "Channel settings saved on this computer. This CLI uses a remote Gateway, which reads its own settings, so set up the channel on the Gateway host and run the check there."
+        : "Channel settings saved. Run the command above to check that they connect.",
     );
   }
 }
