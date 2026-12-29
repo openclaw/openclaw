@@ -10,7 +10,6 @@ import { observeState } from "../lib/reactive/observe-state.ts";
 import "./modal-dialog.tsx";
 import { LazyWizardStepControls } from "./lazy-wizard-step-controls.tsx";
 import { SettingsSection } from "./solid/settings-ui.tsx";
-import "../styles/computer-control.css";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -84,7 +83,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
       .join(", ");
   let skip: HTMLButtonElement | undefined;
   const controls = () => (
-    <div class="computer-control" id="computer-control">
+    <div class="computer-control stack" id="computer-control">
       <Show when={!current()?.step?.title && (desktop()?.hostName ?? current()?.hostName)}>
         {(host) => <strong>{t("connection.computer.host", { host: host() })}</strong>}
       </Show>
@@ -157,8 +156,21 @@ export function ComputerControl(props: { onContinue?: () => void }) {
           </>
         )}
       </Show>
-      <Show when={!running() && !current()?.reading && !current()?.desktop}>
-        <p role="alert">{t("connection.computer.result.readFailed")}</p>
+      <Show when={!running() && !desktop()}>
+        <div class="state-stack">
+          <p role="alert" aria-hidden={current()?.reading || current()?.desktop ? "true" : "false"}>
+            {t("connection.computer.result.readFailed")}
+          </p>
+          <Show when={current()?.reading || current()?.desktop}>
+            <p role="status">
+              {t(
+                current()?.reading
+                  ? "connection.computer.working"
+                  : "connection.computer.availability.unknown",
+              )}
+            </p>
+          </Show>
+        </div>
       </Show>
       <Show when={message()}>
         {(key) => <p role="status">{t(`connection.computer.result.${key()}`)}</p>}
@@ -186,7 +198,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
           );
         }}
       </Show>
-      <Show when={current()?.reading || (current()?.busy && !current()?.step)}>
+      <Show when={(desktop() && current()?.reading) || (current()?.busy && !current()?.step)}>
         <p role="status">{t("connection.computer.working")}</p>
       </Show>
     </div>
@@ -200,7 +212,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
             <Show when={props.onContinue || (saved() && message())}>
               <button
                 type="button"
-                class="btn"
+                class={["btn", { "computer-control-skip": Boolean(props.onContinue) }]}
                 ref={(el) => (skip = el)}
                 onClick={() => {
                   if (props.onContinue) {
@@ -221,7 +233,7 @@ export function ComputerControl(props: { onContinue?: () => void }) {
               when={
                 (!props.onContinue && !saved()) ||
                 (saved() && message() !== "saved") ||
-                (current() && !current()?.reading && !desktop())
+                (current() && !desktop() && (saved() || !current()?.reading))
               }
             >
               <button
@@ -273,8 +285,10 @@ export function ComputerControl(props: { onContinue?: () => void }) {
       fallback={
         <Show when={loaded()}>
           <SettingsSection title={t("connection.computer.title")}>
-            {controls()}
-            <div class="computer-control__actions">{buttons()}</div>
+            <div class="settings-row settings-row--stacked settings-row--actions">
+              {controls()}
+              <div class="settings-row__control">{buttons()}</div>
+            </div>
           </SettingsSection>
         </Show>
       }

@@ -1,13 +1,12 @@
 .computer-control {
-  display: grid;
-  gap: 8px;
+  gap: var(--space-2);
   overflow-wrap: anywhere;
 }
 .computer-control-offer .computer-control {
   min-block-size: min(17rem, 45dvh);
   align-content: start;
 }
-.computer-control-offer .oc-dialog__footer > .btn:first-child {
+.computer-control-skip {
   margin-inline-end: auto;
 }
 .computer-control p {
@@ -16,13 +15,4 @@
 }
 .computer-control [role="alert"] {
   color: var(--danger);
-}
-.settings-group > .computer-control {
-  padding: 16px 16px 0;
-}
-.computer-control__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 16px;
 }

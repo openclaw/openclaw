@@ -1,3 +1,5 @@
+@import "./computer-control.css";
+
 :root {
   --settings-control-height: 32px;
   --segmented-surface: color-mix(in srgb, var(--bg) 80%, var(--bg-elevated) 20%);
