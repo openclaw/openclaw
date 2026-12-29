@@ -359,16 +359,24 @@ describe("skills library CLI", () => {
     ).toEqual(bytes);
   });
 
-  const done = { uploadId: "u1", offset: 2, maxChunkBytes: 4 };
+  const start = { uploadId: "u1", offset: 0, maxChunkBytes: 4 };
+  const done = { ...start, offset: 2 };
   it.each([
     [null, null, 1, "did not open the upload"],
-    [{ uploadId: " ", offset: 0, maxChunkBytes: 4 }, null, 1, "did not open the upload"],
-    [{ uploadId: "u1" }, null, 1, "did not open the upload"],
-    [{ uploadId: "u1", offset: 0, maxChunkBytes: 0 }, null, 1, "did not open the upload"],
-    [{ uploadId: "u1", offset: 3, maxChunkBytes: 4 }, null, 1, "did not open the upload"],
-    [{ uploadId: "u1", offset: 0, maxChunkBytes: 4 }, null, 2, "acknowledgement did not match"],
+    [{ ...start, uploadId: " " }, null, 1, "did not open the upload"],
+    [{ ...start, offset: undefined }, null, 1, "did not open the upload"],
+    [{ ...start, maxChunkBytes: 0 }, null, 1, "did not open the upload"],
+    [{ ...start, offset: 3 }, null, 1, "did not open the upload"],
+    [start, null, 2, "acknowledgement did not match"],
     [done, null, 2, "did not confirm publication"],
-    [done, { state: "published", entry: {} }, 2, "did not confirm publication"],
+    [done, { ...receipt, entry: {} }, 2, "did not confirm publication"],
+    [done, { ...receipt, sessionActivation: undefined }, 2, "did not confirm publication"],
+    [
+      done,
+      { ...receipt, entry: { skillId, slug: "checklist", revision, ownerLabel: "Alice" } },
+      2,
+      "did not confirm publication",
+    ],
     [done, { ...receipt, state: "failed" }, 2, "did not confirm publication"],
     [done, { ...receipt, target: "workspace" }, 2, "did not confirm publication"],
   ])("stops ZIP import after invalid reply %j -> %j", async (begin, second, calls, message) => {

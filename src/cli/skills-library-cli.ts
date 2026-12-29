@@ -44,9 +44,17 @@ const isUploadReceipt = (v: unknown): v is SkillsLibraryReceipt =>
   isRecord(v.entry) &&
   (v.state === "published" || v.state === "unchanged" || v.state === "removed") &&
   (v.target === "personal" || v.target === "team") &&
-  [v.entry.slug, v.entry.skillId, v.entry.revision].every(hasNonEmptyString) &&
-  typeof v.entry.ownerLabel === "string" &&
-  typeof v.nextAction === "string";
+  v.sessionActivation === "new-sessions" &&
+  typeof v.nextAction === "string" &&
+  [v.entry.skillId, v.entry.slug, v.entry.name, v.entry.revision].every(hasNonEmptyString) &&
+  [v.entry.description, v.entry.ownerLabel, v.entry.authorProfileId].every(
+    (s) => typeof s === "string",
+  ) &&
+  (v.entry.ownerProfileId === null || typeof v.entry.ownerProfileId === "string") &&
+  [v.entry.shared, v.entry.enabled, v.entry.removed, v.entry.canEdit].every(
+    (b) => typeof b === "boolean",
+  ) &&
+  [v.entry.createdAt, v.entry.updatedAt].every((n) => typeof n === "number" && Number.isFinite(n));
 
 function receiptText(receipt: SkillsLibraryReceipt): string {
   return `${receipt.state}: ${sanitizeTerminalText(receipt.entry.slug)} (${receipt.target}, owner ${sanitizeTerminalText(receipt.entry.ownerLabel)})\nSkill ID: ${sanitizeTerminalText(receipt.entry.skillId)}\nRevision: ${sanitizeTerminalText(receipt.entry.revision)}\n${receipt.nextAction}\n`;
