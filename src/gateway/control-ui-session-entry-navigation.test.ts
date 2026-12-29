@@ -10,6 +10,7 @@ function navigationWorker(basePath = "", proxySessionEntry = true) {
   const listeners = new Map<string, (event: unknown) => void>();
   const document = new Response("public conversation");
   const fetch = vi.fn<typeof globalThis.fetch>();
+  const skipWaiting = vi.fn();
   const source = workerSource.replace(
     "const OFFLINE_BOOT = null;",
     `const OFFLINE_BOOT = ${JSON.stringify({
@@ -30,6 +31,7 @@ function navigationWorker(basePath = "", proxySessionEntry = true) {
       location: { href: `${scope}sw.js${proxySessionEntry ? "?session-entry=1" : ""}` },
       registration: { scope },
       navigator: { onLine: true },
+      skipWaiting,
       addEventListener: (name: string, listener: (event: unknown) => void) =>
         listeners.set(name, listener),
     },
@@ -37,6 +39,13 @@ function navigationWorker(basePath = "", proxySessionEntry = true) {
   return {
     fetch,
     document,
+    skipWaiting,
+    async install(addRoutes?: (rule: unknown) => Promise<void>) {
+      const pending: unknown[] = [];
+      const waitUntil = (work: unknown) => pending.push(work);
+      listeners.get("install")!({ waitUntil, addRoutes });
+      await Promise.all(pending);
+    },
     navigate(path: string) {
       let response: Promise<Response> | undefined;
       listeners.get("fetch")!({
@@ -120,6 +129,34 @@ describe("operator browser chat document navigation", () => {
       });
     },
   );
+
+  it.each([
+    { basePath: "/control", proxySessionEntry: true, routes: 1 },
+    { basePath: "", proxySessionEntry: false, routes: 0 },
+  ])(
+    "stops the browser's own chat page request only with the protected entry ($proxySessionEntry)",
+    async ({ basePath, proxySessionEntry, routes }) => {
+      const worker = navigationWorker(basePath, proxySessionEntry);
+      const addRoutes = vi.fn(async () => {});
+      await worker.install(addRoutes);
+      expect(addRoutes).toHaveBeenCalledTimes(routes);
+      if (routes) {
+        expect(addRoutes).toHaveBeenCalledWith({
+          condition: { requestMode: "navigate", urlPattern: { pathname: "/control/chat/*" } },
+          source: "fetch-event",
+        });
+      }
+    },
+  );
+
+  it("installs when the browser has no routes or refuses the rule", async () => {
+    const worker = navigationWorker();
+    await worker.install();
+    await worker.install(async () => {
+      throw new TypeError("unsupported rule");
+    });
+    expect(worker.skipWaiting).toHaveBeenCalledTimes(2);
+  });
 
   it("keeps an agent-selector reload on the protected session entry", async () => {
     const worker = navigationWorker();

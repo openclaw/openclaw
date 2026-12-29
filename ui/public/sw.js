@@ -11,6 +11,7 @@ const OFFLINE_BOOT = null;
 const NAVIGATION_TIMEOUT_MS = 10_000;
 const NATIVE_AUTH_PARAM = "openclaw_http_auth";
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}${OFFLINE_BOOT ? `-${OFFLINE_BOOT.id}` : ""}`;
+const SESSION_ENTRY = new URL(self.location.href).searchParams.get("session-entry") === "1";
 const SCOPE_URL = new URL(self.registration.scope);
 const SCOPE_PATH = SCOPE_URL.pathname.endsWith("/") ? SCOPE_URL.pathname : `${SCOPE_URL.pathname}/`;
 
@@ -374,6 +375,16 @@ async function precacheOfflineShell(signal) {
 }
 
 self.addEventListener("install", (event) => {
+  if (SESSION_ENTRY) {
+    event.waitUntil(
+      event
+        .addRoutes?.({
+          condition: { requestMode: "navigate", urlPattern: { pathname: `${SCOPE_PATH}chat/*` } },
+          source: "fetch-event",
+        })
+        .catch(() => {}),
+    );
+  }
   event.waitUntil(prepareOfflineShell().then(() => self.skipWaiting()));
 });
 
@@ -526,7 +537,7 @@ self.addEventListener("fetch", (event) => {
     const navigationKeys = url.searchParams.getAll("__openclawSessionKey");
     const composerFocus = url.searchParams.getAll("__openclawComposerFocus");
     const sessionEntry =
-      new URL(self.location.href).searchParams.get("session-entry") === "1" &&
+      SESSION_ENTRY &&
       pathname.startsWith("/chat/") &&
       pathname !== "/chat/" &&
       navigationKeys.length <= 1 &&
