@@ -165,6 +165,8 @@ it.for([
             "progress/cover progress/extra.png",
             "progress/cover",
             "progress/extra.png",
+            "retained/First Album/photo.png",
+            "injected/extra.png",
           ].map((file) => path.join(worktree, file))
         : [absoluteImage, path.join(worktree, relativeImage), siblingImage];
       for (const file of files) {
@@ -274,6 +276,7 @@ it.for([
           'MEDIA:"private/cover private/detail.png"',
           'MEDIA:"first/cover" last/detail.png',
           "MEDIA:progress/cover progress/extra.png",
+          'MEDIA:"retained/First Album/photo.png"',
           "After",
         ].join("\n")
       : fileLink
@@ -309,8 +312,10 @@ it.for([
                     const first = asOptionalRecord(message.content[0]);
                     if (first?.type === "text" && typeof first.text === "string") {
                       first.text = hookBoundaries
-                        ? first.text.replace("art/cover ", "").replaceAll('"', "") +
-                          "\nMEDIA:hook/added.png"
+                        ? first.text
+                            .replace("art/cover ", "")
+                            .replace("Album/photo.png", "Album/photo.png injected/extra.png")
+                            .replaceAll('"', "") + "\nMEDIA:hook/added.png"
                         : first.text + "\nMEDIA:https://media.example.test/hook-added";
                     }
                   }
@@ -484,6 +489,7 @@ it.for([
             "last/detail.png",
             "progress/cover",
             "progress/extra.png",
+            "retained/First Album/photo.png",
           ]);
           expect(blocks.filter((block) => block?.type !== "toolCall")).toEqual([
             textBlock("Before"),
@@ -493,6 +499,8 @@ it.for([
             outgoingImage(),
             outgoingImage(),
             outgoingImage(),
+            outgoingImage(),
+            textBlock("MEDIA:injected/extra.png"),
             textBlock("After"),
             textBlock("MEDIA:hook/added.png"),
           ]);

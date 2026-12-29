@@ -11,6 +11,7 @@ import type { ReplyToMode } from "../config/types.base.js";
 import type { AgentAssistantSourceReceipt } from "../infra/agent-events.types.js";
 import { hasReplyPayloadContent } from "../interactive/payload.js";
 import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
+import type { RelativeMediaSplit } from "../media/parse-output.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ReplyPayload, ReplyPayloadTtsSupplement } from "../shared/reply-payload.types.js";
 import type { CommandOwnerAssertion } from "./command-owner-authority.js";
@@ -270,7 +271,7 @@ export type ReplyPayloadMetadata = {
   ttsExplicit?: true;
   ttsTextFallback?: true;
   assistantTranscriptMediaUrls?: string[];
-  relativeMediaSplits?: ReadonlyMap<string, readonly string[]>;
+  relativeMediaSplits?: ReadonlyMap<string, RelativeMediaSplit>;
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
   imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
   replyMediaSelectionChanged?: true;

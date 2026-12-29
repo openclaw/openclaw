@@ -131,7 +131,7 @@ type PreparedReplyMediaSource = {
 
 export type PreparedReplyMedia = readonly {
   source: string;
-  outcome: PreparedReplyMediaSource | { failure: ReplyMediaFailure };
+  outcome: PreparedReplyMediaSource | { failure: ReplyMediaFailure; notFile?: boolean };
 }[];
 
 type ReplyMediaSourcePreparationParams = {
@@ -470,7 +470,12 @@ export function createReplyMediaSourcePreparer(
             MAX_FAILURE_LABEL_LENGTH,
           );
         }
-        prepared.push({ source, outcome: { failure } });
+        const notFile =
+          (error instanceof FsSafeError ||
+            error instanceof LocalMediaAccessError ||
+            error instanceof SaveMediaSourceError) &&
+          error.code === "not-file";
+        prepared.push({ source, outcome: notFile ? { failure, notFile } : { failure } });
         logVerbose(`dropping blocked reply media: reason=${failure.code}`);
       }
     }
@@ -555,8 +560,12 @@ export function createReplyMediaSourcePreparer(
   };
 }
 
-function isMissingMedia(outcome: PreparedReplyMedia[number]["outcome"] | undefined) {
-  return outcome && "failure" in outcome && outcome.failure.code === "file-not-found";
+function canTryJoinedPath(outcome: PreparedReplyMedia[number]["outcome"] | undefined) {
+  return (
+    outcome &&
+    "failure" in outcome &&
+    (outcome.failure.code === "file-not-found" || outcome.notFile)
+  );
 }
 
 export async function prepareReplyPayloadMedia(
@@ -565,35 +574,47 @@ export async function prepareReplyPayloadMedia(
 ): Promise<PreparedReplyMedia> {
   const sources = new Set<string>();
   const groups = new Map<string, readonly string[]>();
+  const longerPaths = new Map<string, readonly string[]>();
   for (const payload of payloads) {
     const splits = getReplyPayloadMetadata(payload)?.relativeMediaSplits;
     for (const source of resolveSendableOutboundReplyParts(payload).mediaUrls) {
-      const parts = splits?.get(source);
-      if (!parts) {
+      const split = splits?.get(source);
+      if (!split) {
         sources.add(source);
         continue;
       }
-      groups.set(source, parts);
+      const { parts, prefix } = split;
+      if (prefix) {
+        groups.set(prefix, parts.slice(0, -1));
+        longerPaths.set(source, [...parts, prefix]);
+      } else {
+        groups.set(source, parts);
+      }
       for (const part of parts) {
         sources.add(part);
       }
     }
   }
-  const prepared = await prepare([...sources]);
-  if (!groups.size) {
-    return prepared;
-  }
-  const missing = new Set(
-    prepared.filter(({ outcome }) => isMissingMedia(outcome)).map(({ source }) => source),
-  );
-  // Preserve even a partially readable list. Never retry a denied read under a different name.
-  const alternatives: string[] = [];
-  for (const [source, parts] of groups) {
-    if (!sources.has(source) && parts.every((part) => missing.has(part))) {
-      alternatives.push(source);
+  const prepared = [...(await prepare([...sources]))];
+  for (const candidates of [groups, longerPaths]) {
+    if (!candidates.size) {
+      continue;
+    }
+    const missing = new Set(
+      prepared.filter(({ outcome }) => canTryJoinedPath(outcome)).map(({ source }) => source),
+    );
+    const alternatives: string[] = [];
+    for (const [source, parts] of candidates) {
+      if (!sources.has(source) && parts.every((part) => missing.has(part))) {
+        alternatives.push(source);
+        sources.add(source);
+      }
+    }
+    if (alternatives.length) {
+      prepared.push(...(await prepare(alternatives)));
     }
   }
-  return alternatives.length ? [...prepared, ...(await prepare(alternatives))] : prepared;
+  return prepared;
 }
 
 export function applyPreparedReplyMedia(
@@ -616,15 +637,20 @@ export function applyPreparedReplyMedia(
   const failureSources = new Map(getReplyPayloadMetadata(payload)?.assistantMediaFailureSources);
   const mediaEntries = collectReplyMediaEntries(payload, mediaList).flatMap((entry) => {
     const { url, attachment } = entry;
-    const parts = splits?.get(url);
-    // An explicit path in another payload can have its own successful result.
-    if (
-      !parts ||
-      (bySource.has(url) && parts.every((part) => isMissingMedia(bySource.get(part))))
-    ) {
+    const split = splits?.get(url);
+    if (!split) {
       return [{ url, attachment, original: url }];
     }
-    return parts
+    const { parts, prefix } = split;
+    const missing = (part: string) => canTryJoinedPath(bySource.get(part));
+    const references =
+      prefix && bySource.has(prefix) && parts.slice(0, -1).every(missing)
+        ? [prefix, ...parts.slice(-1)]
+        : parts;
+    if (bySource.has(url) && (!prefix || references[0] === prefix) && references.every(missing)) {
+      return [{ url, attachment, original: url }];
+    }
+    return references
       .filter((part) => bySource.has(part))
       .map((part) => ({ url: part, attachment, original: url }));
   });

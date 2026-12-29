@@ -4,12 +4,16 @@ import {
   parseInlineDirectives,
   stripInlineDirectiveTagsForDelivery,
 } from "../../utils/directive-tags.js";
-import { appendReplyMediaFailures, type ReplyMediaFailure } from "../reply-payload.js";
+import {
+  appendReplyMediaFailures,
+  type ReplyMediaFailure,
+  type ReplyPayloadMetadata,
+} from "../reply-payload.js";
 
 export type ReplyDirectiveParseResult = {
   text: string;
   mediaUrls?: string[];
-  relativeMediaSplits?: ReadonlyMap<string, readonly string[]>;
+  relativeMediaSplits?: ReplyPayloadMetadata["relativeMediaSplits"];
   mediaFailures?: ReplyMediaFailure[];
   replyToId?: string;
   replyToCurrent?: boolean;

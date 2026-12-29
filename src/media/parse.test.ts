@@ -461,7 +461,7 @@ describe("splitMediaFromOutput", () => {
         { mediaUrls: [source] },
         { relativeMedia: "prepare" },
       );
-      expect(result.relativeMediaSplits?.get(source)).toEqual(parts);
+      expect(result.relativeMediaSplits?.get(source)?.parts).toEqual(parts);
       expectParsedMediaOutputCase(
         input,
         { mediaUrls: parts },
@@ -473,8 +473,33 @@ describe("splitMediaFromOutput", () => {
     },
   );
 
+  it.each([true, false])("preserves a quoted file and its list (quoted first: %s)", (first) => {
+    const parts = ["art/cover", "other/detail.png"];
+    const file = parts.join(" ");
+    const lines = [`MEDIA:${file}`, `MEDIA:"${file}"`];
+    const mediaUrls = first ? [file, ...parts] : [...parts, file];
+    const result = expectParsedMediaOutputCase(
+      (first ? lines.toReversed() : lines).join("\n"),
+      { mediaUrls },
+      { relativeMedia: "prepare" },
+    );
+    expect(result.segments).toEqual(mediaUrls.map((url) => ({ type: "media", url })));
+    expect(result.relativeMediaSplits).toBeUndefined();
+  });
+
+  it("keeps identical unquoted directives eligible for workspace resolution", () => {
+    const source = "art/cover other/detail.png";
+    const result = expectParsedMediaOutputCase(
+      `MEDIA:${source}\nMEDIA:${source}`,
+      { mediaUrls: [source, source] },
+      { relativeMedia: "prepare" },
+    );
+    expect(result.relativeMediaSplits?.get(source)?.parts).toEqual(source.split(" "));
+  });
+
   it.each([
     "reports/Sample Folder/Sample Report.pdf",
+    "reports/Quarterly Finance/2026.pdf Draft/summary.pdf",
     "reports/Quarterly reports/summary.pdf",
     "reports/Quarterly Finance/2026.final Draft/summary.pdf",
     "My Reports/January Summary.pdf",
@@ -634,10 +659,6 @@ describe("splitMediaFromOutput", () => {
     [
       "MEDIA:media/First Album/one.png media/Second Album/two.png",
       ["media/First Album/one.png", "media/Second Album/two.png"],
-    ],
-    [
-      "MEDIA:reports/Quarterly Finance/2026.final Draft/summary.pdf art/next.png",
-      ["reports/Quarterly Finance/2026.final Draft/summary.pdf", "art/next.png"],
     ],
     [
       "MEDIA:media\\First  Album\\one.png https://example.com/two.png",

@@ -339,6 +339,16 @@ it.each([
   },
 );
 
+it("retains both saved paths when one is also a prefix of the other", () => {
+  const prefix = "reports/Quarterly Finance/2026.pdf";
+  const report = `${prefix} Draft/summary.pdf`;
+  const source = assistant({
+    openclawDelivery: { mediaUrls: [report, prefix] },
+    content: [text(`Ready\nMEDIA:${report}\nMEDIA:"${prefix}"`)],
+  });
+  expect(payloadFor(source)?.message).toMatchObject({ content: [text("Ready")] });
+});
+
 it("keeps saved files separate from a following report with spaces in history", () => {
   const mediaUrls = [
     "art/cover.draft",

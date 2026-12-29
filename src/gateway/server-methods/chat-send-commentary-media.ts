@@ -86,8 +86,11 @@ export function createAssistantCommentaryMediaCustody(
       authored.relativeMediaSplits &&
       readAssistantTextBlocksForPhase(message, "commentary").length > 0
     ) {
-      for (const parts of authored.relativeMediaSplits.values()) {
+      for (const { parts, prefix } of authored.relativeMediaSplits.values()) {
         urls.push(...parts);
+        if (prefix) {
+          urls.push(prefix);
+        }
       }
     }
     const prepared = recordAssistantManagedMediaUrls(message, urls);
@@ -163,9 +166,22 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       }
       const parsed = splitMediaFromOutput(block.text, { relativeMedia: "prepare" });
       for (const url of parsed.mediaUrls ?? []) {
-        const parts = parsed.relativeMediaSplits?.get(url);
+        const split = parsed.relativeMediaSplits?.get(url);
         if (!authoredMedia.has(url)) {
-          for (const part of parts ?? []) {
+          const prefix = split?.prefix;
+          const parts = split?.parts ?? [];
+          const retainedPrefix = prefix && authoredMedia.has(prefix);
+          if (retainedPrefix) {
+            const payload = { mediaUrls: [prefix] };
+            const fragments = parts.slice(0, -1);
+            if (fragments.every((part) => authoredMedia.has(part))) {
+              applyReplyMediaDirectives(payload, {
+                relativeMediaSplits: new Map([[prefix, { parts: fragments }]]),
+              });
+            }
+            sources.set(prefix, payload);
+          }
+          for (const part of retainedPrefix ? parts.slice(-1) : parts) {
             if (authoredMedia.has(part)) {
               sources.set(part, { mediaUrls: [part] });
             }
@@ -173,8 +189,12 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
           continue;
         }
         const payload = { mediaUrls: [trySafeFileURLToPath(url) ?? url] };
-        if (parts?.every((part) => authoredMedia.has(part))) {
-          applyReplyMediaDirectives(payload, { relativeMediaSplits: new Map([[url, parts]]) });
+        if (
+          split &&
+          (!split.prefix || authoredMedia.has(split.prefix)) &&
+          split.parts.every((part) => authoredMedia.has(part))
+        ) {
+          applyReplyMediaDirectives(payload, { relativeMediaSplits: new Map([[url, split]]) });
         }
         sources.set(url, payload);
       }
@@ -293,8 +313,6 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                       blocks,
                     ]),
                   );
-                  // Only prepared keys have display blocks. Authored alternatives
-                  // may be individual references in the same unquoted directive.
                   const managedUrls = new Set(managedMedia.keys());
                   const displayContent: unknown[] = [];
                   for (const [index, raw] of originalContent.entries()) {

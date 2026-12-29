@@ -15,6 +15,7 @@ import { getGatewayLifecycleRuntime } from "../../../gateway/server-lifecycle-ru
 import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
 import { sendMessage as sendSubagentAnnounceMessage } from "../../../infra/outbound/message.js";
 import { normalizeOutboundReplyPayloadCore } from "../../../infra/outbound/reply-payload-normalize.js";
+import type { RelativeMediaSplit } from "../../../media/parse-output.js";
 import { splitMediaFromOutput } from "../../../media/parse.js";
 import {
   getCanonicalGatewayContextResolver,
@@ -209,7 +210,7 @@ function collectDirectCompletionContent(params: {
   ): DirectCompletionContent | undefined => {
     const textParts: string[] = [];
     const mediaUrls = new Set<string>();
-    const relativeMediaSplits = new Map<string, readonly string[]>();
+    const relativeMediaSplits = new Map<string, RelativeMediaSplit>();
     let audioAsVoice = false;
     for (const record of payloads) {
       if (!isRecord(record)) {

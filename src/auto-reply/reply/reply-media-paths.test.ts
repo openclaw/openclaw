@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as globals from "../../globals.js";
+import { FsSafeError } from "../../infra/fs-safe.js";
 import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
 import { HostReadMediaTypeError, LocalMediaAccessError } from "../../media/local-media-access.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
@@ -178,6 +179,83 @@ it.each([
   expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(parts.length + 1);
 });
 
+it.each([true, false])("stages the list and its quoted file (quoted first: %s)", async (first) => {
+  const lines = [`MEDIA:${ambiguousSource}`, `MEDIA:"${ambiguousSource}"`];
+  resolveOutboundAttachmentFromUrl.mockImplementation(async (source: string) => ({
+    path: path.join(
+      "/tmp/outbound-media",
+      source.endsWith(ambiguousSource) ? "whole.png" : path.basename(source),
+    ),
+    contentType: "image/png",
+  }));
+  const result = await stageReply({ text: (first ? lines.toReversed() : lines).join("\n") });
+  const parts = ["cover", "detail.png"];
+  const names = first ? ["whole.png", ...parts] : [...parts, "whole.png"];
+  expect(result.mediaUrls).toEqual(names.map((name) => path.join("/tmp/outbound-media", name)));
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(3);
+});
+
+const reportPrefix = "reports/Quarterly Finance/2026.pdf";
+const reportPath = `${reportPrefix} Draft/summary.pdf`;
+
+it("tries a path containing a recognized suffix only after the shorter list is absent", async () => {
+  provideWorkspaceFiles(reportPath);
+  const result = await stageReply({ text: `MEDIA:${reportPath}` });
+  expectMedia(result, path.join("/tmp/outbound-media", "summary.pdf"));
+  expectOutboundAttachmentCall(3, path.join("/tmp/agent-workspace", reportPrefix));
+  expectOutboundAttachmentCall(4, path.join("/tmp/agent-workspace", reportPath));
+  expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toBeUndefined();
+});
+
+it.each([
+  [reportPrefix, "Draft/summary.pdf"],
+  ["reports/Quarterly Finance/2026.final Draft/summary.pdf", "art/next.png"],
+])("keeps a readable spaced file %s before another attachment", async (first, second) => {
+  const source = `${first} ${second}`;
+  provideWorkspaceFiles(first, second, source);
+  const result = await stageReply({ text: `MEDIA:${source}` });
+  expect(result.mediaUrls).toEqual(
+    [first, second].map((file) => path.join("/tmp/outbound-media", path.basename(file))),
+  );
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(source.split(" ").length + 1);
+});
+
+it("keeps the spaced first file as a candidate when the whole line is also quoted", () => {
+  const second = "Draft/summary.pdf";
+  const parsed = parseReplyDirectives(`MEDIA:${reportPath}\nMEDIA:"${reportPath}"`);
+  expect(parsed.mediaUrls).toEqual([reportPrefix, second, reportPath]);
+  expect(parsed.relativeMediaSplits?.get(reportPrefix)?.parts).toEqual(reportPrefix.split(" "));
+});
+
+it("does not read the longer path after an access denial on the shorter one", async () => {
+  resolveOutboundAttachmentFromUrl
+    .mockRejectedValueOnce(missingSource)
+    .mockRejectedValueOnce(missingSource)
+    .mockRejectedValueOnce(missingSource)
+    .mockRejectedValueOnce(new LocalMediaAccessError("path-not-allowed", "denied"));
+  const result = await stageReply({ text: `MEDIA:${reportPath}` });
+  expectNoMedia(result);
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(4);
+  expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toMatchObject([
+    { code: "delivery-failed" },
+    { code: "file-not-found" },
+  ]);
+});
+
+it.each([
+  new FsSafeError("not-file", "directory"),
+  new LocalMediaAccessError("not-file", "directory"),
+])("stages a spaced report when a fragment is a directory (%#)", async (error) => {
+  const source = "reports/Quarterly Finance/summary.pdf";
+  provideWorkspaceFiles(source);
+  resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(error);
+  const result = await stageReply({ text: `MEDIA:${source}` });
+  expectMedia(result, path.join("/tmp/outbound-media", "summary.pdf"));
+  expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toBeUndefined();
+  expectOutboundAttachmentCall(0, path.join("/tmp/agent-workspace", "reports/Quarterly"));
+  expectOutboundAttachmentCall(2, path.join("/tmp/agent-workspace", source));
+});
+
 it("stages a report with a spaced filename when its two path fragments are absent", async () => {
   const source = "reports/Sample Folder/Sample Report.pdf";
   provideWorkspaceFiles(source);
@@ -285,15 +363,19 @@ it("keeps a readable attachment and reports its missing sibling without substitu
   expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(2);
 });
 
-it("does not try a joined path when one of the original files was blocked", async () => {
+it.each([
+  [blockedSource, "unsupported-format"],
+  [new LocalMediaAccessError("path-not-allowed", "denied"), "delivery-failed"],
+  [new FsSafeError("symlink", "blocked link"), "delivery-failed"],
+])("does not try a joined path after a blocked read (%#)", async (error, code) => {
   resolveOutboundAttachmentFromUrl
     .mockRejectedValueOnce(missingSource)
-    .mockRejectedValueOnce(blockedSource);
+    .mockRejectedValueOnce(error);
   const result = await stageReply({ text: `MEDIA:${ambiguousSource}` });
   expectNoMedia(result);
   expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toMatchObject([
     { code: "file-not-found" },
-    { code: "unsupported-format" },
+    { code },
   ]);
   expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(2);
 });

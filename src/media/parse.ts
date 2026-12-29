@@ -63,19 +63,15 @@ export function splitMediaFromOutput(
     relativeMedia?: "prepare" | "preserve-list";
     onAudioDirective?: () => void;
   } = {},
-): ReturnType<typeof splitMediaOutput> & { relativeMediaSplits?: ReadonlyMap<string, string[]> } {
+): ReturnType<typeof splitMediaOutput> {
   const extractMarkdownImages =
     options.markdownImageAllowlist !== undefined || options.extractMarkdownImages === true;
   const extractFileLinks = options.extractMediaDirectives !== false;
-  let relativeMediaSplits: Map<string, string[]> | undefined;
-  const result = splitMediaOutput(
+  return splitMediaOutput(
     raw,
     {
       ...options,
       isMediaFile: (source) => Boolean(mimeTypeFromFilePath(source)),
-      onRelativeMediaGroup: (source, parts) => {
-        (relativeMediaSplits ??= new Map()).set(source, parts);
-      },
       extractAudioDirectives:
         options.extractAudioDirectives === false ? false : parseInlineDirectives,
     },
@@ -96,5 +92,4 @@ export function splitMediaFromOutput(
         }, options)
       : undefined,
   );
-  return relativeMediaSplits ? { ...result, relativeMediaSplits } : result;
 }

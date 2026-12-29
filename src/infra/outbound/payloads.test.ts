@@ -49,7 +49,7 @@ describe("outbound payloads", () => {
     const mediaUrl = "art/cover other/detail.png";
     const payload = setReplyPayloadMetadata(
       { text: `Ready\nMEDIA:${mediaUrl}`, mediaUrl },
-      { relativeMediaSplits: new Map([[mediaUrl, ["art/cover", "other/detail.png"]]]) },
+      { relativeMediaSplits: new Map([[mediaUrl, { parts: ["art/cover", "other/detail.png"] }]]) },
     );
     expect(mirror(payload)).toEqual({ text: "Ready", mediaUrls: [mediaUrl] });
   });
