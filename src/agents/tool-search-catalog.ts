@@ -706,6 +706,9 @@ export function applyToolCatalogCompaction(
       : [],
   );
   const catalogRef = params.catalogRef;
+  if (catalogRef) {
+    catalogRef.reservedNativeNames = undefined;
+  }
   if (controlToolNames.size === 0 || !catalogRef) {
     return {
       tools: params.enabled
@@ -738,6 +741,7 @@ export function applyToolCatalogCompaction(
     catalogsTool,
     isVisibleCatalogTool: params.isVisibleCatalogTool,
   });
+  let reservedNativeNames: Set<string> | undefined;
   const canDispatch =
     controlToolNames.has(TOOL_CALL_RAW_TOOL_NAME) &&
     tools.some(
@@ -775,15 +779,20 @@ export function applyToolCatalogCompaction(
         (promoted !== undefined &&
           promoted.has(tool.name) &&
           isDirectVisibleCatalogTool(tool, promoted));
+      const pinned =
+        catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
+        !controlToolNames.has(tool.name) &&
+        (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name));
+      const directClient =
+        pinned &&
+        shadowedByClient(tool) &&
+        (params.selection?.mode !== "tools" || !selected({ source: "client", name: tool.name }));
+      if (directClient && !canDispatch) {
+        (reservedNativeNames ??= new Set()).add(normalizeToolPolicyName(tool.name));
+      }
       const directVisible =
         (defaultDirect && !catalogRef.hasSessionToolListing) ||
-        (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
-          (!canDispatch ||
-            !shadowedByClient(tool) ||
-            (params.selection?.mode === "tools" &&
-              selected({ source: "client", name: tool.name }))) &&
-          !controlToolNames.has(tool.name) &&
-          (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name)));
+        (pinned && (!directClient || !canDispatch));
       const entry = toCatalogEntry(tool);
       if (entry.source !== "client" && toolHookContext) {
         entry.tool = bindHook(tool, Boolean(getAgentToolAvailabilityBinding(tool)));
@@ -803,6 +812,7 @@ export function applyToolCatalogCompaction(
     }
     visible.push(tool);
   }
+  catalogRef.reservedNativeNames = reservedNativeNames;
   const catalogReused = registerToolSearchCatalog({
     catalogRef,
     entries: catalog,
