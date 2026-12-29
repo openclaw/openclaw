@@ -23,9 +23,11 @@ are outside the search catalog. Embedded chats keep their saved tool list.
 Copilot rebuilds tool registrations when resuming a native session, so an
 upgrade can also make these definitions available in an existing chat.
 
-If a direct client function conflicts with a saved Knowledge tool and
-`dispatch_action` is unavailable, OpenClaw rejects the name conflict before
-execution. Rename or remove the client function and retry.
+In embedded Tool Search chats with only `exclude` set, a direct client
+function can conflict with a saved routine Knowledge tool. If the native tool
+has no `dispatch_action` route, OpenClaw rejects the conflict before execution.
+Rename or remove the client function and retry. This exception does not apply
+to `include` rules.
 
 ## Agent response shapes
 
