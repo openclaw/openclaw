@@ -34,6 +34,7 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
   const name = named
     ? t("chat.systemNotice.automationName", { name: label })
     : t("chat.systemNotice.automation");
+  const deliveryFailure = details.find((line) => line === "The failure alert couldn't be sent.");
   if (outcome.startsWith("couldn’t complete these checks:")) {
     return failure(
       t("chat.systemNotice.automationIncomplete", { name }),
@@ -54,9 +55,10 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
     outcome.startsWith("finished, but OpenClaw couldn’t deliver the result.") ||
     outcome === "delivery failed"
   ) {
+    const description = t("chat.systemNotice.noDelivery");
     return failure(
       t("chat.systemNotice.deliveryFailed", { name }),
-      t("chat.systemNotice.noDelivery"),
+      deliveryFailure ? `${description} ${deliveryFailure}` : description,
     );
   }
   if (outcome.startsWith("did not start:")) {
@@ -83,6 +85,9 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
     guidance.add(t("chat.systemNotice.modelSignIn"));
   }
   for (const line of details) {
+    if (line === deliveryFailure) {
+      continue;
+    }
     if (/^(?:Cause|Last error|Skip reason|Run started):/u.test(line)) {
       continue;
     }
@@ -100,7 +105,8 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
       guidance.add(line);
     }
   }
-  return failure(title, [...guidance].join(" ") || t("chat.systemNotice.reviewAutomation"));
+  const description = [...guidance].join(" ") || t("chat.systemNotice.reviewAutomation");
+  return failure(title, deliveryFailure ? `${description} ${deliveryFailure}` : description);
 }
 
 function skippedFileNames(text: string) {
