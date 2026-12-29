@@ -1,10 +1,11 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import type { CronJobConfigRevisionConflictError } from "../../cron/config-revision.js";
+import { CronJobConfigRevisionConflictError } from "../../cron/config-revision.js";
+import type { CronJobsStoreChangedError } from "../../cron/store/save-error.js";
 import type { RespondFn } from "./types.js";
 
 export function respondCronJobConfigRevisionConflict(
   respond: RespondFn,
-  error: CronJobConfigRevisionConflictError,
+  error: CronJobConfigRevisionConflictError | CronJobsStoreChangedError,
 ): void {
   respond(
     false,
@@ -15,8 +16,12 @@ export function respondCronJobConfigRevisionConflict(
       {
         details: {
           code: "CRON_JOB_CHANGED",
-          expectedConfigRevision: error.expectedConfigRevision,
-          actualConfigRevision: error.actualConfigRevision,
+          ...(error instanceof CronJobConfigRevisionConflictError
+            ? {
+                expectedConfigRevision: error.expectedConfigRevision,
+                actualConfigRevision: error.actualConfigRevision,
+              }
+            : {}),
         },
       },
     ),

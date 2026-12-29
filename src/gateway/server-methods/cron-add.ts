@@ -12,11 +12,13 @@ import {
   resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
 } from "../../cron/agent-id.js";
+import { CronJobConfigRevisionConflictError } from "../../cron/config-revision.js";
 import { assertValidCronCreateDelivery } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryPreview } from "../../cron/delivery-preview.js";
 import type { CronDeliveryChannelRead } from "../../cron/delivery-target-validation.js";
 import { cronAddResultReadView } from "../../cron/job-read-view.js";
 import { readPluginCommandCreation } from "../../cron/plugin-command-creation.js";
+import { CronJobsStoreChangedError } from "../../cron/store/save-error.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
 import { cronCreateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
@@ -51,6 +53,7 @@ import {
   respondInvalidCronParams,
   respondRefusedCronAgent,
 } from "./cron-job-access.js";
+import { respondCronJobConfigRevisionConflict } from "./cron-revision-error.js";
 import { withCronStreamExecApproval } from "./cron-stream-approval.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler, RespondFn } from "./types.js";
@@ -372,6 +375,13 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
           retryable: false,
         }),
       );
+      return;
+    }
+    if (
+      err instanceof CronJobConfigRevisionConflictError ||
+      err instanceof CronJobsStoreChangedError
+    ) {
+      respondCronJobConfigRevisionConflict(respond, err);
       return;
     }
     if (
