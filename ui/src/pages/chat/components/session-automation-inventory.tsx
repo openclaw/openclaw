@@ -403,14 +403,7 @@ export function createSessionAutomationInventory(
             }
           });
           const unsubscribeEvents = source.subscribeEvents((event) => {
-            const sessionLifecycle =
-              event.event === "sessions.changed" &&
-              isRecord(event.payload) &&
-              ["delete", "reset"].includes(String(event.payload.reason));
-            if (
-              current() &&
-              (event.event === "cron" || isCronInventoryInvalidation(event) || sessionLifecycle)
-            ) {
+            if (current() && (event.event === "cron" || isCronInventoryInvalidation(event))) {
               if (event.event === "sessions.changed" && isRecord(event.payload)) {
                 const { sessionKey: changedKey, reason, agentId } = event.payload;
                 if (reason !== "profile-identity" && typeof changedKey === "string" && changedKey) {

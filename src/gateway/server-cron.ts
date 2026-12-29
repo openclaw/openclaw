@@ -84,10 +84,7 @@ import {
   createGatewayCronFailureRepair,
 } from "./server-cron-notifications.js";
 import { toCronBroadcastEvent, toPluginCronChangedEvent } from "./server-cron-plugin-job.js";
-import {
-  createGatewayCronPublisher,
-  publishCronVisibilityTargetChanges,
-} from "./server-cron-publication.js";
+import { createGatewayCronPublisher } from "./server-cron-publication.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
@@ -834,21 +831,6 @@ export function buildGatewayCronService(params: {
     return stopPromise;
   };
   const automationSource = createSessionAutomationSource(cron, cronEnabled);
-  let stopVisibilityTargetPublication: (() => void) | undefined;
-  const publishVisibilityTargetChanges = () => {
-    stopVisibilityTargetPublication ??= publishCronVisibilityTargetChanges({
-      broadcast: params.broadcast,
-      getJobs: () => cron.getLoadedJobs(),
-      getDefaultAgentId: () => cron.getDefaultAgentId(),
-    });
-  };
-  const listPage = cron.listPage.bind(cron);
-  cron.listPage = (...args) => {
-    if (!stopped) {
-      publishVisibilityTargetChanges();
-    }
-    return listPage(...args);
-  };
   const stopCron = cron.stop.bind(cron);
   let stopped = false;
   let started = false;
@@ -884,8 +866,6 @@ export function buildGatewayCronService(params: {
       });
     } finally {
       unregisterSessionAutomationSource(automationSource);
-      stopVisibilityTargetPublication?.();
-      stopVisibilityTargetPublication = undefined;
     }
   };
   cron.stop = () => stopCronLifecycle();
@@ -984,7 +964,6 @@ export function buildGatewayCronService(params: {
       return await startPromise;
     }
     stopped = false;
-    publishVisibilityTargetChanges();
     startPromise = startCronLifecycle();
     try {
       await startPromise;

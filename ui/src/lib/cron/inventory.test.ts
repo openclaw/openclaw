@@ -432,20 +432,21 @@ it("retires cached visibility when the connection's profile access changes", asy
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-it("keeps the inventory when unrelated sessions are deleted or reset", async () => {
+it("renews once per session delete, ignoring the keyless list notice that follows it", async () => {
   vi.useFakeTimers();
   const { client, request } = fixture();
   await readCronInventory(client, query);
-  for (const reason of ["delete", "reset"]) {
-    receiveCronInventoryEvent(
-      client,
-      gatewayEventFrame("sessions.changed", { sessionKey: "agent:main:subagent:done", reason }),
-    );
-    receiveCronInventoryEvent(client, gatewayEventFrame("sessions.changed", { reason }));
-  }
+  receiveCronInventoryEvent(client, gatewayEventFrame("sessions.changed", { reason: "delete" }));
   await vi.advanceTimersByTimeAsync(50);
   await readCronInventory(client, query);
   expect(request).toHaveBeenCalledTimes(1);
+  receiveCronInventoryEvent(
+    client,
+    gatewayEventFrame("sessions.changed", { sessionKey: "agent:main:done", reason: "delete" }),
+  );
+  await vi.advanceTimersByTimeAsync(50);
+  await readCronInventory(client, query);
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 it("rechecks presentation after the debounce and catches up when shown", async () => {

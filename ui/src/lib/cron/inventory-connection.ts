@@ -59,7 +59,10 @@ export function isCronInventoryInvalidation(event: GatewayEventFrame): boolean {
     event.event === "config.changed" ||
     (event.event === "sessions.changed" &&
       isRecord(event.payload) &&
-      ["sharing", "profile-identity"].includes(String(event.payload.reason)))
+      (["sharing", "profile-identity"].includes(String(event.payload.reason)) ||
+        (["delete", "reset"].includes(String(event.payload.reason)) &&
+          typeof event.payload.sessionKey === "string" &&
+          event.payload.sessionKey !== "")))
   );
 }
 

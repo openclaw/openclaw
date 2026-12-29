@@ -99,10 +99,7 @@ export function createCronSessionVisibility(
   };
 }
 
-export function cronJobVisibilityTarget(
-  job: Pick<CronJob, "owner" | "sessionTarget" | "sessionKey" | "agentId"> | undefined,
-  defaultAgentId?: string,
-) {
+function cronJobVisibilityTarget(job: CronJob | undefined, defaultAgentId?: string) {
   if (!job) {
     return undefined;
   }
