@@ -812,6 +812,12 @@ it("blocks only reachable fixed signals in effective options alternatives and ov
       [],
       [1000],
     ],
+    [
+      "guarded-copy",
+      "const req=new Request(url,{signal:A}); fetch(new Request(req,ms==null ? {} : {signal:AbortSignal.timeout(ms)}))",
+      [],
+      [1000],
+    ],
     ["request-options", "fetch(new Request(url,flag ? {signal:A} : {signal:B}))", [1000, 5000], []],
     ["mapped", child + "spawn(cmd,paths.map(String),{signal:A,env:{signal:B}})", [1000], [5000]],
     ["parameter", child + "function run(argv){execFile(cmd,argv,{signal:A},done)}", [1000], []],
@@ -1037,6 +1043,26 @@ it("blocks only reachable fixed signals in effective options alternatives and ov
       [1000],
     ],
   );
+  for (const [api, prefix, call, key] of [
+    ["fetch", "", "fetch(url,", "signal"],
+    ["axios", 'import axios from "axios";', "axios.get(url,", "signal"],
+    ["execa", execa, "run(file,", "cancelSignal"],
+  ]) {
+    const configured = "AbortSignal.timeout(ms)";
+    for (const [name, options, blocks] of [
+      ["guarded-bag", `ms == null ? {${key}:A} : {${key}:${configured}}`, false],
+      ["guarded-field", `{${key}:cfg.timeoutMs != null ? ${configured} : A}`, false],
+      ["independent", `fast ? {${key}:A} : {${key}:${configured}}`, true],
+      ["wrong-setting", `{${key}:cfg.other == null ? A : ${configured}}`, true],
+    ] as const) {
+      cases.push([
+        `${api}-${name}`,
+        `${prefix}const ms=cfg.timeoutMs; const opts=${options}; ${call}opts);`,
+        blocks ? [1000] : [],
+        blocks ? [] : [1000],
+      ]);
+    }
+  }
   const findings: string[] = [],
     warnings: string[] = [];
   for (const [name, code, blocked, advisory] of cases) {
@@ -1276,6 +1302,30 @@ it("classifies inherited Axios deadlines by the field that actually reaches each
       }
     }
   }
+  for (const [owner, init] of [
+    ["default", "const client=axios;"],
+    ["created", "const client=axios.create();"],
+  ]) {
+    const set = "const d=client.defaults; d.timeout=5000; d.signal=AbortSignal.timeout(6000);";
+    const send = "export function send(){return client.get(url)}";
+    for (const [name, body, blocked] of [
+      ["declaration", set + send, [5000, 6000]],
+      ["arrow", set + "export const send=()=>client.get(url,{timeout:0});", [6000]],
+      ["override", set + "export function send(signal){return client.get(url,{signal})}", [5000]],
+      ["conditional", `if(flag){${set}}${send}`, []],
+      ["late", send + set, []],
+      ["hoisted", "send();" + set + send, []],
+      ["opaque", set + "configure(d);" + send, []],
+      ["shadowed", set + "export const send=(client)=>client.get(url);", []],
+    ] as const) {
+      fixture(`capture-${owner}-${name}`, init + body, blocked);
+    }
+  }
+  fixture(
+    "capture-forward-receiver",
+    "const d=client.defaults; d.timeout=5000; const client=axios.create(); export const send=()=>client.get(url);",
+    [],
+  );
   fixture("source-after", "axios.get(url);" + assign, []);
   fixture(
     "source-snapshot",

@@ -2170,25 +2170,17 @@ function fixedTimeouts(
     }
     return values;
   }
-  const inheritedChoices = new Map<ts.ConditionalExpression, Map<ts.Expression, boolean>>();
+  const guardedChoices = new Map<ts.ConditionalExpression, Map<ts.Expression, boolean>>();
   const choiceAmounts = new Map<ts.ConditionalExpression, Map<ts.Expression, boolean>>();
   function optionChoices(
     value: ts.Expression,
-    inherited = false,
+    sameSettingGuard = false,
   ): ReadonlyMap<ts.Expression, boolean> {
     const choice = boundValue(value);
-    if (
-      inherited &&
-      ts.isBinaryExpression(choice) &&
-      choice.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken &&
-      isSettingRead(choice.left)
-    ) {
-      return new Map([[choice.right, false]]);
-    }
     if (!ts.isConditionalExpression(choice)) {
       return new Map([[value, true]]);
     }
-    const cache = inherited ? inheritedChoices : choiceAmounts;
+    const cache = sameSettingGuard ? guardedChoices : choiceAmounts;
     const cached = cache.get(choice);
     if (cached) {
       return cached;
@@ -2203,10 +2195,10 @@ function fixedTimeouts(
       const other = branch === choice.whenTrue ? choice.whenFalse : choice.whenTrue;
       const independent =
         !branches.includes(other) ||
-        (inherited
+        (sameSettingGuard
           ? !suppliesSetting(choice.condition, branch === choice.whenTrue, [other])
           : independentChoice(choice.condition, other));
-      for (const [amount, blocking] of optionChoices(branch, inherited)) {
+      for (const [amount, blocking] of optionChoices(branch, sameSettingGuard)) {
         amounts.set(amount, amounts.get(amount) === true || (independent && blocking));
       }
     }
@@ -2666,11 +2658,12 @@ function fixedTimeouts(
   }
   function optionMember(
     expression: ts.Expression,
+    initialized = false,
     seen = new Set<ts.Expression>(),
   ): OptionMember | undefined {
     const node = unwrapExpression(expression);
     const direct =
-      importedMember(node) ??
+      importedMember(node, initialized) ??
       requestAlias(node) ??
       (ts.isPropertyAccessExpression(node) &&
       bunSpawn.test("bun." + node.name.text) &&
@@ -2683,20 +2676,20 @@ function fixedTimeouts(
     } else if (hasAxios && !seen.has(node)) {
       seen.add(node);
       if (ts.isIdentifier(node)) {
-        const { value } = reference(node);
+        const { value } = reference(node, true, initialized);
         if (value !== node) {
-          const alias = optionMember(value, seen);
+          const alias = optionMember(value, initialized, seen);
           return alias?.api.startsWith("axios.") ? alias : undefined;
         }
       }
       if (
         ts.isCallExpression(node) &&
-        optionMember(node.expression, seen)?.api === "axios.create"
+        optionMember(node.expression, initialized, seen)?.api === "axios.create"
       ) {
         member = { api: "axios.default", owner: node };
       } else {
-        const part = memberOrigin(node);
-        const receiver = part && optionMember(part.owner, seen);
+        const part = memberOrigin(node, initialized);
+        const receiver = part && optionMember(part.owner, initialized, seen);
         if (
           part &&
           receiver?.api === "axios.default" &&
@@ -2818,8 +2811,8 @@ function fixedTimeouts(
       globalPromise(node.expression)
     );
   }
-  function memberOrigin(expression: ts.Expression) {
-    const { value, binding } = reference(expression);
+  function memberOrigin(expression: ts.Expression, initialized = false) {
+    const { value, binding } = reference(expression, true, initialized);
     if (ts.isPropertyAccessExpression(value)) {
       return { name: value.name.text, owner: value.expression };
     }
@@ -3750,22 +3743,35 @@ function fixedTimeouts(
       ? member.name
       : undefined;
   }
+  function firstSignalUse(
+    seen: Map<ts.Expression, boolean>,
+    value: ts.Expression,
+    blocking: boolean,
+  ) {
+    const prior = seen.get(value);
+    if (prior === true || prior === blocking) {
+      return false;
+    }
+    seen.set(value, blocking);
+    return true;
+  }
   function consumeSignal(
     expression: ts.Expression,
     consumer: Consumer,
     blocking = true,
-    seen = new Set<ts.Expression>(),
+    seen = new Map<ts.Expression, boolean>(),
   ) {
-    for (const value of spreadResults(expression)) {
-      if (!value || typeof value !== "object" || !ts.isCallExpression(value) || seen.has(value)) {
-        continue;
-      }
-      seen.add(value);
-      const method = signalMethod(value.expression);
-      if (method === "timeout") {
-        acceptOption(value, consumer, blocking);
-      } else if (method === "any" && value.arguments[0]) {
-        consumeSignalList(value.arguments[0], consumer, blocking, seen);
+    for (const [part, independent] of optionChoices(expression, true)) {
+      for (const value of spreadResults(part)) {
+        if (!value || typeof value !== "object" || !ts.isCallExpression(value)) {
+          continue;
+        }
+        const method = signalMethod(value.expression);
+        if (method === "timeout") {
+          acceptOption(value, consumer, blocking && independent);
+        } else if (method === "any" && value.arguments[0]) {
+          consumeSignalList(value.arguments[0], consumer, blocking && independent, seen);
+        }
       }
     }
   }
@@ -3773,14 +3779,13 @@ function fixedTimeouts(
     input: ts.Expression,
     consumer: Consumer,
     blocking: boolean,
-    seen: Set<ts.Expression>,
+    seen: Map<ts.Expression, boolean>,
   ) {
     const value = unwrapExpression(input);
     for (const list of listArrays(value)) {
-      if (seen.has(list) || (value !== list && !unescaped(list))) {
+      if ((value !== list && !unescaped(list)) || !firstSignalUse(seen, list, blocking)) {
         continue;
       }
-      seen.add(list);
       for (const element of list.elements) {
         if (ts.isSpreadElement(element)) {
           consumeSignalList(element.expression, consumer, blocking, seen);
@@ -3798,7 +3803,12 @@ function fixedTimeouts(
       } else if (spreadResults(value).includes(undefined)) {
         for (const [part, blocking] of optionChoices(value, true)) {
           if (spreadResults(part).includes(undefined)) {
-            inherited = inherited === true || (independent && blocking);
+            const choice = boundValue(part);
+            const fallback =
+              ts.isBinaryExpression(choice) &&
+              choice.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken &&
+              isSettingRead(choice.left);
+            inherited = inherited === true || (independent && blocking && !fallback);
           }
         }
       }
@@ -3806,9 +3816,9 @@ function fixedTimeouts(
     return inherited;
   }
   function consumeSignals(claim: OptionClaim | undefined, consumer: Consumer, blocking = true) {
-    for (const value of claimValues(claim).keys()) {
+    for (const [value, independent] of claimValues(claim)) {
       if (value) {
-        consumeSignal(value, consumer, blocking);
+        consumeSignal(value, consumer, blocking && independent);
       }
     }
   }
@@ -3982,11 +3992,12 @@ function fixedTimeouts(
       uninterrupted(statement, declaration.end)
     );
   }
-  function consumeRequestInput(first: ts.Expression, consumer: Consumer) {
-    const consumedRequests = new Set<ts.NewExpression>();
-    const pending = [first];
+  function consumeRequestInput(first: ts.Expression, consumer: Consumer, inherited: boolean) {
+    const consumedRequests = new Map<ts.Expression, boolean>();
+    const pending: [ts.Expression, boolean][] = [[first, inherited]];
     while (pending.length) {
-      const { value } = reference(pending.pop()!, true, "request");
+      const [input, blocking] = pending.pop()!;
+      const { value } = reference(input, true, "request");
       if (ts.isIdentifier(value)) {
         continue;
       }
@@ -3995,14 +4006,13 @@ function fixedTimeouts(
           !part ||
           typeof part !== "object" ||
           !ts.isNewExpression(part) ||
-          consumedRequests.has(part) ||
+          !firstSignalUse(consumedRequests, part, blocking) ||
           requestFetch(part.expression) !== consumer.api ||
           !part.arguments?.[0] ||
           part.arguments.some(ts.isSpreadElement)
         ) {
           continue;
         }
-        consumedRequests.add(part);
         const claimed = new Map<string, OptionClaim>();
         if (part.arguments[1]) {
           collectOptions(part.arguments[1], claimed, new Set(), {
@@ -4012,9 +4022,10 @@ function fixedTimeouts(
           });
         }
         const signal = claimed.get("signal");
-        consumeSignals(signal, consumer);
-        if (inheritedField(signal) !== undefined) {
-          pending.push(part.arguments[0]);
+        consumeSignals(signal, consumer, blocking);
+        const inheritance = inheritedField(signal);
+        if (inheritance !== undefined) {
+          pending.push([part.arguments[0], blocking && inheritance]);
         }
       }
     }
@@ -4109,7 +4120,7 @@ function fixedTimeouts(
             const blocking = inheritedField(selected[0]?.claimed.get(key));
             if (blocking !== undefined) {
               if (fetch && node.arguments?.[0]) {
-                consumeRequestInput(node.arguments[0], consumer);
+                consumeRequestInput(node.arguments[0], consumer, blocking);
               } else if (axiosOwner) {
                 inheritedOptions.push({ owner: axiosOwner, key, consumer, blocking });
               }
@@ -4148,6 +4159,42 @@ function fixedTimeouts(
     }
   }
   collectRequestObjects(source);
+  function initializedDefaultsCapture(write: ts.Expression, scope: ts.Node, owner: ts.Node) {
+    if (
+      !ts.isBinaryExpression(write) ||
+      !ts.isExpressionStatement(write.parent) ||
+      write.parent.parent !== source ||
+      write.end > scope.pos ||
+      !uninterrupted(write, source.pos) ||
+      !(ts.isPropertyAccessExpression(write.left) || ts.isElementAccessExpression(write.left)) ||
+      optionMember(write.left.expression, true)?.owner !== owner
+    ) {
+      return false;
+    }
+    const statement = ts.isFunctionDeclaration(scope)
+      ? scope
+      : ts.isArrowFunction(scope) || ts.isFunctionExpression(scope)
+        ? directStatement(scope)
+        : undefined;
+    if (
+      statement?.parent !== source ||
+      (!ts.isVariableStatement(statement) && !ts.isFunctionDeclaration(statement)) ||
+      !statement.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
+    ) {
+      return false;
+    }
+    if (!ts.isFunctionDeclaration(scope) || !scope.name) {
+      return true;
+    }
+    const symbol = checker.getSymbolAtLocation(scope.name);
+    return (
+      symbol &&
+      checker.getReferencesToSymbolInFile(source.fileName, symbol).every((ref) => {
+        const use = ref.resolve();
+        return use === scope.name || (use && functionOwner(use) === source && use.pos >= write.end);
+      })
+    );
+  }
   function defaultsWriteAt(owner: ts.Node, key: string, read: ts.Node) {
     const history = defaultsWrites.get(owner)?.get(key);
     if (!history) {
@@ -4156,7 +4203,10 @@ function fixedTimeouts(
     const scope = functionOwner(read);
     let last: FieldWrite | undefined;
     for (const write of history) {
-      if (functionOwner(write.node) !== scope) {
+      if (
+        functionOwner(write.node) !== scope &&
+        !initializedDefaultsCapture(write.node, scope, owner)
+      ) {
         return { node: write.node };
       }
       if (write.node.end <= read.pos) {
