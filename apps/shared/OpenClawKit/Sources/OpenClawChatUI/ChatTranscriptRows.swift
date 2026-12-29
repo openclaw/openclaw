@@ -52,6 +52,11 @@ enum ChatTranscriptRow: Hashable, Identifiable {
             self.hookBoundary()?.summary ?? self.body
         }
 
+        var markdownStripsTransport: Bool {
+            if case .hook = self.kind { return false }
+            return true
+        }
+
         private func hookBoundary() -> (prefix: String, summary: String)? {
             guard self.rendersMarkdown, self.body.hasPrefix("Hook ") else { return nil }
             if let separator = self.body.range(of: "\n\n") {

@@ -12,10 +12,24 @@ final class ChatMarkdownPreparation {
         let text: String
         let isComplete: Bool
         let defaultDisclosureSummary: String
+        let stripsTransport: Bool
+
+        init(
+            text: String,
+            isComplete: Bool,
+            defaultDisclosureSummary: String,
+            stripsTransport: Bool = true)
+        {
+            self.text = text
+            self.isComplete = isComplete
+            self.defaultDisclosureSummary = defaultDisclosureSummary
+            self.stripsTransport = stripsTransport
+        }
 
         /// Swift String equality merges canonically equivalent spellings; copyable code keeps the bytes.
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.isComplete == rhs.isComplete && self.sameBytes(lhs.text, rhs.text) &&
+            lhs.isComplete == rhs.isComplete && lhs.stripsTransport == rhs.stripsTransport &&
+                self.sameBytes(lhs.text, rhs.text) &&
                 self.sameBytes(lhs.defaultDisclosureSummary, rhs.defaultDisclosureSummary)
         }
 
@@ -40,13 +54,21 @@ final class ChatMarkdownPreparation {
         text: String,
         isComplete: Bool,
         defaultDisclosureSummary: String,
+        stripsTransport: Bool = true,
         completed: ChatCompletedMarkdownCache? = nil) -> ChatMarkdownRenderSnapshot
     {
-        let input = Input(text: text, isComplete: isComplete, defaultDisclosureSummary: defaultDisclosureSummary)
+        let input = Input(
+            text: text,
+            isComplete: isComplete,
+            defaultDisclosureSummary: defaultDisclosureSummary,
+            stripsTransport: stripsTransport)
         if let prepared, prepared.input == input { return prepared.snapshot }
         func make() -> ChatMarkdownRenderSnapshot {
             ChatMarkdownRenderSnapshot(
-                text: text, isComplete: isComplete, defaultDisclosureSummary: defaultDisclosureSummary)
+                text: text,
+                isComplete: isComplete,
+                stripsTransport: stripsTransport,
+                defaultDisclosureSummary: defaultDisclosureSummary)
         }
         let snapshot = completed?.snapshot(for: input, create: make) ?? make()
         self.prepared = (input, snapshot)

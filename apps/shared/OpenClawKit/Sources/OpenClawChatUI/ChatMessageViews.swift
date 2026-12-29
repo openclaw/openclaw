@@ -59,7 +59,8 @@ struct ChatSystemNoticeRow: View {
                     context: .assistant,
                     variant: .compact,
                     typography: .response,
-                    textColor: OpenClawChatTheme.muted)
+                    textColor: OpenClawChatTheme.muted,
+                    stripsTransport: self.notice.markdownStripsTransport)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -121,7 +122,8 @@ struct ChatSystemNoticeRow: View {
                 context: .assistant,
                 variant: .compact,
                 typography: .response,
-                textColor: OpenClawChatTheme.muted)
+                textColor: OpenClawChatTheme.muted,
+                stripsTransport: self.notice.markdownStripsTransport)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 4)

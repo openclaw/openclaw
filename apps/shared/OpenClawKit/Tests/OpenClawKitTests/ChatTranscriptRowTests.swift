@@ -267,6 +267,47 @@ struct ChatTranscriptRowTests {
         })
     }
 
+    @Test @MainActor func `hook summary preserves a leading markdown link label`() throws {
+        let body = "Hook Deploy: East:\n\n[Slack incident](https://example.com/incident) opened\n"
+            + "- **Commit:** `abc123`"
+        let message = OpenClawChatMessage(
+            role: "user",
+            content: [OpenClawChatMessageContent(
+                type: "text",
+                text: body,
+                mimeType: nil,
+                fileName: nil,
+                content: nil)],
+            timestamp: 1,
+            provenance: OpenClawChatInputProvenance(
+                kind: "internal_system",
+                sourceTool: "hook_completion"))
+
+        guard case let .systemNotice(notice) = try #require(ChatTranscriptRow(message)) else {
+            Issue.record("Expected a hook system notice")
+            return
+        }
+        #expect(!notice.markdownStripsTransport)
+        #expect(notice.markdownPrefix == "Hook Deploy: East:")
+        let expected = "[Slack incident](https://example.com/incident) opened\n"
+            + "- **Commit:** `abc123`"
+        #expect(notice.markdownBody == expected)
+        let snapshot = ChatMarkdownRenderSnapshot(
+            text: notice.markdownBody,
+            isComplete: true,
+            stripsTransport: notice.markdownStripsTransport)
+        guard case let .prose(prose) = try #require(snapshot.blocks.first) else {
+            Issue.record("Expected the leading summary paragraph as prose")
+            return
+        }
+        let rendered = String(prose.attributed.characters)
+        #expect(rendered.contains("Slack incident"))
+        #expect(!rendered.contains("(https://example.com/incident)"))
+        #expect(prose.attributed.runs.contains { run in
+            run.link == URL(string: "https://example.com/incident")
+        })
+    }
+
     @Test func `hook wake stays plain text`() throws {
         let body = "Build **pending**"
         let message = OpenClawChatMessage(
