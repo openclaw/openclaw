@@ -174,6 +174,54 @@ describe("transcript projection", () => {
     expect(thread.container.textContent).not.toContain("Waiting for a message");
   });
 
+  it("keeps saying that a subagent runs after the reply has ended", async () => {
+    const props = threadProps("subagent-after-reply", undefined, [
+      { role: "user", content: "Have a helper compare prices.", timestamp: 1 },
+      { role: "assistant", content: "Started. I will report back.", timestamp: 2 },
+    ]);
+    const thread = drawThread(props);
+    const refresh = async (running: boolean) => {
+      props.selectedSession = {
+        key: props.sessionKey,
+        kind: "direct",
+        hasActiveRun: false,
+        hasActiveSubagentRun: running,
+        status: "done",
+      };
+      props.subagentSessionsHydrated = true;
+      props.subagentSessions = [
+        {
+          key: `${props.sessionKey}:subagent:prices`,
+          kind: "direct",
+          spawnedBy: props.sessionKey,
+          hasActiveRun: running,
+          status: running ? "running" : "done",
+        },
+      ];
+      thread.draw();
+      await thread.settle();
+    };
+    await refresh(true);
+    expect(thread.query('.chat-group--working [role="status"]')?.textContent).toBe(
+      "1 subagent running",
+    );
+    props.queue = [
+      {
+        id: "next",
+        text: "Any news?",
+        createdAt: 3,
+        sendRunId: "run-next",
+        sendState: "submitting",
+        sendSubmittedAtMs: 3,
+      },
+    ];
+    await refresh(true);
+    expect(thread.container.textContent?.match(/subagent running/g)).toHaveLength(1);
+    props.queue = [];
+    await refresh(false);
+    expect(thread.container.textContent).not.toContain("subagent running");
+  });
+
   it("parks hidden live text without projecting rows and catches up on return", async () => {
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     onTestFinished(() => visibility.mockRestore());

@@ -216,7 +216,7 @@ Choose **View → Inline command trail (this browser)** in the session menu to s
 
 ### Subagents and handoffs
 
-While sub-agents run, the working indicator shows how many, such as **3 subagents
+Until the last sub-agent finishes, the chat shows how many, such as **3 subagents
 running**. Select it to open the **Subagents** panel. Select a sub-agent's row under the
 reply to open its transcript.
 

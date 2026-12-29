@@ -113,13 +113,9 @@ export function projectChatTranscript(
   const expandedAssistantMessages = transcript.expandedAssistantMessages;
   const recovery = projectTranscriptRecovery(expandedAssistantMessages, actionProps);
   const subagents = projectSubagentStatus(actionProps, searchFiltering);
+  const parentIdle = !activeSession?.hasActiveRun && !props.runActive && !props.runWorking;
   const yieldWaitReasons =
-    activeSession &&
-    !activeSession.archived &&
-    !activeSession.hasActiveRun &&
-    !props.runActive &&
-    !props.runWorking &&
-    !searchFiltering
+    activeSession && !activeSession.archived && parentIdle && !searchFiltering
       ? activeSession.yieldWaitReasons
       : undefined;
   const chatItemsInput = {
@@ -578,6 +574,20 @@ export function projectChatTranscript(
       sessionKey: props.sessionKey,
       wait: subagents.wait,
       options: streamGroupOptions,
+    });
+  }
+  if (
+    subagents.running > 0 &&
+    parentIdle &&
+    !subagents.wait &&
+    !workingIndicator &&
+    !searchFiltering
+  ) {
+    appendContent("running-subagents", {
+      kind: "status",
+      reason: "subagents",
+      count: subagents.running,
+      onOpen: subagents.listed ? actions.onOpenSubagents : undefined,
     });
   }
   if (yieldWaitReasons?.includes("background-command")) {
