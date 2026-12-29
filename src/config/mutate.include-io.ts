@@ -93,12 +93,16 @@ export async function resolveExpectedRootBoundIncludeFile(params: {
       (error instanceof Error &&
         error.message.startsWith("Config include write path has no approved existing root:"))
     ) {
-      throw new ConfigMutationConflictError("included config target changed since last load");
+      throw new ConfigMutationConflictError("included config target changed since last load", {
+        retryable: false,
+      });
     }
     throw error;
   }
   if (path.normalize(target.absolutePath) !== path.normalize(params.expectedAbsolutePath)) {
-    throw new ConfigMutationConflictError("included config target changed since last load");
+    throw new ConfigMutationConflictError("included config target changed since last load", {
+      retryable: false,
+    });
   }
   return target;
 }
@@ -144,7 +148,9 @@ export async function assertIncludeGraphStillMatchesSnapshot(params: {
   )) {
     const expectedTarget = params.writeOptions?.includeFileTargetsForWrite?.[includePath];
     if (!expectedTarget) {
-      throw new ConfigMutationConflictError("included config target changed since last load");
+      throw new ConfigMutationConflictError("included config target changed since last load", {
+        retryable: false,
+      });
     }
     const target = await resolveExpectedRootBoundIncludeFile({
       configPath: params.snapshot.path,

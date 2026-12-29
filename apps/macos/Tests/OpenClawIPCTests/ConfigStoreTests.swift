@@ -223,9 +223,12 @@ struct ConfigStoreTests {
         }
     }
 
-    @Test(arguments: ["ConfigStoreTests", "GatewayEndpoint"])
-    func `unknown load failure cannot authorize local editing`(domain: String) async throws {
-        let failure = NSError(domain: domain, code: 1, userInfo: [
+    @Test(arguments: [
+        ("ConfigStoreTests", 1), ("GatewayEndpoint", 1),
+        (NSPOSIXErrorDomain, Int(POSIXErrorCode.EACCES.rawValue)),
+    ])
+    func `unknown load failure cannot authorize local editing`(domain: String, code: Int) async throws {
+        let failure = NSError(domain: domain, code: code, userInfo: [
             NSLocalizedDescriptionKey: "Request declined",
         ])
         let gateway = GatewayConnection(testEndpointProvider: { throw failure })
@@ -250,6 +253,21 @@ struct ConfigStoreTests {
             OpenClawConfigFile.saveDict(["browser": ["enabled": false]])
             let document = await ConfigStore.load(gateway: gateway)
             #expect((document.root["browser"] as? [String: Any])?["enabled"] as? Bool == false)
+        }
+    }
+
+    @Test(arguments: [POSIXErrorCode.ECONNRESET, POSIXErrorCode.ENOTCONN])
+    func `POSIX socket loss permits offline editing`(code: POSIXErrorCode) async throws {
+        let gateway = GatewayConnection(testEndpointProvider: {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code.rawValue))
+        })
+        try await self.withOverrides(mode: .local, .init()) {
+            OpenClawConfigFile.saveDict(["browser": ["enabled": false]])
+            var document = await ConfigStore.load(gateway: gateway)
+            #expect((document.root["browser"] as? [String: Any])?["enabled"] as? Bool == false)
+            document.root["browser"] = ["enabled": true]
+            try await ConfigStore.save(document)
+            #expect((OpenClawConfigFile.loadDict()["browser"] as? [String: Any])?["enabled"] as? Bool == true)
         }
     }
 

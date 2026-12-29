@@ -1,6 +1,12 @@
 // @vitest-environment node
 
+import fs from "node:fs/promises";
+import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import { writeRootBoundJsonFile } from "../../../../src/config/mutate.include-io.js";
+import { ConfigMutationConflictError } from "../../../../src/config/mutation-conflict.js";
+import { respondConfigMutationConflict } from "../../../../src/gateway/server-methods/config-write-snapshot.js";
+import { withTestDir } from "../../../../src/test-helpers/temp-dir.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
@@ -329,3 +335,73 @@ it("does not resubmit a secret after a terminal config conflict", async () => {
   );
   expect(patches).toBe(1);
 });
+
+it.each([true, false])(
+  "preserves the include destination across secret recovery (target changed: %s)",
+  async (targetChanged) => {
+    await withTestDir({ prefix: "config-secret-target-" }, async (dir) => {
+      const configPath = path.join(dir, "openclaw.json");
+      const original = path.join(dir, "original.json");
+      const replacement = path.join(dir, "replacement.json");
+      const includePath = path.join(dir, "include.json");
+      const before = JSON.stringify({ token: "existing" });
+      await fs.writeFile(original, before);
+      await fs.writeFile(replacement, before);
+      await fs.symlink(targetChanged ? replacement : original, includePath);
+      let patches = 0;
+      const { runtimeConfig } = await validationEditor(
+        async () => {
+          patches++;
+          if (patches > 1) {
+            await fs.writeFile(targetChanged ? replacement : original, "synthetic-replayed-secret");
+          }
+          try {
+            await writeRootBoundJsonFile({
+              env: {},
+              configPath,
+              includePath,
+              allowedRoots: [],
+              expectedTargetPath: original,
+              value: { token: "synthetic-token" },
+              expectedRaw: "stale contents",
+              includeGraph: { hashes: {}, targets: {} },
+              assertIncludeGraphForWrite: async () => undefined,
+              assertConfigPathForWrite: () => undefined,
+              assertOwnerForRollback: () => undefined,
+            });
+            throw new Error("Expected include conflict");
+          } catch (error) {
+            expect(error).toBeInstanceOf(ConfigMutationConflictError);
+            if (!(error instanceof ConfigMutationConflictError)) {
+              throw error;
+            }
+            let response: ConstructorParameters<typeof GatewayRequestError>[0] = {};
+            respondConfigMutationConflict((_ok, _payload, failure) => {
+              response = failure ?? {};
+            }, error);
+            return validationError(response);
+          }
+        },
+        undefined,
+        ["config.patch"],
+      );
+      const fields = configSecretFields({
+        runtimeConfig,
+        gateway: { connectionRevision: 1, snapshot: { phase: "connected" } },
+        router: {
+          getState: () => ({
+            location: { pathname: "/settings/advanced", search: "" },
+            matches: [],
+          }),
+          subscribe: () => () => undefined,
+        },
+      } as unknown as Parameters<typeof configSecretFields>[0]);
+      await fields.save(["gateway", "auth", "token"], "synthetic-token");
+      expect(patches).toBe(targetChanged ? 1 : 2);
+      expect(await fs.readFile(replacement, "utf8")).toBe(before);
+      expect(await fs.readFile(original, "utf8")).toBe(
+        targetChanged ? before : "synthetic-replayed-secret",
+      );
+    });
+  },
+);

@@ -422,7 +422,9 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
   const allowedRoots: readonly string[] = [];
   const expectedIncludeTarget = params.writeOptions?.includeFileTargetsForWrite?.[includePath];
   if (!expectedIncludeTarget) {
-    throw new ConfigMutationConflictError("included config target changed since last load");
+    throw new ConfigMutationConflictError("included config target changed since last load", {
+      retryable: false,
+    });
   }
   const assertConfigPathForWrite = params.writeOptions?.assertConfigPathForWrite;
   if (!assertConfigPathForWrite) {

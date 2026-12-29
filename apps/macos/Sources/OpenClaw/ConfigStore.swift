@@ -187,6 +187,10 @@ enum ConfigStore {
     private static func permitsLocalFallback(after error: Error) -> Bool {
         if error is GatewayRequestSocketLost || error is GatewayEndpointStore.LocalEndpointUnavailable { return true }
         let nativeError = error as NSError
+        if nativeError.domain == NSPOSIXErrorDomain {
+            return nativeError.code == Int(POSIXErrorCode.ECONNRESET.rawValue) ||
+                nativeError.code == Int(POSIXErrorCode.ENOTCONN.rawValue)
+        }
         if nativeError.domain == "Gateway", [4, 5, 7, 9, 10, 12].contains(nativeError.code) {
             return true
         }
