@@ -178,16 +178,45 @@ private func withRenewalIdentity(
 
 @Suite(.gatewayTLSStoreIsolated, .testWaitLimit)
 struct GatewayCertificateRenewalTests {
-    @Test(arguments: ["tailnet", "ssh"], ["current", "credentials", "endpoint", "retired-credentials"])
-    func `lease captures the successful authorized replacement transport`(
+    @Test(arguments: [
+        ("tailnet", "current"), ("tailnet", "credentials"), ("tailnet", "endpoint"),
+        ("tailnet", "retired-credentials"), ("ssh", "current"), ("ssh", "credentials"),
+        ("ssh", "endpoint"), ("ssh", "retired-credentials"),
+        ("ssh", "retired-tls-policy"), ("ssh", "retired-ssh-policy"),
+    ])
+    func `lease captures only the selected authorized replacement transport`(
         recovery: String, selection: String) async throws
     {
         try await withRenewalIdentity {
             let initialURL = try #require(URL(string: "ws://127.0.0.1:18789"))
             let recoveredURL = try #require(URL(string:
                 recovery == "tailnet" ? "ws://100.64.0.9:18789" : initialURL.absoluteString))
+            let source: @Sendable (String) -> GatewayEndpointStore.SourceSnapshot = { policy in
+                .init(
+                    routingGeneration: nil,
+                    mode: recovery == "ssh" ? .remote : .local,
+                    token: "synthetic-token",
+                    password: nil,
+                    deviceAuthGatewayID: nil,
+                    localPort: 18789,
+                    localHost: "127.0.0.1",
+                    scheme: "ws",
+                    bindMode: "loopback",
+                    remoteTransport: .ssh,
+                    directRemoteURL: nil,
+                    remoteTLSFingerprint: policy == "retired-tls-policy" ? String(repeating: "a", count: 64) : nil,
+                    sshRouteIdentity: .init(
+                        target: "operator@gateway.example",
+                        identity: "",
+                        hostKeyPolicy: policy == "retired-ssh-policy" ? "accept-new" : "strict",
+                        configuredRemotePort: nil,
+                        configuredRemoteURL: nil))
+            }
             let endpoint = LockIsolated(GatewayConnection.EndpointSnapshot(
-                config: (initialURL, "synthetic-token", nil), routeAuthority: 1, revision: 1))
+                config: (initialURL, "synthetic-token", nil),
+                routeAuthority: 1,
+                revision: 1,
+                sourceSelection: source("current")))
             let recovered = LockIsolated(false)
             let actions = LockIsolated<[String]>([])
             let methods = LockIsolated<[String]>([])
@@ -199,7 +228,8 @@ struct GatewayCertificateRenewalTests {
                         selection == "retired-credentials" ? "retired-token" : "synthetic-token",
                         nil),
                     routeAuthority: 2,
-                    revision: 2))
+                    revision: 2,
+                    sourceSelection: source(selection)))
             }
             let session = GatewayTestWebSocketSession(taskFactory: {
                 GatewayTestWebSocketTask(sendHook: { socket, message, _ in
@@ -214,7 +244,8 @@ struct GatewayCertificateRenewalTests {
                                 selection == "credentials" ? "superseding-token" : "synthetic-token",
                                 nil),
                             routeAuthority: 3,
-                            revision: 3))
+                            revision: 3,
+                            sourceSelection: source("current")))
                     }
                     socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id)))
                 }, receiveHook: { socket, index in
@@ -252,7 +283,7 @@ struct GatewayCertificateRenewalTests {
                     await #expect(throws: (any Error).self) { try await connection.acquireServerLease() }
                     #expect(await connection.captureServerLease() == nil)
                 }
-                #expect(methods.value == (selection == "retired-credentials" ? [] : ["health"]))
+                #expect(methods.value == (selection.hasPrefix("retired-") ? [] : ["health"]))
                 #expect(actions.value == (recovery == "tailnet"
                         ? ["activate-local", "tailnet"] : ["stop-ssh", "ensure-ssh"]))
                 await connection.shutdown()

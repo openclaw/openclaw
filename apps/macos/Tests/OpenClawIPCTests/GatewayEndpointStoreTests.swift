@@ -224,6 +224,7 @@ struct GatewayEndpointStoreTests {
         transport: AppState.RemoteTransport = .ssh,
         directURL: URL? = nil,
         tlsFingerprint: String? = nil,
+        sshHostKeyPolicy: String = "strict",
         deviceAuthGatewayID: String = "test-gateway-route",
         routingGeneration: UInt64? = nil) -> GatewayEndpointStore.SourceSnapshot
     {
@@ -244,7 +245,7 @@ struct GatewayEndpointStoreTests {
                 ? .init(
                     target: "user@gateway.example",
                     identity: "",
-                    hostKeyPolicy: "strict",
+                    hostKeyPolicy: sshHostKeyPolicy,
                     configuredRemotePort: nil,
                     configuredRemoteURL: nil)
                 : nil)
@@ -396,7 +397,7 @@ struct GatewayEndpointStoreTests {
 
     @MainActor
     @Test(arguments: ["password", "token"])
-    func unreadableRemoteReferenceBlocksOnlyOperatorSignIn(credential: String) async throws {
+    func `unreadable remote reference blocks only operator sign in`(credential: String) async throws {
         let path = TestIsolation.tempConfigPath()
         defer { try? FileManager.default.removeItem(atPath: path) }
         try await TestIsolation.withIsolatedState(env: [
@@ -1187,6 +1188,37 @@ extension GatewayEndpointStoreTests {
 
             #expect(fallback.config.url.host == "100.64.1.8")
             #expect(fallback.revision != loopback.revision)
+        }
+    }
+
+    @Test(arguments: ["tls", "ssh"])
+    func `published selection survives tunnel recreation but not policy replacement`(policy: String) async throws {
+        try await TestIsolation.withUserDefaultsValues([connectionModeKey: "unconfigured"]) {
+            let originalSource = self.source(mode: .remote, token: "same-token", transport: .ssh)
+            let sourceGate = GatewayEndpointSourceGate(originalSource)
+            let route = LockIsolated(RemoteTunnelManager.Route(localPort: 49218, generation: 7))
+            let store = self.makeStore(
+                sourceSnapshot: { await sourceGate.snapshot() },
+                remoteRouteIfRunning: { route.value })
+            let original = try await store.requireEndpoint()
+            route.setValue(.init(localPort: 49219, generation: 8))
+            let recreated = try await store.requireEndpoint()
+            let originalSelection = try #require(original.sourceSelection)
+            let recreatedSelection = try #require(recreated.sourceSelection)
+            #expect(original.routeAuthority != recreated.routeAuthority)
+            #expect(originalSelection.hasSameConnectionIdentity(as: recreatedSelection))
+
+            let replacementSource = self.source(
+                mode: .remote,
+                token: "same-token",
+                transport: .ssh,
+                tlsFingerprint: policy == "tls" ? String(repeating: "a", count: 64) : nil,
+                sshHostKeyPolicy: policy == "ssh" ? "accept-new" : "strict")
+            await sourceGate.update(replacementSource)
+            let replaced = try await store.requireEndpoint()
+            let replacedSelection = try #require(replaced.sourceSelection)
+            #expect(original.config.token == replaced.config.token)
+            #expect(!originalSelection.hasSameConnectionIdentity(as: replacedSelection))
         }
     }
 

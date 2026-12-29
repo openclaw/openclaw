@@ -883,7 +883,8 @@ actor GatewayEndpointStore {
             routeAuthority: routeAuthority,
             deviceAuthGatewayID: source.deviceAuthGatewayID,
             revision: self.routeRevision,
-            openClawIDTransport: openClawIDTransport)
+            openClawIDTransport: openClawIDTransport,
+            sourceSelection: source)
         self.resolvedEndpoint = endpoint
         self.setState(.ready(
             mode: mode,

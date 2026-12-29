@@ -89,6 +89,7 @@ actor GatewayConnection: Observable {
         let deviceAuthGatewayID: String?
         let revision: UInt64?
         let browserSession: GatewayBrowserSession?
+        let sourceSelection: GatewayEndpointStore.SourceSnapshot?
         /// The OpenClaw ID operator tunnel serving this route; its generation is `routeAuthority`.
         let openClawIDTransport: OpenClawIDTransport?
 
@@ -99,7 +100,8 @@ actor GatewayConnection: Observable {
             deviceAuthGatewayID: String? = nil,
             revision: UInt64? = nil,
             browserSession: GatewayBrowserSession? = nil,
-            openClawIDTransport: OpenClawIDTransport? = nil)
+            openClawIDTransport: OpenClawIDTransport? = nil,
+            sourceSelection: GatewayEndpointStore.SourceSnapshot? = nil)
         {
             self.config = config
             self.tls = tls
@@ -108,6 +110,15 @@ actor GatewayConnection: Observable {
             self.revision = revision
             self.browserSession = browserSession
             self.openClawIDTransport = openClawIDTransport
+            self.sourceSelection = sourceSelection
+        }
+
+        func hasSameSourceSelection(as other: Self) -> Bool {
+            switch (self.sourceSelection, other.sourceSelection) {
+            case let (source?, otherSource?): source.hasSameConnectionIdentity(as: otherSource)
+            case (nil, nil): true
+            default: false
+            }
         }
     }
 
@@ -318,6 +329,7 @@ actor GatewayConnection: Observable {
                 GatewayTLSRoute.hasSameConnectionIdentity(self.endpoint.tls, endpoint.tls) &&
                 self.endpoint.deviceAuthGatewayID == endpoint.deviceAuthGatewayID &&
                 self.endpoint.routeAuthority == endpoint.routeAuthority &&
+                self.endpoint.hasSameSourceSelection(as: endpoint) &&
                 self.shutdownGeneration == shutdownGeneration
         }
     }
@@ -511,6 +523,9 @@ actor GatewayConnection: Observable {
     private nonisolated static func requireRecoverySelection(
         _ endpoint: EndpointSnapshot, matching original: EndpointSnapshot) throws
     {
+        if original.sourceSelection?.mode == .remote || endpoint.sourceSelection?.mode == .remote {
+            guard endpoint.hasSameSourceSelection(as: original) else { throw CancellationError() }
+        }
         guard endpoint.config.token == original.config.token,
               endpoint.config.password == original.config.password,
               endpoint.deviceAuthGatewayID == original.deviceAuthGatewayID,
@@ -731,6 +746,7 @@ actor GatewayConnection: Observable {
         try Task.checkCancellation()
         guard let configuredConnection,
               route.matches(configuredConnection.endpoint),
+              configuredConnection.endpoint.hasSameSourceSelection(as: endpoint),
               route.generation == self.routeGeneration,
               route.matches(config: endpoint.config),
               route.authority == endpoint.routeAuthority,
