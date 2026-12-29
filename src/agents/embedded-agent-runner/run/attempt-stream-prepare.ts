@@ -404,6 +404,7 @@ function prepareStream(
     blockReplyChunking: attempt.blockReplyChunking,
     onPartialReply: attempt.onPartialReply,
     onAssistantMessageStart: attempt.onAssistantMessageStart,
+    draftOwnsCommentaryProgress: attempt.draftOwnsCommentaryProgress,
     onCommentaryText: attempt.onCommentaryText,
     onAgentEvent: attempt.onAgentEvent,
     onExecutionPhase: attempt.onExecutionPhase,

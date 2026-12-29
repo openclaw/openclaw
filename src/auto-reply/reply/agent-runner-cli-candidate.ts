@@ -35,6 +35,7 @@ import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { promptAudioInput } from "../../media/prompt-image-input.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import {
@@ -416,7 +417,10 @@ export async function runCliFallbackCandidate(
                   }
                   if (draftOwnsProgress && reply.mediaUrls?.length) {
                     reply.text = undefined;
-                    deliveries.push(params.presentation.blockReplyHandler?.(reply));
+                    setReplyPayloadMetadata(reply, { sourceReplyFinal: false });
+                    const deliverMedia =
+                      params.presentation.blockReplyHandler ?? turn.opts?.onToolResult;
+                    deliveries.push(deliverMedia?.(reply));
                   } else if (bridgeCliDurableCommentary) {
                     if (!turn.blockStreamingEnabled) {
                       reply.isCommentary = true;

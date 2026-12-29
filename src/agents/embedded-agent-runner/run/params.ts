@@ -153,6 +153,7 @@ export type RunEmbeddedAgentParams = Pick<
   shouldEmitToolResult?: () => boolean;
   shouldEmitToolOutput?: () => boolean;
   onAssistantMessageStart?: (assistantMessageIndex?: number) => void | Promise<void>;
+  draftOwnsCommentaryProgress?: boolean;
   onCommentaryText?: (payload: { itemId: string; text: string }) => void | Promise<void>;
   onBlockReplyFlush?: (context: BlockReplyFlushContext) => void | Promise<void>;
   resolveReplyDelivery?: ReplyDeliveryObserver;

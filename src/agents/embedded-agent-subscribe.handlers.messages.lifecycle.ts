@@ -378,10 +378,28 @@ export function handleMessageEnd(
   emitPersistentReasoning(ctx, rawThinking);
 
   if (canEmitReply() && onBlockReply) {
+    let blockText = cleanedText;
+    if (
+      ctx.params.draftOwnsCommentaryProgress &&
+      ctx.params.onCommentaryText &&
+      !assistantPhase &&
+      assistantMessage.stopReason === "toolUse"
+    ) {
+      const firstTool = assistantMessage.content.findIndex((block) => block.type === "toolCall");
+      if (firstTool >= 0) {
+        const tail = {
+          ...assistantMessage,
+          content: assistantMessage.content.slice(firstTool + 1),
+        };
+        blockText = extractAssistantStreamSnapshot(ctx, tail).blockText;
+        ctx.blockChunker.reset();
+        ctx.blockChunker.append(blockText);
+      }
+    }
     const pending = ctx.flushBlockReplyBuffer({
       assistantMessageIndex: ctx.state.assistantMessageIndex,
       final: true,
-      finalReply: { ...parsedText, text: cleanedText },
+      finalReply: { ...parsedText, text: blockText },
     });
     if (pending) {
       void pending.catch((err: unknown) => {

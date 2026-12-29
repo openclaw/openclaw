@@ -31,6 +31,7 @@ import { buildFallbackCandidateTurnParams } from "./agent-runner-run-params.js";
 import { buildEmbeddedRunExecutionParams } from "./agent-runner-utils.js";
 import { shouldBridgePreambleEvents } from "./get-reply.types.js";
 import type { DirectBlockDelivery } from "./reply-delivery.js";
+import { parseReplyDirectives } from "./reply-directives.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
 import {
   bindSourceReplyDeliveryRuntime,
@@ -257,6 +258,7 @@ export async function runEmbeddedFallbackCandidate(
           }
           turn.followupRun.run.scheduledAutomation?.onLaneWait?.({ waiting: waiting !== false });
         },
+        draftOwnsCommentaryProgress: turn.opts?.draftOwnsCommentaryProgress,
         blockReplyBreak: turn.resolvedBlockStreamingBreak,
         blockReplyChunking: turn.blockReplyChunking,
         onPartialReply: async (payload) => {
@@ -273,13 +275,19 @@ export async function runEmbeddedFallbackCandidate(
         onCommentaryText:
           turn.opts?.onItemEvent &&
           shouldBridgePreambleEvents(turn.opts) &&
-          !turn.blockStreamingEnabled
+          (!turn.blockStreamingEnabled || turn.opts.draftOwnsCommentaryProgress)
             ? async ({ itemId, text }) => {
+                const progressText = turn.opts?.draftOwnsCommentaryProgress
+                  ? parseReplyDirectives(text).text
+                  : text;
+                if (!progressText.trim()) {
+                  return;
+                }
                 await turn.opts?.onItemEvent?.({
                   itemId,
                   kind: "preamble",
                   phase: "end",
-                  progressText: text,
+                  progressText,
                 });
               }
             : undefined,

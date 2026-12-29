@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { isReplyPayloadTerminalContent } from "../auto-reply/reply-payload.js";
 import { projectInFlightRunSnapshot } from "../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../gateway/server-chat.agent-events.test-helpers.js";
@@ -128,6 +129,54 @@ describe("commentary preambles", () => {
       });
       await subscription.waitForPendingEvents();
       expect(await snapshot()).toBe(`${narration}\n\nNext answer.`);
+    },
+  );
+
+  it.each(["text_end", "message_end"] as const)(
+    "keeps pre-tool narration out of %s answer blocks while retaining attachments and the next answer",
+    async (blockReplyBreak) => {
+      const onBlockReply = vi.fn();
+      const onCommentaryText = vi.fn();
+      const { emit, subscription } = commentaryHarness({
+        onBlockReply,
+        onCommentaryText,
+        draftOwnsCommentaryProgress: true,
+        blockReplyBreak,
+      });
+      const api = "anthropic-messages";
+      const line = "Checking.\nMEDIA:/tmp/report.txt";
+      emit({ type: "message_start", message: textMessage("", api) });
+      update(emit, textMessage(line, api), { type: "text_delta", delta: line });
+      update(emit, textMessage(line, api), { type: "text_end", content: line });
+      emit({
+        type: "message_end",
+        message: {
+          ...textMessage(line, api),
+          stopReason: "toolUse",
+          content: [{ type: "text", text: line }, toolBlock("q", "exec")],
+        },
+      });
+      emit({ type: "tool_execution_start", toolName: "exec", toolCallId: "q", args: {} });
+      emit({
+        type: "tool_execution_end",
+        toolName: "exec",
+        toolCallId: "q",
+        result: { content: [{ type: "text", text: "ok" }] },
+        isError: false,
+      });
+      emit({ type: "message_start", message: textMessage("", api) });
+      update(emit, textMessage("Done.", api), { type: "text_delta", delta: "Done." });
+      emit({ type: "message_end", message: { ...textMessage("Done.", api), stopReason: "stop" } });
+      await subscription.waitForPendingEvents();
+      expect(onCommentaryText).toHaveBeenCalledTimes(1);
+      expect(onBlockReply).toHaveBeenCalledTimes(2);
+      const media = onBlockReply.mock.calls[0]?.[0];
+      const answer = onBlockReply.mock.calls[1]?.[0];
+      expect(media.mediaUrls).toEqual(["/tmp/report.txt"]);
+      expect(media.text).toBeFalsy();
+      expect(isReplyPayloadTerminalContent(media)).toBe(false);
+      expect(answer.text).toBe("Done.");
+      expect(isReplyPayloadTerminalContent(answer)).toBe(true);
     },
   );
 

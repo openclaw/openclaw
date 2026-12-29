@@ -4,6 +4,7 @@ import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
+  isReplyPayloadTerminalContent,
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import type { BlockReplyContext, GetReplyOptions, ReplyPayload } from "../types.js";
@@ -212,6 +213,9 @@ it.each([true, false])(
       blocks,
     );
     assert(result.kind === "success");
+    expect(onBlockReply.mock.calls.map(([reply]) => isReplyPayloadTerminalContent(reply))).toEqual([
+      false,
+    ]);
     expect(onBlockReply.mock.calls.map(([reply]) => [reply.mediaUrls, reply.text])).toEqual([
       [sources, undefined],
     ]);
@@ -223,6 +227,34 @@ it.each([true, false])(
     expect(result.runResult.payloads).toEqual([{ text: "Done." }]);
   },
 );
+
+it("delivers a pre-tool file through the durable tool route when a queued draft has no block callbacks", async () => {
+  const file = "/tmp/weekly.pdf";
+  scriptCliMessages([
+    { blocks: ["Checking.\nMEDIA:" + file, { tool: "one" }] },
+    { blocks: ["Done."], result: "Done." },
+  ]);
+  const { onItemEvent } = replySpies();
+  const onToolResult = vi.fn<Callback<"onToolResult">>(async () => true);
+  const result = await executeCliTurn(
+    {
+      onItemEvent,
+      onToolResult,
+      commentaryProgressEnabled: true,
+      draftOwnsCommentaryProgress: true,
+    },
+    false,
+  );
+  assert(result.kind === "success");
+  expect(
+    onToolResult.mock.calls.map(([reply]) => [
+      reply.mediaUrls,
+      reply.text,
+      isReplyPayloadTerminalContent(reply),
+    ]),
+  ).toEqual([[[file], undefined, false]]);
+  expect(result.runResult.payloads).toEqual([{ text: "Done." }]);
+});
 
 it("still delivers completed assistant blocks when a draft owns CLI milestones", async () => {
   useRawBlockDelivery();
