@@ -1185,6 +1185,16 @@ for line in sys.stdin:
     await verifyTurn(sharedKey, await turn(sharedKey));
     const previous = (await list()).find((row) => row.sessionKey === "shared");
     assert(previous, "Published stable did not create a shared runtime");
+    const recreatePrevious = (...confirmation) =>
+      cli(["sandbox", "recreate", "--runtime", previous.containerName, "--force", ...confirmation]);
+    const expectRecoveryHold = async (confirmation, message) => {
+      await assert.rejects(recreatePrevious(...confirmation), (error) => {
+        assert.match(error.stderr, message);
+        assert(error.stderr.includes(previous.containerName));
+        return true;
+      });
+      assert((await list()).some((row) => row.containerName === previous.containerName));
+    };
     const previousContainer = inspect(previous.containerName);
     const id = previousContainer.Id;
     owned.add(id);
@@ -1251,6 +1261,12 @@ for line in sys.stdin:
             return true;
           });
         }
+        await stop(gateway, true);
+        await expectRecoveryHold([], /--original-podman-store <path>/u);
+        await expectRecoveryHold(
+          ["--original-podman-store", storageRoot],
+          /does not match --original-podman-store/u,
+        );
       } finally {
         try {
           await stop(gateway, true);
@@ -1401,6 +1417,12 @@ for line in sys.stdin:
     const recovered = path.join(proof, "retained-marker");
     engine(["cp", `${id}:${markerPath}`, recovered]);
     assert.equal(await fs.readFile(recovered, "utf8"), marker);
+    if (backend === "podman") {
+      engine(["rm", id]);
+      await expectRecoveryHold([], /--original-podman-store <path>/u);
+      await recreatePrevious("--original-podman-store", storageRoot);
+      assert(!(await list()).some((row) => row.containerName === previous.containerName));
+    }
     await record({
       type: "shared-upgrade",
       publishedStable: values.stable,
@@ -1408,7 +1430,11 @@ for line in sys.stdin:
       replacementCannotReadPrivate: true,
       privateToolSucceeded: true,
       sandboxToolSucceeded: true,
-      ...(backend === "podman" && { alternateStoreRequiredRecovery: true }),
+      ...(backend === "podman" && {
+        alternateStoreRequiredRecovery: true,
+        alternateStoreNamedRecoveryHeld: true,
+        originalStoreConfirmedAbsence: true,
+      }),
       retained: true,
       writableLayerPreserved: true,
       sharedRestoreOpened: true,
