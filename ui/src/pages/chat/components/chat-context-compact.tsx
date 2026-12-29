@@ -1,4 +1,4 @@
-import { Show, createSignal } from "solid-js";
+import { Show, createMemo, createSignal } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { CompactionStatus } from "../tool-stream-contract.ts";
@@ -14,10 +14,27 @@ export type ContextCompactProps = {
   warning?: boolean;
 };
 
-export function ContextCompactButton(props: ContextCompactProps) {
+export function createContextCompactRequest() {
   const [requesting, setRequesting] = createSignal(false);
+  return {
+    requesting,
+    async run(onCompact: ContextCompactProps["onCompact"]) {
+      setRequesting(true);
+      try {
+        await onCompact?.();
+      } finally {
+        setRequesting(false);
+      }
+    },
+  };
+}
+
+export function ContextCompactButton(
+  props: ContextCompactProps & { request?: ReturnType<typeof createContextCompactRequest> },
+) {
+  const request = createMemo(() => props.request ?? createContextCompactRequest());
   const compacting = () =>
-    requesting() ||
+    request().requesting() ||
     props.compactionStatus?.phase === "active" ||
     props.compactionStatus?.phase === "retrying";
   const disabled = () => !props.connected || props.busy || props.runActive || compacting();
@@ -25,12 +42,7 @@ export function ContextCompactButton(props: ContextCompactProps) {
     if (disabled()) {
       return;
     }
-    setRequesting(true);
-    try {
-      await props.onCompact?.();
-    } finally {
-      setRequesting(false);
-    }
+    await request().run(props.onCompact);
   };
   return (
     <Show when={props.onCompact}>

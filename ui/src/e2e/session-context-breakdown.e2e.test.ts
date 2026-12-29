@@ -11,7 +11,10 @@ import {
 import { closeChatDetails, openChatDetails } from "./chat-details.test-support.ts";
 import { dockChatSidePanel } from "./chat-side-panel.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Sidebar context breakdown" });
 const sessionKey = "agent:main:context-breakdown";
@@ -71,6 +74,10 @@ const report: SessionSystemPromptReport = {
 suite.define(() => {
   it("compacts from the composer popover and shows the result without closing it", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 1000 } }, async ({ page }) => {
+      const breakdown = await holdModuleResponse(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-context-breakdown.tsx"),
+      );
       const session = {
         key: sessionKey,
         sessionId: "context-instance",
@@ -117,6 +124,11 @@ suite.define(() => {
         match: { key: sessionKey },
       });
       expect(compact.params).toMatchObject({ key: sessionKey });
+      await summary.getByRole("button", { name: "Compacting", exact: true }).waitFor();
+      const moduleResponse = page.waitForResponse(await breakdown.request);
+      breakdown.release();
+      await moduleResponse;
+      await summary.locator('[data-context-category="files"]').waitFor();
       const compacting = summary.getByRole("button", { name: "Compacting", exact: true });
       await compacting.waitFor();
       expect(await compacting.isDisabled()).toBe(true);
