@@ -5,6 +5,8 @@ import {
 } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { captureAgent, makeTool } from "../../packages/agent-core/src/agent-loop.test-support.js";
+import { setInternalToolRepeatPolicy } from "../../packages/agent-core/src/internal-hooks.js";
 import { createResponsesAssistantOutput } from "../../packages/ai/src/providers/openai-responses-shared.js";
 import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { processResponsesStream } from "../../packages/ai/src/transports/openai-responses-stream-internal.js";
@@ -25,6 +27,7 @@ import { createUsageAccumulator } from "./embedded-agent-runner/usage-accumulato
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
 import { makeEmbeddedRunnerAttempt } from "./test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+import { extractStoredAssistantText } from "./tools/chat-history-text.js";
 
 const model = makeProviderModelFixture<"openai-responses">({
   id: "gpt-6-astra",
@@ -156,6 +159,64 @@ const syncLookup = (index: number) => ({
   id: "fc_" + index,
   call_id: "call_" + index,
 });
+it.each([true, false])(
+  "keeps the answer after a streamed repeat alongside an independent tool (terminal=%s)",
+  async (terminal) => {
+    const responses: Request[] = [
+      Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+      [
+        { ...syncLookup(19), async: true },
+        lookupCall,
+        finalAnswer("msg_note", "Checking the result.", "commentary"),
+        finalAnswer("msg_answer", answer, null),
+      ],
+      "Updated from the lookup.",
+    ];
+    const executed: string[] = [];
+    const lookup = vi.fn(async () => ({
+      content: [{ type: "text" as const, text: "Counter B is open." }],
+      details: {},
+      terminate: terminal,
+    }));
+    let index = 0;
+    const { agent, requests } = captureAgent(
+      [
+        { ...makeTool("read", executed), parameters: Type.Object({ path: Type.String() }) },
+        { ...makeTool("lookup"), execute: lookup },
+      ],
+      {
+        initialState: { model },
+        streamFn: () => {
+          const next = responses[index++];
+          if (!next) {
+            throw new Error("unexpected request");
+          }
+          return responsesStream("resp_" + index, next);
+        },
+      },
+    );
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    await agent.prompt("Where do I store my bag?");
+    expect(executed).toHaveLength(19);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(terminal ? 2 : 3);
+    expect(agent.state.messages.filter((m) => m.role === "toolResult" && m.isError)).toMatchObject([
+      { details: { deniedReason: "tool_repeat_limit" } },
+    ]);
+    if (!terminal) {
+      expect(requests[2]).toContainEqual(
+        expect.objectContaining({
+          role: "toolResult",
+          toolName: "lookup",
+          content: [{ type: "text", text: "Counter B is open." }],
+        }),
+      );
+    }
+    const last = agent.state.messages.findLast((m) => m.role === "assistant");
+    expect(extractStoredAssistantText(last)).toBe(terminal ? answer : "Updated from the lookup.");
+  },
+);
+
 const visible = (text: string): Scenario["reply"] => ({ disposition: "visible", text });
 const scenario = (name: string, overrides: Partial<Omit<Scenario, "name">> = {}): Scenario => ({
   name,

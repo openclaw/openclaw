@@ -340,18 +340,6 @@ export async function streamAgentResponse(
         let partialIndex: number | undefined;
         let committedContentCount = 0;
         let streamedTurnId: string | undefined;
-        let independentTool: PromiseWithResolvers<false> | undefined;
-        const observeAdmission = async (blocked: boolean) => {
-          if (!blocked) {
-            independentTool?.resolve(false);
-          }
-        };
-        const onlyRepeatBlocks = (pending: Promise<void>) => {
-          const settled = pending.then(
-            () => !executionFailure && batches.every((batch) => batch.repeatStop),
-          );
-          return independentTool ? Promise.race([independentTool.promise, settled]) : settled;
-        };
 
         const remainingFragment = (message: AssistantMessage) =>
           committedContentCount === 0
@@ -522,10 +510,7 @@ export async function streamAgentResponse(
                   streamedTurnId ??= prefix.turnId;
                   await commitFragment(prefix);
                   committedContentCount = event.contentIndex + 1;
-                  if (config.toolRepeatRecoveryAttempts && config.toolRepeatGuard !== false) {
-                    independentTool ??= Promise.withResolvers<false>();
-                  }
-                  enqueueTools(prefix, independentTool ? observeAdmission : undefined);
+                  enqueueTools(prefix);
                 }
               }
               break;
@@ -594,7 +579,14 @@ export async function streamAgentResponse(
             const previousExecutions = executions;
             const original = finalMessage;
             enqueueTools(original, async (blocked) => {
-              if (!blocked || !(await onlyRepeatBlocks(previousExecutions))) {
+              if (blocked) {
+                await previousExecutions;
+              }
+              if (
+                !blocked ||
+                executionFailure ||
+                !batches.every((batch) => batch.repeatStop || batch.terminate)
+              ) {
                 return commitFragment(original);
               }
               const boundary =
@@ -620,7 +612,7 @@ export async function streamAgentResponse(
               await commitFragment(finalMessage);
             }
           } else {
-            if (canFinish && committedContentCount > 0 && (await onlyRepeatBlocks(executions))) {
+            if (canFinish && committedContentCount > 0) {
               finalMessage = { ...finalMessage, openclawSplitAnswer: true };
             }
             await commitFragment(finalMessage);
