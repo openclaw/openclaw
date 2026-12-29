@@ -466,6 +466,18 @@ describe("Codex app-server model catalog", () => {
     expect(row?.compat?.supportedServiceTiers).toBeUndefined();
   });
 
+  it("only advertises native API-key recording on an owned user-home connection", async () => {
+    listModelsMock.mockResolvedValue({
+      models: [{ ...opaqueCatalog().models[0]!, inputModalities: ["text", "audio"] }],
+    });
+    const [shared] = await loadCodexAppServerModelCatalog(catalogParams, {
+      appServer: { transport: "unix", url: "unix:///tmp/catalog.sock", homeScope: "user" },
+    });
+    const [owned] = await loadCodexAppServerModelCatalog(catalogParams, nativePluginConfig);
+    expect(owned?.input).toEqual(["text", "audio"]);
+    expect(shared?.input).toEqual(["text"]);
+  });
+
   it("publishes the native user-home catalog when config/read returns an empty result", async () => {
     rpc.request.mockImplementation(async ({ method }) =>
       method === "config/read" ? {} : { account: { type: "apiKey" }, requiresOpenaiAuth: true },

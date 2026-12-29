@@ -172,6 +172,7 @@ export function selectedRuntimeRejectsRecording(
 }
 
 type RecordingAuth = {
+  resolvedApiKey?: string;
   authStore?: EmbeddedRunAttemptParams["authProfileStore"];
   cfg?: OpenClawConfig;
   agentDir?: string;
@@ -225,6 +226,7 @@ export function nativeRuntimeRejectsAudio(
         auth.authStore.profiles,
         auth.cfg?.secrets?.defaults,
         auth.agentDir,
+        auth.resolvedApiKey,
       ),
     );
   }

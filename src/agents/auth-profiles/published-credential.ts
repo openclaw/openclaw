@@ -101,6 +101,7 @@ export function sameRecordingApiKey(
   profiles: RecordingProfiles,
   defaults: SecretDefaults,
   agentDir?: string,
+  resolvedApiKey?: string,
 ) {
   const first = profiles[firstId] ?? recordingProfileSources.get(profiles)?.[firstId];
   const second = profiles[secondId];
@@ -131,7 +132,10 @@ export function sameRecordingApiKey(
       : undefined;
   };
   const key = effectiveKey(first, firstId, left);
-  return Boolean(key && key === effectiveKey(second, secondId, right));
+  return Boolean(
+    key &&
+    key === (normalizeOptionalSecretInput(resolvedApiKey) ?? effectiveKey(second, secondId, right)),
+  );
 }
 
 export function resolveRecordingAccountIdentity(params: {

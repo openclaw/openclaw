@@ -179,6 +179,9 @@ it("applies an owned key's recording restriction to its alias, not a different k
   setRuntimeAuthProfileStoreSnapshot(authStore, agentDir);
   try {
     expect.soft(denies("ref")).toBe(true);
+    const captured = (id: string, resolvedApiKey: string) =>
+      nativeRuntimeRejectsAudio(row, row, id, { authStore, agentDir, resolvedApiKey });
+    expect([captured("separate", "one"), captured("ref", "two")]).toEqual([true, false]);
     const referenced = {
       ...row,
       [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: "ref",

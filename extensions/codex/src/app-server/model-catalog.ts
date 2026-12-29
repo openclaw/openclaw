@@ -79,9 +79,15 @@ function codexAppServerModelsToCatalogEntries(
   scope: CatalogScope,
   authProfileId: string | undefined,
   accountKey: string | null | undefined,
+  allowRecording: boolean,
 ): ModelCatalogEntry[] {
   return models.map((model, providerOrder) => {
-    const input = model.inputModalities.filter(isModelInputType);
+    const input = model.inputModalities
+      .filter(isModelInputType)
+      .filter((value) => allowRecording || value !== "audio");
+    if (!allowRecording && input.length === 0 && model.inputModalities.includes("audio")) {
+      input.push("text");
+    }
     const runtimeParams = buildCodexRuntimeModelParams(model.id, model.model);
     return {
       provider: "openai",
@@ -331,6 +337,13 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             : result.accountType === "apiKey"
               ? undefined
               : null,
+          ownsLocalProcess ||
+            options.start.homeScope !== "user" ||
+            Boolean(
+              result.accountType === "chatgpt" &&
+              result.chatgptUserId?.trim() &&
+              result.chatgptAccountId?.trim(),
+            ),
         ),
         outcomes: [
           {

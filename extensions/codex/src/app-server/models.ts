@@ -178,7 +178,19 @@ export function codexModelExcludesAudio(
   ) {
     return undefined;
   }
-  if (typeof selection !== "string" && selection.observed?.excludesAudio) {
+  if (
+    typeof selection !== "string" &&
+    selection.observed &&
+    performance.now() - selection.observed.listedAt >= CODEX_MODEL_CACHE_TTL_MS &&
+    !input
+  ) {
+    return undefined;
+  }
+  if (
+    typeof selection !== "string" &&
+    selection.observed?.excludesAudio &&
+    performance.now() - selection.observed.listedAt < CODEX_MODEL_CACHE_TTL_MS
+  ) {
     return true;
   }
   return Boolean(
@@ -220,6 +232,9 @@ export function mergeCodexAudioInputs(
     if (now - entry.listedAt >= CODEX_MODEL_CACHE_TTL_MS) {
       inputs.delete(key);
     }
+  }
+  if (now - listing.listedAt >= CODEX_MODEL_CACHE_TTL_MS) {
+    return inputs;
   }
   const names = new Set(models.map((row) => row.model));
   for (const row of models) {

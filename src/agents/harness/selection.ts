@@ -331,7 +331,12 @@ export async function runAgentHarnessAttempt(
           profileId,
           privateOutcomes,
           harness.id,
-          { authStore: params.authProfileStore, cfg: params.config, agentDir: params.agentDir },
+          {
+            authStore: params.authProfileStore,
+            cfg: params.config,
+            agentDir: params.agentDir,
+            resolvedApiKey: params.resolvedApiKey,
+          },
         )?.includes("audio") === true;
       if (inputAudio && requestedAudio === "recording") {
         const agentId = resolveSessionAgentId({
