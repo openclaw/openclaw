@@ -13,6 +13,7 @@ import { matchesSessionTranscriptAddress } from "../../config/sessions/transcrip
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isThinTitleOpening } from "../../shared/session-title-opening.js";
 import {
   buildDashboardSessionTitleSource,
@@ -179,6 +180,7 @@ export function scheduleChatDashboardSessionTitle(
       ? selectBySessionId(params.admittedOccurrence, params.admittedSessionId)
       : undefined;
   const work = runWithGatewayIndependentRootWorkContinuation(async () => {
+    const signal = getAsyncWorkSignal();
     await maybeGenerateDashboardSessionTitle({
       cfg: params.cfg,
       agentId: params.agentId,
@@ -200,6 +202,10 @@ export function scheduleChatDashboardSessionTitle(
           sessionId,
           agentId: params.agentId,
         }),
+    }).catch((error: unknown) => {
+      if (!signal?.aborted || error !== signal.reason) {
+        throw error;
+      }
     });
   }, "chat-send:background").catch((err: unknown) => {
     params.context.logGateway.warn(
