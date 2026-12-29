@@ -725,6 +725,35 @@ describe("recoverEmbeddedRunAttempt", () => {
   const busy = { message: "Resource exhausted" };
   it.each([
     ["direct rejection", JSON.stringify({ error: rejectedParameter }), false],
+    ["429 rejection", JSON.stringify({ error: rejectedParameter }), false, 429],
+    ["ordinary 429", JSON.stringify(busy), true, 429],
+    [
+      "parsed wrapper with a transient final attempt",
+      JSON.stringify({
+        error: { ...rejectedParameter, attempts: [{ status: 503, details: busy }] },
+      }),
+      true,
+    ],
+    [
+      "competing responses without a minimum",
+      JSON.stringify([
+        {
+          ...busy,
+          details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+        },
+        busy,
+      ]),
+      true,
+      503,
+      null,
+    ],
+    [
+      "status-prefixed detail wait",
+      "503: " + JSON.stringify({ ...busy, detail: "Try again in 12s" }),
+      true,
+      503,
+      12000,
+    ],
     ["status-prefixed rejection", "503: " + JSON.stringify(rejectedParameter), false],
     [
       "serialized error",
@@ -757,20 +786,28 @@ describe("recoverEmbeddedRunAttempt", () => {
     ["ordinary overload", JSON.stringify(busy), true],
   ] as const)(
     "schedules managed Vertex recovery from the selected response for %s",
-    async (_label, body, retry) => {
+    async (_label, body, retry, status = 503, expectedDelay: number | null = 2000) => {
       const error = await createProviderHttpError(
-        new Response(body, { status: 503, headers: { "retry-after": "2" } }),
+        new Response(body, {
+          status,
+          headers: expectedDelay === null ? {} : { "retry-after": "2" },
+        }),
         "Google Vertex AI API error",
         { includeRetryFloor: true },
       );
       const assistant = buildEmbeddedRunnerAssistant(
-        projectProviderError(error, undefined, error.retryAfterMs),
+        projectProviderError(error, undefined, error.retryAfterMs ?? null),
       );
       const fixture = await recoverAfterTransportDrop({ assistant });
-      expect(error.retryAfterMs).toBe(2000);
+      expect(error.retryAfterMs).toBe(expectedDelay ?? undefined);
       if (retry) {
         expect(fixture.recovery.action).toBe("retry");
-        expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(2000, undefined);
+        if (expectedDelay === null) {
+          expect(assistant.retryAfterMs).toBeUndefined();
+          expect(sleepWithAbort).not.toHaveBeenCalledWith(75_000, undefined);
+        } else {
+          expect(sleepWithAbort).toHaveBeenCalledExactlyOnceWith(expectedDelay, undefined);
+        }
         expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
       } else {
         expect(fixture.recovery.action).toBe("proceed");

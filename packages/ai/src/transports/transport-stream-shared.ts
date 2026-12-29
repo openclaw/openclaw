@@ -613,7 +613,7 @@ export function assignTransportErrorDetails(
   error: unknown,
   signal?: AbortSignal,
   diagnostic?: TransportFailureDiagnostic,
-  retryAfterMs?: number,
+  retryAfterMs?: number | null,
 ): ProviderErrorProjection {
   try {
     const host = getAiTransportHost();
@@ -683,7 +683,7 @@ export function assignTransportErrorDetails(
 }
 
 export function failTransportStream(params: {
-  retryAfterMs?: number;
+  retryAfterMs?: number | null;
   stream: WritableTransportStream;
   output: AssistantMessage;
   signal?: AbortSignal;

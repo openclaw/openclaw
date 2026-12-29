@@ -380,8 +380,15 @@ function classifySelectedProxyFailure(
   const labels = [
     signal.code,
     signal.errorType,
-    selected.proxy.code,
-    selected.proxy.type,
+    // Managed HTTP recovery uses the selected rejection. Keep independent outage labels.
+    captured?.retryTimingResolved &&
+    classifyFailoverReasonFromCode(selected.proxy.code) === "format"
+      ? undefined
+      : selected.proxy.code,
+    captured?.retryTimingResolved &&
+    classifyCoreFailoverReasonFromErrorType(selected.proxy.type, false) === "format"
+      ? undefined
+      : selected.proxy.type,
     selected.code,
     selected.type,
     ...(selected.additionalLabels ?? []),
@@ -448,6 +455,10 @@ export function classifyFailoverSignalCore(
   classifyProviderError?: ProviderErrorClassifier,
 ): FailoverClassification | null {
   const { signal, rejectedInput } = classificationSignal(input);
+  const prepared = input.message && readProviderFailure(input, input.message);
+  if (prepared && prepared.retryTimingResolved && signal.code === "unknown_parameter") {
+    return { kind: "reason", reason: "format", sameModelRetry: false };
+  }
   if (signal.code === LOCAL_SERVICE_ERROR_CODE) {
     return { kind: "reason", reason: "route_unavailable", sameModelRetry: false };
   }

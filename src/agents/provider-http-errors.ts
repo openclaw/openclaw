@@ -314,9 +314,11 @@ async function extractProviderErrorInfo(
   const body = redactProviderErrorBody(safeBody);
   try {
     const metadata = resolveProviderErrorPayloadMetadata(JSON.parse(safeBody));
+    const wrapperRejected = metadata.code?.trim().toLowerCase() === "unknown_parameter";
+    const activeCode = retryAdvice && wrapperRejected ? rejectionCode : metadata.code;
     return {
       detail: (metadata.detail && redactSensitiveText(metadata.detail)) || body,
-      code: rejectionCode ?? metadata.code,
+      code: rejectionCode ?? activeCode,
       type: metadata.type,
       retryAfterMs,
       body,

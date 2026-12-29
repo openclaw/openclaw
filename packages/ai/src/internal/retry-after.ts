@@ -518,11 +518,11 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     collect(timingDetails(payload.errorBody), depth + 1);
   }
   collect(body, 0);
-  const messageDelay = (record?: Record<string, unknown>) => {
-    if (typeof record?.message !== "string") {
+  const messageDelay = (record: Record<string, unknown>, field: unknown) => {
+    if (typeof field !== "string") {
       return undefined;
     }
-    const text = withoutRejectedInput(record.message, {
+    const text = withoutRejectedInput(field, {
       timing: true,
       param: typeof record.param === "string" ? record.param : undefined,
     });
@@ -536,7 +536,10 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
   const floorSeconds = maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
     nestedRetryInfoSeconds(body),
-    ...records.map(messageDelay),
+    ...records.flatMap((record) => [
+      messageDelay(record, record.message),
+      messageDelay(record, record.detail),
+    ]),
     fallback ? parseRetryTextFloorSeconds(filter(params.bodyText ?? ""), nowMs) : undefined,
     fallback ? parseGoogleRetryDelaySeconds(body ?? params.bodyText, filter) : undefined,
   );

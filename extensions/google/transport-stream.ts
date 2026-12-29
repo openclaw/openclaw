@@ -783,7 +783,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             options?.openclawProviderRetryManaged &&
             error instanceof ProviderHttpError &&
             (error.status === 429 || error.status === 503)
-              ? error.retryAfterMs
+              ? (error.retryAfterMs ?? null)
               : undefined,
         });
       }

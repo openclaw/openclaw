@@ -310,7 +310,7 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
 export function projectProviderError(
   error: unknown,
   signal?: AbortSignal,
-  retryAfterMsOverride?: number,
+  retryAfterMsOverride?: number | null,
 ): ProviderErrorProjection {
   try {
     const replay = replayedProviderFailure(error);
@@ -378,9 +378,13 @@ export function projectProviderError(
     }
     if (hasRetryTiming) {
       failure.retryTimingResolved = true;
-      projection.retryAfterMs = Number.isSafeInteger(retryAfterMsOverride)
-        ? retryAfterMsOverride
-        : null;
+      if (retryAfterMsOverride === null) {
+        delete projection.retryAfterMs;
+      } else {
+        projection.retryAfterMs = Number.isSafeInteger(retryAfterMsOverride)
+          ? retryAfterMsOverride
+          : null;
+      }
     }
     return rememberProviderFailure(projection, failure);
   } catch {
