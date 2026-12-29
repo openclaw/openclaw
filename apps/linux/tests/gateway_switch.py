@@ -348,7 +348,6 @@ class GatewaySwitchFixture(GatewayFixture):
         expect_current_handler()
         if preferences.read_bytes() != ordered:
             raise RuntimeError("Repair discarded the user's fallback order")
-        preferences.write_bytes(single_default)
         record("restart repairs a moved link handler without discarding the fallback launcher")
         main = self.chrome.until(lambda: next(iter(self.windows(app)), None), "restored main window")
         self.capture("after-restart")
@@ -359,6 +358,22 @@ class GatewaySwitchFixture(GatewayFixture):
         if restored["device"] != studio[-1]["device"]:
             raise RuntimeError("Restarting the app discarded the saved Gateway dashboard's origin storage")
         record("saved Gateway dashboard keeps its origin storage across restart")
+
+        # Reinstalling can leave the same preferences without a user entry.
+        cache = applications / "mimeinfo.cache"
+        saved_cache = cache.read_bytes()
+        generated.unlink()
+        cache.unlink()
+        expect_handler(launcher.name)
+        app = restart()
+        wait("Studio Gateway", "heading")
+        wait("Selected: Studio Gateway")
+        expect_current_handler()
+        if preferences.read_bytes() != ordered:
+            raise RuntimeError("Restoring the missing handler replaced the fallback order")
+        cache.write_bytes(saved_cache)
+        preferences.write_bytes(single_default)
+        record("restart restores a missing handler with the same fallback order")
 
         # An upgrade can leave the old copy executable. Older xdg-mime
         # skips its quoted path and finds the system default instead.
@@ -390,7 +405,7 @@ class GatewaySwitchFixture(GatewayFixture):
         # Without a system launcher or user cache, only GIO may see the
         # quoted handler selected in the user's mimeapps.list.
         del os.environ["XDG_DATA_DIRS"]
-        (applications / "mimeinfo.cache").unlink()
+        cache.unlink()
         generated.write_text(old_entry)
         expect_handler(generated.name)
         app = restart()
@@ -506,7 +521,10 @@ class GatewaySwitchFixture(GatewayFixture):
         # A system-wide router can also use the same ID as Tauri's user
         # entry. Creating that entry would shadow the router on its return.
         generated.unlink()
-        handler.rename(launcher.with_name(generated.name))
+        # A slash in the relative path becomes a dash in the desktop ID.
+        nested = launcher.parent / generated.name.replace("-", "/", 1)
+        nested.parent.mkdir()
+        handler.rename(nested)
         preferences.write_bytes(single_default)
         expect_handler(generated.name)
         router.unlink()

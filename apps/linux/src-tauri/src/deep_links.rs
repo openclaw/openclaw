@@ -38,9 +38,30 @@ fn generated_target<'a>(
 }
 
 #[cfg(target_os = "linux")]
+fn has_desktop_id(dir: &Path, id: &str) -> std::io::Result<bool> {
+    let file = dir.join(id);
+    if file.is_symlink() || file.try_exists()? {
+        return Ok(true);
+    }
+    // A hyphen in an XDG desktop ID can be a path separator. Check only
+    // matching prefixes, including offline entries GIO cannot launch.
+    for (index, _) in id.match_indices('-') {
+        let prefix = &id[..index];
+        if matches!(prefix, "" | "." | "..") {
+            continue;
+        }
+        let subdir = dir.join(prefix);
+        if subdir.is_dir() && has_desktop_id(&subdir, &id[index + 1..])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(target_os = "linux")]
 enum Registration {
     Keep,
-    RefreshCommand,
+    PreserveOrder,
     SetDefault,
 }
 
@@ -60,11 +81,16 @@ fn saved_registration(
         .map(|id| format!("{}-mimeapps.list", id.to_ascii_lowercase()))
         .collect();
     names.push("mimeapps.list".to_owned());
-    let configs = std::iter::once(glib::user_config_dir()).chain(glib::system_config_dirs());
-    let data = std::iter::once(glib::user_data_dir()).chain(glib::system_data_dirs());
-    for dir in configs.chain(data.map(|dir| dir.join("applications"))) {
+    let configs = std::iter::once(glib::user_config_dir())
+        .chain(glib::system_config_dirs())
+        .map(|dir| (dir, None));
+    // GIO still uses applications/defaults.list on upgraded desktops.
+    let data = std::iter::once(glib::user_data_dir())
+        .chain(glib::system_data_dirs())
+        .map(|dir| (dir.join("applications"), Some("defaults.list")));
+    for (dir, legacy) in configs.chain(data) {
         let mut selected = None;
-        for name in &names {
+        for name in names.iter().map(String::as_str).chain(legacy) {
             let file = dir.join(name);
             if !file.try_exists()? {
                 continue;
@@ -80,7 +106,7 @@ fn saved_registration(
                     if ids[0].as_str() != generated {
                         return Ok(Registration::Keep);
                     }
-                    selected = Some(Registration::RefreshCommand);
+                    selected = Some(Registration::PreserveOrder);
                 } else {
                     selected.get_or_insert(Registration::SetDefault);
                 }
@@ -159,46 +185,58 @@ pub(crate) fn register_linux(
     if matches!(action, Registration::Keep) {
         return Ok(());
     }
-    let file = app.path().data_dir()?.join("applications").join(&generated);
+    let applications = app.path().data_dir()?.join("applications");
+    let file = applications.join(&generated);
+    let entry = KeyFile::new();
+    let appimage = app.env().appimage;
+    let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
+    if file.is_symlink() {
+        return Ok(());
+    }
     if file.try_exists()? {
-        let entry = KeyFile::new();
         entry.load_from_file(
             &file,
             KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS,
         )?;
         let command = entry.value("Desktop Entry", "Exec")?;
-        let appimage = app.env().appimage;
-        let target = appimage.as_deref().map(Path::new).unwrap_or(&exe);
         if entry.value("Desktop Entry", "Name")?.as_str() != product
             || generated_target(&command, name, product, target)
                 .is_none_or(|old| active && old == target)
         {
             return Ok(());
         }
-        if matches!(action, Registration::RefreshCommand) {
-            // Tauri always calls xdg-mime default, which collapses the list.
-            // Only the executable moved. The MIME cache indexes the same ID.
-            let Some(path) = target.to_str() else {
-                return Ok(());
-            };
-            if path.contains(['"', '\\', '$', '`', '%', '\n', '\r']) {
-                return Ok(());
-            }
-            entry.set_string("Desktop Entry", "Exec", &format!("\"{path}\" %u"));
-            entry.save_to_file(&file)?;
-            return Ok(());
-        }
     } else {
-        if active || matches!(action, Registration::RefreshCommand) {
+        if active || has_desktop_id(&applications, &generated)? {
             return Ok(());
         }
         // A user entry would shadow a system router with the same ID even
         // if GIO currently skips it because its executable is unavailable.
         for dir in glib::system_data_dirs() {
-            if dir.join("applications").join(&generated).try_exists()? {
+            if has_desktop_id(&dir.join("applications"), &generated)? {
                 return Ok(());
             }
         }
+    }
+    // Tauri always calls xdg-mime default, which collapses a saved list.
+    // Keep the preferred ID and update just its entry, even after reinstall.
+    if matches!(action, Registration::PreserveOrder) {
+        let Some(path) = target.to_str() else {
+            return Ok(());
+        };
+        if path.contains(['"', '\\', '$', '`', '%', '\n', '\r']) {
+            return Ok(());
+        }
+        if !entry.has_group("Desktop Entry") {
+            std::fs::create_dir_all(&applications)?;
+            entry.set_string("Desktop Entry", "Type", "Application");
+            entry.set_string("Desktop Entry", "Name", product);
+            entry.set_string("Desktop Entry", "MimeType", &mime);
+            entry.set_boolean("Desktop Entry", "NoDisplay", true);
+            entry.set_boolean("Desktop Entry", "Terminal", false);
+        }
+        entry.set_string("Desktop Entry", "Exec", &format!("\"{path}\" %u"));
+        entry.save_to_file(&file)?;
+        return Ok(());
     }
     app.deep_link().register(scheme)?;
     Ok(())
