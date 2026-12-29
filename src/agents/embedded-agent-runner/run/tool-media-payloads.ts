@@ -225,6 +225,9 @@ function mergeSelectedToolMedia(
       audioAsVoice: payload.audioAsVoice || voiceFor(mergedMediaUrls) || undefined,
       trustedLocalMedia: trusted || undefined,
     });
+    if (!trusted && params.toolTrustedLocalMedia && mergeableMediaUrls.length) {
+      setReplyPayloadMetadata(payloads[payloadIndex], { toolCreatedMediaUrls: mergeableMediaUrls });
+    }
     markToolMedia(
       payloads[payloadIndex],
       !payload.audioAsVoice && Boolean(voiceFor(mergedMediaUrls)),

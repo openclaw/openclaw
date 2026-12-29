@@ -425,12 +425,12 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
       return params.payloads;
     }
     const assertCurrent = captureChannelReadAuthority();
-    const { createReplyMediaPathNormalizer } =
+    const { applyPreparedReplyMedia, createReplyMediaSourcePreparer } =
       await import("../../auto-reply/reply/reply-media-paths.js");
     assertCurrent?.();
     const workspaceOnly = resolveWebchatReplyWorkspaceOnly(params);
-    const createNormalizer = (sourceRoot?: string) =>
-      createReplyMediaPathNormalizer(
+    const createPreparer = (sourceRoot?: string) =>
+      createReplyMediaSourcePreparer(
         {
           sourceRoot,
           cfg: params.cfg,
@@ -446,13 +446,26 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
         },
         params.readSource,
       );
-    const normalizeCreated = createNormalizer();
-    const normalizeNamed = params.requesterContext?.participationCeiling
-      ? createNormalizer(workspaceDir)
-      : normalizeCreated;
+    const prepareCreated = createPreparer();
+    const prepareNamed = params.requesterContext?.participationCeiling
+      ? createPreparer(workspaceDir)
+      : undefined;
+    const normalizeMediaPaths = async (payload: ReplyPayload) => {
+      const urls = resolveSendableOutboundReplyParts(payload).mediaUrls;
+      const created = getReplyPayloadMetadata(payload)?.toolCreatedMediaUrls;
+      const named =
+        prepareNamed && !payload.trustedLocalMedia
+          ? collectReplyMediaEntries(payload, urls).flatMap(({ url, attachment }) =>
+              attachment?.trustedLocalMedia || created?.includes(url) ? [] : [url],
+            )
+          : [];
+      return applyPreparedReplyMedia(payload, [
+        ...(await prepareCreated(urls.filter((url) => !named.includes(url)))),
+        ...((await prepareNamed?.(named)) ?? []),
+      ]);
+    };
     const normalized: ReplyPayload[] = [];
     for (const payload of params.payloads) {
-      const normalizeMediaPaths = payload.trustedLocalMedia ? normalizeCreated : normalizeNamed;
       if (payload.sensitiveMedia === true) {
         normalized.push(payload);
         continue;
