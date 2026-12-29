@@ -213,9 +213,7 @@ openclaw-sidebar-agent-roster {
   grid-area: 1 / 1 / 2 / 3;
   display: grid;
   grid-template-columns: var(--roster-avatar-size) minmax(0, 1fr);
-  align-items: center;
   gap: 10px;
-  border-radius: var(--radius-md);
   corner-shape: superellipse(1.5);
   flex: 1;
   align-self: stretch;
@@ -331,6 +329,7 @@ openclaw-sidebar-agent-roster {
   flex-basis: 12px;
 }
 .sidebar-session-team-state .session-glyph__ring {
+  --spinner-art: initial;
   inset: 0;
 }
 @media (hover: none), (pointer: coarse) {

@@ -327,6 +327,24 @@ describe("Control UI service worker notification scope", () => {
     },
   );
 
+  it.each([false, true])(
+    "recovers from a closed notification window with another client: %s",
+    async (another) => {
+      const worker = createNotificationServiceWorker(nestedScope, [
+        nestedScope + "chat",
+        ...(another ? [nestedScope + "settings"] : []),
+      ]);
+      worker.windowClients[0]!.focus.mockRejectedValueOnce(new Error("Window closed"));
+      await worker.dispatchNotificationClick({ url: nestedScope, explicitUrl: false });
+      if (another) {
+        expect(worker.windowClients[1]!.focus).toHaveBeenCalledOnce();
+        expect(worker.clients.openWindow).not.toHaveBeenCalled();
+      } else {
+        expect(worker.clients.openWindow).toHaveBeenCalledWith(nestedScope);
+      }
+    },
+  );
+
   it("requests sound while preserving quiet same-tag approval replacements", async () => {
     const worker = createNotificationServiceWorker(nestedScope, []);
     const tag = "openclaw-approval-exec:replacement";

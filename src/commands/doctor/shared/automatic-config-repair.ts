@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { listAgentIds, resolveAgentEffectiveModelPrimary } from "../../../agents/agent-scope.js";
+import { formatRecoveryCommand } from "../../../cli/command-format.js";
 import {
   applyUnsetPathsForWrite,
   resolveManagedUnsetPathsForWrite,
@@ -23,7 +24,11 @@ import { findLegacyConfigIssues } from "../../../config/legacy.js";
 import { configRepairMountRefusal } from "../../../config/mutate.js";
 import { resolveIsConfigReadOnly } from "../../../config/paths.js";
 import { copyConfigResolutionFactsThroughRewrite } from "../../../config/resolution-facts.js";
-import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.js";
+import type {
+  ConfigFileSnapshot,
+  ConfigValidationIssue,
+  OpenClawConfig,
+} from "../../../config/types.js";
 import {
   validateConfigObjectRaw,
   validateConfigObjectWithPlugins,
@@ -41,6 +46,7 @@ import {
 } from "./config-flow-steps.js";
 import { repairGoogleAdaptiveConfig } from "./google-adaptive-config-repair.js";
 import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
+import { canRepairMainConfig } from "./include-migration-ownership.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { findDoctorLegacyConfigIssues } from "./legacy-config-issues.js";
 import { UTILITY_MODEL_SEPARATION_LEGACY_ISSUE } from "./legacy-config-migrations.runtime.models.js";
@@ -63,9 +69,7 @@ export function canPlanAutomaticConfigRepair(snapshot: ConfigFileSnapshot): bool
     !snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID") &&
     !findRetiredConfigUpgradeRequirement(
       snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
-    ) &&
-    (snapshot.includedPaths?.length ?? 0) === 0 &&
-    !containsConfigIncludeDirective(snapshot.parsed)
+    )
   );
 }
 
@@ -95,12 +99,14 @@ async function planConfigRepair(
     pluginContracts,
     backupDiscovery,
     reportValidationFailure,
+    onValidationFailure,
     env = process.env,
     preserveImplicitPrimary = true,
   }: {
     pluginContracts: boolean;
     backupDiscovery?: true;
     reportValidationFailure?: true;
+    onValidationFailure?: (issues: ConfigValidationIssue[]) => void;
     env?: NodeJS.ProcessEnv;
     preserveImplicitPrimary?: boolean;
   },
@@ -163,6 +169,9 @@ async function planConfigRepair(
   ) {
     return null;
   }
+  if (containsConfigIncludeDirective(snapshot.parsed) && !canRepairMainConfig(snapshot, config)) {
+    return null;
+  }
   copyConfigResolutionFactsThroughRewrite(snapshot.sourceConfig, config);
   const { writeConfig, validation } = await withPluginContracts(async () => {
     const authoredConfig = contracts
@@ -193,12 +202,15 @@ async function planConfigRepair(
           issue.path !== UTILITY_MODEL_SEPARATION_LEGACY_ISSUE.path ||
           issue.message !== UTILITY_MODEL_SEPARATION_LEGACY_ISSUE.message),
     );
-    if (reportValidationFailure && (!validated.ok || issues.length > 0)) {
-      throw createConfigValidationFailedError(
-        dedupeByKey([...(!validated.ok ? validated.issues : []), ...issues], (issue) =>
-          JSON.stringify([issue.path, issue.message]),
-        ),
+    if ((reportValidationFailure || onValidationFailure) && (!validated.ok || issues.length > 0)) {
+      const failures = dedupeByKey(
+        [...(!validated.ok ? validated.issues : []), ...issues],
+        (issue) => JSON.stringify([issue.path, issue.message]),
       );
+      if (reportValidationFailure) {
+        throw createConfigValidationFailedError(failures);
+      }
+      onValidationFailure?.(failures);
     }
     return {
       writeConfig: authoredConfig,
@@ -244,6 +256,7 @@ export async function planAutomaticConfigRepair(
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
   env: NodeJS.ProcessEnv = process.env,
   startupState?: { stateAppVersion?: string },
+  onValidationFailure?: (issues: ConfigValidationIssue[]) => void,
 ): Promise<AutomaticConfigRepairPlan | null> {
   const startupStateAppVersion = startupState?.stateAppVersion;
   const preserveImplicitPrimary =
@@ -253,7 +266,7 @@ export async function planAutomaticConfigRepair(
     () =>
       planConfigRepair(
         snapshot,
-        { pluginContracts: true, env, preserveImplicitPrimary },
+        { pluginContracts: true, env, preserveImplicitPrimary, onValidationFailure },
         additionalMigration,
       ),
     { agentDatabases: true },
@@ -269,7 +282,7 @@ export async function planAutomaticConfigRepair(
     )
   ) {
     plan.changes.push(
-      `The unstamped config's shared state was last written by OpenClaw ${startupStateAppVersion}; change the preserved model with openclaw models set <provider/model>.`,
+      `The unstamped config's shared state was last written by OpenClaw ${startupStateAppVersion}; change the preserved model with ${formatRecoveryCommand("openclaw models set <provider/model>", env)}.`,
     );
   }
   return plan;
@@ -336,6 +349,7 @@ export async function commitAutomaticConfigRepair(
     writeOptions: {
       expectedConfigPath: snapshot.path,
       auditOrigin: "doctor",
+      allowConfigSizeDrop: true,
       deferredPluginMigrations: getDeferredPluginMigrationConfigFacts(snapshot.sourceConfig),
       skipOutputLogs: true,
       skipRuntimeSnapshotRefresh: true,
@@ -349,6 +363,7 @@ export async function repairNodeStartupConfig(
 ): Promise<AutomaticConfigRepairPlan | null> {
   if (
     snapshot.sourceConfig.gateway?.mode === "local" ||
+    containsConfigIncludeDirective(snapshot.parsed) ||
     resolveIsConfigReadOnly() ||
     configRepairMountRefusal(snapshot.path) ||
     resolveFutureConfigActionBlock({ action: "normalize legacy config", snapshot })

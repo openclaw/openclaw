@@ -688,6 +688,49 @@ it.each(["guarded", "described"])(
   },
 );
 
+it("sends an attachment draft once when Send is clicked again before it is stored", async () => {
+  const { host } = admissionFixture("Send the photo");
+  const gate = holdPayloadWrite();
+  const click = () => handleSendChat(host, undefined, undefined, new MouseEvent("click"));
+  const first = click();
+  try {
+    await enteredBeforeSettling(gate.entered.promise, first);
+    await click();
+  } finally {
+    gate.release.resolve();
+    await first;
+  }
+  expect(host.chatQueue.map((item) => item.text)).toEqual(["Send the photo"]);
+  expect(host.chatMessage).toBe("");
+
+  host.chatMessage = "Send the photo";
+  host.chatAttachments = createDeliveryAttachmentBatch().attachments;
+  await click();
+  expect(host.chatQueue).toHaveLength(2);
+});
+
+it("sends the same attachment draft again when it now replies to another message", async () => {
+  const { host, dataUrls } = admissionFixture("See photo");
+  const gate = holdPayloadWrite();
+  const click = () => handleSendChat(host, undefined, undefined, new MouseEvent("click"));
+  const first = click();
+  try {
+    await enteredBeforeSettling(gate.entered.promise, first);
+    host.chatReplyTarget = { messageId: "quote", sourceMessageId: "entry", text: "Quote" };
+    await click();
+  } finally {
+    gate.release.resolve();
+    await first;
+  }
+  expect(host.chatQueue).toHaveLength(2);
+  expect(new Set(host.chatQueue.map((item) => item.replyToId))).toEqual(
+    new Set([undefined, "entry"]),
+  );
+  for (const item of host.chatQueue) {
+    await expectPayload(host, item, dataUrls);
+  }
+});
+
 it.each(["same owner", "same-account reconnect", "gateway", "recovery owner", "selected agent"])(
   "settles overlapping attachment admissions with %s",
   async (changedOwner) => {

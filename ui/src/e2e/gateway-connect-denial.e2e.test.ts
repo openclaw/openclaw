@@ -15,15 +15,19 @@ suite.define(() => {
     async (cause) => {
       await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
         const gateway = await installMockGateway(page);
+        await page.clock.install();
         await page.goto(suite.server.baseUrl);
         await waitForControlUiGatewayReady(page);
-        await page.clock.install();
         await pauseVirtualClock(page);
         const attempts = (await gateway.getRequests("connect")).length;
         const transient = cause === "plugin-lifetime-retired";
         const message = `Gateway access stopped [access-cause=${cause}]; ${transient ? "retry after policy refresh." : "ask an administrator to restore access."}`;
         await gateway.closeLatest(4001, message);
         await page.clock.runFor(1);
+        await page.evaluate(() => {
+          window.dispatchEvent(new Event("online"));
+          window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        });
         const frame = await takeControlUiScreenshotFrame(page, page.locator("body"), [], {
           animations: "disabled",
         });
@@ -33,15 +37,14 @@ suite.define(() => {
         if (transient) {
           await page.getByText("Reconnecting", { exact: true }).first().waitFor();
           await page.clock.runFor(7_000);
+          await expect
+            .poll(async () => (await gateway.getRequests("connect")).length)
+            .toBe(attempts + 1);
         } else {
           const gate = page.locator(".login-gate");
           await gate.getByText("No access to this Gateway", { exact: true }).waitFor();
           await gate.getByText("Show details", { exact: true }).click();
           await gate.getByText(message, { exact: true }).waitFor();
-          await page.evaluate(() => {
-            window.dispatchEvent(new Event("online"));
-            window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
-          });
           await page.clock.runFor(60_000);
           expect(await gateway.getRequests("connect")).toHaveLength(attempts);
           await gate.getByRole("button", { name: "Connect", exact: true }).click();

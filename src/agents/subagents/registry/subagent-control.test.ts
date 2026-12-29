@@ -26,10 +26,17 @@ import type { SessionEntry } from "../../../config/sessions/types.js";
 import { ensureContextEnginesInitialized } from "../../../context-engine/init.js";
 import { resolveContextEngine } from "../../../context-engine/registry.js";
 import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import {
+  admittedSessionSnapshot,
+  forceKillTestContext,
+  forceKillWithSnapshot,
+  startForceKillTestCommand,
+} from "../../../gateway/session-force-kill.test-support.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
 import { publishSystemEventStoreResolver } from "../../../infra/system-event-ownership.js";
+import * as systemEvents from "../../../infra/system-events.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -50,6 +57,8 @@ import {
   holdSessionControllerSourceWithdrawal,
   beginSessionControllerSourceInjection,
 } from "../../../sessions/session-controller.mailbox.js";
+import { registerRpcSource } from "../../../sessions/session-controller.rpc-sources.js";
+import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -115,6 +124,7 @@ import {
   getSubagentRunByChildSessionKey as latestRun,
 } from "./subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { collectSessionSubagentTree } from "./subagent-session-tree.js";
 import { markSubagentsStopping } from "./subagent-stop-mark.js";
 
 const fixture = useSubagentControlFixture({ reuseStateDir: true });
@@ -2275,6 +2285,131 @@ describe("killSubagentRunAdmin", () => {
     });
   });
 
+  it.each([
+    {
+      state: "delivered status",
+      delivery: (at: number) => ({
+        status: "delivered" as const,
+        deliveredAt: at,
+        announcedAt: at,
+      }),
+      delivered: true,
+      expectedStatus: "delivered",
+      expectedDisposition: undefined,
+    },
+    {
+      state: "delivered disposition",
+      delivery: () => ({
+        status: "pending" as const,
+        disposition: "delivered" as const,
+      }),
+      delivered: true,
+      expectedStatus: "pending",
+      expectedDisposition: "delivered",
+    },
+    {
+      state: "consumed input",
+      delivery: (at: number) => ({
+        status: "pending" as const,
+        requesterDelivery: { state: "consumed" as const, runId: "requester-turn", at },
+      }),
+      delivered: true,
+      expectedStatus: "delivered",
+      expectedDisposition: "delivered",
+    },
+    {
+      state: "undelivered",
+      delivery: () => ({ status: "pending" as const }),
+      delivered: false,
+      expectedStatus: "not_required",
+      expectedDisposition: undefined,
+    },
+  ] as const)(
+    "handles a yielded cleanup:delete subagent on Stop ($state)",
+    async ({ state, delivery, delivered, expectedStatus, expectedDisposition }) => {
+      const endedAt = Date.now() - 1_000;
+      const suffix = `yield-stop-${state.replaceAll(" ", "-")}`;
+      const runId = `run-${suffix}`;
+      const { run, storePath, childSessionKey } = await storedRun(suffix, {
+        ...adminOwner,
+        ...pendingCompletion(endedAt, "yielded result"),
+        cleanup: "delete",
+        delivery: delivery(endedAt),
+        requesterSettleWake: {
+          status: "pending",
+          attemptCount: 0,
+          requesterYieldBatch: true,
+          batchRunIds: [runId],
+          rearmGeneration: 1,
+        },
+      });
+      setRuntimeConfigSnapshot(cfgWithSessionStore(storePath));
+      fixture.gateway.mockImplementation(async (request) => {
+        if (request.method === "sessions.delete") {
+          return { ok: true };
+        }
+        if (request.method !== "agent.wait") {
+          throw new Error(`Unexpected registry RPC ${request.method}`);
+        }
+        return await new Promise<never>(() => {});
+      });
+
+      const stoppedAt = Date.now();
+      const result = await killSessionSubagentRuns({
+        cfg: cfgWithSessionStore(storePath),
+        sessionKey: run.requesterSessionKey,
+        agentId: "main",
+      });
+      expect(result).toMatchObject({
+        status: "ok",
+        killed: 0,
+        continuationRetired: true,
+      });
+      expect(result.unaddedResults).toBe(delivered ? undefined : 1);
+
+      const retired = subagentRuns.get(run.runId);
+      expect(retired?.requesterSettleWake).toBeUndefined();
+      expect(retired?.suppressCompletionDelivery).toBe(true);
+      expect(retired?.delivery?.status).toBe(expectedStatus);
+      expect(retired?.delivery?.disposition).toBe(expectedDisposition);
+      if (delivered) {
+        expect(retired?.delivery?.discardedAt).toBeUndefined();
+        expect(retired?.archiveAtMs).toBeUndefined();
+      } else {
+        expect(retired?.delivery?.discardedAt).toBeGreaterThanOrEqual(stoppedAt);
+        expect(retired?.archiveAtMs).toBeGreaterThanOrEqual(stoppedAt + 60 * 60_000);
+      }
+
+      subagentRegistry.resumeSubagentRun(run.runId);
+      if (delivered) {
+        await vi.waitFor(() => expect(subagentRuns.has(run.runId)).toBe(false), {
+          timeout: 30_000,
+        });
+        expect(fixture.gateway).toHaveBeenCalledWith(
+          expect.objectContaining({
+            method: "sessions.delete",
+            params: expect.objectContaining({
+              key: childSessionKey,
+              expectedSessionId: run.childSessionIdentity?.sessionId,
+            }),
+          }),
+        );
+      } else {
+        await vi.waitFor(
+          () => expect(subagentRuns.get(run.runId)?.cleanupCompletedAt).toBeDefined(),
+          { timeout: 30_000 },
+        );
+        expect(fixture.gateway).not.toHaveBeenCalledWith(
+          expect.objectContaining({ method: "sessions.delete" }),
+        );
+        const kept = subagentRuns.get(run.runId);
+        expect(kept?.delivery?.status).toBe("not_required");
+        expect(kept?.delivery?.discardedAt).toBeGreaterThanOrEqual(stoppedAt);
+        expect(kept?.archiveAtMs).toBeGreaterThanOrEqual(stoppedAt + 60 * 60_000);
+      }
+    },
+  );
+
   it("leaves a result dropped by a timed-out local run to normal cleanup", async () => {
     const { run, storePath, childSessionKey } = await storedRun("local-timeout", {
       ...pendingCompletion(Date.now() - 1_000),
@@ -2306,6 +2441,173 @@ describe("killSubagentRunAdmin", () => {
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("pending");
     await reset(run.requesterStorePath!);
     expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+  });
+
+  function forceKillParent(run: SubagentRunRecord, storePath?: string) {
+    const cfg = cfgWithSessionStore(storePath);
+    const sessionKey = run.requesterSessionKey;
+    return forceKillWithSnapshot({
+      context: forceKillTestContext(cfg),
+      sessionKey,
+      snapshot: admittedSessionSnapshot({
+        sessionKey,
+        sessionId: "force-kill-parent",
+        storePath:
+          run.controllerStorePath ??
+          run.requesterStorePath ??
+          storePath ??
+          "/synthetic/parent.json",
+        cfg,
+      }),
+    });
+  }
+
+  it("force-kill spares results from another session ID or store", async () => {
+    const owner = runOwner("agent:main:force-kill-requester");
+    const pending = { ...owner, ...pendingCompletion(Date.now() - 1_000) };
+    const { run, storePath } = await storedRun("force-kill-current-store", pending);
+    publishSystemEventStoreResolver(
+      () => run.controllerStorePath ?? run.requesterStorePath ?? storePath,
+    );
+    onTestFinished(() => publishSystemEventStoreResolver(undefined));
+    const earlierStore = await addRun(
+      runFixture("force-kill-earlier-store", {
+        ...pending,
+        requesterStorePath: "/other/store.sqlite",
+        controllerStorePath: "/other/store.sqlite",
+      }),
+    );
+
+    const previousSession = await addRun(
+      runFixture("force-kill-previous-session", {
+        ...pending,
+        requesterStorePath: run.requesterStorePath,
+        controllerStorePath: run.controllerStorePath,
+        completionRequesterSessionId: "previous-session",
+      }),
+    );
+
+    await (
+      await forceKillParent(run, storePath)
+    ).cleanup;
+
+    expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
+    expect(subagentRuns.get(earlierStore.runId)?.delivery?.status).toBe("pending");
+    expect(subagentRuns.get(previousSession.runId)?.delivery?.status).toBe("pending");
+    expect(systemEvents.peekSystemEvents(owner.controllerSessionKey)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("left out results of 1 finished sub-agent."),
+      ]),
+    );
+  });
+
+  it("force-kill finishes helper cancellation after the request scope closes", async () => {
+    const owner = runOwner("agent:main:force-kill-request");
+    const { run, storePath } = await storedRun("force-kill-request-child", owner);
+    const producer = startProducer(
+      run.childSessionKey,
+      run.childSessionIdentity!.sessionId,
+      storePath,
+    );
+    const request = new AsyncWorkScope();
+    const { cleanup } = await request.run(() => forceKillParent(run, storePath));
+    await request.drain();
+    await cleanup;
+
+    expect(producer.operation.abortSignal.aborted).toBe(true);
+    expect(subagentRuns.get(run.runId)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+  });
+
+  it("force-kill stops a finished helper’s command and spares its replacement turn", async () => {
+    const owner = runOwner("agent:main:force-kill-replaced-parent");
+    const run = await addRun(
+      runFixture("force-kill-replaced-child", {
+        ...owner,
+        endedAt: Date.now() - 1_000,
+        expectsCompletionMessage: false,
+      }),
+    );
+    const startCommand = (child: SubagentRunRecord) =>
+      startForceKillTestCommand(
+        child.childSessionKey,
+        child.childSessionIdentity!.sessionId,
+        child.runId,
+      );
+    const commands = [startCommand(run)];
+    for (let i = 0; i < 6; i++) {
+      commands.push(startCommand(await addRun(runFixture(`force-kill-active-${i}`, owner))));
+    }
+    const other = startForceKillTestCommand(run.childSessionKey, "replacement-session", run.runId);
+    const replacement = reserveSessionControllerSource(run.childSessionKey, {
+      target: captureSessionTarget({
+        sessionKey: run.childSessionKey,
+        incarnation: "replacement-session",
+        storeScope: "/synthetic/force-kill-replaced",
+        agentId: "main",
+      }),
+      protocolRunId: run.runId,
+      policy: { mode: "followup" },
+    });
+    registerRpcSource(run.runId, { input: replacement, adapter: { kind: "agent" } });
+    onTestFinished(() => retireSessionControllerInput(replacement));
+
+    using scans = vi.spyOn(systemEvents, "peekExecRequestSystemEventEntries");
+    const { receipt, cleanup } = await forceKillParent(run);
+    const immediateScans = scans.mock.calls.length;
+    expect(commands.every((command) => command.signal.aborted)).toBe(true);
+    await cleanup;
+
+    expect(immediateScans).toBeLessThan(commands.length);
+    expect(receipt).toMatchObject({ subagentsSignalled: commands.length, subagentsPending: 0 });
+    expect(other.signal.aborted).toBe(false);
+    expect(replacement.abortSignal.aborted).toBe(false);
+  });
+
+  it("force-kill reaches nested subagents only through a recorded parent", async () => {
+    const owner = runOwner("agent:main:force-kill-nested-parent");
+    const child = await addRun(
+      runFixture("force-kill-nested-child", {
+        ...owner,
+        childSessionKey: "agent:research:subagent:child",
+        childAgentId: "research",
+      }),
+    );
+    const nested = {
+      ...runOwner(child.childSessionKey),
+      requesterAgentId: "research",
+      controllerStorePath: "/research/current.sqlite",
+      requesterTurnRunId: child.runId,
+    };
+    publishSystemEventStoreResolver((key) =>
+      key === child.childSessionKey ? nested.controllerStorePath : "/main/current.sqlite",
+    );
+    onTestFinished(() => publishSystemEventStoreResolver(undefined));
+    const recorded = await addRun(runFixture("force-kill-nested-recorded", nested));
+    await addRun(
+      runFixture("force-kill-nested-unrecorded", { ...nested, requesterTurnRunId: undefined }),
+    );
+    await addRun(
+      runFixture("force-kill-nested-conflicting", {
+        ...nested,
+        completionRequesterSessionId: "another-session",
+      }),
+    );
+    await addRun(
+      runFixture("force-kill-nested-stale", {
+        ...nested,
+        controllerStorePath: "/research/earlier.sqlite",
+      }),
+    );
+
+    const tree = collectSessionSubagentTree({
+      key: owner.controllerSessionKey,
+      agentId: "main",
+      storePaths: [child.controllerStorePath ?? child.requesterStorePath ?? ""],
+    });
+
+    expect(tree.live.map((entry) => entry.runId).toSorted()).toEqual(
+      [child.runId, recorded.runId].toSorted(),
+    );
   });
 
   it("retires a completed child’s pending delivery only when requested", async () => {

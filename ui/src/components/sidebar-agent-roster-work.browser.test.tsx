@@ -55,6 +55,7 @@ async function mountViewport(pinnedAgentIds: string[] = []) {
             readAnchor: () => undefined,
             captureAnchor() {},
             subscribeScroll: () => () => {},
+            pointerHold: () => undefined,
           }}
         >
           <SidebarAgentRoster

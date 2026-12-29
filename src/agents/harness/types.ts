@@ -115,6 +115,7 @@ type AgentHarnessAttemptParamsBase = Omit<
   | "inputAttachmentMedia"
   | "supportsTurnScopedToolRestrictions"
   | "onSettledTurn"
+  | "typedInChatWindow"
 > & {
   onSettledTurn?: (
     attempt: AgentHarnessCanonicalAttemptResult,
@@ -560,6 +561,9 @@ type AgentHarnessContract<
     assertCurrent: () => void;
   }): Promise<AgentHarnessNativeSubagents | undefined>;
   authBootstrap?: "harness";
+  resolveScheduledAuthProfileId?(
+    authority: import("../../cron/runtime-authority.js").CronRuntimeAuthority,
+  ): Promise<string | undefined>;
   supportsTurnScopedToolRestrictions?: boolean;
   runAttempt(params: TAttemptParams): Promise<AgentHarnessAttemptResult>;
   finalizeSettledTurn?(

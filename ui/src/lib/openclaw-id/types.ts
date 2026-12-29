@@ -3,6 +3,7 @@ import type {
   MemberRole,
   SignedStatement,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
+import type { UnknownCommands } from "../../../../src/shared/openclaw-id-reset.ts";
 import type { OpenClawIdLinkPreparation } from "./link.ts";
 
 export type OpenClawIdPublication =
@@ -34,6 +35,7 @@ export type OpenClawIdStatusResult = {
     reason?: string;
   } | null;
   setupProblem?: string;
+  unknownCommands?: UnknownCommands;
   status: {
     state: "off" | "unconfigured" | "on" | "keys_refused" | "failed" | "standby";
     missing?: string[];
@@ -45,13 +47,8 @@ export type OpenClawIdStatusResult = {
     };
     key?: "endpoint" | "gateway";
     hostname?: string;
-    reason?:
-      | "keys_missing"
-      | "key_mismatch"
-      | "held_elsewhere"
-      | "stale"
-      | "unreachable"
-      | "checking";
+    reason?: string;
+    unlinkPending?: true;
   };
   link: {
     version?: 2;

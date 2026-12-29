@@ -57,17 +57,17 @@ Choose **Settings → Appearance → Chat → Send shortcut** to control desktop
 
 Type `/` to open the command menu. `/help` lists **Available commands**.
 
-| Command                           | Effect                                                                                                                                                         |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                                     |
-| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                         |
-| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                                      |
-| `/clear`                          | Clears the conversation.                                                                                                                                       |
-| `/new`                            | Opens a separate chat, even from the main session, and sends text after it. If you confirm **Reset conversation?**, this chat resets and keeps your dashboard. |
-| `/reset`                          | Resets the current session in place.                                                                                                                           |
-| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                                 |
-| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                                |
-| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                            |
+| Command                           | Effect                                                                                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                                               |
+| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                                   |
+| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                                                |
+| `/clear`                          | Clears the conversation.                                                                                                                                                 |
+| `/new`                            | Opens a separate chat, even from the main session, and sends text after it with any files. Confirming **Reset conversation?** resets this chat and keeps your dashboard. |
+| `/reset`                          | Resets the current session in place.                                                                                                                                     |
+| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                                           |
+| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                                          |
+| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                                      |
 
 ### Attachments and media
 
@@ -245,8 +245,8 @@ When a reply fails, a card explains why and offers what you can do:
 ### Chat transcript layout
 
 Your messages appear on the right. Assistant replies and tool output appear on the left.
-Shared sessions show other participants' names and avatars. **Replying to** and
-**From** link to the original message or session.
+Shared chats show names and avatars. **Replying to** marks quotes and nonadjacent replies.
+**From** opens the source session.
 
 - Chat scrolls automatically near the bottom. Scroll up to pause. Select the down arrow (**Scroll to latest**) to resume.
 - In wide desktop panes, select a mark in the left margin to jump to its message.
@@ -392,7 +392,7 @@ Omit `channel` and `target` to reply to the current conversation.
 
 ## Side chat
 
-Side chat lets you ask a question beside the conversation without interrupting it. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question to send it in Side chat.
+Open Side chat with **Panels**, Shift-Command-S (Apple), or Ctrl-Shift-S. Use `/btw` or `/side` to send a question, an image, or both. If sending fails, the main chat keeps your draft and image.
 
 Side chat copies the agent's current context, through the last completed reply if it is busy, as background for your question. Messages that a compaction or reset dropped [usually stay](/reference/session-management-compaction/schema#forks) in the original chat, which keeps its draft and never sees the side exchange. Select **Show context** to read the copy.
 

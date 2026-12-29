@@ -245,8 +245,16 @@ export function createAcpAgentHarness(params: {
   const generation = new AbortController();
   const contained = params.agent === "antigravity";
   let agentRegistry: ReturnType<typeof createAcpxAgentRegistry> | undefined;
-  const inspectAgent = () =>
-    (agentRegistry ??= createAcpxAgentRegistry(params.api.pluginConfig)).inspect(params.agent);
+  const inspectAgent = () => {
+    const registry = agentRegistry ?? createAcpxAgentRegistry(params.api.pluginConfig);
+    const inspection = registry.inspect(params.agent);
+    // Retry missing Antigravity discovery while keeping catalog and turns on the
+    // same launch strategy once an executable has been found.
+    if (params.agent !== "antigravity" || inspection?.launch.kind === "installed") {
+      agentRegistry = registry;
+    }
+    return inspection;
+  };
   const inspectAvailableLaunch = () => {
     const launch = params.isEnabled() ? inspectAgent()?.launch : undefined;
     return launch?.kind === "installed" ? launch : undefined;

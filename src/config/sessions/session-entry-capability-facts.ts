@@ -21,6 +21,7 @@ export function projectSessionEntryCapabilityFacts(entry: SessionEntryCurrentFac
     permissionMode: entry.permissionMode,
     sessionRoot: entry.sessionRoot,
     spawnedBy: entry.spawnedBy,
+    $creatorSession: structuredClone(entry.$creatorSession),
     forkSource: structuredClone(entry.forkSource),
     spawnDepth: entry.spawnDepth,
     completionOwnerSessionKey: entry.completionOwnerSessionKey,
@@ -28,6 +29,7 @@ export function projectSessionEntryCapabilityFacts(entry: SessionEntryCurrentFac
     subagentControlScope: entry.subagentControlScope,
     inheritedToolPolicyVersion: entry.inheritedToolPolicyVersion,
     inheritedToolPolicySource: entry.inheritedToolPolicySource,
+    inheritedToolPolicyScope: entry.inheritedToolPolicyScope,
     delegatedOperatorSource: structuredClone(entry.delegatedOperatorSource),
     delegatedToolPolicy: structuredClone(entry.delegatedToolPolicy),
     inheritedToolAllow: Array.isArray(entry.inheritedToolAllow)

@@ -11,6 +11,8 @@ import {
   isSubagentSpawnDepthAllowed,
 } from "../../../config/agent-limits.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
+import { resolveSessionLimitSource } from "../../../config/sessions/session-entry-provenance.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   isAcpSessionKey,
@@ -49,8 +51,11 @@ type PersistedSubagentToolPolicyEnvelope = {
   inheritedToolAllow: string[];
   inheritedToolDeny: string[];
   inheritedToolPolicySource?: "sender";
+  inheritedToolPolicyScope?: InheritedToolPolicyScope;
   delegatedToolPolicy?: DelegatedToolPolicy;
 };
+
+type InheritedToolPolicyScope = NonNullable<SessionEntry["inheritedToolPolicyScope"]>;
 
 function normalizeSubagentRole(value: unknown): SubagentSessionRole | undefined {
   const trimmed = normalizeOptionalLowercaseString(value);
@@ -189,12 +194,8 @@ function isStoredSubagentEnvelopeSession(
       store: params.store,
     });
   if (dashboardSession) {
-    return (
-      typeof entry?.spawnDepth === "number" &&
-      Number.isInteger(entry.spawnDepth) &&
-      entry.spawnDepth >= 1 &&
-      Boolean(normalizeOptionalString(entry.spawnedBy))
-    );
+    const source = resolveSessionLimitSource(entry);
+    return source.spawnDepth > 0 && Boolean(source.sessionKey);
   }
   if (
     normalizeSubagentRole(entry?.subagentRole) ||
@@ -308,11 +309,8 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     return undefined;
   }
   visited.add(normalizedSessionKey);
-  const spawnedBy = normalizeOptionalString(entry?.spawnedBy);
-  const hasSpawnDepth =
-    typeof entry?.spawnDepth === "number" &&
-    Number.isInteger(entry.spawnDepth) &&
-    entry.spawnDepth >= 1;
+  const { sessionKey: spawnedBy, spawnDepth } = resolveSessionLimitSource(entry);
+  const hasSpawnDepth = spawnDepth > 0;
   const role = normalizeSubagentRole(entry?.subagentRole);
   const controlScope = normalizeSubagentControlScope(entry?.subagentControlScope);
   if (!entry || !spawnedBy || entry.inheritedToolPolicyVersion !== 1) {
@@ -385,7 +383,10 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     delegatedToolPolicy,
     ...(entry.inheritedToolPolicySource === "sender"
       ? { inheritedToolPolicySource: entry.inheritedToolPolicySource }
-      : {}),
+      : entry.inheritedToolPolicyScope === "conversation" ||
+          entry.inheritedToolPolicyScope === "restricted-conversation"
+        ? { inheritedToolPolicyScope: entry.inheritedToolPolicyScope }
+        : {}),
   };
 }
 

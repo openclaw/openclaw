@@ -60,9 +60,9 @@ The `--clear-*` flags apply to `automations edit` and cannot be combined with th
 - Without `--tools` (or with `*`), each run uses the owner session's current tool policy. Policy changes apply from the next run.
 - Jobs from a `read-only` owner session stay `read-only` and cannot use exec.
 - Jobs that spawn subagents still count toward `agents.defaults.subagents.maxSpawnDepth`.
-- A job an agent creates cannot use more tools than the turn that created it. An entry that matches no available tool fails the save and is named in the error; fix the name or runtime, or remove it. Scripts reach MCP only through servers their list names.
+- Agent-created jobs can use only tools available at creation. Fix the reported name or runtime, or remove unavailable tools. Scripts use only listed MCP servers.
 - If policy metadata is missing, reauthorize the job as a signed-in operator, or have its creator recreate it.
-- Scheduled turns can inspect and remove their own job, and no other.
+- Scheduled turns can manage only their own job.
 - Starting a job manually does not give it the caller's extra permissions.
 
 For Codex Gateway shell access, use `--tools exec,process`; Codex shows these as `gateway_exec` and `gateway_process`. Naming `exec` cannot widen the creator's access or move the command to another host.
@@ -92,9 +92,15 @@ An agent-created job cannot use another conversation’s saved workspace or work
 
 #### Channel requesters and account-bound jobs
 
-A job created by a channel sender runs with that linked person's current role; a configured command owner keeps owner access. A sender without a linked profile gets `gateway.roles.default` and its sandbox.
+Linked senders use their current roles. Command owners retain owner access. Unlinked senders use `gateway.roles.default` and its sandbox.
 
-If a job needs fresh authorization, `openclaw automations status` shows a `reauthorizationRequired` count and each blocked job has a flag. Save the `toolsAllow` list again from the creator's signed-in turn, or recreate the job from the intended account.
+If `last` fails, choose a `delivery.channel` configured for the job's account and set `delivery.to`.
+
+`openclaw automations status` counts `reauthorizationRequired` jobs. In the creator's original signed-in chat, resave `toolsAllow` with `toolsAllowMode: "exact"` to exclude `cron.defaultTools`. Visible non-MCP tools skip MCP discovery unless stream approval is required.
+
+Re-enable failed one-time jobs to retry, or reschedule first.
+
+If chat can't renew Gateway access, pause the job under **Automations**. Recreate it from the intended channel account. Schedule one-time replacements in advance.
 
 ### Inference account continuity
 
@@ -142,7 +148,7 @@ Clear scratch with `--unset`. Use `--expected-revision <n>` to avoid overwriting
 
 - `scratch_get` returns content and its revision. For large content, continue with the returned `nextRead` until `nextOffset` is null. If a page is truncated, retry the same offset with a smaller `maxChars`. If the revision changes, start again.
 - `scratch_set` replaces the whole content (or clears it with `null`) and requires `expectedRevision`. On a conflict, read again and reconcile.
-- `record_result` takes one outcome: `no_change`, `progress`, `done`, `blocked`, or `needs_attention`. All except `no_change` need a 1–2000 character summary. It sends no notification. Include [checks](/automation/cron-jobs/delivery#owner-conversation-repair) to request or verify repair.
+- `record_result` takes one outcome: `no_change`, `progress`, `done`, `blocked`, or `needs_attention`. All except `no_change` need a 1–2000 character summary. It sends no notification. [`stop: true`](/automation/cron-jobs/managing-jobs#when-plans-change) turns it off. Include [checks](/automation/cron-jobs/delivery#owner-conversation-repair) to request or verify repair.
 
 Use a normal final reply for a visible result and `NO_REPLY` for silence. `blocked` and `needs_attention` stay visible in Automations until a later `progress` or `done`. The last meaningful result is included in the next prompt. `HEARTBEAT.md` is not read.
 
@@ -274,7 +280,7 @@ Automations created in Codex can keep the app access of the thread that created 
 
     A completed model run does not prove the task succeeded. A reply that says the task is blocked is ordinary output and does not trigger retries or failure alerts. See [Failure notifications](/automation/cron-jobs/delivery#failure-notifications).
 
-    A trusted job's instructions can ask for a question or plan, and the agent may remove a job that is no longer needed. External hook turns cannot.
+    A trusted job's instructions can ask for a question or plan, and the agent may turn off finished jobs. External hook turns cannot.
 
   </Accordion>
   <Accordion title="Subagent and Discord delivery">

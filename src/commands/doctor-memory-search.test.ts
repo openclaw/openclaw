@@ -667,6 +667,21 @@ it.each([
   },
 );
 
+it.each([
+  ["default", undefined, "--profile default"],
+  ["work", undefined, "--profile work"],
+  ["default", "demo", "--container demo"],
+] as const)("targets missing-key repairs at %s in %s", async (profile, container, target) => {
+  await runMemorySearchHealth("openai", {
+    env: { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container },
+  });
+  expectFirstNoteContains(
+    `openclaw ${target} configure --section model`,
+    `openclaw ${target} memory index --force --agent agent-default`,
+    `openclaw ${target} doctor`,
+  );
+});
+
 it.each(["none", "ollama"])(
   "explains stopped indexing and recovery with fallback %s",
   async (fallback) => {

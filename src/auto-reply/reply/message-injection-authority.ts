@@ -140,7 +140,8 @@ export type ReplyBackendQueueMessageMismatch =
   | "image_input_unsupported"
   | "source_reply_delivery_mode_mismatch"
   | "reply_expectation_mismatch"
-  | "task_suggestion_delivery_mode_mismatch";
+  | "task_suggestion_delivery_mode_mismatch"
+  | "typed_input_mismatch";
 
 export type MessageInjectionRuntimeReason =
   | "transcript_commit_timeout"

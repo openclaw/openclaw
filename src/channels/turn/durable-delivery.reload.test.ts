@@ -10,13 +10,17 @@ import { resolvePendingFinalDeliveryCompletion } from "../../auto-reply/reply/pe
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TelegramAccountConfig } from "../../config/types.telegram.js";
+import { isDeliveryRecoveryOwnedRetry } from "../../infra/delivery-recovery.shared.js";
+import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import * as deliveryAck from "../../infra/outbound/delivery-queue-ack.js";
+import * as queueStorage from "../../infra/outbound/delivery-queue-storage.js";
 import {
   installDeliveryQueueTmpDirHooks,
   loadPendingDeliveries,
 } from "../../infra/outbound/delivery-queue.test-helpers.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { peekSystemEvents } from "../../infra/system-events.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { bindPluginRegistryGatewayOwner } from "../../plugins/registry-lifecycle.js";
 import {
@@ -306,11 +310,11 @@ describe("final delivery after plugin replacement", () => {
     expect(fixture.sendText).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["structured final", "message tool"])(
+  it.each(["structured final", "message tool", "refused resend", "skipped resend", "held refusal"])(
     "preserves final custody for %s",
     async (source) => {
       const tool = source === "message tool";
-      const fixture = await replacementFixture({ sameGeneration: tool });
+      const fixture = await replacementFixture({ sameGeneration: source !== "structured final" });
       const successorConfig: OpenClawConfig = { ...cfg, logging: { level: "debug" } };
       fixture.setConfig(successorConfig);
       const locator = {
@@ -335,7 +339,7 @@ describe("final delivery after plugin replacement", () => {
         resolvePendingFinalDeliveryCompletion([fixture.request.payload]),
         "pending-final custody",
       );
-      const expectCustody = (deliveryState: "prepared" | "delivered") =>
+      const expectCustody = (deliveryState: "prepared" | "delivered" | "unknown" | "queued") =>
         expect(loadSessionEntry(locator)?.pendingFinalDelivery?.deliveries).toEqual([
           {
             id: completion.deliveryId,
@@ -362,6 +366,49 @@ describe("final delivery after plugin replacement", () => {
         expect(
           (await loadPendingDeliveries(state.tmpDir()))[0]?.retryAmbiguousFinalText,
         ).toBeUndefined();
+        return;
+      }
+      if (source !== "structured final") {
+        const held = source === "held refusal";
+        using settlement = held
+          ? vi
+              .spyOn(queueStorage, "stageDeliveryFailureSettlement")
+              .mockRejectedValue(new Error("settlement unavailable"))
+          : undefined;
+        fixture.sendText
+          .mockImplementationOnce(async (ctx) => {
+            await ctx.onPlatformSendDispatch?.();
+            throw connectionReset();
+          })
+          .mockImplementationOnce(async () => {
+            if (source === "skipped resend") {
+              return { outcome: "not_sent" as const, messageId: "" };
+            }
+            throw new PlatformMessageNotDispatchedError("recipient unavailable", {
+              cause: undefined,
+              retryable: false,
+            });
+          });
+        const result = await fixture.deliver(true);
+        expect(fixture.sendText).toHaveBeenCalledTimes(2);
+        expect.soft(result).toMatchObject({
+          status: "failed",
+          error: { sentBeforeError: true, queueCustody: held ? "held" : "released" },
+        });
+        expect
+          .soft(result.status === "failed" && isDeliveryRecoveryOwnedRetry(result.error))
+          .toBe(held);
+        expect.soft(peekSystemEvents(locator.sessionKey)).toEqual([]);
+        expectCustody(held ? "queued" : "unknown");
+        const pending = await loadPendingDeliveries(state.tmpDir());
+        if (settlement) {
+          expect(settlement).toHaveBeenCalled();
+          expect(pending).toMatchObject([
+            { attemptCount: 2, recoveryState: "send_attempt_started" },
+          ]);
+        } else {
+          expect(pending).toEqual([]);
+        }
         return;
       }
       const result = await fixture.deliver(true);

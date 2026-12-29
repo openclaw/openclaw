@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { devNull } from "node:os";
 import path from "node:path";
 import type { UpdateImmutableInstall } from "../../packages/gateway-protocol/src/schema/config.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
@@ -582,7 +583,13 @@ async function prepareNpmTagLookup(
       withInstallWorkspace("openclaw-update-check-", (cache) =>
         runNpm([...argv, "--fetch-retries=0"], {
           ...runOptions,
-          env: { ...runOptions.env, npm_config_cache: cache, NPM_CONFIG_CACHE: cache },
+          env: {
+            ...runOptions.env,
+            npm_config_cache: cache,
+            NPM_CONFIG_CACHE: cache,
+            npm_config_logs_dir: cache,
+            NPM_CONFIG_LOGS_DIR: cache,
+          },
         }),
       );
     const timeoutMs = options.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
@@ -727,6 +734,7 @@ export async function checkUpdateStatus(params: {
       params.signal?.throwIfAborted();
       return runCommandWithTimeout(argv, {
         ...options,
+        env: { ...options.env, npm_config_logs_dir: devNull, NPM_CONFIG_LOGS_DIR: devNull },
         signal: params.signal,
         killProcessTree: true,
       });
