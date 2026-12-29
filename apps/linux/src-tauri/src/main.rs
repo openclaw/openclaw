@@ -467,14 +467,9 @@ impl NavigationState {
         settings: &Url,
         present: impl FnOnce(&Url) -> Result<bool, String>,
     ) -> Result<bool, String> {
-        // A failed edit advances the queue without replacing the committed page.
-        // Reopen that page without retiring a newer preparation that may still publish.
-        if !self.remote_presentation_is_current()
-            || !self
-                .remote_snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.phase == "remoteError")
-        {
+        // An SSH retry can update the transport status without restoring the
+        // document. Check the committed page and its recovery URL instead.
+        if !self.remote_presentation_is_current() {
             return Ok(false);
         }
         let expected = match &self.settings_return {
@@ -615,6 +610,32 @@ impl NavigationState {
                 .query_pairs()
                 .find(|(key, _)| key == "mode")
                 .is_some_and(|(_, mode)| matches!(mode.as_ref(), "stopped" | "reconnecting"))
+    }
+
+    fn settings_page_target(&self, mut url: Url, local: bool) -> SettingsReturnTarget {
+        #[cfg(target_os = "linux")]
+        if self.remote_presentation_is_current() {
+            // Back can leave the local recovery page under a live remote owner.
+            return if local {
+                SettingsReturnTarget::Local(url)
+            } else {
+                SettingsReturnTarget::Remote(url)
+            };
+        }
+        if local
+            && (self.remote_dashboard
+                || self
+                    .remote_snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.phase == "remoteError"))
+        {
+            // Startup failure has no committed remote page. Back returns to
+            // recovery without running bootstrap/Connect again.
+            url.query_pairs_mut()
+                .clear()
+                .append_pair("mode", "remoteError");
+        }
+        SettingsReturnTarget::Local(url)
     }
 
     fn begin_settings(
@@ -1573,40 +1594,11 @@ impl DesktopState {
         } else if selected_gateway {
             SettingsReturnTarget::SavedGateway
         } else {
-            #[cfg(target_os = "linux")]
-            let remote_url = navigation
-                .remote_presentation_is_current()
-                .then(|| {
-                    main_window(app)?
-                        .url()
-                        .map_err(|_| "Could not keep the current page. Try again.".to_string())
-                })
-                .transpose()?;
-            #[cfg(not(target_os = "linux"))]
-            let remote_url: Option<Url> = None;
-            if let Some(url) = remote_url {
-                SettingsReturnTarget::Remote(url)
-            } else {
-                let window = main_window(app)?;
-                let mut target = window
-                    .url()
-                    .map_err(|_| "Could not keep the current page. Try again.".to_string())?;
-                if self.main_window_has_local_content(&window)
-                    && (navigation.remote_dashboard
-                        || navigation
-                            .remote_snapshot
-                            .as_ref()
-                            .is_some_and(|snapshot| snapshot.phase == "remoteError"))
-                {
-                    // Startup failure has no committed remote page. Return to its
-                    // recovery panel without running bootstrap/Connect again.
-                    target
-                        .query_pairs_mut()
-                        .clear()
-                        .append_pair("mode", "remoteError");
-                }
-                SettingsReturnTarget::Local(target)
-            }
+            let url = main_window(app)?
+                .url()
+                .map_err(|_| "Could not keep the current page. Try again.".to_string())?;
+            let local = self.main_window_has_local_url(&url);
+            navigation.settings_page_target(url, local)
         };
         let url = self.local_url("connectionSettings");
         operations
@@ -2371,6 +2363,56 @@ mod navigation_tests {
                 "remoteDashboard"
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_after_ssh_reconnect_uses_the_failed_document_instead_of_transport_status() {
+        let recovery = Url::parse("tauri://localhost/?mode=remoteError").unwrap();
+        let settings = Url::parse("tauri://localhost/?mode=connectionSettings").unwrap();
+        let mut navigation = NavigationState::default();
+        navigation.select_remote();
+        navigation
+            .recover_primary_document(
+                1,
+                recovery.clone(),
+                GatewaySnapshot::remote_error("load failed"),
+            )
+            .unwrap();
+        // The SSH retry completed on the same route while the editor stayed open.
+        navigation.remote_snapshot = Some(GatewaySnapshot::remote_opening());
+        assert!(navigation
+            .reopen_failed_remote(&recovery, &settings, |url| Ok(url == &settings))
+            .unwrap());
+        assert!(navigation.settings_return.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_after_back_and_settings_retains_the_local_recovery_target() {
+        let recovery = Url::parse("tauri://localhost/?mode=remoteError").unwrap();
+        let settings = Url::parse("tauri://localhost/?mode=connectionSettings").unwrap();
+        let mut navigation = NavigationState::default();
+        navigation.select_remote();
+        navigation
+            .recover_primary_document(
+                1,
+                recovery.clone(),
+                GatewaySnapshot::remote_error("load failed"),
+            )
+            .unwrap();
+        navigation.finish_settings_return();
+        let target = navigation.settings_page_target(recovery.clone(), true);
+        assert_eq!(target, SettingsReturnTarget::Local(recovery.clone()));
+        navigation.begin_settings(2, target).unwrap();
+        assert!(navigation
+            .reopen_failed_remote(&recovery, &settings, |url| Ok(url == &settings))
+            .unwrap());
+        let dashboard = Url::parse("https://gateway.example.com/").unwrap();
+        assert_eq!(
+            navigation.settings_page_target(dashboard, false),
+            remote_target()
+        );
     }
 
     #[cfg(target_os = "linux")]
