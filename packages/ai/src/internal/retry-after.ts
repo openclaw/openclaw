@@ -341,12 +341,11 @@ export function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
     floor = maxDefined(floor, retryInfoSeconds(value));
     const attempt = select(value, parentKey);
     if (attempt) {
-      visit(timingDetails(ownDataValue(attempt, "details")));
       visit(attempt);
     }
     for (const child of ["error", "body", "errorBody", "detail", "details"]) {
       const field = ownDataValue(value, child);
-      if (child === "error" && typeof field === "string") {
+      if (typeof field === "string") {
         visit(timingDetails(field));
       } else {
         visit(field, child);
@@ -452,17 +451,38 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     body = undefined;
   }
   body = timingDetails(body);
-  const envelope = asOptionalRecord(body);
-  const selected = envelope && selectedTimingRecord(envelope);
-  const path = envelope && selected ? [envelope, ...selected.selectedPath] : [];
-  const labels = selected ? [selected.record, selected.payload, selected.selectedAttempt] : [];
-  const parameterRejected =
-    labels.some((entry) => normalizeLowercaseStringOrEmpty(entry?.code) === "unknown_parameter") ||
-    (labels.some(
-      (entry) => normalizeLowercaseStringOrEmpty(entry?.type) === "invalid_request_error",
-    ) &&
-      labels.some((entry) => normalizeOptionalString(entry?.param)));
-  const records = path.flatMap((entry) => [entry, asOptionalRecord(entry.error)]);
+  const records: Record<string, unknown>[] = [];
+  let parameterRejected = false;
+  let hasHistory = false;
+  function collect(value: unknown, depth: number) {
+    const envelope = asOptionalRecord(value);
+    if (!envelope || depth > 4) {
+      return;
+    }
+    const { payload, selectedAttempt, selectedPath } = selectedTimingRecord(envelope);
+    hasHistory ||= Boolean(selectedAttempt);
+    for (const entry of [envelope, ...selectedPath]) {
+      records.push(entry);
+      const error = asOptionalRecord(entry.error);
+      if (error && entry !== payload) {
+        records.push(error);
+      }
+    }
+    const nestedError = asOptionalRecord(timingDetails(payload.error));
+    const labels = [selectedAttempt, payload, nestedError];
+    parameterRejected ||=
+      labels.some(
+        (entry) => normalizeLowercaseStringOrEmpty(entry?.code) === "unknown_parameter",
+      ) ||
+      (labels.some(
+        (entry) => normalizeLowercaseStringOrEmpty(entry?.type) === "invalid_request_error",
+      ) &&
+        labels.some((entry) => normalizeOptionalString(entry?.param)));
+    collect(nestedError, depth + 1);
+    collect(timingDetails(payload.body), depth + 1);
+    collect(timingDetails(payload.errorBody), depth + 1);
+  }
+  collect(body, 0);
   const messageDelay = (record?: Record<string, unknown>) => {
     if (typeof record?.message !== "string") {
       return undefined;
@@ -474,8 +494,7 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
     return maxDefined(parseRetryTextFloorSeconds(text, nowMs), googleRetryDelayTextSeconds(text));
   };
   const filter = (text: string) => withoutRejectedInput(text, { timing: true });
-  const fallback =
-    path.length <= 1 && !records.some((record) => typeof record?.message === "string");
+  const fallback = !hasHistory && !records.some((record) => typeof record?.message === "string");
   const floorSeconds = maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
     nestedRetryInfoSeconds(body),
