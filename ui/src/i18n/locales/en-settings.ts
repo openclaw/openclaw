@@ -962,6 +962,7 @@ const enSettings = {
       off: "Turn off",
       revoke: "Turn off Gateway desktop control",
       finish: "Finish clearing approval",
+      localOff: "Revoke local desktop access",
       skip: "Skip for now",
       continue: "Continue",
       selection: { on: "On", off: "Off", unset: "Not set up" },
@@ -973,7 +974,8 @@ const enSettings = {
       approvalMissing: "This computer needs approval.",
       approvalUnknown: "Approval not verified.",
       managed: "This desktop is managed separately.",
-      manual: "This desktop is configured manually.",
+      manual:
+        "This desktop is configured manually. Turning off Gateway access does not stop an external driver.",
       linux:
         "On Linux, sign in to an X11 (Xorg) desktop, unlock the screen and keep the test window visible. Wayland isn’t supported.",
       missing: "Approve {permissions} on {host}.",
@@ -993,6 +995,7 @@ const enSettings = {
       working: "Waiting for the Gateway…",
       result: {
         saved: "Access saved.",
+        cleanupUnknown: "Couldn’t check the previous local approval. Refresh to verify cleanup.",
         off: "Gateway desktop control is off.",
         restart:
           "Off was saved, but access may still be active. Restart the Gateway to finish turning off control.",

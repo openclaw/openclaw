@@ -303,7 +303,7 @@ it.each(["stale", "failed", "pending", "cancelled", "revoked", "replacement", "o
   },
 );
 
-it.each(["manual", "managed", "failed", "pending", "stale", "applied", "incomplete"])(
+it.each(["manual", "managed", "failed", "pending", "stale", "applied", "incomplete", "unknown"])(
   "checks effective access after an Off receipt: %s",
   async (state) => {
     const manual = {
@@ -331,6 +331,11 @@ it.each(["manual", "managed", "failed", "pending", "stale", "applied", "incomple
         desktop: { ...applied.desktop, target: state, availability: "available" },
       });
     }
+    if (state === "unknown") {
+      readStatus.mockResolvedValueOnce({
+        desktop: { ...applied.desktop, approval: "unknown", actions: [] },
+      });
+    }
     if (state === "incomplete") {
       readStatus.mockResolvedValueOnce({ desktop: { ...applied.desktop, actions: ["off"] } });
     }
@@ -354,8 +359,10 @@ it.each(["manual", "managed", "failed", "pending", "stale", "applied", "incomple
     );
     publish(current, { hello: desktopHello("operator.admin") });
     const { page } = await mount(current.gateway);
-    await waitForPage(() => expect(findButton(page, "Turn off")).toBeDefined());
-    findButton(page, "Turn off")!.click();
+    await waitForPage(() => expect(findButton(page, "Revoke local desktop access")).toBeDefined());
+    expect(page.textContent).toContain("does not stop an external driver");
+    expect(page.textContent).not.toContain("Not set up");
+    findButton(page, "Revoke local desktop access")!.click();
     await waitForPage(() => expect(findButton(page, "Yes")).toBeDefined());
     findButton(page, "Yes")!.click();
     const success = "Gateway desktop control is off.";
@@ -367,7 +374,9 @@ it.each(["manual", "managed", "failed", "pending", "stale", "applied", "incomple
             ? "managed separately"
             : state === "incomplete"
               ? "Finish clearing approval"
-              : "Couldn’t confirm";
+              : state === "unknown"
+                ? "Couldn’t check the previous local approval"
+                : "Couldn’t confirm";
       await waitForPage(() => expect(page.textContent).toContain(guidance));
       expect(page.textContent).not.toContain(success);
       expect(page.textContent).not.toContain("Off · Available");
@@ -378,6 +387,24 @@ it.each(["manual", "managed", "failed", "pending", "stale", "applied", "incomple
       }
     }
     await waitForPage(() => expect(page.textContent).toContain(success));
+    if (state === "applied") {
+      readStatus.mockResolvedValueOnce({
+        desktop: {
+          ...desktopStatus.desktop,
+          platform: "darwin",
+          target: "interactive",
+          selection: "on",
+          approval: "valid",
+          availability: "available",
+          actions: ["test", "repair", "off"],
+        },
+      });
+      findButton(page, "Refresh Computer Control")!.click();
+      await waitForPage(() => expect(findButton(page, "Test again")).toBeDefined());
+      expect(findButton(page, "Repair")).toBeDefined();
+      expect(page.textContent).toContain("On · Available");
+      expect(page.textContent).not.toContain(success);
+    }
   },
 );
 

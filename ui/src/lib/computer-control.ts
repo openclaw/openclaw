@@ -77,6 +77,9 @@ export class ComputerControlSession {
         this.saved = false;
         this.message = "off";
       }
+      if (this.message === "off" && this.offState === "off") {
+        this.message = undefined;
+      }
     } catch {
       if (this.generation === generation) {
         this.desktop = undefined;
@@ -107,6 +110,9 @@ export class ComputerControlSession {
     const status = this.status;
     if (status?.selection !== "off") {
       return this.message === "off" ? "unconfirmed" : undefined;
+    }
+    if (status.approval !== "missing") {
+      return "cleanupUnknown";
     }
     if (status.actions.includes("off")) {
       return "incomplete";
