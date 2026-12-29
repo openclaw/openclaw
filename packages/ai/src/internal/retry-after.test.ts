@@ -400,6 +400,25 @@ describe("resolveHttpResponseRetryAdvice", () => {
     expect(floor('Invalid value for mode: "Retry after 75 seconds"')).toBe(2);
   });
 
+  it.each([undefined, "12s"])(
+    "skips superseded carrier prose and keeps typed floor %s",
+    (typed) => {
+      const bodyText = JSON.stringify({
+        error: {
+          response: {
+            body: "Retry after 75s",
+            ...(typed && { data: JSON.parse(retryInfo(typed)) }),
+          },
+          attempts: [{ details: { error: { message: "Retry after 2s" } } }],
+        },
+      });
+      expect(
+        resolveHttpResponseRetryAdvice({ status: 503, headers: { "retry-after": "2" }, bodyText })
+          .floorSeconds,
+      ).toBe(typed ? 12 : 2);
+    },
+  );
+
   it.each(["body", "data"])("keeps typed retry metadata under response.%s", (carrier) => {
     const bodyText = JSON.stringify({ response: { [carrier]: JSON.parse(retryInfo("75s")) } });
     expect(

@@ -736,8 +736,10 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
       const child = descend ? asOptionalRecord(field) : undefined;
       return child ? recordDelay(child, true) : messageDelay(record, field);
     });
-    for (const value of carriers(record)) {
-      delays.push(messageDelay(record, value));
+    if (!supersededHeadlines.has(record)) {
+      for (const value of carriers(record)) {
+        delays.push(messageDelay(record, value));
+      }
     }
     for (const value of retainedHttpDetails(record.details)) {
       const decodedDetail = timingDetails(value);
@@ -756,7 +758,7 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
   const fallback = !body && !Array.isArray(decoded);
   const floorSeconds = maxDefined(
     headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
-    nestedRetryInfoSeconds(records),
+    nestedRetryInfoSeconds(records.flatMap((record) => [record, ...carriers(record)])),
     ...records.map((record) => recordDelay(record)),
     fallback ? parseRetryTextFloorSeconds(filter(params.bodyText ?? ""), nowMs) : undefined,
     fallback ? parseGoogleRetryDelaySeconds(body ?? params.bodyText, filter) : undefined,

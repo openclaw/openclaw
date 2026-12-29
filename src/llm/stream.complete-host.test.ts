@@ -524,20 +524,21 @@ it("does not install an account gate from unselected provider retry advice", asy
 });
 
 it.each([
-  ["Service unavailable", 503, false, false],
-  ["Service unavailable", 503, false, true],
-  ["Too many requests", 503, true, false],
-  ["Request denied", 429, true, false],
+  ["Service unavailable", 503, false, "direct"],
+  ["Service unavailable", 503, false, "detail"],
+  ["Service unavailable", 503, false, "carrier"],
+  ["Too many requests", 503, true, "direct"],
+  ["Request denied", 429, true, "direct"],
 ])(
-  "observes the selected provider diagnosis %s (HTTP %d, quota %s, nested %s)",
-  async (selected, status, limited, nested) => {
+  "observes the selected provider diagnosis %s (HTTP %d, quota %s, route %s)",
+  async (selected, status, limited, route) => {
     vi.useFakeTimers();
     const model = {
       id: "fixture-vertex",
       provider: "google-vertex",
       baseUrl: "https://vertex-selected-gate.example.invalid/v1",
     };
-    const options = { apiKey: `synthetic-vertex-selected-${status}-${limited}-${nested}` };
+    const options = { apiKey: `synthetic-vertex-selected-${status}-${limited}-${route}` };
     const credential = "fixture-vertex-response-header-471902";
     const attempts = [
       {
@@ -545,12 +546,19 @@ it.each([
         details: { error: { message: selected + ". Retry after 75s; header=" + credential } },
       },
     ];
+    const outer = limited ? "Service unavailable" : "Too many requests";
+    const path =
+      route === "carrier"
+        ? { attempts: [{ message: outer, response: { data: { attempts } } }] }
+        : route === "detail"
+          ? { detail: { attempts } }
+          : { attempts };
     const error = await createProviderHttpError(
       Response.json(
         {
           error: {
-            message: limited ? "Service unavailable" : "Too many requests",
-            ...(nested ? { detail: { attempts } } : { attempts }),
+            message: outer,
+            ...path,
           },
         },
         { status, headers: { "retry-after": "2" } },
