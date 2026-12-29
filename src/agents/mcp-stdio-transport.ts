@@ -173,8 +173,6 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
       }, receive);
       void child.wait().then(
         (exit) => {
-          // A shell may start successfully and then fail to exec. After output
-          // or a requested close, the exit is not evidence of an initial launch failure.
           if (!this.closing && !sawStdout && (exit.code === 126 || exit.code === 127)) {
             this.startupExit = exit.code;
           }
@@ -224,8 +222,6 @@ export class OpenClawStdioClientTransport extends EventTarget implements Transpo
     }
     const { command } = this.serverParams;
     let reason: string;
-    // The process owner also spawns a Node relay. Its own ENOENT can
-    // require restarting the Gateway, not installing the configured tool.
     if (
       isErrno(error) &&
       error.path === command &&

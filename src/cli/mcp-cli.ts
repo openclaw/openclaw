@@ -1,3 +1,4 @@
+import path from "node:path";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeStringifiedOptionalString,
@@ -12,7 +13,6 @@ import {
   readMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "../agents/mcp-oauth.js";
-import { resolveMcpDoctorPath, stdioCommandExists } from "../agents/mcp-stdio-command-check.js";
 import { resolveStdioTraceTarget } from "../agents/mcp-trace-target.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { parseConfigValue } from "../auto-reply/reply/config-value.js";
@@ -20,7 +20,8 @@ import { renderEnvTemplateToken, scanEnvTemplateTokens } from "../config/env-sub
 import { listConfiguredMcpServers, redactMcpServersForDisplay } from "../config/mcp-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { safeStat } from "../infra/path-existence.js";
+import { executableFileExists, safeStat } from "../infra/path-existence.js";
+import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { defaultRuntime } from "../runtime.js";
 import { createLazyRuntimeMethod } from "../shared/lazy-runtime.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
@@ -200,6 +201,64 @@ function hasLiteralSensitiveValue(value: unknown): boolean {
   );
 }
 
+function resolveConfiguredPath(filePath: string, cwd: unknown): string {
+  if (path.isAbsolute(filePath)) {
+    return filePath;
+  }
+  if (process.platform === "win32") {
+    const base = typeof cwd === "string" && cwd.trim() ? cwd.trim() : process.cwd();
+    return path.resolve(base, filePath);
+  }
+  const base = readNonBlankString(cwd) ?? process.cwd();
+  return base.endsWith("/") ? `${base}${filePath}` : `${base}/${filePath}`;
+}
+
+function executableCandidates(command: string): string[] {
+  if (process.platform !== "win32") {
+    return [command];
+  }
+  const extensions = (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM")
+    .split(";")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (path.extname(command)) {
+    return [command];
+  }
+  return [command, ...extensions.map((extension) => `${command}${extension.toLowerCase()}`)];
+}
+
+async function commandExists(
+  command: string,
+  cwd: unknown,
+  env: Record<string, string> | undefined,
+): Promise<boolean> {
+  const hasPathSeparator =
+    path.isAbsolute(command) || command.includes("/") || command.includes("\\");
+  if (hasPathSeparator) {
+    return executableFileExists(resolveConfiguredPath(command, cwd));
+  }
+  const configuredPath =
+    process.platform === "win32" ? resolveEnvironmentValue(env, "PATH") : env?.PATH;
+  const pathEntries = (configuredPath ?? process.env.PATH ?? "")
+    .split(path.delimiter)
+    .map((entry) => entry.trim() || ".");
+  for (const pathEntry of pathEntries) {
+    const resolvedPathEntry = path.isAbsolute(pathEntry)
+      ? pathEntry
+      : resolveConfiguredPath(pathEntry, cwd);
+    for (const candidate of executableCandidates(command)) {
+      const candidatePath =
+        process.platform === "win32"
+          ? path.join(resolvedPathEntry, candidate)
+          : resolveConfiguredPath(candidate, resolvedPathEntry);
+      if (await executableFileExists(candidatePath)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 async function collectMcpDoctorIssues(params: {
   name: string;
   server: Record<string, unknown>;
@@ -219,7 +278,7 @@ async function collectMcpDoctorIssues(params: {
       issues.push(issue("error", "server transport is invalid"));
     }
     if (resolved?.kind === "stdio") {
-      if (!(await stdioCommandExists(resolved.command, resolved.cwd, resolved.env))) {
+      if (!(await commandExists(resolved.command, resolved.cwd, resolved.env))) {
         issues.push(
           issue("error", `stdio command not found or not executable: ${resolved.command}`),
         );
@@ -261,7 +320,7 @@ async function collectMcpDoctorIssues(params: {
         [resolved.clientCert, "client certificate"],
         [resolved.clientKey, "client key"],
       ]) {
-        if (filePath && !(await safeStat(resolveMcpDoctorPath(filePath)))?.isFile()) {
+        if (filePath && !(await safeStat(resolveConfiguredPath(filePath, "")))?.isFile()) {
           issues.push(issue("error", `${label} file does not exist: ${filePath}`));
         }
       }

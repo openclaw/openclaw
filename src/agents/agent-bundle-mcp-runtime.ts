@@ -569,8 +569,6 @@ function createServerMcpRuntime(
                 await connect(session);
               }
             };
-            // A legacy retry replaces the transport. Only the final attempt
-            // can explain the failure that survives into backoff.
             await startup.connect(handshake, (error) =>
               getMcpStdioLaunchHint(session!.transport, error),
             );
