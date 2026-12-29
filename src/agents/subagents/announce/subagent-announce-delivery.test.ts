@@ -1239,10 +1239,20 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
         if (!validateAgentParams(input)) {
           throw new Error(formatValidationErrors(validateAgentParams.errors));
         }
-        expect(input.internalEvents?.[0]?.result).toContain(generationResult);
+        const [event] = input.internalEvents ?? [];
+        if (
+          !event ||
+          event.source !== "music_generation" ||
+          event.status !== "ok" ||
+          event.attachments !== undefined
+        ) {
+          throw new Error("Expected an attachment-free generated music completion");
+        }
+        const { source, status: eventStatus, attachments } = event;
+        expect(event.result).toContain(generationResult);
         const dataRanges: RuntimeContextDataRange[] = [];
         const prompt = projectRuntimeContextFragments(
-          buildAgentInternalEventContext(input.internalEvents),
+          buildAgentInternalEventContext([{ ...event, source, status: eventStatus, attachments }]),
           dataRanges,
         );
         const data = dataRanges.map(({ start, end }) => prompt.slice(start, end)).join("\n");

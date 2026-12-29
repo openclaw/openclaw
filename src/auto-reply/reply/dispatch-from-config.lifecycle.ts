@@ -14,6 +14,7 @@ import {
 } from "../../infra/exec-request-context.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
+import { waitsForChatResult } from "../../sessions/session-controller.contracts.js";
 import {
   type ReplyOperation,
   waitForReplyBarrierSettlement,
@@ -343,6 +344,15 @@ export function createDispatchReplyOperationCoordinator(
     if (input && (input.custody.enqueued || input.phase === "consumed" || input.injection)) {
       return { status: "ready" };
     }
+    if (
+      input &&
+      !input.claim &&
+      allowQueuePreparation &&
+      !dispatchResetTriggered &&
+      waitsForChatResult(input)
+    ) {
+      return { status: "ready" };
+    }
     let mailboxClaim = input ? tryClaimSessionControllerTask(input, replyTurnKind) : undefined;
     if (input && phase === "dispatch" && allowQueuePreparation) {
       while (!mailboxClaim) {
@@ -660,13 +670,16 @@ export function createDispatchReplyOperationCoordinator(
     }
     const timeoutPolicy = params.dispatcher.resolveFollowupAdmissionBarrierTimeoutPolicy?.();
     const complete = () => {
-      if (params.replyOptions?.internalEventExecution) {
+      const execution = params.replyOptions?.internalEventExecution;
+      if (execution) {
         const settle = () =>
           operation.completeWithAfterClearBarrier(
             waitForReplyDispatcherSettlement(params.dispatcher),
             timeoutPolicy,
           );
-        void waitForDispatchDelivery().then(settle, settle);
+        void waitForDispatchDelivery()
+          .then(() => execution.onDelivered?.())
+          .then(settle, settle);
       } else {
         operation.completeWithAfterClearBarrier(waitForDispatchSettlement(), timeoutPolicy);
       }

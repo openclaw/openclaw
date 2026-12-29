@@ -7,7 +7,7 @@ extension OpenClawChatViewModel {
         _ payload: OpenClawChatHistoryPayload,
         for request: HistoryRequest)
     {
-        guard request.id >= self.latestAppliedRunSnapshotRequestID else { return }
+        guard !request.runIsPartial, request.id >= self.latestAppliedRunSnapshotRequestID else { return }
         let current = request.runOwnershipGeneration == self.runOwnershipGeneration
         if current { self.applyCurrentRunSnapshot(payload, for: request) }
 
