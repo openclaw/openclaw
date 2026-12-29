@@ -232,20 +232,21 @@ export async function runImagePrompt(params: {
                         ),
                       ) &&
                       transportEntry?.request?.auth?.mode === "authorization-bearer";
+                    const bearer = preserveBearer
+                      ? resolveProviderRequestConfig({
+                          provider,
+                          request: sanitizeConfiguredProviderRequest({
+                            auth: transportEntry?.request?.auth,
+                          }),
+                        }).headers?.Authorization
+                      : undefined;
                     endpointEntry = {
                       ...transportEntry,
                       request: {
                         ...transportEntry?.request,
                         headers: mergeProviderRequestHeaders(
                           transportEntry?.request?.headers,
-                          preserveBearer
-                            ? resolveProviderRequestConfig({
-                                provider,
-                                request: sanitizeConfiguredProviderRequest({
-                                  auth: transportEntry?.request?.auth,
-                                }),
-                              }).headers
-                            : undefined,
+                          bearer ? { Authorization: bearer } : undefined,
                           exact.headers,
                           exact.request.headers,
                         ),
