@@ -1,4 +1,5 @@
 import { lazyModule } from "solid-js";
+import { ignoreOptionalImportFailure } from "../app/stale-chunk-reload.ts";
 import { t } from "../i18n/index.ts";
 import { registerCodeBlocksEnglish } from "../i18n/locales/en-code-blocks.ts";
 import { cancelLayout, scheduleLayout } from "../lib/layout-frame.ts";
@@ -155,7 +156,8 @@ export class MarkdownBlocks {
     this.#loadingHighlights = true;
     try {
       await loadHighlights();
-    } catch {
+    } catch (error) {
+      ignoreOptionalImportFailure(error);
       return;
     } finally {
       this.#loadingHighlights = false;
