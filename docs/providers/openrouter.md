@@ -77,7 +77,7 @@ HTTP 403 can mean that a guardrail, workspace, or API-key spending budget is use
 
 ## Content filter blocks
 
-A content filter in an OpenRouter [guardrail](https://openrouter.ai/docs/guides/features/guardrails) can block a request with HTTP 403. The turn ends, and OpenClaw does not send the blocked text to another key or [fallback model](/concepts/model-failover). Your other chats keep working. The filter also reads earlier messages, so start a new chat with `/new` and leave the blocked text out, or change the guardrail in OpenRouter.
+A content filter in an OpenRouter [guardrail](https://openrouter.ai/docs/guides/features/guardrails) can block a request with HTTP 403. The turn ends, and OpenClaw does not try the reply again with another key or [fallback model](/concepts/model-failover). Your other chats keep working. Compacting the blocked chat, for example with `/compact`, can still send its history to a [fallback model](/concepts/compaction#when-the-checkpoint-fails). The filter also reads earlier messages, so start a new chat with `/new` and leave the blocked text out, or change the guardrail in OpenRouter.
 
 ## Typed decisions
 

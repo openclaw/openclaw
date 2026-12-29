@@ -20,7 +20,7 @@ import {
 } from "./embedded-agent-error-observation.js";
 import { resolveAssistantFailoverFacts } from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
-  formatUserFacingAssistantErrorText,
+  formatUserFacingAssistantError,
   GENERIC_ASSISTANT_ERROR_TEXT,
 } from "./embedded-agent-helpers/error-text.js";
 import { classifyCompactionReason } from "./embedded-agent-runner/compact-reasons.js";
@@ -302,6 +302,7 @@ export function handleAgentEnd(
   const lastAssistant = ctx.state.lastAssistant;
   const isError = isAssistantMessage(lastAssistant) && lastAssistant.stopReason === "error";
   let lifecycleErrorText: string | undefined;
+  let providerNotice: Record<string, unknown> | undefined;
   let errorObservation: ReturnType<typeof projectChatErrorDetail>;
   const hasStreamedAssistantVisibleText = ctx.state.assistantTexts.some((text) =>
     hasAssistantVisibleReply({ text }),
@@ -368,7 +369,7 @@ export function handleAgentEnd(
     });
     const failoverReason = failure?.reason;
     const httpStatus = failure?.status ?? extractErrorHttpStatus(rawError ?? "")?.code;
-    const errorText = formatUserFacingAssistantErrorText(lastAssistant, {
+    const errorCopy = formatUserFacingAssistantError(lastAssistant, {
       cfg: ctx.params.config,
       sessionKey: ctx.params.sessionKey,
       agentId: ctx.params.agentId,
@@ -382,10 +383,17 @@ export function handleAgentEnd(
       code: lastAssistant.errorCode,
     });
     const safeErrorText =
-      buildTextObservationFields(errorText, {
+      buildTextObservationFields(errorCopy.text, {
         provider: lastAssistant.provider,
       }).textPreview ?? GENERIC_ASSISTANT_ERROR_TEXT;
     lifecycleErrorText = safeErrorText;
+    if (errorCopy.providerAuthored && failoverReason === "format") {
+      providerNotice = {
+        errorNotice: safeErrorText,
+        summaryAsTitle: true,
+        providerAuthoredErrorNotice: true,
+      };
+    }
     const observedCode = observedError.providerErrorCode;
     errorObservation = projectChatErrorDetail({
       provider: lastAssistant.provider,
@@ -446,6 +454,7 @@ export function handleAgentEnd(
       phase:
         ctx.params.terminalLifecyclePhase === "finishing" ? "finishing" : isError ? "error" : "end",
       ...(isError ? { error: lifecycleErrorText ?? GENERIC_ASSISTANT_ERROR_TEXT } : {}),
+      ...providerNotice,
       ...(errorObservation ? { errorObservation } : {}),
       ...(terminalStopReason ? { stopReason: terminalStopReason } : {}),
       ...(ctx.state.yielded === true ? { yielded: true } : {}),

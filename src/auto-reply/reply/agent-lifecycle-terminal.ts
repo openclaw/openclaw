@@ -74,6 +74,9 @@ const DEFERRED_TERMINAL_METADATA_KEYS = [
   "livenessState",
   "replayInvalid",
   "errorObservation",
+  "errorNotice",
+  "summaryAsTitle",
+  "providerAuthoredErrorNotice",
   "suppressErrorNotice",
   "assistantTranscriptIdempotencyKey",
 ] as const;

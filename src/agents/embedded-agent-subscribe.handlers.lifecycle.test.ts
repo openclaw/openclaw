@@ -230,6 +230,24 @@ describe("embedded lifecycle", () => {
     );
   });
 
+  it.each([
+    ["format", true],
+    ["model_not_found", false],
+  ] as const)("marks a provider's own sentence for a %s failure: %s", async (reason, marked) => {
+    const { ctx, onAgentEvent } = errorContext("403 Request blocked", { provider: "fixture" });
+    ctx.params.providerOwner = {
+      id: "fixture",
+      classifyFailoverReason: () => reason,
+      formatUserFacingError: () => "Start a new chat.",
+    };
+    await handleAgentEnd(ctx);
+    const data = onAgentEvent.mock.calls.at(-1)?.[0].data;
+    expect(data).toMatchObject({ phase: "error", error: "Start a new chat." });
+    expect(data.errorNotice).toBe(marked ? "Start a new chat." : undefined);
+    expect(data.summaryAsTitle).toBe(marked || undefined);
+    expect(data.providerAuthoredErrorNotice).toBe(marked || undefined);
+  });
+
   it("sanitizes model and provider console control characters", async () => {
     const { ctx } = errorContext("connection refused", {
       provider: "anthropic\u009b\u001b]8;;https://evil.test\u0007",

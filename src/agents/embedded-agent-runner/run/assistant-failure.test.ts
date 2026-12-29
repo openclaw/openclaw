@@ -1344,6 +1344,36 @@ describe("assistant failure fallback guards", () => {
     expect(run).toHaveBeenCalledOnce();
     expect(attempts).toBe(1);
   });
+  it("keeps an OpenRouter content filter block away from other keys and fallback models", async () => {
+    const { default: plugin } = await loadBundledPluginFacade<{
+      default: OpenClawPluginDefinition;
+    }>({ pluginId: "openrouter", artifactBasename: "index.js" });
+    const { api, providers } = createCapturedPluginRegistration({ id: "openrouter" });
+    plugin.register?.(api);
+    const input = makeAssistantFailureInput({
+      provider: "openrouter",
+      content: [],
+      errorMessage: "403 Request blocked by content filter: [BLOCKED]",
+    });
+    input.providerOwner = providers.find((provider) => provider.id === "openrouter");
+    const run = vi.fn(async () => {
+      throw await failureFor(input);
+    });
+    await expect(
+      runWithModelFallback({
+        cfg: undefined,
+        provider: "openrouter",
+        model: "test-model",
+        manifestPlugins: [],
+        fallbacksOverride: ["openai/fixture-next"],
+        skipAuthProfileRuntime: true,
+        run,
+      }),
+    ).rejects.toMatchObject({ reason: "format", userMessage: expect.stringContaining("/new") });
+    expect(run).toHaveBeenCalledOnce();
+    expect(input.failover.advanceAuthProfile).not.toHaveBeenCalled();
+    expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+  });
   it("preserves redacted plugin copy or generic advice at the overload cap", async () => {
     for (const copy of [
       "Contact support. api_key=sk-fixture1234567890abcdefghijklmnop",
