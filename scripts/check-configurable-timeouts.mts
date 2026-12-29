@@ -928,24 +928,74 @@ const shellUnitSeconds = new Map([
   ["m", 60n],
   ["h", 3600n],
   ["d", 86400n],
+  ["w", 604800n],
 ]);
 
-function shellDuration(literal: string) {
-  const match = /^(\d+(?:\.\d*)?|\.\d+)([smhd]?)$/u.exec(literal);
+function shellDuration(literal: string, format = /^(\d+(?:\.\d*)?|\.\d+)([smhd]?)$/u) {
+  const match = format.exec(literal);
   if (!match) {
     return undefined;
   }
   const [whole, fraction = ""] = match[1]!.split(".");
-  const scaled = BigInt(whole! + fraction) * (shellUnitSeconds.get(match[2]!) ?? 1n);
+  const scaled =
+    BigInt(whole! + fraction) * (shellUnitSeconds.get(match[2]?.toLowerCase() ?? "") ?? 1n);
   const digits = scaled.toString().padStart(fraction.length + 1, "0");
   const point = digits.length - fraction.length;
   const decimal = digits.slice(point).replace(/0+$/u, "");
-  return { literal, seconds: digits.slice(0, point) + (decimal && "." + decimal) };
+  return { literal, amount: digits.slice(0, point) + (decimal && "." + decimal) };
 }
 
 type ShellDuration = NonNullable<ReturnType<typeof shellDuration>>;
-type ShellDeadlines = { duration?: ShellDuration; killAfter?: ShellDuration };
-type ShellArguments = Map<number, (ShellDeadlines & { operation: string }) | undefined>;
+type ShellFinding = Omit<TimeoutHit, "line">;
+type ShellArguments = Map<number, ShellFinding[]>;
+
+const decimalOption = /^(\d+(?:\.\d+)?)$/u;
+const integerOption = /^(\d+)$/u;
+const wgetPeriod = /^\+?(\d+(?:\.\d*)?|\.\d+)([smhdw]?)$/iu;
+const namedTimeoutOption =
+  /^(--(?:(?:[a-z\d]+-)*timeout(?:-(?:ms|seconds))?|max-time))(?:=(.*))?$/u;
+
+function shellDeadlineOption(executable: string, value: string) {
+  const short =
+    executable === "curl"
+      ? /^-([fsSLkqvNIOi046g]*)m(.*)$/u.exec(value)
+      : executable === "wget"
+        ? /^-([qv]*)T(.*)$/u.exec(value)
+        : undefined;
+  if (short) {
+    return {
+      option: executable === "curl" ? "--max-time" : "--timeout",
+      flags: short[1] && "-" + short[1],
+      attached: short[2] || undefined,
+      format: executable === "curl" ? decimalOption : wgetPeriod,
+    };
+  }
+  const match = namedTimeoutOption.exec(value);
+  if (!match) {
+    return undefined;
+  }
+  const option = match[1]!;
+  let format;
+  if (executable === "wget" && /^--(?:read-|dns-|connect-)?timeout$/u.test(option)) {
+    format = wgetPeriod;
+  } else if (
+    executable === "curl" &&
+    /^--(?:max-time|connect-timeout|expect100-timeout)$/u.test(option)
+  ) {
+    format = decimalOption;
+  } else if (
+    executable === "openclaw" ||
+    (executable === "curl" && option === "--happy-eyeballs-timeout-ms")
+  ) {
+    format = integerOption;
+  } else if (
+    !commandOptions.has(executable) &&
+    /^--(?:[a-z-]+-)?timeout-(?:ms|seconds)$/u.test(option)
+  ) {
+    format = decimalOption;
+  }
+  return format && { option, attached: match[2], format };
+}
 
 function shellWordIdentity({ value, node, script }: ShellWord) {
   return script ? { script } : node ? shellOperationWord(node) : value;
@@ -1003,9 +1053,16 @@ async function shellScanner(resources: DisposableStack) {
   ): ShellArguments {
     const argumentsAt: ShellArguments = new Map();
     for (const words of argv ? [[...argv]] : commandsIn(text)) {
-      const deadlines: (ShellDeadlines & { at: number; owner: ShellWord; command: ShellWord[] })[] =
-        [];
-      const timeoutOperands = new Set<ShellWord>();
+      const deadlines: {
+        at: number;
+        owner: ShellWord;
+        command: ShellWord[] | { from: number; to: number };
+        hits: ShellFinding[];
+      }[] = [];
+      const timeoutOperands = new Map<ShellWord, ShellWord[]>();
+      const operationWords = (command: ShellWord[]) =>
+        command.flatMap((word) => timeoutOperands.get(word) ?? [word]);
+      let request = { from: 0, to: words.length };
       let restricted = pathOnly;
       let commandBuiltin = false;
       let wrapper = true;
@@ -1013,6 +1070,8 @@ async function shellScanner(resources: DisposableStack) {
       let killAfter: ShellDuration | undefined;
       let endOptions = false;
       let wrapperOption: RegExp | undefined;
+      let executable = "";
+      let commandAt = 0;
       let takesValue: RegExp | undefined;
       let operand = false;
       for (let index = 0; index < words.length; index++) {
@@ -1049,14 +1108,22 @@ async function shellScanner(resources: DisposableStack) {
               const configured = value.startsWith("$") && typeof identity !== "string";
               if ((duration || configured) && typeof shellWordIdentity(owner) === "string") {
                 for (const word of words.slice(durationAt, index + 1)) {
-                  timeoutOperands.add(word);
+                  timeoutOperands.set(word, []);
                 }
               }
-              if ((duration ? duration.seconds !== "0" : configured) && (duration || killAfter)) {
+              if ((duration ? duration.amount !== "0" : configured) && (duration || killAfter)) {
                 deadlines.push({
                   at: owner.start + owner.value.lastIndexOf("/") + 1,
-                  duration,
-                  killAfter,
+                  hits: (
+                    [
+                      ["timeout", "shell.timeout", duration],
+                      ["timeout --kill-after", "shell.timeout.kill-after", killAfter],
+                    ] as const
+                  ).flatMap(([name, api, period]) =>
+                    period && period.amount !== "0"
+                      ? [{ label: name + " " + period.literal, api, amount: period.amount }]
+                      : [],
+                  ),
                   owner,
                   command: words.slice(index + 1),
                 });
@@ -1080,7 +1147,7 @@ async function shellScanner(resources: DisposableStack) {
           if (restricted && (value.includes("/") || value === "exec")) {
             break;
           }
-          const executable = value.slice(value.lastIndexOf("/") + 1);
+          executable = value.slice(value.lastIndexOf("/") + 1);
           commandBuiltin = executable === "command";
           restricted &&= commandBuiltin;
           if (executable === "env") {
@@ -1117,16 +1184,54 @@ async function shellScanner(resources: DisposableStack) {
             }
             break;
           }
+          commandAt = index;
+          request = { from: index + 1, to: words.length };
           takesValue = commandOptions.get(executable);
           wrapper = false;
-        } else if (value === "--") {
-          break;
         } else if (operand) {
           operand = false;
+        } else if (value === "--") {
+          break;
         } else {
-          const explicitUnit = /^--(?:[a-z-]+-)?timeout-(?:ms|seconds)(?:=|$)/u.test(value);
-          if ((takesValue || explicitUnit) && value.startsWith("--") && !/\s/u.test(value)) {
-            argumentsAt.set(start, undefined);
+          const word = words[index]!;
+          const identity = shellWordIdentity(word);
+          const option = typeof identity === "string" ? identity : value;
+          if (executable === "curl" && (option === "--next" || option === "-:")) {
+            request.to = index;
+            request = { from: index + 1, to: words.length };
+            continue;
+          }
+          const binding = shellDeadlineOption(executable, option);
+          if (binding) {
+            const next = binding.attached === undefined ? words[index + 1] : undefined;
+            const argument = next
+              ? next.node?.type === "number"
+                ? next.value
+                : shellWordIdentity(next)
+              : binding.attached;
+            const duration =
+              typeof argument === "string" && shellDuration(argument, binding.format);
+            if (
+              duration ||
+              (typeof argument !== "string" && next) ||
+              binding.attached?.includes("$")
+            ) {
+              timeoutOperands.set(word, binding.flags ? [{ value: binding.flags, start }] : []);
+              if (next) {
+                timeoutOperands.set(next, []);
+                index++;
+              }
+              if (duration && duration.amount !== "0") {
+                const label = next ? value + " " + duration.literal : value;
+                deadlines.push({
+                  at: start,
+                  owner: words[commandAt]!,
+                  command: request,
+                  hits: [{ label, api: "shell.option." + binding.option, amount: duration.amount }],
+                });
+              }
+              continue;
+            }
           }
           operand = takesValue?.test(value) ?? /^--[^=]+$/u.test(value);
         }
@@ -1138,20 +1243,18 @@ async function shellScanner(resources: DisposableStack) {
         statement.text === text &&
         statement.namedChildCount === words.length
       ) {
-        const [owner, ...command] = words.filter((word) => !timeoutOperands.has(word));
+        const [owner, ...command] = operationWords(words);
         if (owner) {
           script.script = shellOperation(owner, command);
         }
       }
-      for (const { at, duration, killAfter: grace, owner, command } of deadlines) {
-        argumentsAt.set(at, {
-          duration,
-          killAfter: grace,
-          operation: shellOperation(
-            owner,
-            command.filter((word) => !timeoutOperands.has(word)),
-          ),
-        });
+      for (const { at, hits, owner, command } of deadlines) {
+        const inputs = Array.isArray(command) ? command : words.slice(command.from, command.to);
+        const operation = shellOperation(owner, operationWords(inputs));
+        for (const hit of hits) {
+          hit.consumers = [{ api: operation, advisory: false }];
+        }
+        argumentsAt.set(at, hits);
       }
     }
     return argumentsAt;
@@ -1502,6 +1605,7 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Shell
       ? await powerShellDownloadArguments(text)
       : undefined;
   const hits = Array.from(powerShell?.values() ?? []);
+  const parsed = [...(shellArguments ?? [])].toSorted(([a], [b]) => b - a);
   const language = nativeLanguages.get(extname(file));
   const code = language && (await nativeCode(text, language));
   const rustCalls = new Set<string>();
@@ -1527,36 +1631,23 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Shell
           ")\\s*([0-9][0-9_.]*)(?=\\s*(?:$|[),;{}]))",
         "gu",
       )
-    : shellArguments
-      ? new RegExp(fixed.source + "|timeout\\b", "gu")
-      : powerShell
-        ? new RegExp(fixed.source.replace("-TimeoutSec", "(?i:-TimeoutSec)(?==)"), "gu")
-        : fixed;
+    : powerShell
+      ? new RegExp(fixed.source.replace("-TimeoutSec", "(?i:-TimeoutSec)(?==)"), "gu")
+      : fixed;
   for (const [index, line] of text.split("\n").entries()) {
     const lineStart = offset;
     offset += line.length + 1;
     const commentLine = /^\s*(?:#|\/\/|\*)/u.test(line);
+    const lineHits: [number, ShellFinding][] = [];
+    while (parsed.length && parsed.at(-1)![0] < offset) {
+      const [at, findings] = parsed.pop()!;
+      for (const finding of findings) {
+        lineHits.push([at, finding]);
+      }
+    }
     for (const hit of line.matchAll(candidates)) {
       const at = lineStart + hit.index;
-      if (powerShell?.has(at)) {
-        continue;
-      }
-      const deadlines = shellArguments?.get(at);
-      if (deadlines) {
-        for (const [label, api, duration] of [
-          ["timeout", "shell.timeout", deadlines.duration],
-          ["timeout --kill-after", "shell.timeout.kill-after", deadlines.killAfter],
-        ] as const) {
-          if (duration && duration.seconds !== "0") {
-            hits.push({
-              label: label + " " + duration.literal,
-              api,
-              amount: duration.seconds,
-              consumers: [{ api: deadlines.operation, advisory: false }],
-              line: index + 1,
-            });
-          }
-        }
+      if (powerShell?.has(at) || shellArguments?.has(at)) {
         continue;
       }
       const literal = hit[1] ?? hit[2] ?? hit[3];
@@ -1571,11 +1662,10 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Shell
       if (commentLine && operand === false) {
         continue;
       }
-      hits.push({
-        label: hit[0].replaceAll(/\s+/gu, " "),
-        line: index + 1,
-        advisory: !operand,
-      });
+      lineHits.push([at, { label: hit[0].replaceAll(/\s+/gu, " "), advisory: !operand }]);
+    }
+    for (const [, hit] of lineHits.toSorted(([a], [b]) => a - b)) {
+      hits.push({ ...hit, line: index + 1 });
     }
   }
   return hits;
@@ -5110,6 +5200,7 @@ export async function findNewFixedTimeouts(
     const js = jsSource.test(file);
     if (
       !deadlineKeyword.test(source) &&
+      !((file.endsWith(".sh") || file === "Dockerfile") && /curl|wget/u.test(source)) &&
       !(js
         ? otherDirectDeadlineNames.some((name) => source.includes(name))
         : file.endsWith(".kt") && source.includes(kotlinDeadlineArgument))

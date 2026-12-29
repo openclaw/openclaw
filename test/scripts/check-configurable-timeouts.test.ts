@@ -1824,6 +1824,180 @@ it("reads the actual positive duration operand of shell timeout", async () => {
   ]);
 });
 
+it("counts named shell deadlines by command, option, duration and request", async () => {
+  const { root, write, git } = timeoutFixture();
+  const cases = [
+    ["curl", "curl --max-time 120 target", 'curl "--max-time=00120.000" target'],
+    ["curl-reverse", 'curl -m"120.0" target', "curl --max-time 120 target"],
+    ["curl-short-only", "", "curl -m2.50 target", ["-m2.50"]],
+    ["curl-bundle", "curl -fsS --max-time 120 target", "curl -fsSm120.00 target"],
+    ["curl-bundle-request", "curl -m2 target", "curl -Im2 target", ["-Im2"]],
+    [
+      "transfer",
+      "curl --max-time 2 first --next second",
+      "curl first --next --max-time 2 second",
+      ["--max-time 2"],
+    ],
+    ["other-transfer", "curl --max-time 2 first --next second", "curl -m2.0 first -: other"],
+    [
+      "curl-connect",
+      "curl --connect-timeout=0.125 target",
+      "curl --connect-timeout '00.1250' target",
+    ],
+    ["curl-expect", "curl --expect100-timeout 2.5 target", "curl --expect100-timeout=02.50 target"],
+    [
+      "curl-ms",
+      "curl --happy-eyeballs-timeout-ms 050 target",
+      "curl --happy-eyeballs-timeout-ms=50 target",
+    ],
+    ["wget", "wget --timeout=30 target", "wget -T '.50m' target"],
+    ["wget-reverse", "wget -T.125h target", "wget --timeout=450.000 target"],
+    ["wget-short-only", "", "wget -T2m target", ["-T2m"]],
+    ["wget-bundle", "wget -q --timeout 30 target", "wget -qT.5m target"],
+    ...["read", "dns", "connect"].map(
+      (phase) =>
+        [
+          "wget-" + phase,
+          "wget --" + phase + "-timeout=1.5m target",
+          "wget --" + phase + "-timeout 90.0 target",
+        ] as const,
+    ),
+    [
+      "openclaw",
+      "openclaw proxy validate --timeout-ms 0120",
+      'openclaw proxy validate --timeout-ms="120"',
+    ],
+    [
+      "subcommand",
+      "openclaw devices list --timeout 500",
+      "openclaw users list --timeout 500",
+      ["--timeout 500"],
+    ],
+    [
+      "explicit-unit",
+      "helper --read-timeout-ms=0120 target",
+      "helper --read-timeout-ms 120 target",
+    ],
+    [
+      "changed-unit",
+      "helper --read-timeout-ms=120 target",
+      "helper --read-timeout-seconds=120 target",
+      ["--read-timeout-seconds=120"],
+    ],
+    [
+      "curl-not-minutes",
+      "curl --max-time 2m target",
+      "curl --max-time 120 target",
+      ["--max-time 120"],
+    ],
+    [
+      "integer-only",
+      "openclaw proxy validate --timeout-ms 2.0",
+      "openclaw proxy validate --timeout-ms 2",
+      ["--timeout-ms 2"],
+    ],
+    [
+      "invalid-option-value",
+      "",
+      "openclaw proxy validate --timeout-ms 2.5",
+      [],
+      ["--timeout-ms 2.5"],
+    ],
+    [
+      "precise",
+      "wget --read-timeout 0.00000000000000000001 target",
+      "wget --read-timeout=0.00000000000000000002 target",
+      ["--read-timeout=0.00000000000000000002"],
+    ],
+    [
+      "amount",
+      "curl --connect-timeout 10 --max-time 120 target",
+      "curl --connect-timeout=10.0 --max-time 121.00 target",
+      ["--max-time 121.00"],
+    ],
+    [
+      "option",
+      "curl --max-time 2 target",
+      "curl --connect-timeout 2 target",
+      ["--connect-timeout 2"],
+    ],
+    [
+      "binary",
+      "/opt/one/curl --max-time 2 target",
+      "/opt/two/curl --max-time 2 target",
+      ["--max-time 2"],
+    ],
+    [
+      "command",
+      "wget --connect-timeout 2 target",
+      "curl --connect-timeout 2 target",
+      ["--connect-timeout 2"],
+    ],
+    [
+      "request",
+      "curl --max-time 2 -X GET target",
+      "curl --max-time 2 -X POST target",
+      ["--max-time 2"],
+    ],
+    ["target", "wget --timeout=3 '$target'", 'wget --timeout=3 "$target"', ["--timeout=3"]],
+    ["count", "curl --max-time 2 target", "curl --max-time=2.0 target; curl -m2 target", ["-m2"]],
+    [
+      "occurrence",
+      "wget --timeout=60 target",
+      "wget --timeout=1m --timeout=60.0 target",
+      ["--timeout=60.0"],
+    ],
+    ["zero", "wget --timeout=0 target", "wget -T.000m target; curl -m0.0 target"],
+    ["new-from-zero", "wget -T0 target", "wget --timeout=1 target", ["--timeout=1"]],
+    [
+      "wrapper",
+      "timeout -k2 3 sh -c 'curl -m2 target'",
+      "timeout -k2s 3s sh -c 'curl --max-time=3.0 target'",
+      ["--max-time=3.0"],
+    ],
+    [
+      "env-split-target",
+      "timeout -k2 3 env -S 'curl -m2' first",
+      "timeout -k2 3 env -S 'curl -m2' other",
+      ["timeout 3", "timeout --kill-after 2", "-m2"],
+    ],
+    [
+      "wrapper-binary",
+      "/opt/one/timeout -k2 3 curl -m2 target",
+      "/opt/two/timeout -k2 3 curl -m2 target",
+      ["timeout 3", "timeout --kill-after 2"],
+    ],
+    [
+      "data",
+      "curl -H '--max-time=2' target",
+      "curl -H '--max-time=3' -- '--max-time=4'",
+      [],
+      ["--max-time=3", "--max-time=4"],
+    ],
+  ] as const;
+  const docker = "RUN curl -fsSL --connect-timeout 10 --max-time 120 target";
+  write("Dockerfile", docker + '\nCMD ["wget","--timeout=60","target"]');
+  for (const [name, before] of cases) {
+    write("scripts/" + name + ".sh", before);
+  }
+  git("add", ".");
+  git("commit", "-m", "base");
+  write("Dockerfile", docker.replace("120", "120.0") + '\nCMD ["wget","-T","1m","other"]');
+  for (const [name, , after] of cases) {
+    write("scripts/" + name + ".sh", after);
+  }
+  const warnings: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (hit) =>
+    warnings.push(hit),
+  );
+  const expected = (column: 3 | 4) =>
+    cases.flatMap((row) =>
+      (row[column] ?? []).map((label) => "scripts/" + row[0] + ".sh:1 fixed " + label),
+    );
+  expect.soft(findings.toSorted()).toEqual(["Dockerfile:2 fixed -T 1m", ...expected(3)].toSorted());
+  expect(warnings.toSorted()).toEqual(expected(4).toSorted());
+});
+
 it("compares shell deadlines independently and blocks direct PowerShell download deadlines", async () => {
   const { root, write, git } = timeoutFixture();
   const run = (duration: string) => `timeout ${duration} worker`;
