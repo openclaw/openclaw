@@ -32,6 +32,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -40,7 +41,8 @@ describe.runIf(process.platform === "win32")("Antigravity containment hook on Wi
   it("runs through cmd.exe and approves OpenClaw tools", async () => {
     const exe = path.join(root, "bin", "agy.exe");
     await fs.copyFile(process.execPath, exe);
-    const stateDir = path.join(root, "state with spaces");
+    const stateDir = path.join(root, "state %OS% with spaces");
+    vi.spyOn(fs, "symlink").mockResolvedValue();
     await prepareAgyContainedLaunch({ stateDir, command: [exe, "acp"] });
     const hooks = JSON.parse(
       await fs.readFile(

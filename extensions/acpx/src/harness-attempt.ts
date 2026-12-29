@@ -729,7 +729,7 @@ export async function runAcpHarnessAttempt(params: {
     }
   };
   let timedOut = false;
-  let denied = false;
+  let textSinceDenial: string | undefined;
   let approvalFailure: Error | undefined;
   let failure: unknown;
   let cancelled = false;
@@ -1662,13 +1662,15 @@ export async function runAcpHarnessAttempt(params: {
           request.raw.options.some(
             (option) => option.optionId === decision.optionId && option.kind === "allow_once",
           );
-        denied ||= !allowed;
+        if (!allowed) {
+          textSinceDenial = "";
+        }
         return decision ?? denyPermissionOnce(request);
       } catch (error) {
         if (!signal.aborted && !context.signal.aborted) {
           approvalFailure = toErrorObject(error, "Native approval request failed");
         }
-        denied = true;
+        textSinceDenial = "";
         return { outcome: "cancel" };
       }
     };
@@ -1691,7 +1693,7 @@ export async function runAcpHarnessAttempt(params: {
         return { outcome: "allow_once" };
       }
       if (contained) {
-        denied = true;
+        textSinceDenial = "";
         return denyPermissionOnce(request);
       }
       return fullAccess
@@ -1934,6 +1936,9 @@ export async function runAcpHarnessAttempt(params: {
               segmentLastAt = toolStarts;
             }
             segmentText += event.text;
+            if (textSinceDenial !== undefined) {
+              textSinceDenial += event.text;
+            }
             if (segmentMayBeSilent) {
               segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
             }
@@ -2100,14 +2105,9 @@ export async function runAcpHarnessAttempt(params: {
     if (antigravity) {
       text = stripAgyCompletionMarker(text);
     }
-    const permissionNotice = `${params.label} could not complete this turn because permission was not granted.`;
     if (!text && sawSilentSegment) {
       text = SILENT_REPLY_TOKEN;
     } else {
-      if (text && denied && !cancelled && !delivered?.aborted && lastVisibleAt < toolStarts) {
-        log.warn("ACP turn ended after a denied permission request", { runId: input.runId });
-        text = `${text}\n\n${permissionNotice}`;
-      }
       await publishText(text);
     }
     await drainPartialReply();
@@ -2119,8 +2119,15 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     await toolCalls.settle();
     const emptyReply = !text.trim();
-    if (emptyReply && denied) {
-      throw new AgentHarnessPreflightError(permissionNotice, { userMessage: permissionNotice });
+    const unansweredDenial =
+      textSinceDenial !== undefined &&
+      (emptyReply ||
+        (!cancelled &&
+          !toolFacts?.didDeliverSourceReplyViaMessageTool &&
+          !stripAgyCompletionMarker(textSinceDenial).trim()));
+    if (unansweredDenial) {
+      const message = `${params.label} could not complete this turn because permission was not granted. Ask for another way to do it, or change what this chat is allowed to do.`;
+      throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
     if (
       (emptyReply ||

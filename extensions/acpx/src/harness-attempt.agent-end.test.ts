@@ -1672,7 +1672,7 @@ it("seeds a switch into an ACP agent with a bounded view its reply records", asy
   });
   const history = [
     { role: "user", content: "ORIGINAL_GOAL", timestamp: 1 },
-    reply(`OLD_REPLY ${"界".repeat(40_000)}`, 2),
+    reply(`OLD_REPLY ${"ç•Œ".repeat(40_000)}`, 2),
     { role: "user", content: "LATEST_REQUEST", timestamp: 3 },
     reply("LATEST_REPLY", 4),
   ];
@@ -1994,11 +1994,11 @@ describe("runAcpHarnessAttempt assistant segments", () => {
         usage,
         chunk("\n\nNO_"),
         chunk("REPLY"),
-        chunk("\n⚠ NOT_FOUND (code 404)\n"),
+        chunk("\nâš  NOT_FOUND (code 404)\n"),
         usage,
       ],
-      text: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
-      visible: "Opened the PR.\n\n⚠ NOT_FOUND (code 404)\n",
+      text: "Opened the PR.\n\nâš  NOT_FOUND (code 404)\n",
+      visible: "Opened the PR.\n\nâš  NOT_FOUND (code 404)\n",
     },
     {
       name: "a silent wake-up after a task update",
@@ -2439,7 +2439,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
           await params.onOutputEvent?.({
             type: "text_delta",
             stream: "output",
-            text: "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+            text: "\nâš  NOT_FOUND (code 404): Requested entity was not found.\n",
           });
         } else {
           await params.onOutputEvent?.({
@@ -2625,44 +2625,55 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     const result = await runAttempt(makeInput());
     assert.ok(result.terminal.kind === "failed");
     expect(result.terminal.error).toMatchObject({
-      userMessage: "Fixture ACP could not complete this turn because permission was not granted.",
+      userMessage: expect.stringContaining("permission was not granted"),
     });
     expect(result.assistantTexts).toEqual([]);
     expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
   });
 
   it.each([
-    [
-      "stops after the denied tool",
-      "",
-      "Checking.\n\nFixture ACP could not complete this turn because permission was not granted.",
-    ],
-    ["answers after the denied tool", "Done another way.", "Done another way."],
-  ])("reports the denial only when the agent %s", async (_label, answer, expected) => {
+    { name: "stops after the denied tool", after: [], kind: "failed" },
+    { name: "stops after a denial with no tool event", after: [], noTool: true, kind: "failed" },
+    { name: "answers after the denied tool", after: ["answer"], kind: "ok" },
+    { name: "answers and then calls another tool", after: ["answer", "tool"], kind: "ok" },
+    { name: "replies with the message tool", after: [], delivered: true, kind: "ok" },
+  ])("settles the turn when the agent $name", async ({ after, noTool, delivered, kind }) => {
+    if (delivered) {
+      toolsMock.close.mockResolvedValue({ didDeliverSourceReplyViaMessageTool: true });
+    }
     streamMock.consume.mockImplementation(
       async (params: {
         turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
         onOutputEvent: (event: AcpRuntimeEvent) => Promise<void>;
       }) => {
+        const tool = (toolCallId: string) =>
+          params.onOutputEvent({
+            type: "tool_call",
+            toolCallId,
+            title: "MCP Tool read",
+            status: "completed",
+            text: "read",
+          });
         await params.onOutputEvent({ type: "text_delta", stream: "output", text: "Checking." });
-        await params.onOutputEvent({
-          type: "tool_call",
-          toolCallId: "call-1",
-          title: "MCP Tool read",
-          status: "failed",
-          text: "denied",
-        });
+        if (!noTool) {
+          await tool("call-1");
+        }
         await params.turn.onPermissionRequest(permissionRequest, {
           signal: new AbortController().signal,
         });
-        if (answer) {
-          await params.onOutputEvent({ type: "text_delta", stream: "output", text: answer });
+        for (const step of after) {
+          if (step === "tool") {
+            await tool("call-2");
+          } else {
+            await params.onOutputEvent({ type: "text_delta", stream: "output", text: "Done." });
+          }
         }
         return { sawOutput: true, terminalStatus: "completed" };
       },
     );
-    const result = await runAttempt(makeInput());
-    expect(result.assistantTexts).toEqual([expected]);
+    const result = delivered ? await runToolsTurn() : await runAttempt(makeInput());
+    expect(result.terminal.kind).toBe(kind);
+    expect(result.assistantTexts.join("")).toContain(after.length ? "Done." : "Checking.");
   });
 });
 
@@ -3130,7 +3141,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
           await params.onOutputEvent?.({
             type: "text_delta",
             stream: "output",
-            text: "\n⚠ UNAVAILABLE (code 503): The service is overloaded.\n",
+            text: "\nâš  UNAVAILABLE (code 503): The service is overloaded.\n",
           });
         } else {
           vi.setSystemTime(Date.now() + 16 * 60_000);
@@ -3174,7 +3185,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
           await params.onOutputEvent?.({
             type: "text_delta",
             stream: "output",
-            text: "\n⚠ UNAVAILABLE (code 503): The service is overloaded.\n",
+            text: "\nâš  UNAVAILABLE (code 503): The service is overloaded.\n",
           });
         } else {
           recordAfter(10, "retry silent for 10 minutes");
@@ -3805,7 +3816,7 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
         await params.onOutputEvent?.({
           type: "text_delta",
           stream: "assistant",
-          text: "\n⚠ Verification Required\n",
+          text: "\nâš  Verification Required\n",
         });
         return { sawOutput: true, terminalStatus: "completed" };
       },
@@ -3852,7 +3863,7 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
         await params.onOutputEvent?.({
           type: "text_delta",
           stream: "output",
-          text: "Antigravity shows this line when the account needs checking:\n⚠ Verification Required\n",
+          text: "Antigravity shows this line when the account needs checking:\nâš  Verification Required\n",
         });
         return { sawOutput: true, terminalStatus: "completed" };
       },
@@ -3861,7 +3872,7 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
     vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
     const result = await runAttempt(makeInput(), runtime, ["fixture"], "antigravity");
     expect(result.terminal).toEqual({ kind: "ok" });
-    expect(result.assistantTexts[0]).toContain("⚠ Verification Required");
+    expect(result.assistantTexts[0]).toContain("âš  Verification Required");
   });
 
   it("fails with account guidance when the continuation asks for verification", async () => {
@@ -3875,8 +3886,8 @@ describe("runAcpHarnessAttempt Antigravity account verification", () => {
           stream: "output",
           text:
             prompts === 1
-              ? "Checking.\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"
-              : "\n⚠ Verification Required\n",
+              ? "Checking.\nâš  NOT_FOUND (code 404): Requested entity was not found.\n"
+              : "\nâš  Verification Required\n",
         });
         return { sawOutput: true, terminalStatus: "completed" };
       },
@@ -3933,12 +3944,12 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(history.at(-1)).toBe("continue");
     expect(history).toHaveLength(2);
     expect(shown.length).toBeGreaterThan(0);
-    expect(shown.some((text) => text.includes("⚠"))).toBe(false);
+    expect(shown.some((text) => text.includes("âš "))).toBe(false);
     const [reply] = result.assistantTexts;
     expect(reply).toMatch(/^Checking\.\n\n\{/);
-    expect(reply).not.toContain("⚠");
+    expect(reply).not.toContain("âš ");
     expect(transcriptMock.appendStrict).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(transcriptMock.appendStrict.mock.calls)).not.toContain("⚠");
+    expect(JSON.stringify(transcriptMock.appendStrict.mock.calls)).not.toContain("âš ");
   }, 25_000);
 
   it.each([
@@ -3961,7 +3972,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         },
       });
       expect(history).toHaveLength(prompts);
-      expect(shown.some((text) => text.includes("⚠"))).toBe(false);
+      expect(shown.some((text) => text.includes("âš "))).toBe(false);
       expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
     },
     25_000,
@@ -3972,12 +3983,12 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     expect(result.terminal).toEqual({ kind: "ok" });
     expect(history).toHaveLength(1);
     expect(result.assistantTexts[0]).toContain(
-      "⚠ NOT_FOUND (code 404): Requested entity was not found.",
+      "âš  NOT_FOUND (code 404): Requested entity was not found.",
     );
   }, 25_000);
 
   const silent = {
-    first: ["NO_REPLY", "usage", "\n\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"],
+    first: ["NO_REPLY", "usage", "\n\nâš  NOT_FOUND (code 404): Requested entity was not found.\n"],
     reply: "Gates passed.",
   };
   const unavailable = { cacheTelemetry: { state: "unavailable" } };
@@ -3988,7 +3999,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       first: [
         "Opened the PR.",
         "usage",
-        "\n\nNO_REPLY\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+        "\n\nNO_REPLY\nâš  NOT_FOUND (code 404): Requested entity was not found.\n",
       ],
       reply: "Opened the PR.\n\nGates passed.",
       ...noRead,
@@ -3998,7 +4009,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       first: [
         "Opened the PR.",
         "usage",
-        "\n\nNO_REPLY{% endraw %}\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
+        "\n\nNO_REPLY{% endraw %}\nâš  NOT_FOUND (code 404): Requested entity was not found.\n",
       ],
       reply: "Opened the PR.\n\nGates passed.",
       ...noRead,
@@ -4006,7 +4017,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     { name: "as the first output after a silent reply", ...silent, ...noRead },
     {
       name: "after an answer, when the retry runs a tool and stays silent",
-      first: ["Done.\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"],
+      first: ["Done.\nâš  NOT_FOUND (code 404): Requested entity was not found.\n"],
       second: ["tool", "NO_REPLY"],
       reply: "Done.",
       ...noRead,
@@ -4133,7 +4144,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         await params.onOutputEvent?.({
           type: "text_delta",
           stream: "output",
-          text: "Checking.\n⚠ UNAVAILABLE (code 503): The service is currently unavailable.\n",
+          text: "Checking.\nâš  UNAVAILABLE (code 503): The service is currently unavailable.\n",
         });
         return { sawOutput: true, terminalStatus: "completed" };
       },
@@ -4154,7 +4165,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         await params.onOutputEvent?.({
           type: "text_delta",
           stream: "output",
-          text: "\n⚠ UNAVAILABLE (code 503): The service is currently unavailable.\n",
+          text: "\nâš  UNAVAILABLE (code 503): The service is currently unavailable.\n",
         });
         setTimeout(() => abort.abort(), 10);
         return { sawOutput: true, terminalStatus: "completed" };
@@ -4190,7 +4201,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
           await params.onOutputEvent?.({
             type: "text_delta",
             stream: "output",
-            text: "\n⚠ UNAVAILABLE (code 503): The service is currently unavailable.\n",
+            text: "\nâš  UNAVAILABLE (code 503): The service is currently unavailable.\n",
           });
         } else {
           outcome = await handle?.messageInjectionV2
@@ -4376,7 +4387,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
         type: "message",
         id: "user-entry-1",
         parentId: `missed-${messages.length - 1}`,
-        message: { role: "user", content: "Live 🎉 prompt", timestamp: 999 },
+        message: { role: "user", content: "Live ðŸŽ‰ prompt", timestamp: 999 },
       },
     ];
     sessionMock.openModelContext.mockResolvedValue({
@@ -4420,21 +4431,21 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       ],
       timestamp: 12,
     },
-    { role: "user", content: `${"日本語🎉é".repeat(4_000)} NEWEST-TURN`, timestamp: 13 },
+    { role: "user", content: `${"æ—¥æœ¬èªžðŸŽ‰Ã©".repeat(4_000)} NEWEST-TURN`, timestamp: 13 },
   ];
 
   it("fits large missed history to the model context with the current turn and instructions intact", async () => {
     const runtime = missed(largeMissedHistory);
     const input = makeInput({
       contextTokenBudget: 16_000,
-      prompt: "Live 🎉 prompt",
+      prompt: "Live ðŸŽ‰ prompt",
       extraSystemPrompt: "KEEP-THIS-GUIDANCE",
     });
     await runAttempt(input, runtime);
     const text = sent();
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(16_000 * 4);
     expect(text).toMatch(/^Conversation instructions:\n[\s\S]*KEEP-THIS-GUIDANCE/u);
-    expect(text.endsWith("Current turn:\nLive 🎉 prompt")).toBe(true);
+    expect(text.endsWith("Current turn:\nLive ðŸŽ‰ prompt")).toBe(true);
     expect(text).toContain(`Conversation context before this turn:\n${omitted}`);
     expect(text).toContain("NEWEST-TURN");
     expect(text).not.toContain("OLDEST-TURN");
@@ -4489,7 +4500,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
   it("holds replayed history under an agent's prompt text limit", async () => {
     const runtime = missed(largeMissedHistory);
     await runAttempt(
-      makeInput({ contextTokenBudget: 1_000_000, prompt: "Live 🎉 prompt" }),
+      makeInput({ contextTokenBudget: 1_000_000, prompt: "Live ðŸŽ‰ prompt" }),
       runtime,
       ["fixture"],
       "fixture",
@@ -4498,7 +4509,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     const text = sent();
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(40_000);
     expect(text).toContain("NEWEST-TURN");
-    expect(text.endsWith("Current turn:\nLive 🎉 prompt")).toBe(true);
+    expect(text.endsWith("Current turn:\nLive ðŸŽ‰ prompt")).toBe(true);
   });
 
   it("sends an oversized current turn whole and drops only the replay", async () => {
@@ -4717,18 +4728,18 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
       const runtime = missed(
         [
           missedCompaction("SHORT-SUMMARY of earlier work"),
-          { role: "user", content: `${"文".repeat(count)} NEW-TAIL`, timestamp: 3 },
+          { role: "user", content: `${"æ–‡".repeat(count)} NEW-TAIL`, timestamp: 3 },
         ],
         16_000 - fixedTokens - 300,
       );
       await runAttempt(makeInput({ contextTokenBudget: 16_000 }), runtime);
       const text = sent();
       if (whole) {
-        expect(replayParts(text).at(-1)).toBe(`[User]: ${"文".repeat(count)} NEW-TAIL`);
+        expect(replayParts(text).at(-1)).toBe(`[User]: ${"æ–‡".repeat(count)} NEW-TAIL`);
       } else {
         expect(text).toContain("SHORT-SUMMARY of earlier work");
         expect(replayParts(text).at(-1)).toMatch(
-          /^\[User\]: \[Message excerpt[\s\S]*文 NEW-TAIL$/u,
+          /^\[User\]: \[Message excerpt[\s\S]*æ–‡ NEW-TAIL$/u,
         );
       }
       expect(text.endsWith("Current turn:\nhello")).toBe(true);
@@ -5231,7 +5242,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
 
   it("fits token-heavy text to the model's token estimate", async () => {
     const runtime = missed([
-      { role: "user", content: `${"中文内容".repeat(15_000)} CJK-NEWEST`, timestamp: 10 },
+      { role: "user", content: `${"ä¸­æ–‡å†…å®¹".repeat(15_000)} CJK-NEWEST`, timestamp: 10 },
     ]);
     await runAttempt(makeInput({ contextTokenBudget: 16_000 }), runtime);
     const text = sent();
@@ -5261,7 +5272,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
   it("keeps measured occupancy inside the byte budget for multibyte history", async () => {
     const runtime = missed(
       [
-        { role: "user", content: `ACCENTED ${"é".repeat(10_000)}`, timestamp: 10 },
+        { role: "user", content: `ACCENTED ${"Ã©".repeat(10_000)}`, timestamp: 10 },
         { role: "user", content: "NEWEST-SMALL", timestamp: 11 },
       ],
       12_000,
@@ -5297,7 +5308,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
   it("keeps a dense newest turn when sparser history ahead of it is dropped", async () => {
     let dense = "CJK-MIXED-NEWEST";
     while (tokens(dense) < 14_500) {
-      dense = `中文内容${dense}`;
+      dense = `ä¸­æ–‡å†…å®¹${dense}`;
     }
     const runtime = missed([
       { role: "user", content: `MIXED-OLDEST ${"plain words ".repeat(20_000)}`, timestamp: 10 },
@@ -5329,12 +5340,12 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     const input = makeInput({ contextTokenBudget: 16_000 });
     input.hostCapabilities = {
       ...input.hostCapabilities,
-      prepareContextMedia: async () => ({ text: "附件内容".repeat(1_250), images: [] }),
+      prepareContextMedia: async () => ({ text: "é™„ä»¶å†…å®¹".repeat(1_250), images: [] }),
     };
     await runAttempt(input, runtime);
     const text = sent();
     expect(tokens(text)).toBeLessThanOrEqual(4_000);
-    expect(text).not.toContain("附件内容".repeat(1_250));
+    expect(text).not.toContain("é™„ä»¶å†…å®¹".repeat(1_250));
     expect(text).toContain(excerptMark);
     expect(text).toContain("short missed turn");
   });
@@ -5379,7 +5390,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     const input = makeInput({ contextTokenBudget: 16_000 });
     input.hostCapabilities = {
       ...input.hostCapabilities,
-      prepareContextMedia: async () => ({ text: "附件".repeat(6), images: [] }),
+      prepareContextMedia: async () => ({ text: "é™„ä»¶".repeat(6), images: [] }),
     };
     await runAttempt(input, runtime);
     const text = sent();
@@ -5422,7 +5433,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
   });
 
   it("reclaims notice space for a whole recent turn even when the replay gets shorter", async () => {
-    const wide = "文".repeat(15);
+    const wide = "æ–‡".repeat(15);
     const messages = [
       { role: "user", content: `OLDER ${"x".repeat(20_000)}`, timestamp: 10 },
       { role: "user", content: wide, timestamp: 11 },
@@ -5544,7 +5555,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
     },
   );
 
-  it.each(["😀", "😀\n"])(
+  it.each(["ðŸ˜€", "ðŸ˜€\n"])(
     "never keeps a message excerpt marker without text (%j)",
     async (tail) => {
       const fixed = await fixedPromptBytes();
@@ -5598,7 +5609,7 @@ describe("runAcpHarnessAttempt replayed history budget", () => {
         { role: "user", content: `${"seeded words ".repeat(800)} SEEDED-NEWEST`, timestamp: 1 },
       ],
       prepareContextMedia: async () => ({
-        text: `DOC-START ${"日本語の文書🎉 ".repeat(3_000)} DOC-END`,
+        text: `DOC-START ${"æ—¥æœ¬èªžã®æ–‡æ›¸ðŸŽ‰ ".repeat(3_000)} DOC-END`,
         images: [],
       }),
     };
@@ -5780,7 +5791,7 @@ describe("runAcpHarnessAttempt execution phases", () => {
           await onOutputEvent?.({
             type: "text_delta",
             stream: "output",
-            text: "⚠ RESOURCE_EXHAUSTED (code 429): quota",
+            text: "âš  RESOURCE_EXHAUSTED (code 429): quota",
           });
           return { sawOutput: true, terminalStatus: "completed" };
         }

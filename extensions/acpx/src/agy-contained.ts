@@ -58,7 +58,8 @@ export function buildAgyContainedToolGuidance(hasOpenClawTools: boolean): string
 
 function buildAgyContainedHooks(denyScriptPath: string): string {
   const windows = process.platform === "win32";
-  const quote = (value: string) => (windows ? `"${value}"` : `'${value.replaceAll("'", `'\\''`)}'`);
+  const quote = (value: string) =>
+    windows ? `"${value.replace(/(\\*)%/g, '$1$1"^%"')}"` : `'${value.replaceAll("'", `'\\''`)}'`;
   const { BUN_BE_BUN } = resolveRuntimeWorkerEnv(pathToFileURL(denyScriptPath), {});
   const assignment = `BUN_BE_BUN=${BUN_BE_BUN}`;
   const prefix = !BUN_BE_BUN ? "" : windows ? `set "${assignment}" && ` : `${assignment} `;
