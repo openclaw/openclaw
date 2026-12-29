@@ -294,40 +294,38 @@ describe("plugin tools MCP server", () => {
   it("lists TypeBox symbol-bearing and ordinary tools together and calls them over MCP transport", async () => {
     const kindSym = Symbol.for("TypeBox.Kind");
     const modifierSym = Symbol.for("TypeBox.Modifier");
+    const optionalSym = Symbol.for("TypeBox.Optional");
+    const term = Object.freeze({
+      [kindSym]: "String",
+      type: "string",
+      maxLength: 80,
+      description: "Search pattern",
+    });
     const typeboxLikeSchema = {
       [kindSym]: "Object",
       type: "object",
       properties: {
-        query: {
-          [kindSym]: "String",
-          type: "string",
-          description: "Search pattern",
-        },
+        query: term,
         limit: {
           [kindSym]: "Number",
-          [modifierSym]: "Optional",
+          [optionalSym]: "Optional",
           type: "number",
+          minimum: 1,
         },
         filters: {
           [kindSym]: "Array",
+          [modifierSym]: "Optional",
           type: "array",
           items: {
             [kindSym]: "Union",
-            anyOf: [
-              { [kindSym]: "String", type: "string" },
-              { [kindSym]: "Number", type: "number" },
-            ],
+            anyOf: [term, { [kindSym]: "Number", type: "number" }],
           },
         },
       },
       required: ["query"],
     };
-    const lcmExecute = vi.fn().mockResolvedValue({
-      content: [{ type: "text", text: "matched: needle" }],
-    });
-    const plainExecute = vi.fn().mockResolvedValue({
-      content: [{ type: "text", text: "plain-ok" }],
-    });
+    const lcmExecute = vi.fn().mockResolvedValue(textResult("matched: needle"));
+    const plainExecute = vi.fn().mockResolvedValue(textResult("plain-ok"));
     const typeboxTool = {
       ...createTool("lcm_grep", lcmExecute),
       parameters: typeboxLikeSchema,
@@ -350,6 +348,7 @@ describe("plugin tools MCP server", () => {
 
     await withMcpConnection(server, async (client) => {
       const listed = await client.listTools();
+      const expectedTerm = { type: "string", description: "Search pattern", maxLength: 80 };
       expect(listed.tools).toEqual([
         {
           name: "lcm_grep",
@@ -357,12 +356,12 @@ describe("plugin tools MCP server", () => {
           inputSchema: {
             type: "object",
             properties: {
-              query: { type: "string", description: "Search pattern" },
-              limit: { type: "number" },
+              query: expectedTerm,
+              limit: { type: "number", minimum: 1 },
               filters: {
                 type: "array",
                 items: {
-                  anyOf: [{ type: "string" }, { type: "number" }],
+                  anyOf: [expectedTerm, { type: "number" }],
                 },
               },
             },
@@ -387,8 +386,39 @@ describe("plugin tools MCP server", () => {
       expect(callResult.isError).toBeUndefined();
       expect(callResult.content).toEqual([{ type: "text", text: "matched: needle" }]);
       expect(lcmExecute).toHaveBeenCalledOnce();
+      const plain = await client.callTool({ name: "plain_lookup", arguments: { key: "needle" } });
+      expect(plain.content).toEqual(textResult("plain-ok").content);
+      expect(plainExecute).toHaveBeenCalledOnce();
     });
     expect(Object.getOwnPropertySymbols(typeboxLikeSchema)).toEqual([kindSym]);
+    expect(typeboxLikeSchema.properties.limit[optionalSym]).toBe("Optional");
+  });
+
+  it.each([
+    { reason: "undefined", extra: { value: undefined } },
+    { reason: "a function", extra: { value: () => "ignored" } },
+    { reason: "a symbol value", extra: { value: Symbol("value") } },
+    { reason: "unknown metadata", extra: { [Symbol.for("Other.Kind")]: "String" } },
+    { reason: "an unregistered lookalike", extra: { [Symbol("TypeBox.Kind")]: "String" } },
+  ])("rejects a TypeBox property with $reason", async ({ extra }) => {
+    const query = { [Symbol.for("TypeBox.Kind")]: "String", type: "string", ...extra };
+    const handlers = createPluginToolsMcpHandlers([
+      { ...createTool("invalid", vi.fn()), parameters: { type: "object", properties: { query } } },
+    ]);
+    await expect(handlers.listTools()).rejects.toMatchObject({
+      issues: [expect.objectContaining({ path: ["properties", "query"] })],
+    });
+  });
+
+  it("keeps a cyclic schema unserializable", async () => {
+    const properties: Record<string, unknown> = {};
+    const parameters = { type: "object", properties };
+    properties.back = parameters;
+    const handlers = createPluginToolsMcpHandlers([
+      { ...createTool("cyclic", vi.fn()), parameters },
+    ]);
+    const listed = await handlers.listTools();
+    expect(() => JSON.stringify(listed)).toThrow(TypeError);
   });
 });
 
