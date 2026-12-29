@@ -1848,7 +1848,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       batched,
       threadNumber,
       lookupFailure,
-      editReply: boolean = false,
+      editReply?: boolean,
     ) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
