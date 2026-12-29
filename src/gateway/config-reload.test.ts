@@ -1895,6 +1895,9 @@ describe("startGatewayConfigReloader", () => {
     try {
       await withEnvAsync({ OPENCLAW_CONFIG_PATH: desktopConfigPath }, async () => {
         harness.emitWrite(desktopWrite({ desktop: { computer: "off" } }, "disabled"));
+        await expect(service.status({ probe: false, includeDesktop: true })).rejects.toThrow(
+          "settings changed",
+        );
         await flushReload(harness.reloader);
         gate.resolve(false);
         await expect(pending).resolves.toMatchObject({
@@ -1935,6 +1938,7 @@ describe("startGatewayConfigReloader", () => {
         ] as const) {
           const next = { ...initialConfig, desktop: { computer } };
           harness.emitWrite(desktopWrite(next, hash));
+          await expect(status()).rejects.toThrow("settings changed");
           await flushReload(harness.reloader);
           expect(harness.onConfigAccepted).toHaveBeenLastCalledWith(
             expect.anything(),
@@ -1965,6 +1969,14 @@ describe("startGatewayConfigReloader", () => {
         } else {
           expect(capture).toHaveBeenCalledExactlyOnceWith("fixture-selection", desktopConfigPath);
         }
+        harness.emitWrite(
+          desktopWrite(
+            { ...initialConfig, desktop: { computer: "off" }, logging: { level: "info" } },
+            "unrelated",
+          ),
+        );
+        await expect(status()).resolves.toMatchObject({ selection: "off", approval: "missing" });
+        await flushReload(harness.reloader);
         expectCalls(0, harness.onHotReload, harness.onRestart);
       });
     } finally {

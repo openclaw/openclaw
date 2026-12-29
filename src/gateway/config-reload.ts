@@ -1420,7 +1420,16 @@ export function startGatewayConfigReloader(
   return {
     ready,
     isReady: () => readyCompleted,
-    getAcceptedSource: () => acceptedSource,
+    getAcceptedSource: () => {
+      const candidate = pendingInProcessConfig ?? activeConfigCandidate ?? retryCandidate;
+      if (
+        candidate?.origin === "write" &&
+        candidate.compareConfig.desktop?.computer !== acceptedSource.config.desktop?.computer
+      ) {
+        return null;
+      }
+      return acceptedSource;
+    },
     applyPluginLifecycleChange,
     isReloading: () => activeReloads.size > 0,
     stop: async () => {

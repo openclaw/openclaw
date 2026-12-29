@@ -80,7 +80,7 @@ type HostRuntime = {
 
 export function createGatewayComputerService(options: {
   getConfig(): OpenClawConfig;
-  getAcceptedSource?(): AcceptedGatewaySource | undefined;
+  getAcceptedSource?(): AcceptedGatewaySource | null | undefined;
   getPluginRegistry(): PluginRegistry;
   hostDesktopService?: HostDesktopService;
 }) {
@@ -416,7 +416,10 @@ export function createGatewayComputerService(options: {
       }
     },
     async reconcileRuntimePolicy() {
-      desktopTests.reconcile(options.getAcceptedSource?.()?.config ?? options.getConfig());
+      const source = options.getAcceptedSource?.();
+      if (source !== null) {
+        desktopTests.reconcile(source?.config ?? options.getConfig());
+      }
       if (
         provisioning &&
         (provisioning.target !== configuredDesktopTarget() ||
@@ -472,6 +475,9 @@ export function createGatewayComputerService(options: {
         signal?.throwIfAborted();
         const config = options.getConfig();
         const source = options.getAcceptedSource?.();
+        if (source === null) {
+          throw new Error("Gateway desktop settings changed. Refresh status.");
+        }
         const path = resolveConfigPath();
         if (source && source.path !== path) {
           throw new Error("Gateway desktop profile changed. Refresh status.");

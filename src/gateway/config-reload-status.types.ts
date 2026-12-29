@@ -21,7 +21,7 @@ export type AcceptedGatewaySource = {
 };
 
 export type GatewayConfigReloader = {
-  getAcceptedSource: () => AcceptedGatewaySource;
+  getAcceptedSource: () => AcceptedGatewaySource | null;
   ready: Promise<void>;
   isReady: () => boolean;
   stop: () => Promise<void>;
