@@ -6,6 +6,7 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
+  applyAuthProfileOverrideToSessionEntry,
   applyModelOverrideToSessionEntry,
   MODEL_SELECTION_LOCKED_MESSAGE,
   ModelSelectionLockedError,
@@ -164,6 +165,31 @@ describe("applyModelOverrideToSessionEntry", () => {
       "authProfileOverrideSource",
       "authProfileOverrideCompactionCount",
     );
+  });
+});
+
+describe("applyAuthProfileOverrideToSessionEntry", () => {
+  it.each([
+    ["another account", "anthropic:other", false],
+    ["the same account", "anthropic:work", true],
+  ])("settles a declined Fast when choosing %s", (_name, profileOverride, kept) => {
+    const declined = {
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      runtime: "claude-cli",
+      reason: "extra_usage_disabled",
+    };
+    const entry: SessionEntry = {
+      sessionId: "s",
+      updatedAt: 1,
+      authProfileOverride: "anthropic:work",
+      authProfileOverrideSource: "user",
+      _fastModeDeclined: declined,
+    };
+
+    applyAuthProfileOverrideToSessionEntry({ entry, profileOverride });
+
+    expect(entry._fastModeDeclined).toEqual(kept ? declined : undefined);
   });
 });
 

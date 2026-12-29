@@ -63,6 +63,10 @@ export function applyAuthProfileOverrideToSessionEntry(params: {
 }): boolean {
   const { entry, profileOverride } = params;
   assertModelSelectionUnlocked(entry);
+  const fastFields: SessionFastModeFields = entry;
+  if (entry.authProfileOverride !== profileOverride) {
+    delete fastFields._fastModeDeclined;
+  }
   let changed: boolean;
   if (profileOverride) {
     changed = setField(entry, "authProfileOverride", profileOverride);
