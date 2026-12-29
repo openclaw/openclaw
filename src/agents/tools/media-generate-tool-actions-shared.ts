@@ -226,7 +226,6 @@ export async function createMediaGenerateProviderListActionResult<
       params.formatAuthHint?.({ id: details.id, authEnvVars: authHints }) ??
       (authHints.length > 0 ? `set ${authHints.join(" / ")} to use ${details.id}/*` : undefined);
     const providerModes = new Set(details.modes);
-    const providerInputHint = params.describeInputs?.(provider, details.modes);
     const modelCapabilityLines = details.catalog.flatMap((entry) => {
       const hasCatalogOverride = Boolean(
         provider.catalogByModel && Object.hasOwn(provider.catalogByModel, entry.model),
@@ -248,8 +247,7 @@ export async function createMediaGenerateProviderListActionResult<
         capabilitiesByModel: undefined,
       };
       const modes = entry.modes ?? params.listModes(modelProvider);
-      const describedInputs = params.describeInputs?.(modelProvider, modes);
-      const inputHint = describedInputs !== providerInputHint ? describedInputs : undefined;
+      const inputHint = params.describeInputs?.(modelProvider, modes);
       if (!hasCatalogOverride && !hasCapabilitiesOverride) {
         const modelModes = [...new Set(modes)];
         const sameModes =
@@ -285,7 +283,6 @@ export async function createMediaGenerateProviderListActionResult<
       ...(restriction ? [`  ${details.label ?? details.id} ${restriction}.`] : []),
       ...(authHint ? [`  auth: ${authHint}`] : []),
       ...(capabilities ? [`  capabilities: ${capabilities}`] : []),
-      ...(providerInputHint ? [`  inputs: ${providerInputHint}`] : []),
       ...modelCapabilityLines,
     ];
   });

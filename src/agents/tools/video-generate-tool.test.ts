@@ -938,51 +938,42 @@ describe("createVideoGenerateTool", () => {
     );
   });
 
-  it.each([false, true])(
-    "lists reference-only image role guidance with provider-wide support=%s",
-    async (providerWide) => {
-      const references = {
-        generate: { maxVideos: 1 },
-        imageToVideo: { enabled: true, supportedImageRoles: ["reference_image"] },
-      };
-      mockProvider({
-        capabilities: providerWide ? references : { generate: {}, imageToVideo: { enabled: true } },
-      });
-      const catalog = vi.spyOn(
-        await import("../../media-generation/live-models.js"),
-        "listLiveGenerationModels",
-      );
-      const row = { kind: "video_generation", provider: "video-plugin", source: "live" } as const;
-      catalog.mockResolvedValue([
-        { ...row, model: "references", capabilities: references },
-        { ...row, model: "text", capabilities: references, modes: ["generate"] },
-        {
-          ...row,
-          model: "frames",
-          capabilities: {
-            generate: {},
-            imageToVideo: {
-              enabled: true,
-              supportedImageRoles: ["first_frame", "reference_image"],
-            },
-          },
+  it("lists model-scoped reference-image examples without implying requirements", async () => {
+    const references = {
+      generate: { maxVideos: 1 },
+      imageToVideo: { enabled: true, supportedImageRoles: ["reference_image"] },
+    };
+    mockProvider({ capabilities: references });
+    const catalog = vi.spyOn(
+      await import("../../media-generation/live-models.js"),
+      "listLiveGenerationModels",
+    );
+    const row = { kind: "video_generation", provider: "video-plugin", source: "live" } as const;
+    catalog.mockResolvedValue([
+      { ...row, model: "references", capabilities: references },
+      { ...row, model: "text", capabilities: references, modes: ["generate"] },
+      {
+        ...row,
+        model: "frames",
+        capabilities: {
+          generate: {},
+          imageToVideo: { enabled: true, supportedImageRoles: ["first_frame"] },
         },
-      ]);
+      },
+    ]);
 
-      const { text } = await executeVideo("video-plugin/references", { action: "list" });
-      const label = providerWide ? "  inputs:" : "  model references:";
-      expect(text).toContain(
-        `${label} reference-only images require imageRoles: ["reference_image"]`,
-      );
-      expect(text).toContain("provider validates model support on submit");
-      expect(text.match(/imageRoles/gu)).toHaveLength(1);
-      expect(text).toContain("  model text: modes=generate");
-      expect(text).not.toContain("  model frames:");
-      if (providerWide) {
-        expect(text).not.toContain("  model references:");
-      }
-    },
-  );
+    const { text } = await executeVideo("video-plugin/references", { action: "list" });
+    expect(text).toContain("  models: references, text, frames");
+    expect(text).toContain(
+      '  model references: reference-image example: imageRoles: ["reference_image"]',
+    );
+    expect(text).toContain("provider validates model support on submit");
+    expect(text.match(/imageRoles/gu)).toHaveLength(1);
+    expect(text).not.toContain("  inputs:");
+    expect(text).not.toMatch(/\b(?:require|requires|must)\b/u);
+    expect(text).toContain("  model text: modes=generate");
+    expect(text).not.toMatch(/model frames:.*reference_image/u);
+  });
 
   it("lists only the input limits and options accepted by each video mode", async () => {
     mockProvider({

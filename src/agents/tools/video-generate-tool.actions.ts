@@ -24,7 +24,7 @@ export const createVideoGenerateListActionResult = createMediaGenerateProviderLi
       image?.enabled &&
       image.supportedImageRoles?.length === 1 &&
       image.supportedImageRoles[0] === "reference_image"
-      ? 'reference-only images require imageRoles: ["reference_image"] (one role per image); provider validates model support on submit'
+      ? 'reference-image example: imageRoles: ["reference_image"] (one role per image); provider validates model support on submit'
       : undefined;
   },
   summarizeCapabilities: (provider, options) => {
