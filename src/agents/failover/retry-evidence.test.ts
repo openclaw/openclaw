@@ -136,6 +136,17 @@ describe("resolveRetryAfterMs", () => {
 });
 
 describe("classifyRateLimitWindow", () => {
+  it("uses the diagnostic text when resolved timing has no selected record", async () => {
+    const error = await createProviderHttpError(
+      new Response("Daily request limit reached", { status: 429 }),
+      "Google Vertex AI API error",
+      { includeRetryFloor: true },
+    );
+    const projected = projectProviderError(error, undefined, null);
+    const signal = buildAssistantFailoverSignal(makeAssistantMessageFixture(projected));
+    expect(classifyRateLimitWindow(signal)).toEqual({ kind: "long" });
+  });
+
   it.each([
     ["Resource exhausted", "Daily request limit reached", "short"],
     ["Daily request limit reached", "Resource exhausted", "long"],

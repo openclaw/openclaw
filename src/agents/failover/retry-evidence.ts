@@ -290,7 +290,7 @@ export function classifyRateLimitWindow(
   }
   const failure = signal && readProviderFailure(signal, text);
   const resolved = failure?.retryTimingResolved;
-  const diagnostic = (resolved ? failure.rejection.message : undefined) ?? text;
+  const diagnostic = (resolved ? failure.rejection?.message : undefined) ?? text;
   const raw = withoutRejectedInput(diagnostic, { selected: failure?.rejection });
   const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
   const retryAfterMs = signal?.retryAfterMs;
