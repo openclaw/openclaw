@@ -260,7 +260,7 @@ jobs:
             git diff --quiet HEAD -- "${inputs[@]}"
             git ls-tree HEAD -- "${inputs[@]}"
             git ls-tree "$PR_HEAD" -- "${inputs[@]}"
-            node test/scripts/fixtures/dispatcher-retention-built.mjs
+            exec node test/scripts/fixtures/dispatcher-retention-built.mjs
           fi
 
       - name: Save dist build cache

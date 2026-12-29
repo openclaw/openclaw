@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -16,17 +16,42 @@ try {
     [16, 1],
   ]) {
     const label = `expect-${expected}`;
-    const result = spawnSync(process.execPath, [launcher, root, label, dir, String(expected)], {
-      env: { PATH: process.env.PATH, LANG: "C", HOME: dir, TMPDIR: dir },
-      encoding: "utf8",
+    const args = [launcher, root, label, dir, String(expected)];
+    const env = { PATH: process.env.PATH, LANG: "C", HOME: dir, TMPDIR: dir };
+    const result = await new Promise((resolve) => {
+      const child = execFile(process.execPath, args, { env }, (error, stdout, stderr) => {
+        process.off("SIGINT", forward);
+        process.off("SIGTERM", forward);
+        resolve({ status: error ? (error.code ?? error.signal) : 0, stdout, stderr });
+      });
+      // The step shell execs this fixture. The launcher owns the detached Gateway
+      // group and must receive cancellation and finish its cleanup before we exit.
+      const forward = (signal) => child.kill(signal);
+      process.on("SIGINT", forward);
+      process.on("SIGTERM", forward);
     });
-    assert.equal(result.status, exit, `Gateway probe expected exit ${exit} for ${label}`);
+    const file = path.join(dir, `${label}-gateway.json`);
+    const snapshot = path.join(dir, `${label}-gateway.heapsnapshot`);
+    // Logs and reports can contain private paths. Publish only stage and exit facts.
+    const gatewayExit = result.stderr.match(
+      /No measurement; gateway exit=(\d+|SIG[A-Z]+|null)/u,
+    )?.[1];
+    assert.equal(
+      result.status,
+      exit,
+      `${label}: exit=${result.status} expected=${exit}, gatewayExit=${gatewayExit ?? "unknown"}, report=${existsSync(file)}, snapshot=${existsSync(snapshot)}`,
+    );
     if (exit) {
+      assert.ok(
+        /AssertionError \[ERR_ASSERTION\]: Expected values to be strictly equal:\s+0 !== 16/u.test(
+          result.stderr,
+        ),
+        "expected the observed zero to fail the requested count of 16",
+      );
       assert.ok(
         result.stderr.trimEnd().endsWith(`[dispatcher-retention-gateway] FAILED (exit ${exit})`),
       );
     }
-    const file = path.join(dir, `${label}-gateway.json`);
     assert.ok(existsSync(file), "Gateway probe did not retain a report");
     const report = JSON.parse(readFileSync(file, "utf8"));
     assert.ok(isDeepStrictEqual(report, JSON.parse(result.stdout)), "stdout differs from report");
@@ -52,7 +77,6 @@ try {
     assert.deepEqual(pending, [16, 18, 18, 16]);
     assert.equal(report.finalDelivered, 1);
 
-    const snapshot = path.join(dir, `${label}-gateway.heapsnapshot`);
     assert.ok(existsSync(snapshot), "Gateway probe did not write a snapshot");
     const snapshotBytes = statSync(snapshot).size;
     assert.ok(snapshotBytes > 0);
