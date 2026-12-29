@@ -12,6 +12,7 @@ import {
   installMockGateway,
   waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
+import { waitForUnconfirmedChat } from "./chat-initial-history.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 suite.define(() => {
@@ -109,7 +110,10 @@ suite.define(() => {
       requestAnimationFrame(sample);
     });
     await page.reload();
-    await gateway.waitForRequest("connect");
+    await waitForUnconfirmedChat(page, gateway);
+    expect(await page.evaluate(() => Reflect.get(window, "railRestoreFrames"))).toEqual([]);
+    await gateway.deferNext("chat.startup");
+    await gateway.resolveDeferred("connect");
     await page.waitForFunction(() => Reflect.get(window, "railRestoreFrames").length >= 2);
     await page.locator('.chat-bubble[data-entry-id="final-answer"]').evaluate(async (bubble) => {
       await new Promise<void>((resolve) => {

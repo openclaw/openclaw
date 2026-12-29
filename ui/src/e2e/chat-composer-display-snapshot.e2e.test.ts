@@ -3,6 +3,7 @@ import type { AppSidebarElement } from "../components/app-sidebar.tsx";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
+import { confirmAccountWithHistoryPending } from "./chat-initial-history.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Cached composer display reconciliation" });
@@ -46,7 +47,8 @@ suite.define(() => {
           sessionKey,
           authMethod: "trusted-proxy",
           authMode: "trusted-proxy",
-          deferredMethods: ["connect", "sessions.describe", "sessions.list", "agents.list"],
+          deferredMethods: ["connect"],
+          heldMethods: ["sessions.describe", "sessions.list", "agents.list"],
           methodResponses: {
             "talk.catalog": {
               modes: [],
@@ -207,9 +209,13 @@ suite.define(() => {
           };
           requestAnimationFrame(sample);
         });
-        await page.reload();
-        await gateway.waitForRequest("connect");
-        await page.getByText(text, { exact: true }).waitFor();
+        const reloadSaved = async () => {
+          await page.reload();
+          await confirmAccountWithHistoryPending(page, gateway, sessionKey);
+          await page.getByText(text, { exact: true }).waitFor();
+          await gateway.waitForRequest("sessions.messages.subscribe");
+        };
+        await reloadSaved();
         expect(
           await pane.evaluate(
             (element) => Reflect.get(element, "state").sessions.state.resultCached,
@@ -230,6 +236,9 @@ suite.define(() => {
         });
         expect(await ring.getAttribute("aria-label")).toContain("14%");
         expect(await stopAppearance()).toEqual(liveStopAppearance);
+        await gateway.deferNext("connect");
+        await gateway.closeLatest(1001, "Gateway restart");
+        await gateway.waitForRequest("connect", { after: 1 });
         expect(await stop.isDisabled()).toBe(true);
         await stop.click({ force: true });
         expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
@@ -307,9 +316,7 @@ suite.define(() => {
           sessionInfo: live,
           messages: [{ role: "assistant", content: text }],
         });
-        await page.reload();
-        await gateway.waitForRequest("connect");
-        await page.getByText(text, { exact: true }).waitFor();
+        await reloadSaved();
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("high");
         expect(await model.textContent()).toContain("Reasoning example");
         expect(await model.getAttribute("aria-busy")).toBe("false");
@@ -322,7 +329,7 @@ suite.define(() => {
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
-        await gateway.resolveDeferred("connect");
+        await gateway.resolveDeferred("chat.startup");
         await releaseSessionRow();
         await expect
           .poll(() => model.getAttribute("data-chat-select-value"))
@@ -356,13 +363,11 @@ suite.define(() => {
           sessionInfo: cleared,
           messages: [{ role: "assistant", content: text }],
         });
-        await page.reload();
-        await gateway.waitForRequest("connect");
-        await page.getByText(text, { exact: true }).waitFor();
+        await reloadSaved();
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("low");
         expect(await permission.getAttribute("data-chat-select-value")).toBe("workspace");
         expect(await permission.isDisabled()).toBe(true);
-        await gateway.resolveDeferred("connect");
+        await gateway.resolveDeferred("chat.startup");
         await releaseSessionRow();
         await expect.poll(() => model.textContent()).toContain("Reasoning example");
         await expect.poll(() => effort.getAttribute("data-chat-thinking-value")).toBe("");
@@ -377,13 +382,11 @@ suite.define(() => {
           [undefined, "Full access", "Default"],
         ] as const) {
           await setAgentDefault(next);
-          await page.reload();
-          await gateway.waitForRequest("connect");
-          await page.getByText(text, { exact: true }).waitFor();
+          await reloadSaved();
           await expect.poll(() => permission.textContent()).toContain(previousLabel);
           const retainedPermission = await permission.elementHandle();
           const before = await permission.boundingBox();
-          await gateway.resolveDeferred("connect");
+          await gateway.resolveDeferred("chat.startup");
           await releaseSessionRow();
           await expect.poll(() => permission.isEnabled()).toBe(true);
           expect(await permission.textContent()).toContain(previousLabel);
@@ -397,9 +400,7 @@ suite.define(() => {
           ).toBe(true);
           await flushSnapshot();
         }
-        await page.reload();
-        await gateway.waitForRequest("connect");
-        await page.getByText(text, { exact: true }).waitFor();
+        await reloadSaved();
         expect(await permission.textContent()).toBe("Default");
         expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);

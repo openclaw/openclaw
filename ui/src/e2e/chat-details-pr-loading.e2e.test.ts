@@ -19,6 +19,7 @@ import {
   publicationOptions,
   waitForWatchedSessionKey,
 } from "./chat-github-publication.test-support.ts";
+import { waitForUnconfirmedChat } from "./chat-initial-history.test-support.ts";
 import { nextPaint } from "./chat-session-diff.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
@@ -324,7 +325,11 @@ suite.define(() => {
           controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-details-session.tsx"),
         );
         await page.reload();
-        await gateway.waitForRequest("connect");
+        await waitForUnconfirmedChat(page, gateway);
+        expect(await transcript.count()).toBe(0);
+        expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
+        await gateway.resolveDeferred("connect");
+        await gateway.waitForRequest("chat.startup");
         await transcript.waitFor();
         await openChatDetails(page);
         await module.request;
@@ -332,10 +337,6 @@ suite.define(() => {
           .locator(".chat-details[data-desktop]")
           .getByRole("status", { name: "Loading…", exact: true })
           .waitFor({ state: "attached" });
-        await nextPaint(page);
-        expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
-        await gateway.resolveDeferred("connect");
-        await gateway.waitForRequest("chat.startup");
         await nextPaint(page);
         expect(
           await gateway.getRequests("artifacts.list", { messageRole: "assistant" }),

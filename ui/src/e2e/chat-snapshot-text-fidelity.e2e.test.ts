@@ -6,6 +6,7 @@ import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createActiveTranscriptReloadFixture } from "../test-helpers/control-ui-team-scale-history-fixture.ts";
+import { confirmAccountWithHistoryPending } from "./chat-initial-history.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 function afterTwoFrames(): Promise<void> {
@@ -85,11 +86,11 @@ suite.define(() => {
             content: `(() => { const __name = (fn) => fn; (${installWarmReloadTranscriptProbe.toString()})(${JSON.stringify(anchor)}); })();`,
           });
           await page.reload();
-          await gateway.waitForRequest("connect");
+          await confirmAccountWithHistoryPending(page, gateway, sessionKey);
           await page.locator(".chat-thread-inner--virtual").waitFor({ state: "visible" });
           await page.waitForFunction(() => Reflect.get(window, "__activeTranscriptReload").ready);
           await gateway.setHistoryMessages(twoRounds ? fixture.intermediate : fixture.live);
-          await gateway.resolveDeferred("connect");
+          await gateway.resolveDeferred("chat.startup");
           await page
             .locator('[data-position-marker-id="active-reload-fresh-result"]')
             .waitFor({ state: "attached" });
@@ -214,7 +215,7 @@ suite.define(() => {
       );
     },
   );
-  it("keeps the complete displayed Markdown while reloading offline and reconnecting", async () => {
+  it("keeps the complete displayed Markdown after account confirmation through live refresh", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       const sessionKey = "agent:main:chat:long-answer";
       const row = createControlUiSessionRow(sessionKey, "Synthetic long answer", 1, {
@@ -247,7 +248,7 @@ suite.define(() => {
         await Reflect.get(pane!, "sessionSnapshotStore").flush();
       });
       await page.reload();
-      await gateway.waitForRequest("connect");
+      await confirmAccountWithHistoryPending(page, gateway, sessionKey);
       await body.waitFor();
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         await page.screenshot({ path: path.join(suite.artifactDir, "cached.png") });
@@ -266,7 +267,7 @@ suite.define(() => {
       await search.press("Escape");
       await expect.poll(() => search.count()).toBe(0);
       await expect.poll(() => followUp.count()).toBe(1);
-      await gateway.resolveDeferred("connect");
+      await gateway.resolveDeferred("chat.startup");
       await gateway.waitForRequest("chat.message.get");
       expect(await body.textContent()).toBe(liveText);
       expect(

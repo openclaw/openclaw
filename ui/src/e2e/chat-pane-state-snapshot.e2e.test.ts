@@ -12,7 +12,10 @@ import {
   navigateToControlUiSession,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
-import { getInitialHistoryRequests } from "./chat-initial-history.test-support.ts";
+import {
+  confirmAccountWithHistoryPending,
+  getInitialHistoryRequests,
+} from "./chat-initial-history.test-support.ts";
 import { readOutboxQueue } from "./chat-outbox-payloads.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -70,7 +73,7 @@ async function seedBoundaryQueue(
 
 suite.define(() => {
   it.each(["archived", "read-only", "active", "deleted-parent"] as const)(
-    "restores %s session presentation before reconnect and accepts changed live state",
+    "restores %s session presentation after account confirmation and accepts changed live state",
     async (mode) => {
       await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
         const archived = mode === "archived" || mode === "deleted-parent";
@@ -179,7 +182,16 @@ suite.define(() => {
           requestAnimationFrame(sample);
         });
         await page.reload();
-        await gateway.waitForRequest("connect");
+        await gateway.deferNext("sessions.describe");
+        await gateway.deferNext("sessions.list");
+        await confirmAccountWithHistoryPending(page, gateway, session.key);
+        const releaseLiveState = async () => {
+          await gateway.waitForRequest("sessions.describe");
+          await gateway.resolveDeferred("sessions.describe");
+          await gateway.resolveDeferred("chat.startup");
+          await gateway.waitForRequest("sessions.list");
+          await gateway.resolveDeferred("sessions.list");
+        };
         await page.getByText(text, { exact: true }).waitFor();
         const paints = await page.evaluate(async () => {
           await new Promise(requestAnimationFrame);
@@ -207,7 +219,7 @@ suite.define(() => {
         }
         if (mode === "deleted-parent") {
           expect(await breadcrumb.count()).toBe(0);
-          await gateway.resolveDeferred("connect");
+          await releaseLiveState();
           return;
         }
         expect(await breadcrumb.textContent()).toBe(parent.displayName);
@@ -229,7 +241,7 @@ suite.define(() => {
         };
         await gateway.setSessionsListResponse({ sessions: [live] });
         await gateway.setMethodResponse("sessions.describe", { session: live });
-        await gateway.resolveDeferred("connect");
+        await releaseLiveState();
         await expect.poll(() => unarchive.count()).toBe(mode === "active" ? 1 : 0);
         await expect.poll(() => breadcrumb.count()).toBe(0);
         if (mode !== "active") {
@@ -323,22 +335,17 @@ suite.define(() => {
         await Reflect.get(element, "sessionSnapshotStore").flush();
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, first.key));
-      await gateway.waitForRequest("connect");
+      await confirmAccountWithHistoryPending(page, gateway, first.key);
       try {
-        expect(await gateway.getRequests("connect")).toHaveLength(1);
         await expectReply("Original first-thread reply");
         expect(await pane.getByText("New second-thread reply", { exact: true }).count()).toBe(0);
-        expect(await getInitialHistoryRequests(gateway)).toHaveLength(0);
         await page.screenshot({
           path: join(suite.artifactDir, "matrix-cached-first-thread.png"),
           fullPage: true,
         });
       } finally {
-        await gateway.resolveDeferred("connect");
+        await gateway.resolveDeferred("chat.startup");
       }
-      await expect
-        .poll(async () => (await getInitialHistoryRequests(gateway, first.key)).length)
-        .toBeGreaterThan(0);
       await navigateToControlUiSession(page, second.key);
       await expectReply("New second-thread reply");
       const operation = {

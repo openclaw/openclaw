@@ -217,19 +217,32 @@ suite.define(() => {
           .poll(async () => {
             await page.clock.runFor(16);
             return (
-              (await gateway.getRequests("connect")).length > 0 && (await conversation.isVisible())
+              (await gateway.getRequests("connect")).length > 0 &&
+              (await page.locator(".connect-splash").isVisible())
             );
           })
           .toBe(true);
+        expect(await header.count()).toBe(0);
+        expect(await header.locator(".chat-header-session-menu__trigger").count()).toBe(0);
+        expect(await conversation.count()).toBe(0);
+        for (const method of ["sessions.describe", "sessions.list", "chat.startup"]) {
+          await gateway.deferNext(method);
+        }
+        await page.clock.resume();
+        await gateway.deferNext("connect");
+        await gateway.resolveDeferred("connect");
+        await conversation.waitFor();
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         expect.soft(await boundary.textContent()).toBe(finalBoundary);
         await capture("boot");
         expect(await status.count()).toBe(0);
-        expect(await header.locator(".chat-header-session-menu__trigger").count()).toBe(0);
         const before = await geometry();
         expect.soft(before).toEqual(settled);
         expect.soft(await footerGeometry()).toEqual(settledFooter);
+        await gateway.waitForRequest("sessions.describe");
+        await gateway.closeLatest(1001, "Gateway restart");
         await page.clock.fastForward(2_000);
+        await gateway.waitForRequest("connect", { after: 1 });
         await status.waitFor({ state: "visible" });
         expect.soft(await geometry()).toEqual(before);
         expect(
@@ -269,10 +282,9 @@ suite.define(() => {
           }),
         ).toEqual({ belowHeader: true, centerOffset: 0, onTop: true, lanesBelow: true });
         expect(await status.locator(".chat-pane__connection-state").textContent()).toBe(
-          "Connecting",
+          "Reconnecting",
         );
         await capture("slow");
-        await page.clock.resume();
         await gateway.resolveDeferred("connect");
         await status.waitFor({ state: "hidden" });
         await header.locator(".chat-header-session-menu__trigger").waitFor();
@@ -281,7 +293,6 @@ suite.define(() => {
         await header.locator(".chat-pane__session-title-button").waitFor();
         expect.soft(await geometry()).toEqual(before);
         expect.soft(await footerGeometry()).toEqual(settledFooter);
-        expect.soft(await geometry()).toEqual(before);
         await capture("connected");
         const frames = await page.evaluate(
           () => Reflect.get(window, "__paneChrome").read(0).frames,

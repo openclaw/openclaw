@@ -307,6 +307,7 @@ suite.define(() => {
         assistant.locator("video"),
       ]) {
         await control.evaluate((element) => element.scrollIntoView({ block: "center" }));
+        await control.hover({ trial: true });
         await control.evaluate((element) => {
           element.addEventListener(
             "contextmenu",

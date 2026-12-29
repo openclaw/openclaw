@@ -7,6 +7,7 @@ import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { openChatDetailsPeople } from "./chat-details.test-support.ts";
 import { chatSessionListResponse } from "./chat-flow.test-support.ts";
+import { waitForUnconfirmedChat } from "./chat-initial-history.test-support.ts";
 import { board } from "./chat-layout-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -123,8 +124,24 @@ async function checkHeader(face: "chat" | "dashboard") {
         requestAnimationFrame(inspect);
       });
       await page.reload();
-      await gateway.waitForRequest("connect");
+      await waitForUnconfirmedChat(page, gateway);
+      expect(await header.count()).toBe(0);
+      await gateway.deferNext("chat.startup");
+      await gateway.deferNext("connect");
+      const connectWithoutViewers = () =>
+        gateway.resolveDeferred("connect", {
+          ...hello,
+          snapshot: {
+            ...hello?.snapshot,
+            presence: hello?.snapshot?.presence?.filter(
+              (row) => row.user?.id === "profile-operator",
+            ),
+          },
+        });
+      await connectWithoutViewers();
       await page.getByText("Synthetic cached conversation.", { exact: true }).waitFor();
+      await gateway.closeLatest(1001, "Gateway restart");
+      await gateway.waitForRequest("connect", { after: 1 });
       expect(await header.locator(".viewer-avatar--overflow").textContent()).toBe("+2");
       const placeholder = header.locator("[inert] .chat-pane__sharing-trigger");
       await placeholder.waitFor({ state: "visible" });
@@ -137,13 +154,7 @@ async function checkHeader(face: "chat" | "dashboard") {
         membershipReads.length,
       );
       const cachedAvatar = await header.locator('[data-viewer-id="profile-ada"]').elementHandle();
-      await gateway.resolveDeferred("connect", {
-        ...hello,
-        snapshot: {
-          ...hello?.snapshot,
-          presence: hello?.snapshot?.presence?.filter((row) => row.user?.id === "profile-operator"),
-        },
-      });
+      await connectWithoutViewers();
       await waitForControlUiGatewayReady(page);
       await header.locator("button.chat-pane__sharing-trigger").waitFor({ state: "visible" });
       expect(await sharing.boundingBox()).toEqual(cachedSharingBox);

@@ -11,6 +11,7 @@ import {
 import type { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { useCanvasSandboxFixture } from "./canvas-sandbox.test-support.ts";
+import { waitForUnconfirmedChat } from "./chat-initial-history.test-support.ts";
 import { createLocalNetworkControlUiContextOptions } from "./control-ui-browser-options.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -462,9 +463,14 @@ suite.define(() => {
         requestAnimationFrame(sample);
       });
       await page.reload();
-      await gateway.waitForRequest("connect");
-      await preview.waitFor();
+      await waitForUnconfirmedChat(page, gateway);
+      expect(await preview.count()).toBe(0);
+      expect(await gateway.getRequests("canvas.document.view")).toHaveLength(0);
+      await gateway.deferNext("chat.startup");
       await gateway.resolveDeferred("connect");
+      await preview.waitFor();
+      await gateway.waitForRequest("sessions.messages.subscribe");
+      await gateway.resolveDeferred("chat.startup");
       await gateway.waitForRequest("canvas.document.view");
       await page.waitForFunction(
         () => {

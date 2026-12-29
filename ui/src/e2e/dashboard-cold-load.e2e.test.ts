@@ -27,7 +27,7 @@ const otherSessionKey = sessionKey.replace("agent:main:", "agent:other:");
 suite.define(() => {
   const sandbox = useCanvasSandboxFixture();
   it.each(["mission-control-1234567890ab4def8234567890abcdef", "mission-control"])(
-    "restores /dashboard/main/%s before the socket opens",
+    "restores /dashboard/main/%s after account confirmation and before live data",
     async (reference) => {
       const delayTranscriptValidation =
         reference === "mission-control-1234567890ab4def8234567890abcdef";
@@ -267,10 +267,26 @@ suite.define(() => {
             : undefined;
           await gateway.setOnline(false);
           reloading = true;
+          const expectProtected = async () => {
+            await page.locator(".connect-splash").waitFor();
+            expect(await page.locator(".shell").count()).toBe(0);
+            expect(await page.title()).not.toContain(title);
+            expect(await page.evaluate(() => Reflect.get(window, "dashboardPaints"))).toEqual([]);
+            expect(await gateway.getRequests("board.get")).toHaveLength(0);
+          };
           try {
             await page.goto(`${suite.server.baseUrl}dashboard/main/${reference}`, {
               waitUntil: "domcontentloaded",
             });
+            await page.locator('.connect-splash [data-connection-state="reconnecting"]').waitFor();
+            await expectProtected();
+            expect(await gateway.getRequests("connect")).toHaveLength(0);
+            await gateway.setOnline(true);
+            await gateway.waitForRequest("connect");
+            await expectProtected();
+            expect(boardDocumentRequests).toBe(0);
+            await gateway.deferNext("sessions.messages.subscribe", { key: sessionKey });
+            await gateway.resolveDeferred("connect");
             if (historyValidator) {
               await historyValidator.request;
               historyValidator.release();
@@ -305,15 +321,12 @@ suite.define(() => {
               expect(await page.locator(".board-widget__frame").count()).toBe(0);
               boardRenderer.release();
             }
-            expect(await gateway.getRequests("board.get")).toHaveLength(0);
-            expect(await gateway.getRequests("connect")).toHaveLength(0);
-            await page.locator(".chat-pane__connection-state").waitFor({ state: "visible" });
             const frame = page.locator(".board-widget__frame");
             await frame.waitFor({ state: "attached" });
             const warmFrame = await frame.elementHandle();
             await expect.poll(() => boardDocumentRequests).toBe(1);
             await documentRequested.promise;
-            expect(await gateway.getRequests("board.get")).toHaveLength(0);
+            await gateway.waitForRequest("board.get");
             expect(await skeleton.count()).toBe(1);
             expect(
               await skeleton
@@ -340,10 +353,13 @@ suite.define(() => {
                 ),
               ).toBe(true);
             }
-            await gateway.setOnline(true);
-            await gateway.waitForRequest("connect");
-            await gateway.resolveDeferred("connect");
-            await gateway.waitForRequest("board.get");
+            const subscription = await gateway.waitForRequest("sessions.messages.subscribe", {
+              match: { key: sessionKey },
+            });
+            expect(subscription.params).toHaveProperty("initialHistory");
+            await gateway.resolveDeferred("sessions.messages.subscribe", undefined, {
+              match: { key: sessionKey },
+            });
             await gateway.resolveDeferred("board.get");
             await page.locator(".chat-pane__connection-state").waitFor({ state: "hidden" });
             await page.evaluate(
@@ -371,10 +387,12 @@ suite.define(() => {
               const beforePendingReload = boardDocumentRequests;
               await page.reload({ waitUntil: "domcontentloaded" });
               await gateway.waitForRequest("connect");
+              await expectProtected();
+              await gateway.resolveDeferred("connect");
               await page.locator('[data-test-id="board-pending"]').waitFor();
               expect(await frame.count()).toBe(0);
               expect(boardDocumentRequests).toBe(beforePendingReload);
-              expect(await gateway.getRequests("board.get")).toHaveLength(0);
+              await gateway.waitForRequest("board.get");
 
               await page.goto(
                 controlUiSessionUrl(suite.server.baseUrl, otherSessionKey, "dashboard"),
@@ -383,6 +401,8 @@ suite.define(() => {
                 },
               );
               await gateway.waitForRequest("connect");
+              await expectProtected();
+              await gateway.resolveDeferred("connect");
               await page.locator("[data-panel-skeleton=board]").waitFor();
               expect(await page.locator('[data-test-id="board-pending"]').count()).toBe(0);
               expect(await frame.count()).toBe(0);
@@ -423,6 +443,7 @@ suite.define(() => {
               const beforeReconnect = await gateway.deferNext("connect");
               const beforeRevalidate = await gateway.deferNext("board.get");
               await gateway.setOnline(false);
+              await page.locator(".chat-pane__connection-state").waitFor({ state: "visible" });
               await gateway.setOnline(true);
               await gateway.waitForRequest("connect", { after: beforeReconnect });
               expect(

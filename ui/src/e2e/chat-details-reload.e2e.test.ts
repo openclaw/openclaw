@@ -11,6 +11,7 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiTeamScaleFixture } from "../test-helpers/control-ui-team-scale-fixture.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
+import { waitForUnconfirmedChat } from "./chat-initial-history.test-support.ts";
 import { dashboardLayout } from "./chat-layout-fixtures.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
@@ -323,8 +324,16 @@ suite.define(() => {
             });
           }
           await page.reload({ waitUntil: "domcontentloaded" });
+          await waitForUnconfirmedChat(page, gateway);
+          expect(
+            await page
+              .locator(".chat-pane__header, .chat-details-session, .chat-virtual-row")
+              .count(),
+          ).toBe(0);
+          expect(await page.evaluate(() => Reflect.get(window, "progressReloadFrames"))).toEqual(
+            [],
+          );
           if (closedDetails) {
-            await gateway.waitForRequest("connect");
             await gateway.resolveDeferred("connect");
             await page.locator(".chat-pane-cache__pane--active .chat-pane__header").waitFor();
             await page.evaluate(async () => {
@@ -341,6 +350,18 @@ suite.define(() => {
             expect(requestedComposition).toHaveLength(1);
             return;
           }
+          const liveMethods = [
+            "sessions.messages.subscribe",
+            "chat.startup",
+            "chat.history",
+            "sessions.list",
+            "sessions.describe",
+            "progressCard.get",
+            "sessions.processes.list",
+            "cron.list",
+          ];
+          await Promise.all(liveMethods.map((method) => gateway.setMethodDelay(method, "forever")));
+          await gateway.resolveDeferred("connect");
           if (environmentModule && compositionModule) {
             await compositionModule.request;
             compositionModule.release();
@@ -356,7 +377,6 @@ suite.define(() => {
             ).toBe(0);
             environmentModule.release();
           }
-          await gateway.waitForRequest("connect");
           await details.locator("section.chat-details-session").waitFor();
           if (archived) {
             expect(await progress.count()).toBe(0);
@@ -374,12 +394,16 @@ suite.define(() => {
               );
             }
           }
-          if (!delayedEnvironment) {
-            await gateway.resolveDeferred("connect");
-          }
           await details.getByText("feature/verification", { exact: true }).waitFor();
           if (!archived) {
             await details.locator('[data-details-group="processes"]').waitFor();
+          }
+          await gateway.waitForRequest("sessions.messages.subscribe", {
+            match: { key: sessionKey },
+          });
+          await Promise.all(liveMethods.map((method) => gateway.setMethodDelay(method, null)));
+          if (!archived && !delayedEnvironment) {
+            await details.locator(".chat-details-processes__stop").waitFor();
           }
           await page.waitForFunction(() => {
             const panel = document.querySelector(".chat-pane-cache__pane--active .chat-details");
@@ -432,11 +456,9 @@ suite.define(() => {
           }
           expect(new Set(frames.map((frame) => frame.progress))).toEqual(new Set([loaded]));
           if (delayedEnvironment) {
-            await gateway.resolveDeferred("connect");
             return;
           }
           if (!archived && face === "chat") {
-            await details.locator(".chat-details-processes__stop").waitFor();
             await gateway.deferNext("sessions.processes.list");
             await gateway.emitGatewayEvent("sessions.processes.changed", { sessionKey });
             await gateway.rejectDeferred("sessions.processes.list", {
