@@ -538,8 +538,17 @@ describe("agent loop repeat guard", () => {
         text: body ?? "Streamed text",
         textSignature: phase ? JSON.stringify({ v: 1, id: "msg", phase }) : undefined,
       };
+      const response = createAssistantMessageEventStream();
+      const finish = () =>
+        finishMessageStream(response, {
+          ...makeAssistantMessage([blocked, text]),
+          stopReason: "stop",
+          endTurn,
+        });
       let step = 0;
       const { agent, requests } = captureAgent([makeTool("read", executed)], {
+        prepareNextTurnWithContext: ({ message }) =>
+          message.stopReason === "stop" && message.endTurn === false ? { stop: true } : undefined,
         streamFn: () => {
           if (++step === 1) {
             return reply(
@@ -549,24 +558,36 @@ describe("agent loop repeat guard", () => {
             );
           }
           if (step === 2) {
-            return reply(
-              { ...makeAssistantMessage([blocked, text]), stopReason: "stop", endTurn },
-              [
-                { type: "start", partial: makeAssistantMessage([]) },
-                {
-                  type: "toolcall_end",
-                  contentIndex: 0,
-                  toolCall: blocked,
-                  partial: makeAssistantMessage([blocked]),
-                },
-              ],
-            );
+            startToolCalls(response, [blocked]);
+            if (endTurn !== false) {
+              finish();
+            }
+            return response;
           }
           return reply(makeAssistantMessage(answer));
         },
       });
       setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+      if (endTurn === false) {
+        agent.subscribe((event) => {
+          if (
+            event.type === "message_end" &&
+            event.message.role === "toolResult" &&
+            event.message.toolCallId === blocked.id
+          ) {
+            finish();
+          }
+        });
+      }
       await agent.prompt("start");
+      if (endTurn === false) {
+        expect(requests).toHaveLength(2);
+        expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: [text] });
+        await agent.continue();
+        expect(requests[2]?.filter((m) => m.role === "user" && m.operatorMessage)).toMatchObject([
+          guidance("different approach"),
+        ]);
+      }
       expect(executed).toHaveLength(19);
       expect(requests).toHaveLength(expectedRequests);
       const final = agent.state.messages.findLast((message) => message.role === "assistant");

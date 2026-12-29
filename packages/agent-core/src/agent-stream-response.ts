@@ -798,7 +798,10 @@ export async function streamAgentResponse(
               finalMessage = { ...finalMessage, openclawSplitAnswer: true };
               commitAnswer = commitFragment;
             } else {
-              if (canRecoverToolCalls && hasUnphasedAnswerBesideCommentary(finalMessage)) {
+              if (
+                (hold && finalMessage.stopReason === "stop" && finalMessage.endTurn === false) ||
+                (canRecoverToolCalls && hasUnphasedAnswerBesideCommentary(finalMessage))
+              ) {
                 finalMessage = { ...finalMessage, openclawSplitAnswer: true };
               }
               finalMessage = await commitFragment(
