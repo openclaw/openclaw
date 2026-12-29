@@ -16,7 +16,7 @@ vi.mock("../logging/subsystem.js", () => ({
   createSubsystemLogger: () => mockedLogger,
 }));
 
-import { answerFastModeSupport } from "../agents/fast-mode-support.js";
+import { trackFastModeCatalog } from "../agents/fast-mode-support.js";
 import { registerPreparedModelRuntimePublicationListener } from "../agents/prepared-model-runtime.publication-events.js";
 import {
   emitTrustedDiagnosticEvent,
@@ -262,22 +262,27 @@ describe("startPluginServices", () => {
   it("publishes a changed Fast answer when a job of its plugin's service ends", async () => {
     const published = vi.fn();
     onTestFinished(registerPreparedModelRuntimePublicationListener(published));
-    let supported: boolean | undefined;
-    const createProvider = () => ({
+    let support: boolean | undefined;
+    const createCatalog = (current = true) => {
+      let shown = support;
+      return {
+        isCurrent: () => current,
+        refresh: vi.fn((_pluginId: string) => {
+          const changed = shown !== support;
+          shown = support;
+          return changed;
+        }),
+      };
+    };
+    const catalogs = [createCatalog(), createCatalog()];
+    const retired = createCatalog(false);
+    [...catalogs, retired].forEach(trackFastModeCatalog);
+    const provider = {
       id: "fixture",
       label: "Fixture",
       auth: [],
-      resolveFastModeSupport: vi.fn(() => supported),
-    });
-    const provider = createProvider();
-    const otherCopy = createProvider();
-    const config = {};
-    const answer = (modelId = "fixture", asked = provider) =>
-      answerFastModeSupport({ pluginId: "plugin:test", provider: asked }, config, {
-        provider: "fixture",
-        modelId,
-        requestCapabilities: { endpointClass: "default", allowsAnthropicServiceTier: false },
-      });
+      resolveFastModeSupport: () => support,
+    };
     let runJob: (job?: () => void) => Promise<void> = async () => {};
     const registry = createRegistry([
       {
@@ -300,13 +305,11 @@ describe("startPluginServices", () => {
     ]);
     registry.providers.push({ pluginId: "plugin:test", source: "test", provider });
     const handle = await start(registry);
-    const listed = answer();
-    const listedByOtherCopy = answer("other-copy", otherCopy);
     await runJob();
     expect(published).not.toHaveBeenCalled();
 
     await runJob(() => {
-      supported = true;
+      support = true;
     });
     expect(published).toHaveBeenCalledExactlyOnceWith({
       phase: "catalog-observation",
@@ -314,25 +317,10 @@ describe("startPluginServices", () => {
     });
     await runJob();
     expect(published).toHaveBeenCalledOnce();
-    expect(listed.support).toBe(true);
-    expect(listedByOtherCopy.support).toBe(true);
-
-    supported = false;
-    answer();
-    await runJob();
-    expect(published).toHaveBeenCalledTimes(2);
-    expect(otherCopy.resolveFastModeSupport).toHaveBeenCalledOnce();
-
-    for (let index = 0; index < 1_100; index++) {
-      answer(`other-${index}`);
+    for (const { refresh } of catalogs) {
+      expect(refresh.mock.calls).toEqual([["plugin:test"], ["plugin:test"], ["plugin:test"]]);
     }
-    await runJob();
-    expect(published).toHaveBeenCalledTimes(2);
-    await runJob(() => {
-      supported = true;
-    });
-    expect(published).toHaveBeenCalledTimes(3);
-    expect(listed.support).toBe(true);
+    expect(retired.refresh).not.toHaveBeenCalled();
     await handle.stop();
   });
 

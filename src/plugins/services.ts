@@ -487,7 +487,7 @@ async function startPreparedPluginServices({
         instance,
         lease,
       });
-      const fastModeProviders = registry.providers.filter(
+      const resolvesFastMode = registry.providers.some(
         ({ pluginId, provider }) => pluginId === entry.pluginId && provider.resolveFastModeSupport,
       );
       return createPluginServiceScheduler(scheduler, (work) =>
@@ -496,8 +496,8 @@ async function startPreparedPluginServices({
           try {
             return await work();
           } finally {
-            if (lease.isActive()) {
-              fastModeProviders.forEach(publishChangedFastModeSupport);
+            if (resolvesFastMode && lease.isActive()) {
+              publishChangedFastModeSupport(entry.pluginId);
             }
           }
         }),

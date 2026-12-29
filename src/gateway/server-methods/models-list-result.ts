@@ -452,6 +452,7 @@ export async function prepareModelsListResult({
         catalog: modelCatalog,
         metadataSnapshot,
         pluginRegistry: preparedPluginRegistry,
+        isCurrent: projectionIsCurrent,
       });
       const declaredNames = readDeclaredProviderNames(preparedPluginRegistry);
       const prepared = new WeakMap<ModelCatalogEntry, Map<string, StatedRuntimeModelChoice>>();

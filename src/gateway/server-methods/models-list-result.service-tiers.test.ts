@@ -576,9 +576,11 @@ it("publishes a settled Fast answer from an already prepared catalog", async () 
 
   expect(support()).toEqual([undefined, undefined]);
   answers.set(ids[0]!, true).set(ids[1]!, true);
-  publishChangedFastModeSupport({ pluginId: provider, provider: registered });
+  publishChangedFastModeSupport("other-plugin");
+  expect(support()).toEqual([undefined, undefined]);
+  publishChangedFastModeSupport(provider);
   expect(support()).toEqual([true, true]);
   answers.set(ids[1]!, false);
-  publishChangedFastModeSupport({ pluginId: provider, provider: registered });
+  publishChangedFastModeSupport(provider);
   expect(support()).toEqual([true, false]);
 });
