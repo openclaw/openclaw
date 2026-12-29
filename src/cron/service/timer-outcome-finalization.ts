@@ -12,6 +12,7 @@ import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { cronRunResultEvent } from "../store/run-result.js";
 import type { CronJob } from "../types.js";
 import { CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS } from "./active-run-cancellation.js";
+import { isDeferredCronAdmission } from "./admission-deferred.js";
 import { decideFailureAlertTargets } from "./failure-alerts.js";
 import { needsCronTimerMaintenance } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
@@ -205,6 +206,9 @@ export async function finalizeCompletedCronRunOutcomes(
           failureAlertTargetMatches: decideFailureAlertTargets(
             { cronConfig: state.deps.cronConfig, defaultAgentId },
             outcomes.flatMap((outcome) => {
+              if (isDeferredCronAdmission(outcome.job, outcome)) {
+                return [];
+              }
               const current = state.store?.jobs.find((job) => job.id === outcome.jobId);
               return current && current !== outcome.job ? [outcome.job, current] : [outcome.job];
             }),
