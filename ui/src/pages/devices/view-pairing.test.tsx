@@ -427,7 +427,7 @@ describe("device pairing dialog", () => {
       expect(announcement?.textContent).toBe("Set up secure access");
       expect(
         view.getByText(
-          "After the Dashboard reconnects, reopen Connect a device and choose Create setup code.",
+          "Once you’re reconnected, reopen Connect a device and choose Create setup code.",
         ),
       ).toBeTruthy();
       expect(view.queryByRole("alert")).toBeNull();
