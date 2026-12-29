@@ -485,12 +485,25 @@ export function normalizeForwardedContext(msg: Message): TelegramForwardedContex
 
 export type TelegramNonTextBody =
   | { kind: "location"; text: string; location: NormalizedLocation }
-  | { kind: "dice"; text: string };
+  | { kind: "dice" | "checklist" | "game"; text: string };
 
 export function resolveTelegramNonTextBody(msg: Message): TelegramNonTextBody | undefined {
   const location = extractTelegramLocation(msg);
   if (location) {
     return { kind: "location", text: formatLocationText(location), location };
+  }
+  if (msg.checklist) {
+    const tasks = msg.checklist.tasks.map(
+      (task) => `[${task.completion_date ? "x" : " "}] ${task.text}`,
+    );
+    return { kind: "checklist", text: [`[Checklist] ${msg.checklist.title}`, ...tasks].join("\n") };
+  }
+  if (msg.game) {
+    const { title, description, text } = msg.game;
+    return {
+      kind: "game",
+      text: [`[Game] ${title}`, description, text].filter(Boolean).join("\n"),
+    };
   }
   const dice = msg.dice;
   const emoji = normalizeOptionalString(dice?.emoji);

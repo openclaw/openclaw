@@ -633,3 +633,53 @@ it.each<[string, boolean, string, string]>([
     );
   }
 });
+it("passes a shared checklist to the agent and preserves it in a reply", async () => {
+  const bot = await inputBot();
+  const list = mediaMessage(
+    {
+      checklist: {
+        title: "Trip",
+        tasks: [
+          { id: 1, text: "Pack", completion_date: 1700000000 },
+          { id: 2, text: "Check in", completion_date: 0 },
+        ],
+      },
+    },
+    false,
+  );
+  const expected = "[Checklist] Trip\n[x] Pack\n[ ] Check in";
+  await receive(bot, list);
+  expect(agentInput()?.BodyForAgent).toBe(expected);
+  await receive(bot, {
+    ...textMessage("What is left?", false),
+    reply_to_message: { ...list, reply_to_message: undefined },
+  });
+  expect(agentInput(1)?.ReplyToBody).toBe(expected);
+});
+
+it("passes the title, description and score text of a shared game to the agent", async () => {
+  const bot = await inputBot();
+  await receive(
+    bot,
+    mediaMessage(
+      {
+        game: {
+          title: "Pairs",
+          description: "Match cards",
+          text: "Score 3",
+          text_entities: [],
+          animation: {
+            file_id: "animation",
+            file_unique_id: "animation-u",
+            width: 1,
+            height: 1,
+            duration: 1,
+          },
+          photo: [{ file_id: "photo", file_unique_id: "unique", width: 1, height: 1 }],
+        },
+      },
+      false,
+    ),
+  );
+  expect(agentInput()?.BodyForAgent).toBe("[Game] Pairs\nMatch cards\nScore 3");
+});
