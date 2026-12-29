@@ -1,4 +1,7 @@
-import { CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
+import {
+  assertCronOccurrenceHumanOwner,
+  CronHumanOwnerUnavailableError,
+} from "../cron/human-owner.js";
 import { ownsStreamSource } from "../cron/stream-schedule.js";
 import type { CronStoredJob } from "../cron/types.js";
 import {
@@ -23,6 +26,7 @@ export async function prepareCronStreamSourceAuthority(params: {
   if (job.streamSandbox) {
     return { isCurrent: () => true, release: () => {} };
   }
+  await assertCronOccurrenceHumanOwner(job);
   let active = true;
   const onRevoked = () => {
     try {

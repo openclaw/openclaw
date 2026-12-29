@@ -162,6 +162,45 @@ it("keeps a started native stream and refuses its next process once the owner mu
   );
 });
 
+it("starts a stream at the next start once its missing owner is there", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async ({ stateDir }) => {
+      const context = createContext([], () => ({ gateway: { auth: { mode: "none" } } }));
+      context.resolveGatewayContext = () => context;
+      const cron = createCron(path.join(stateDir, "cron", "jobs.json"));
+      context.cron = cron;
+      const makeWatchers = () =>
+        createCronStreamWatcherFixture({ resolveGatewayContext: () => context });
+      const missing = makeWatchers();
+      const restarted = makeWatchers();
+      try {
+        const created = await cron.add(job(), { saver: { profileId: "gateway-owner" } });
+        await missing.watchers.start(created).catch(() => {});
+        expect(missing.fake.spawn).not.toHaveBeenCalled();
+        expect(missing.recordFailure).not.toHaveBeenCalled();
+        expect(missing.updateState).toHaveBeenLastCalledWith(
+          created.id,
+          {
+            streamStatus: "error",
+            streamError: expect.stringContaining("human owner no longer exists"),
+          },
+          expect.any(String),
+          expect.any(String),
+        );
+        await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+        await restarted.watchers.start(created);
+        expect(restarted.fake.spawn).toHaveBeenCalledOnce();
+      } finally {
+        for (const fixture of [missing, restarted]) {
+          await fixture.watchers.stopAll("shutdown");
+        }
+        cron.stop();
+      }
+    },
+  );
+});
+
 it.each(["revoked", "unavailable"] as const)(
   "keeps admitted stream work and checks current access at the next start: %s",
   async (failure) => {

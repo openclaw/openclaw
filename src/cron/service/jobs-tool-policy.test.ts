@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { createDueIsolatedJob } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { participationAllowsTool } from "../../agents/participation-ceiling.js";
+import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { resolveCronRunToolsAllow } from "../tools-allow.js";
 import type { CronStoredJob, CronToolsAllowExecTarget } from "../types.js";
 import {
