@@ -37,6 +37,7 @@ Page text and page errors are untrusted external content. If a site needs a sign
 
 - For `requests` and `errors`, `limit` keeps the most recent entries (default 50). `clear=true` empties the **whole** log after reading, including entries that were not returned.
 - `text`, `requests`, `errors`, `emulate`, `download`, and `waitfordownload` do not work with [existing-session profiles](/tools/browser/existing-session#existing-session-feature-limitations).
+- A screenshot over 2000 px on a side or over 5 MB is saved as a smaller JPEG, not the original file. A capture above 64 MP is refused; capture the viewport or an element instead.
 - If a screenshot times out and the next one returns a recovery error, retry later, or close and reopen that tab.
 
 ## Choose where the browser runs
