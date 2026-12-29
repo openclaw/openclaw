@@ -451,31 +451,118 @@ it("sends the alert to the report's topic after clearing the recipient", async (
   });
 });
 
+const declaredChats = {
+  "agent:main:slack": slackReports,
+  "agent:main:telegram": { channel: "telegram", to: "7" },
+  "agent:main:main": slackReports,
+};
+const inSlack = { sessionKey: "agent:main:slack" };
+const inTelegram = { sessionKey: "agent:main:telegram" };
 it.each([
-  ["telegram", "42", undefined],
-  ["slack", "C456", "slack-alerts"],
+  ["in the report's session", inSlack, undefined, undefined],
+  ["in the agent main session", {}, undefined, undefined],
+  [
+    "while muted",
+    { ...inSlack, delivery: { mode: "none", channel: "last" } },
+    undefined,
+    undefined,
+  ],
+  ["in Slack for a report made in Telegram", inSlack, inTelegram, undefined],
+  ["in Telegram for a report made in Slack", inTelegram, inSlack, "ops"],
+  ["in Telegram for a report owned in Slack", { ...inTelegram, owner: inSlack }, undefined, "ops"],
+  [
+    "in a Telegram session target",
+    { ...inSlack, sessionTarget: "session:agent:main:telegram" },
+    inSlack,
+    "ops",
+  ],
 ] as const)(
-  "routes retained alerts when a declaration moves from last to %s",
-  async (channel, to, accountId) => {
-    await withLastChats({ "agent:main:report": slackReports }, async (fixture) => {
+  "moves a declared report to Telegram when its alert was sent %s",
+  async (_, job, source, accountId) => {
+    await withLastChats(declaredChats, async (fixture) => {
       const policy = { after: 4, cooldownMs: 60_000 };
       const input = makeCronJob({
         id: crypto.randomUUID(),
-        declarationKey: crypto.randomUUID(),
+        declarationKey: "report",
         agentId: "main",
-        sessionKey: "agent:main:report",
         delivery: { mode: "announce", channel: "last" },
-        failureAlert: { ...policy, accountId: "slack-alerts" },
+        failureAlert: { ...policy, accountId: "ops" },
+        ...job,
       });
-      const job = await fixture.cron.add(input);
-      const next = { ...input, delivery: { mode: "announce" as const, channel, to } };
-      expect(await fixture.cron.add(next)).toMatchObject({ id: job.id, updated: true });
-      const stored = expectDefined(await readJob(fixture, job.id), "re-declared job");
+      const { id } = await fixture.cron.add(input, {
+        sourceConversation: source && { ...source, sessionId: "creator" },
+      });
+      const next = {
+        ...input,
+        delivery: { mode: "announce" as const, channel: "telegram", to: "42" },
+      };
+      expect(await fixture.cron.add(next)).toMatchObject({ id, updated: true });
+      const stored = expectDefined(await readJob(fixture, id), "re-declared job");
       expect.soft(stored.failureAlert).toEqual({ ...policy, accountId });
       expect
         .soft(resolveFailureAlert(fixture.state, stored))
-        .toMatchObject({ channel, to, accountId });
-      expect(await fixture.cron.add(next)).toMatchObject({ id: job.id, updated: false });
+        .toMatchObject({ channel: "telegram", to: "42", accountId });
+      expect(await fixture.cron.add(next)).toMatchObject({ id, updated: false });
+    });
+  },
+);
+
+it("keeps the alert account when a declared report stays on its last channel", async () => {
+  await withLastChats(declaredChats, async (fixture) => {
+    const input = makeCronJob({
+      ...inSlack,
+      declarationKey: "report",
+      agentId: "main",
+      delivery: { mode: "announce", channel: "last" },
+      failureAlert: { accountId: "slack-alerts" },
+    });
+    const { id } = await fixture.cron.add(input);
+    await fixture.cron.add({
+      ...input,
+      delivery: { ...input.delivery!, channel: "slack", to: "C456" },
+    });
+    expect((await readJob(fixture, id))?.failureAlert).toEqual({ accountId: "slack-alerts" });
+  });
+});
+
+it.each(["renamed", "removed", "moved to a Telegram session"] as const)(
+  "re-declares the current report when it is %s during the last-chat read",
+  async (change) => {
+    await withLastChats(declaredChats, async (fixture) => {
+      const input = makeCronJob({
+        ...inSlack,
+        id: crypto.randomUUID(),
+        declarationKey: "report",
+        agentId: "main",
+        delivery: { mode: "announce", channel: "last" },
+        failureAlert: { accountId: "ops" },
+      });
+      const { id } = await fixture.cron.add(input);
+      const lookup = fixture.state.deps.resolveOriginDeliveryContext;
+      const read = vi.fn(async (route: Parameters<NonNullable<typeof lookup>>[0]) => {
+        if (read.mock.calls.length === 1) {
+          await (change === "removed"
+            ? fixture.cron.remove(id)
+            : fixture.cron.update(id, change === "renamed" ? { name: "Peer edit" } : inTelegram));
+        }
+        return await lookup?.(route);
+      });
+      fixture.state.deps.resolveOriginDeliveryContext = read;
+      const delivery = { mode: "announce" as const, channel: "telegram", to: "42" };
+      const { failureAlert: _policy, ...next } = { ...input, delivery };
+      await fixture.cron.add(next);
+      const { jobs } = await loadCronStore(fixture.storePath);
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]).toMatchObject({
+        name: change === "renamed" ? "Peer edit" : input.name,
+        delivery,
+      });
+      expect(jobs[0]?.failureAlert).toEqual(
+        { renamed: {}, removed: undefined, "moved to a Telegram session": { accountId: "ops" } }[
+          change
+        ],
+      );
+      expect(read).toHaveBeenCalledTimes(change === "moved to a Telegram session" ? 2 : 1);
     });
   },
 );

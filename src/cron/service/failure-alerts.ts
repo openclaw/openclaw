@@ -25,12 +25,17 @@ import { formatZonedTimestamp } from "../../infra/format-time/format-datetime.js
 import { resolveTargetPrefixedChannel } from "../../infra/outbound/channel-target-prefix.js";
 import { normalizeTargetForProvider } from "../../infra/outbound/target-normalization.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
+import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import type { AutomationChecks } from "../automation-checks-schema.js";
 import {
   resolveCronDeliveryDefaultsScope,
   resolveCronFailureAlertDefaults,
 } from "../delivery-defaults.js";
-import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-plan.js";
+import {
+  resolveCronDeliveryPlan,
+  resolveFailureDestination,
+  usesLastCronChannel,
+} from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { cronRefusalHashInput } from "../operator-source-error.js";
@@ -71,6 +76,7 @@ import {
   type CronNotificationIntent,
   type CronSessionNotice,
   type ResolvedFailureAlert,
+  resolveCronFailureAlertSessionRoute,
 } from "./notification-intents.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
@@ -383,6 +389,27 @@ function asAnnouncement(job: CronStoredJob): CronStoredJob {
 function hasDirectAlertTopic(job: Pick<CronJob, "delivery">) {
   const destination = job.delivery?.failureDestination;
   return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
+}
+
+export function resolveMovedAlertSession(
+  state: Parameters<typeof resolveFailureAlert>[0],
+  previous: CronStoredJob,
+  next: CronStoredJob,
+) {
+  if (!next.failureAlert || !next.failureAlert.accountId || !usesLastCronChannel(previous)) {
+    return undefined;
+  }
+  const before = resolveFailureAlert(state, asAnnouncement(previous));
+  const after = resolveFailureAlert(state, asAnnouncement(next));
+  const agentId = tryResolveCronJobEffectiveAgentId(
+    previous,
+    state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+  );
+  if (!agentId || before?.channel !== "last" || !after || after.channel === "last") {
+    return undefined;
+  }
+  const { sessionKey } = resolveCronFailureAlertSessionRoute(previous, agentId, before);
+  return { agentId, sessionKey };
 }
 
 export function prepareDeclaredFailureAlert(

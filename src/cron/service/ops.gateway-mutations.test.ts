@@ -335,50 +335,6 @@ describe("Cron mutation outcomes through the in-process router", () => {
     },
   );
 
-  it.each(["renamed", "removed"] as const)(
-    "answers a re-declaration with a conflict when its report is %s during the last-chat read",
-    async (change) => {
-      await withCronGateway(async (fixture) => {
-        const input = {
-          ...jobInput,
-          declarationKey: "report",
-          failureAlert: { accountId: "work" },
-        };
-        const declare = (delivery: object) =>
-          fixture.call<{ id: string }>({ method: "cron.add", params: { ...input, delivery } });
-        await declare({ mode: "announce", channel: "last" });
-        const report = (await loadCronStore(fixture.storePath)).jobs[0]!;
-        const read = vi.fn(async () => {
-          await (change === "renamed"
-            ? fixture.cron.update(report.id, { name: "Peer edit" })
-            : fixture.cron.remove(report.id));
-          return { channel: "slack" };
-        });
-        fixture.state.deps.resolveOriginDeliveryContext = read;
-        const error = await declare({ mode: "announce", channel: "telegram", to: "123" }).catch(
-          (cause: unknown) => cause,
-        );
-        expect(read).toHaveBeenCalledOnce();
-        expect.soft(error).toMatchObject({
-          gatewayCode: "INVALID_REQUEST",
-          details: { code: "CRON_JOB_CHANGED", mutationAccepted: false },
-        });
-        expect
-          .soft(String(error))
-          .toContain(
-            change === "renamed"
-              ? "review the latest version before retrying"
-              : "refresh the automation list and check whether the job still exists before retrying",
-          );
-        expect.soft(String(error)).not.toContain(fixture.storePath);
-        const saved = await readJob(fixture, report.id);
-        expect(saved && { name: saved.name, delivery: saved.delivery }).toEqual(
-          change === "renamed" ? { name: "Peer edit", delivery: report.delivery } : undefined,
-        );
-      });
-    },
-  );
-
   it("persists the current timezone on expression-only tool edits, including revision conflicts", async () => {
     await withCronGateway(async (fixture) => {
       const job = await fixture.cron.add({
