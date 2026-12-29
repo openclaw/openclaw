@@ -98,6 +98,7 @@ final class OnboardingDesktopSetup {
 
     var canTurnOff: Bool {
         guard !self.closed, self.gateway.serverLeaseMatchesCurrentState(self.lease) else { return false }
+        if self.outcome == "cleared" { return false }
         let offered = self.desktop?.actions.contains("off") == true
         if self.outcome == "off" { return self.desktop?.selection == "off" && offered }
         return self.savedGrant || offered
@@ -182,14 +183,18 @@ final class OnboardingDesktopSetup {
             }
         } catch {
             guard !self.closed, self.generation == attempt else { return }
-            self.operationFailed = true
-            await self.cancel()
+            await self.cancel(failed: true)
         }
     }
 
     func cancel() async {
+        await self.cancel(failed: false)
+    }
+
+    private func cancel(failed: Bool) async {
         guard !self.closed, !self.cancelling else { return }
-        self.turningOff = false
+        self.operationFailed = failed
+        self.turningOff = self.turningOff && failed
         self.cancelling = true
         defer { self.cancelling = false }
         self.generation += 1
@@ -240,6 +245,7 @@ final class OnboardingDesktopSetup {
         }
         let verifiedOn = current?.selection == "on" && current?.approval == "valid"
         if refreshing, verifiedOn || self.offConfirmed {
+            self.turningOff = false
             self.terminalReceipt = nil
             self.operationFailed = false
         }
@@ -406,7 +412,7 @@ struct OnboardingDesktopSetupView: View {
             Button("Refresh Computer Control") { Task { await self.model.refresh() } }
                 .disabled(self.model.busy)
         }
-        if let desktop = self.model.desktop, outcome != "off" {
+        if let desktop = self.model.desktop, outcome != "off", outcome != "cleared" {
             if desktop.actions.contains("test") {
                 Button("Test again") { Task { await self.model.start("test") } }
             } else if outcome != "saved", desktop.canOffer {

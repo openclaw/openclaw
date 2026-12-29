@@ -30,7 +30,7 @@ private actor DesktopWizardFixture {
         """
     }
 
-    func reply(_ method: String, message: URLSessionWebSocketTask.Message, scenario: String) throws -> String {
+    func reply(_ method: String, message: URLSessionWebSocketTask.Message, scenario: String) throws -> String? {
         let data: Data? = switch message {
         case let .data(data): data
         case let .string(string): string.data(using: .utf8)
@@ -65,7 +65,10 @@ private actor DesktopWizardFixture {
             let delayed = scenario == "saved-reload" && visible == "on"
             let target = pending ? "manual" : (visible == "on" && !delayed ? "interactive" : "none")
             let availability = delayed ? "unknown" : (pending ? "available" : "unavailable")
-            var lastTest = self.followUpFailed && visible == "on" ? #"{"outcome":"failed"}"# : "null"
+            var lastTest = "null"
+            if scenario == "model-failed", self.followUpFailed, visible == "on" {
+                lastTest = #"{"outcome":"failed","atMs":42}"#
+            }
             if delayed { lastTest = #"{"outcome":"passed"}"# }
             var approval = visible == "on" ? "valid" : "missing"
             if visible == "off", scenario == "off-unknown" { approval = "unknown" }
@@ -100,11 +103,21 @@ private actor DesktopWizardFixture {
                     """
                 }
                 #expect(params["desktopAction"] as? String == "off")
+                if scenario == "throw-start", !self.followUpFailed {
+                    self.followUpFailed = true
+                    return nil
+                }
                 return #"{"sessionId":"disable","done":false,"step":{"id":"review-off","executor":"client","type":"note"}}"#
             }
             #expect(params["desktopAction"] as? String == "setup")
             return #"{"sessionId":"setup","done":false,"step":{"id":"review","type":"note","executor":"client"}}"#
         case "wizard.cancel":
+            if scenario.hasPrefix("throw-") {
+                #expect(params["sessionId"] as? String == "disable")
+                if scenario == "throw-missing" { return #"{"status":"cancelled"}"# }
+                let receipt = String(scenario.dropFirst("throw-".count))
+                return #"{"status":"cancelled","desktopOutcome":"\#(receipt)"}"#
+            }
             if scenario == "follow-up-cancel" {
                 #expect(params["sessionId"] as? String == "disable")
                 return #"{"status":"cancelled","desktopOutcome":"unchanged"}"#
@@ -177,6 +190,10 @@ private actor DesktopWizardFixture {
                 #expect(params["sessionId"] as? String == "disable")
                 #expect(answer["stepId"] as? String == "off")
                 #expect(answer["value"] as? String == "off")
+                if scenario.hasPrefix("throw-"), !self.followUpFailed {
+                    self.followUpFailed = true
+                    return nil
+                }
                 if scenario == "off-cleared" {
                     self.selection = "cleared"
                     return #"{"done":true,"desktopOutcome":"cleared"}"#
@@ -396,6 +413,7 @@ struct OnboardingDashboardHandoffTests {
         "grant-error", "repair-error", "inline-off-error", "off-incomplete", "off-unavailable",
         "off-interrupted", "off-stale", "off-manual", "off-unknown", "off-cleared",
         "follow-up-cancel", "follow-up-error", "model-failed", "saved-reload",
+        "throw-start", "throw-unchanged", "throw-missing", "throw-off", "throw-cleared", "throw-unknown",
     ])
     func `desktop wizard preserves the verified destination`(scenario: String) async throws {
         try await self.freshActivation(utility: scenario == "cancel", scenario: scenario)
@@ -493,6 +511,42 @@ struct OnboardingDashboardHandoffTests {
             .write(to: output.appendingPathComponent("\(name)-capture-status.json"))
     }
 
+    private func checkThrownTurnOff(_ setup: OnboardingDesktopSetup, scenario: String) async throws -> [String] {
+        var methods = ["wizard.start"]
+        await setup.start("off")
+        if scenario != "throw-start" {
+            let review = try #require(setup.step)
+            await setup.answer(review)
+            let choice = try #require(setup.step)
+            await setup.answer(choice, value: AnyCodable("off"))
+            methods += ["wizard.next", "wizard.next", "wizard.cancel"]
+        }
+        methods.append("computer.status")
+        #expect(setup.operationFailed)
+        #expect(setup.desktop?.approval == "valid")
+        if scenario == "throw-off" || scenario == "throw-cleared" {
+            #expect(setup.outcome == (scenario == "throw-off" ? "off" : "cleared"))
+            #expect(!setup.turnOffFailed)
+            #expect(!setup.canTurnOff)
+            #expect(setup.needsRefresh == (scenario == "throw-off"))
+            return methods
+        }
+        let uncertain = scenario == "throw-unknown"
+        #expect(setup.outcome == (uncertain ? "unknown" : "saved"))
+        #expect(setup.turnOffFailed == !uncertain)
+        #expect(setup.needsRefresh)
+        #expect(setup.canTurnOff)
+        try await self.checkDesktopView(
+            setup,
+            name: scenario == "throw-unchanged" ? "onboarding-desktop-off-failed" : nil,
+            recovery: uncertain ? "Refresh Computer Control" : "Turn off Gateway computer control")
+        await setup.refresh()
+        methods.append("computer.status")
+        #expect(!setup.operationFailed)
+        #expect(!setup.needsRefresh)
+        return methods
+    }
+
     private func freshActivation(utility: Bool, scenario: String) async throws {
         let suiteName = "OnboardingFreshActivationHandoffTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -523,7 +577,12 @@ struct OnboardingDashboardHandoffTests {
                 case "openclaw.setup.activate":
                     task.emitReceiveSuccess(.data(verifiedInferenceResponse(id: id, utility: utility)))
                 case "computer.status", "wizard.start", "wizard.next", "wizard.cancel":
-                    let payload = try await desktop.reply(method, message: message, scenario: scenario)
+                    guard let payload = try await desktop.reply(method, message: message, scenario: scenario) else {
+                        let error = try GatewayWebSocketTestSupport.errorResponseData(
+                            id: id, code: "UNAVAILABLE", message: "Private fixture detail", details: [:])
+                        task.emitReceiveSuccess(.data(error))
+                        return
+                    }
                     if method == "wizard.cancel" { await cancelled.release() }
                     task.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id, payload: payload)))
                 default:
@@ -637,7 +696,12 @@ struct OnboardingDashboardHandoffTests {
                         #expect(savedStep == nil)
                         expectedMethods.append("computer.status")
                     }
-                    if scenario != "newer-off" {
+                    if scenario.hasPrefix("throw-") {
+                        #expect(setup.outcome == "saved")
+                        #expect(setup.canTurnOff)
+                        expectedMethods += try await self.checkThrownTurnOff(setup, scenario: scenario)
+                    }
+                    if !["newer-off", "throw-off", "throw-cleared"].contains(scenario) {
                         #expect(setup.operationFailed == (scenario == "inline-off-error"))
                         #expect(setup.outcome == "saved")
                         #expect(setup.canTurnOff)
@@ -685,6 +749,7 @@ struct OnboardingDashboardHandoffTests {
                             #expect(setup.canTurnOff)
                             #expect(setup.outcome == "saved")
                             #expect(setup.operationFailed == (scenario == "follow-up-error"))
+                            #expect(setup.turnOffFailed == (scenario == "follow-up-error"))
                             if scenario == "follow-up-error" { #expect(setup.needsRefresh) }
                         }
                         await setup.start("off")
@@ -723,7 +788,7 @@ struct OnboardingDashboardHandoffTests {
                         expectedMethods.append("computer.status")
                     }
                 }
-                if scenario != "off-interrupted", scenario != "off-cleared" {
+                if !["off-interrupted", "off-cleared", "throw-off", "throw-cleared"].contains(scenario) {
                     #expect(setup.outcome == "off")
                     let uncertain = ["off-stale", "off-manual", "off-incomplete", "off-unavailable", "off-unknown"]
                     #expect(setup.offConfirmed == !uncertain.contains(scenario))
