@@ -10,7 +10,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import { resetPluginRuntimeStateForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-sdk/reply-runtime";
-import { getSessionEntry, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import * as sessionStore from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
@@ -134,7 +134,9 @@ async function runChannelInboundEventForLastRouteTest(params: RunChannelInboundE
           ...resolvedTurn,
           agentId: route.agentId,
           routeSessionKey: route.sessionKey,
-          storePath: resolveStorePath(turn.cfg.session?.store, { agentId: route.agentId }),
+          storePath: sessionStore.resolveStorePath(turn.cfg.session?.store, {
+            agentId: route.agentId,
+          }),
           recordInboundSession,
           dispatchReplyWithBufferedBlockDispatcher: dispatchReplyWithBufferedBlockDispatcherMock,
         };
@@ -196,7 +198,7 @@ describe("iMessage monitor last-route updates", () => {
       `openclaw-imsg-direct-route-${label.replaceAll(" ", "-")}-`,
     );
     const configuredStore = path.join(stateDir, "sessions.json");
-    const storePath = resolveStorePath(configuredStore, { agentId: "main" });
+    const storePath = sessionStore.resolveStorePath(configuredStore, { agentId: "main" });
     dispatchReplyWithBufferedBlockDispatcherMock.mockImplementationOnce(async (params) => {
       await params.dispatcherOptions.deliver(
         { text: "reply over the originating service" },
@@ -252,7 +254,7 @@ describe("iMessage monitor last-route updates", () => {
     });
     await vi.waitFor(() => {
       expect(
-        getSessionEntry({
+        sessionStore.getSessionEntry({
           storePath,
           sessionKey: `agent:main:imessage:direct:${DEFAULT_SENDER}`,
         }),
@@ -453,7 +455,27 @@ describe("iMessage monitor last-route updates", () => {
     },
   );
 
-  it.for(["returns", "throws", "abandons", "defers"] as const)(
+  it("records a failed session read even when the watch closes first", async () => {
+    const message = createInboundMessage({ id: 103, guid: "watch-read-failure", text: "hello" });
+    const queue = getIMessageRuntime().state.openChannelIngressQueue({ accountId: "default" });
+    const runtime = { error: vi.fn(), exit: vi.fn(), log: vi.fn() };
+    const failure = new Error("session read failed");
+    vi.spyOn(sessionStore, "getSessionEntryAsync").mockImplementationOnce(async () => {
+      signalWatchFailure();
+      throw failure;
+    });
+
+    await runMessageCase({ message, monitor: { runtime } });
+
+    expect(runtime.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(failure.message));
+    expect(dispatchReplyWithBufferedBlockDispatcherMock).not.toHaveBeenCalled();
+    expect(await queue.listClaims()).toEqual([]);
+    expect(await queue.listPending({ limit: "all" })).toMatchObject([
+      { id: message.guid, attempts: 1, lastError: expect.stringContaining(failure.message) },
+    ]);
+  });
+
+  it.for(["returns", "throws", "refuses", "abandons", "defers"] as const)(
     "replays an unadopted GUID once when cancelled dispatch %s",
     async (outcome, { signal }) => {
       const message = createInboundMessage({ id: 101, guid: "watch-loss", text: "hello" });
@@ -477,7 +499,10 @@ describe("iMessage monitor last-route updates", () => {
           await turn.onAbandoned?.();
         }
         if (outcome === "throws") {
-          throw new Error("dispatch cancelled before admission");
+          aborted.throwIfAborted();
+        }
+        if (outcome === "refuses") {
+          turn.assertDispatchable?.();
         }
         return EMPTY_DISPATCH_RESULT;
       });

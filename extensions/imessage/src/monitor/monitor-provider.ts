@@ -395,27 +395,23 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
             return;
           }
           const { abortSignal } = admissionLifecycle;
-          try {
-            const outcome = abortSignal.aborted
-              ? "pending"
-              : await handleMessageNow(
-                  combineIMessagePayloads(entries.map((entry) => entry.message)),
-                  admissionLifecycle,
-                );
-            groupHistory.release(entries, outcome === "completed");
-            if (outcome === "pending") {
-              await batch.cancel();
-            } else {
-              await batch.settle();
-            }
-          } catch (err) {
-            groupHistory.release(entries);
-            if (abortSignal.aborted) {
-              await batch.cancel();
-              return;
-            }
-            await batch.abandon();
-            runtime.error?.(`imessage: inbound dispatch failed: ${String(err)}`);
+          const outcome = abortSignal.aborted
+            ? "pending"
+            : await handleMessageNow(
+                combineIMessagePayloads(entries.map((entry) => entry.message)),
+                admissionLifecycle,
+              ).catch((err: unknown) => {
+                // A store read can fail after shutdown. Only swallow this signal's cancellation.
+                if (abortSignal.aborted && err === abortSignal.reason) {
+                  return "pending" as const;
+                }
+                throw err;
+              });
+          groupHistory.release(entries, outcome === "completed");
+          if (outcome === "pending") {
+            await batch.cancel();
+          } else {
+            await batch.settle();
           }
         },
       });
