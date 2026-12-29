@@ -249,7 +249,7 @@ describeBrowser("chat transcript typography", () => {
               </div></div>
               <div class="code-block-wrapper">
                 <div class="code-block-header"><span class="code-block-lang">ts</span></div>
-                <pre><code>const version = 3;</code></pre>
+                <div class="code-block-viewport"><pre><code>const version = 3;</code></pre></div>
               </div>
               <div class="chat-diff" id="diff">+ changed</div>
               <p><button class="markdown-inline-image-button markdown-inline-image-button--diagram">
@@ -290,6 +290,10 @@ describeBrowser("chat transcript typography", () => {
       expect(await size(".code-block-wrapper pre code")).toBeCloseTo(12 * scale, 1);
       expect(await size(".code-block-lang")).toBeCloseTo(11 * scale, 1);
       expect(await size("#diff")).toBeCloseTo(12 * scale, 1);
+      const lineHeight = await page
+        .locator(".code-block-viewport code")
+        .evaluate((node) => Number.parseFloat(getComputedStyle(node).lineHeight));
+      expect(lineHeight).toBeCloseTo(18 * scale, 1);
     });
   });
 

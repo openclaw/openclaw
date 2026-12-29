@@ -1216,7 +1216,7 @@
 
 .code-block-viewport {
   --code-block-preview-lines: 7;
-  --code-block-line-height: 18px;
+  --code-block-line-height: calc(18px * var(--control-ui-text-scale));
 
   min-width: 0;
   max-width: 100%;
