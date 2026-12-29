@@ -293,20 +293,19 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     : [];
   const resumes = new Map<string, PartResume>();
   let stopped: unknown;
-  const runParts = fragment
-    ? fragment.source.parts.flatMap<BodyPart>((part) =>
-        part.kind === "stream-run" ? part.parts : [part],
-      )
-    : bodyParts;
-  for (const part of runParts) {
-    const partGroups = chatItemGroups(part);
+  for (const framePart of source.parts) {
+    const part = framePart.kind === "stream-run" ? framePart.parts[0] : framePart;
+    if (!part) {
+      continue;
+    }
+    const partGroups = chatItemGroups(framePart);
     const firstItem = partGroups[0]?.messages[0];
     const first = firstItem?.message;
-    const wokenBy = readProjectedContinuation(first);
-    const resumedAt = rawMessageTimestamp(first);
+    const wake = source.wakes?.get(framePart);
+    const wokenBy = readProjectedContinuation(first) ?? wake?.source;
+    const resumedAt = rawMessageTimestamp(first) ?? wake?.timestamp;
     const yieldedAt = rawMessageTimestamp(stopped);
     if (
-      firstItem &&
       wokenBy &&
       resumedAt &&
       yieldedAt &&
@@ -315,7 +314,7 @@ function prepareFrame(frame: AgentRunFrameRenderItem, opts: AgentRunFrameOptions
     ) {
       const elapsed = resumedAt - yieldedAt;
       const receipt =
-        wokenBy === "subagent" && messageSubagentCompletions(first).length > 0
+        firstItem && wokenBy === "subagent" && messageSubagentCompletions(first).length > 0
           ? { key: firstItem.key, elapsed }
           : undefined;
       resumes.set(`${part.kind}:${part.key}`, { elapsed, source: wokenBy, receipt });
