@@ -177,6 +177,28 @@ describe("ci workflow guards", () => {
       "src/infra/sqlite-capabilities.test.ts",
     ];
     const promotedChecks = ["checks-node-compact-large-5", "checks-node-compact-large-9"];
+    // Exercise overflow even at the 20-start cap. The memory floor on each
+    // extra row makes it eligible independently of the two measured promotions.
+    const memoryShards = Array.from({ length: 19 }, (_, i) => {
+      const name = `memory-check-${i}`;
+      const runner = "blacksmith-8vcpu-ubuntu-2404";
+      return {
+        checkName: name,
+        shardName: name,
+        runner,
+        requiresDist: false,
+        groups: [
+          {
+            shard_name: name,
+            configs: ["test/vitest/vitest.unit-fast.config.ts"],
+            runner,
+            requiresDist: false,
+            minTotalMemoryBytes: 12 * 1024 ** 3,
+          },
+        ],
+      };
+    });
+    const eligibleChecks = [...promotedChecks, ...memoryShards.map((job) => job.checkName)];
     let ordinaryEventPlan: CompactNodeTestShard[] | undefined;
 
     it.each([
@@ -225,13 +247,15 @@ describe("ci workflow guards", () => {
             runnerBackend: "github",
             includeProofTests: false,
             includeReleaseOnlyPluginShards: false,
-          }).filter(
-            (job) =>
-              promotedChecks.includes(job.checkName) ||
-              job.groups.some((group) =>
-                group.includePatterns?.some((file) => ordinaryEventTargets.includes(file)),
-              ),
-          )),
+          })
+            .filter(
+              (job) =>
+                promotedChecks.includes(job.checkName) ||
+                job.groups.some((group) =>
+                  group.includePatterns?.some((file) => ordinaryEventTargets.includes(file)),
+                ),
+            )
+            .concat(memoryShards)),
           scopeEnv: {
             OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND: expectDefined(
               admitted.outputs.effective_runner_backend,
@@ -270,9 +294,12 @@ describe("ci workflow guards", () => {
         for (const target of compilerTargets) {
           expect(boatFiles).not.toContain(target);
         }
-        expect(boatRows.map((row: { check_name: string }) => row.check_name)).toEqual(
-          promotedChecks.slice(0, limit),
-        );
+        const checkName = (row: { check_name: string }) => row.check_name;
+        const eligible = rows
+          .map(checkName)
+          .filter((name: string) => eligibleChecks.includes(name));
+        expect(eligible.toSorted()).toEqual(eligibleChecks.toSorted());
+        expect(boatRows.map(checkName)).toEqual(eligible.slice(0, limit));
         const hosted = emittedHostedRows(
           { ...routed.outputs, ...admitted.outputs },
           {
