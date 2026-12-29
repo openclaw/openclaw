@@ -660,7 +660,7 @@ describe("sending a recalled prompt over a reply draft", () => {
       expect(host).toMatchObject(draft);
       if (command === "/model") {
         expect(host.chatMessages).toContainEqual(
-          expect.objectContaining({ content: "Current model: `example-model`" }),
+          expect.objectContaining({ content: "**Current model:** `example-model`" }),
         );
       }
       await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
