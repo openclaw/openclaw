@@ -1,6 +1,7 @@
 import type { OAuthClientProvider } from "@modelcontextprotocol/client";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lease-context.js";
+import type { OpenClawStateLeaseWorkerAuthority } from "../state/openclaw-state-lease-worker-owner.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
@@ -92,11 +93,17 @@ const pending = {
 const callback = { code: "synthetic-code", state: "synthetic-state" };
 let store: McpOAuthStore;
 let leaseHeld = false;
+let leaseLoss: Error | undefined;
 let pendingOwner: string | undefined;
 let pendingState: string;
 const lease: OpenClawStateAsyncLeaseContext = {
   signal: new AbortController().signal,
-  assertCurrent: () => expect(leaseHeld).toBe(true),
+  assertCurrent() {
+    expect(leaseHeld).toBe(true);
+    if (leaseLoss) {
+      throw leaseLoss;
+    }
+  },
   async assertOwned() {
     this.assertCurrent();
   },
@@ -109,6 +116,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.auth.mockReset();
   store = {};
+  leaseLoss = undefined;
   pendingOwner = identity.storeKey;
   pendingState = callback.state;
   mocks.withLease.mockImplementation(
@@ -132,24 +140,29 @@ beforeEach(() => {
     expect(storeKey).toBe(identity.storeKey);
     return structuredClone(store);
   });
-  const assertWriteTarget = (options: { storeKey: string; lease: unknown; context: unknown }) => {
+  const assertWriteTarget = async (
+    options: { storeKey: string; lease: unknown; context: unknown },
+    authority?: OpenClawStateLeaseWorkerAuthority,
+  ) => {
     expect(options).toEqual({ storeKey: identity.storeKey, lease, context });
-    lease.assertCurrent();
+    authority?.assertCurrent();
+    await lease.assertOwned();
+    authority?.assertCurrent();
   };
-  mocks.consume.mockImplementation(async (options, state: string) => {
-    assertWriteTarget(options);
+  mocks.consume.mockImplementation(async (options, state: string, authority) => {
+    await assertWriteTarget(options, authority);
     if (pendingOwner !== options.storeKey || state !== pendingState) {
       return false;
     }
     pendingOwner = undefined;
     return true;
   });
-  mocks.deletePending.mockImplementation(async (options) => {
-    assertWriteTarget(options);
+  mocks.deletePending.mockImplementation(async (options, authority) => {
+    await assertWriteTarget(options, authority);
     pendingOwner = undefined;
   });
-  mocks.mutate.mockImplementation(async (options, mutation: McpOAuthMutation) => {
-    assertWriteTarget(options);
+  mocks.mutate.mockImplementation(async (options, mutation: McpOAuthMutation, authority) => {
+    await assertWriteTarget(options, authority);
     const result = applyMcpOAuthMutation(store, mutation);
     store = result.store;
     return structuredClone(result);
@@ -189,11 +202,13 @@ describe.each([
     store = { ...entry.prior, ...pending };
     mockIssuedGrant(entry.scope);
 
-    await expect(complete()).rejects.toMatchObject({
+    const completion = complete();
+    await expect(completion).rejects.toMatchObject({
       name: "McpOAuthScopeLimitError",
       message: expect.stringContaining("`oauth.strictScope`"),
       operatorDetail: entry.detail,
     });
+    await expect(completion).rejects.not.toThrow("synthetic-private");
 
     expect(store).toEqual(entry.prior);
     expect(pendingOwner).toBeUndefined();
@@ -214,27 +229,17 @@ describe.each([
     });
   });
 
-  it("preserves a replacement attempt when settling a refusal", async () => {
+  it("preserves the stored attempt when lease ownership is lost during exchange", async () => {
     store = { ...grant, ...pending };
-    const refusal = new McpOAuthScopeLimitError("Synthetic scope refusal");
-    const replacement = {
-      ...grant,
-      ...pending,
-      lastAuthorizationUrl: `${issuer}/authorize?state=newer-state&scope=docs.read`,
-      codeVerifier: "newer-verifier",
-    };
+    const lost = new Error("Synthetic credential lease lost");
     mocks.auth.mockImplementationOnce(async () => {
-      store = replacement;
-      pendingOwner = identity.storeKey;
-      pendingState = "newer-state";
-      throw refusal;
+      leaseLoss = lost;
+      throw new McpOAuthScopeLimitError("Synthetic scope refusal");
     });
 
-    await expect(complete()).rejects.toBe(refusal);
-    expect(store).toEqual(replacement);
-    expect(pendingOwner).toBe(identity.storeKey);
-    expect(pendingState).toBe("newer-state");
-    expect(mocks.mutate).not.toHaveBeenCalled();
+    await expect(complete()).rejects.toBe(lost);
+    expect(store).toEqual({ ...grant, ...pending });
+    expect(pendingOwner).toBe(caller === "Gateway callback" ? undefined : identity.storeKey);
     expect(mocks.deletePending).not.toHaveBeenCalled();
   });
 

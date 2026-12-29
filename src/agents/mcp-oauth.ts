@@ -725,18 +725,7 @@ async function completeMcpOAuthAuthorizationUnderLease(
     throw error;
   });
   login?.assertCurrent();
-  if (result instanceof McpOAuthScopeLimitError) {
-    const current = await readMcpOAuthStore(storeKey, context);
-    await lease.assertOwned();
-    login?.assertCurrent();
-    if (
-      current.lastAuthorizationUrl !== store.lastAuthorizationUrl ||
-      current.codeVerifier !== store.codeVerifier ||
-      current.redirectUrl !== store.redirectUrl
-    ) {
-      throw result;
-    }
-  } else if (result !== "authorized") {
+  if (result !== "authorized" && !(result instanceof McpOAuthScopeLimitError)) {
     throw new Error("MCP OAuth authorization did not complete. Run the login flow again.");
   }
   const options = { storeKey, lease, context };

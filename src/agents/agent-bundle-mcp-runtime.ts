@@ -584,9 +584,10 @@ function createServerMcpRuntime(
           const subscribedSession = session;
           // The change stream is session-owned like the connection, so it starts detached too.
           await runDetachedMcpCatalogSetup(subscribedSession.client, async () => {
-            const subscription = subscribedSession.nativeBridge
-              ? await subscribedSession.nativeBridge.listenForCatalogChanges(
-                  subscribedSession.requestTimeoutMs,
+            const bridge = subscribedSession.nativeBridge;
+            const subscription = bridge
+              ? await startup.observeCatalog(() =>
+                  bridge.listenForCatalogChanges(subscribedSession.requestTimeoutMs),
                 )
               : await listenForMcpCatalogChanges(
                   subscribedSession.client,

@@ -8,8 +8,13 @@ import {
   retainMcpOAuthAuthorizationState,
 } from "./mcp-oauth-store.authorization.js";
 import { recordMcpStartupAuthorization, resetMcpStartupBackoff } from "./mcp-startup-backoff.js";
+import { acquireNativeMcpServer } from "./native-mcp-runtime.js";
 
-const { list, listen } = vi.hoisted(() => ({ list: vi.fn(), listen: vi.fn() }));
+const { connect, list, listen } = vi.hoisted(() => ({
+  connect: vi.fn(),
+  list: vi.fn(),
+  listen: vi.fn(),
+}));
 
 // mock-isolation: the catalog uses only the supplied synthetic declaration.
 vi.mock("./embedded-agent-mcp.js", () => ({
@@ -31,20 +36,26 @@ vi.mock("./mcp-transport.js", async (importOriginal) => ({
     connectionTimeoutMs: 1000,
     requestTimeoutMs: 1000,
     supportsParallelToolCalls: false,
-    transport: { requester: options.requesterScope.requesterSenderId, async close() {} },
+    transport: {
+      requester: options.requesterScope.requesterSenderId,
+      async send() {
+        throw new Error("Unexpected synthetic transport send");
+      },
+      async close() {},
+    },
   }),
 }));
 
-vi.mock("./mcp-tool-call.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./mcp-tool-call.js")>()),
-  traceMcpHandshake: (_target: unknown, connect: () => Promise<void>) => connect(),
-  SessionMcpClient: class {
+vi.mock("./mcp-tool-call.js", async (importOriginal) => {
+  class MockClient {
     requester = "";
     async connect(transport: { requester: string }) {
       this.requester = transport.requester;
+      connect(this.requester);
     }
     async close() {}
     setRequestHandler() {}
+    setNotificationHandler() {}
     getProtocolEra() {
       return "modern";
     }
@@ -62,10 +73,16 @@ vi.mock("./mcp-tool-call.js", async (importOriginal) => ({
       return list(this.requester);
     }
     listen() {
-      return listen();
+      return listen(this.requester);
     }
-  },
-}));
+  }
+  return {
+    ...(await importOriginal<typeof import("./mcp-tool-call.js")>()),
+    traceMcpHandshake: (_target: unknown, start: () => Promise<void>) => start(),
+    Client: MockClient,
+    SessionMcpClient: MockClient,
+  };
+});
 
 const serverUrl = "https://mcp.example.test/rpc";
 const admission = {
@@ -105,6 +122,7 @@ function createRuntime(requesterSenderId: string) {
 }
 
 afterEach(() => {
+  connect.mockReset();
   list.mockReset();
   listen.mockReset();
   vi.restoreAllMocks();
@@ -146,6 +164,67 @@ it("invalidates only the matching requester's cached refusal after a committed r
   expect(list.mock.calls).toEqual([["first"], ["second"], ["first"]]);
   expect(listen).toHaveBeenCalledTimes(3);
   expect(subscriptionObservation).not.toHaveBeenCalled();
+});
+
+it("recovers a native catalog after its requester's subscription refusal and credential replacement", async () => {
+  vi.spyOn(performance, "now").mockReturnValue(1000);
+  const { runtime, identity, credentials } = createRuntime("native");
+  const other = createRuntime("other");
+  const context = {
+    capabilityContext: {},
+    capabilities: {},
+    roots: { roots: [] },
+    assertCurrent() {},
+  };
+  const acquire = async () => {
+    const view = await acquireNativeMcpServer(runtime, "docs", context);
+    onTestFinished(view.release);
+    return view;
+  };
+  const initialSubscription = Promise.withResolvers<void>();
+  const replacementSubscription = Promise.withResolvers<void>();
+  const refusal = new McpOAuthScopeLimitError("Synthetic subscription setup refusal");
+  credentials.prepareRead()({ authorizationId: "original" });
+  listen
+    .mockResolvedValueOnce({ closed: initialSubscription.promise })
+    .mockImplementationOnce(async () => {
+      observeMcpOAuthStartupAuthorization(identity, admission, refusal, "scopeRefused", "original");
+      throw refusal;
+    })
+    .mockResolvedValueOnce({ closed: replacementSubscription.promise });
+  list.mockResolvedValue(catalogPage);
+
+  const originalView = await acquire();
+  const event = vi.fn();
+  originalView.subscribe(event);
+  initialSubscription.resolve();
+  await initialSubscription.promise;
+  expect(event).toHaveBeenCalledExactlyOnceWith({ kind: "invalidated" });
+
+  const failedView = await acquire();
+  expect(failedView.runtime).toBe(originalView.runtime);
+  const failed = await failedView.runtime.getCatalog();
+  expect(failed.diagnostics).toEqual([expect.objectContaining({ message: refusal.message })]);
+  expect(list.mock.calls).toEqual([["native"]]);
+
+  const unchanged = credentials.fence();
+  expect(await failedView.runtime.getCatalog()).toBe(failed);
+  unchanged(true, { authorizationId: "original" });
+  other.credentials.fence()(true, { authorizationId: "other-replacement" });
+  expect((await acquire()).runtime).toBe(originalView.runtime);
+  expect(await failedView.runtime.getCatalog()).toBe(failed);
+  expect(listen.mock.calls).toEqual([["native"], ["native"]]);
+
+  credentials.fence()(true, { authorizationId: "replacement" });
+  const recoveredView = await acquire();
+  expect(recoveredView.runtime).toBe(originalView.runtime);
+  const recovered = await recoveredView.runtime.getCatalog();
+  expect(recovered.diagnostics).toBeUndefined();
+  expect(recovered.tools).toHaveLength(1);
+  expect((await acquire()).runtime).toBe(originalView.runtime);
+  expect(list.mock.calls).toEqual([["native"], ["native"]]);
+  expect(listen.mock.calls).toEqual([["native"], ["native"], ["native"]]);
+  expect(connect.mock.calls).toEqual([["native"]]);
 });
 
 it("keeps the normal catalog retry deadline for ordinary request errors", async () => {
