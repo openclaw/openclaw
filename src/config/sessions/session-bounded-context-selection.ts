@@ -47,6 +47,7 @@ export function selectBoundedContextRows<
   serializedBytes: number;
   truncated: boolean;
   omittedRow?: T;
+  replacedCount: number;
   boundaryReserved: boolean;
 } {
   if (limits && headerBytes > limits.maxBytes) {
@@ -85,10 +86,12 @@ export function selectBoundedContextRows<
     selectedRows.push(row);
     serializedBytes += bytes;
   }
+  let replacedCount = 0;
   if (truncated && limits?.omitReplacedMessages && boundary) {
     const replaced = selectedRows.filter(boundary.replaces);
     if (replaced.length > 0) {
       omittedRow = replaced[0];
+      replacedCount = replaced.length;
       serializedBytes -= replaced.reduce((bytes, row) => bytes + row.serialized_bytes, 0);
       selectedRows = selectedRows.filter((row) => !boundary.replaces(row));
     }
@@ -99,6 +102,7 @@ export function selectBoundedContextRows<
     serializedBytes,
     truncated,
     omittedRow,
+    replacedCount,
     boundaryReserved: reserved !== undefined,
   };
 }

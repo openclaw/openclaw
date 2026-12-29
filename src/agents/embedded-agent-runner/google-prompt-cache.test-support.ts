@@ -16,11 +16,6 @@ export type SessionCustomEntry = {
   data: unknown;
 };
 
-export type TestGooglePromptCacheSessionManager = {
-  appendCustomEntryAsync(customType: string, data: unknown): Promise<void>;
-  getEntries(): SessionCustomEntry[];
-};
-
 export function makeSessionManager(entries: SessionCustomEntry[] = []) {
   let counter = 0;
   return {
@@ -152,7 +147,7 @@ export function preparePromptCacheStream(params: {
   fetchMock?: typeof fetch;
   model?: ReturnType<typeof makeGoogleModel>;
   now: number;
-  sessionManager: TestGooglePromptCacheSessionManager;
+  sessionManager: Parameters<typeof prepareGooglePromptCacheStreamFn>[0]["sessionManager"];
   signal?: AbortSignal;
   streamFn: StreamFn;
 }) {

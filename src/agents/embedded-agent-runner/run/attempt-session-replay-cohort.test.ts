@@ -114,7 +114,12 @@ describe("transcript replay cohorts", () => {
           const stream = await preparePromptCacheStream({
             fetchMock,
             now,
-            sessionManager: sessionManager as never,
+            sessionManager: {
+              appendCustomEntryAsync: async (customType, data) => {
+                await sessionManager.appendCustomEntryAsync(customType, data);
+              },
+              getEntries: () => sessionManager.getEntries(),
+            },
             streamFn,
           });
           await stream?.(

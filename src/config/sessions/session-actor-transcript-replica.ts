@@ -629,8 +629,7 @@ export function readSessionActorTranscriptContext(
     retained.sessionId !== hot.entry?.sessionId ||
     !sameSessionTranscriptContextVersion(retained.version, hot.transcript.version) ||
     context.limits.maxBytes !== limits.maxBytes ||
-    context.limits.maxEvents !== limits.maxEvents ||
-    context.limits.omitReplacedMessages !== limits.omitReplacedMessages
+    context.limits.maxEvents !== limits.maxEvents
   ) {
     return undefined;
   }
@@ -641,7 +640,10 @@ export function readSessionActorTranscriptContext(
     return undefined;
   }
   if (!context.rows) {
-    if (JSON.stringify(context.admission) !== JSON.stringify(admission)) {
+    if (
+      context.limits.omitReplacedMessages !== limits.omitReplacedMessages ||
+      JSON.stringify(context.admission) !== JSON.stringify(admission)
+    ) {
       return undefined;
     }
     return context.exact;

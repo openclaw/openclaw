@@ -452,7 +452,8 @@ export function createSessionTranscriptActiveContextReader(
     const timing = currentSqliteOperationTiming();
     if (timing) {
       timing.hydrationActiveEvents = projection.state.activeEventCount;
-      timing.hydrationMetadataRows = selectedRows.length + Number(selection.truncated);
+      timing.hydrationMetadataRows =
+        selectedRows.length + selection.replacedCount + Number(selection.truncated);
       timing.hydrationMetadataLimit = limits ? limits.maxEvents + 1 : undefined;
       timing.hydrationExhausted = limits ? Number(!selection.truncated) : undefined;
       timing.hydrationDependencyRows = undefined;
