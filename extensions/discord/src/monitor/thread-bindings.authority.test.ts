@@ -12,6 +12,7 @@ import {
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { clearRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as discordRest from "../internal/rest.js";
 import { getDiscordRuntime } from "../runtime.js";
@@ -339,8 +340,17 @@ it("keeps a binding when a disabled provider replaces the account before a queue
   }
 });
 
-it("hands off inherited expiry behind a rebind already creating its webhook", async () => {
-  await resetThreadBindingsForTests();
+async function waitForWebhookStart(entered: Promise<void>, binding: Promise<unknown>) {
+  // Reusing a persisted webhook can settle the bind without ever entering the POST.
+  await Promise.race([
+    entered,
+    binding.then(() => {
+      throw new Error("webhook not requested");
+    }),
+  ]);
+}
+
+async function checkInheritedExpiryHandoff() {
   const store = createPluginStateSyncKeyedStoreForTests<ThreadBindingRecord>("discord", {
     namespace: "thread-bindings",
     maxEntries: 10_000,
@@ -369,12 +379,7 @@ it("hands off inherited expiry behind a rebind already creating its webhook", as
   const targetSessionKey = "agent:main:subagent:replacement";
   const binding = auxiliary.bindTarget({ ...row, targetSessionKey });
   try {
-    await Promise.race([
-      entered.promise,
-      binding.then(() => {
-        throw new Error("webhook not requested");
-      }),
-    ]);
+    await waitForWebhookStart(entered.promise, binding);
     const replacement = createThreadBindingManager(
       {
         cfg: EMPTY_DISCORD_TEST_CONFIG,
@@ -408,6 +413,19 @@ it("hands off inherited expiry behind a rebind already creating its webhook", as
     created.resolve();
     await Promise.allSettled([binding, auxiliary.stop()]);
   }
+}
+
+it("hands off inherited expiry behind a rebind already creating its webhook", async () => {
+  await resetThreadBindingsForTests();
+  // A manager restart reloads saved webhooks. Keep this one out of later bindings.
+  await withOpenClawTestState({ label: "discord-binding-handoff" }, async () => {
+    try {
+      await checkInheritedExpiryHandoff();
+    } finally {
+      await resetThreadBindingsForTests();
+      resetPluginStateStoreForTests();
+    }
+  });
 });
 
 it("drains native create without blocking another account's mutations or shutdown", async () => {
@@ -435,7 +453,7 @@ it("drains native create without blocking another account's mutations or shutdow
     return webhook;
   });
   const binding = manager.bindTarget(target);
-  await entered.promise;
+  await waitForWebhookStart(entered.promise, binding);
   const unbound = vi.fn((removed: ThreadBindingRecord[]) => removed);
   const stopped = vi.fn<() => void>();
   const touched = vi.fn<() => void>();

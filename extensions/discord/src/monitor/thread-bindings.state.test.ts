@@ -388,7 +388,9 @@ it.each([
       const controller = new AbortController();
       let changed = false;
       installSQLiteStore(when, async () => {
-        if (changed) return;
+        if (changed) {
+          return;
+        }
         changed = true;
         if (action === "abort") {
           controller.abort();

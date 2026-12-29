@@ -393,6 +393,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/device-pair/notify.test.ts",
   "extensions/discord/src/monitor/model-picker-preferences.test.ts",
   "extensions/discord/src/monitor/presence-cooldown-store.test.ts",
+  "extensions/discord/src/monitor/provider.lifecycle.test.ts",
   "extensions/discord/src/monitor/thread-bindings.authority.test.ts",
   "extensions/discord/src/monitor/thread-bindings.lifecycle.test.ts",
   "extensions/discord/src/monitor/thread-bindings.creation.test.ts",
