@@ -19,15 +19,10 @@ import {
   touchTranscriptMutationInTransaction,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { rewriteSessionActorContextStats } from "./session-actor-context-metadata.js";
-import {
-  readSessionActorTransactionState,
-  writableSessionActorMap,
-  retainSessionActorDeferredRewrite,
-} from "./session-actor-transaction.js";
+import { retainSessionActorDeferredRewrite } from "./session-actor-transaction.js";
 import { withSessionActorTranscriptRewrite } from "./session-actor-transcript-publication.worker.js";
 import { modelContextPageWriteScope } from "./session-model-context-pages.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
-import { createSessionTranscriptActiveFactsInserter } from "./session-transcript-active-facts.js";
 import {
   markSessionTranscriptIndexDirtyInTransaction,
   sessionTranscriptIndexNeedsReconcile,
@@ -85,11 +80,12 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
     );
   const single = rewrites.length === 1 ? rewrites[0] : undefined;
   const confirmation =
+    options.confirmRecording &&
     current &&
     !projectionUnchanged &&
     single?.payload &&
     isRecordingConfirmation(single.expectedEventJson, single.eventJson)
-      ? single
+      ? { ...single, update: options.confirmRecording }
       : undefined;
   const projectionReady = projectionUnchanged || confirmation !== undefined;
   const rebuildSynchronously =
@@ -172,37 +168,8 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
           clearSessionTranscriptActiveFacts(database.db, resolved.sessionId, row.seq);
         }
       }
-      if (confirmation) {
-        const { seq, eventJson, payload } = confirmation;
-        const updated = executeSqliteQuerySync(
-          database.db,
-          db
-            .updateTable("session_transcript_active_events")
-            .set({ context_eligible: 1 })
-            .where("session_id", "=", resolved.sessionId)
-            .where("event_seq", "=", seq),
-        );
-        const serializedBytes = transcriptSerializedBytes(database.db, eventJson);
-        if (updated.numAffectedRows === 1n && payload) {
-          createSessionTranscriptActiveFactsInserter(
-            database.db,
-            resolved.sessionId,
-          )([{ eventSeq: seq, contextEligible: 1, facts: { serializedBytes, payload } }]);
-        }
-        const transcript = readSessionActorTransactionState(database, resolved)?.transcript;
-        if (transcript) {
-          const active = transcript.active.get(seq);
-          if (active) {
-            transcript.active = writableSessionActorMap(transcript.active);
-            transcript.active.set(seq, { ...active, context_eligible: 1 });
-          }
-          transcript.contextMetadata = undefined;
-          transcript.payloads = writableSessionActorMap(transcript.payloads);
-          transcript.payloads.set(seq, {
-            event: JSON.parse(eventJson),
-            serializedBytes,
-          });
-        }
+      if (confirmation?.payload) {
+        confirmation.update(confirmation.seq, confirmation.eventJson, confirmation.payload);
       }
       rewriteSessionActorContextStats(database, resolved, rewrites, projectionUnchanged);
       if (admissionUnchanged && !options.legacyTextStorage) {
