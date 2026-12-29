@@ -74,13 +74,13 @@ export type AgentHarnessHostCapabilities = Readonly<{
   }>;
   assertNativeSubagentSpawnAllowed?: () => void;
   bindModelExecution?: AgentHarnessModelExecutionBinder;
-  modelPolicyConfigured?: boolean;
   cyberAccessPrograms?: readonly import("../../../packages/gateway-protocol/src/schema/sessions-row.js").CyberAccessProgram[];
   retainSourceAuthority?: () =>
     | Readonly<{
         assertCurrent: () => void;
         signal?: AbortSignal;
         modelPolicyRequired?: boolean;
+        modelPolicyConfigured?: boolean;
         sourceIdentity?: object;
         bindModelExecution?: AgentHarnessModelExecutionBinder;
         release: () => void;

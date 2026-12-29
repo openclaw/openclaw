@@ -630,8 +630,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       return bindHarnessNativeSpawnAuthority(personalToolParticipants, assertActive);
     },
     ...(bindModelExecution ? { bindModelExecution } : {}),
-    modelPolicyConfigured:
-      readAdmittedRunOperatorAuthority(attempt.admittedRunContext)?.modelPolicy !== undefined,
     cyberAccessPrograms: Object.freeze(
       resolvePermittedOperatorCyberAccessPrograms(
         readAdmittedRunOperatorAuthority(attempt.admittedRunContext),

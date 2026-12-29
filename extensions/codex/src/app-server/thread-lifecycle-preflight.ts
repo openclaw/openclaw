@@ -102,14 +102,15 @@ function assertCodexThreadInferenceAuthority(
     return;
   }
   const host = params.params.hostCapabilities;
-  const unavailable = () =>
-    new AgentHarnessPreflightError(
-      host.modelPolicyConfigured === false &&
-        (host.cyberAccessPrograms?.includes("daybreak_blue") === false ||
-          host.cyberAccessPrograms?.includes("daybreak_red") === false)
-        ? "This Codex connection can't enforce your role's Access limits. Ask an admin to change the Access programs allowed for your role or choose a compatible connection. No turn was sent. Learn more: https://docs.openclaw.ai/gateway/operator-scopes#access-program-grants"
-        : "This Codex connection cannot enforce your operator role's model policy. Use an OpenClaw-managed connection with an owned inference route; no turn was sent.",
+  const unavailable = (accessOnly = false) => {
+    const message = accessOnly
+      ? "This Codex connection can't enforce your role's Access limits. Ask an admin to change the Access programs allowed for your role or choose a compatible connection. No turn was sent. Learn more: https://docs.openclaw.ai/gateway/operator-scopes#access-program-grants"
+      : "This Codex connection cannot enforce your operator role's model policy. Use an OpenClaw-managed connection with an owned inference route; no turn was sent.";
+    return new AgentHarnessPreflightError(
+      message,
+      accessOnly ? { userMessage: message } : undefined,
     );
+  };
   if (!host.retainSourceAuthority) {
     throw unavailable();
   }
@@ -120,7 +121,7 @@ function assertCodexThreadInferenceAuthority(
   try {
     source.assertCurrent();
     if (source.modelPolicyRequired !== false) {
-      throw unavailable();
+      throw unavailable(source.modelPolicyConfigured === false);
     }
   } finally {
     source.release();
