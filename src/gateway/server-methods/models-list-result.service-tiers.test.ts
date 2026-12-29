@@ -1,7 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import { publishChangedFastModeSupport } from "../../agents/fast-mode-support.js";
+import {
+  publishChangedFastModeSupport,
+  trackServedFastModeSupport,
+} from "../../agents/fast-mode-support.js";
 import {
   dualRoutes,
   platformRoute,
@@ -556,6 +559,8 @@ it("publishes a settled Fast answer from an already prepared catalog", async () 
   };
   const pluginRegistry = createEmptyPluginRegistry();
   pluginRegistry.providers.push({ pluginId: provider, source: "test", provider: registered });
+  const { served, release } = trackServedFastModeSupport(provider);
+  onTestFinished(() => void release());
   const result = await preparePublic(
     createModelsListTestContext({
       pluginRegistry,
@@ -576,11 +581,12 @@ it("publishes a settled Fast answer from an already prepared catalog", async () 
 
   expect(support()).toEqual([undefined, undefined]);
   answers.set(ids[0]!, true).set(ids[1]!, true);
-  publishChangedFastModeSupport("other-plugin");
+  publishChangedFastModeSupport({ pluginId: "other-plugin", questions: new Map() });
   expect(support()).toEqual([undefined, undefined]);
-  publishChangedFastModeSupport(provider);
+  publishChangedFastModeSupport(served);
   expect(support()).toEqual([true, true]);
   answers.set(ids[1]!, false);
-  publishChangedFastModeSupport(provider);
+  publishChangedFastModeSupport(served);
   expect(support()).toEqual([true, false]);
+  expect([...served.questions.values()].map((question) => question.support)).toEqual([true, false]);
 });

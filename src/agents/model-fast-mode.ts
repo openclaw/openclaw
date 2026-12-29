@@ -9,7 +9,12 @@ import { resolveProviderPolicySurface } from "../plugins/provider-public-artifac
 import { matchesProviderPluginRef } from "../plugins/provider-registry-shared.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 import type { UltrafastFallback } from "../shared/fast-mode.js";
-import { trackFastModeCatalog } from "./fast-mode-support.js";
+import {
+  recordServedFastModeSupport,
+  refreshFastModeQuestions,
+  trackFastModeCatalog,
+  type FastModeQuestion,
+} from "./fast-mode-support.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { resolveModelExtraParamSources } from "./model-extra-params.js";
@@ -23,12 +28,6 @@ type ModelSpeedPolicy = {
   supportsFastMode?: boolean;
   serviceTiers?: readonly string[];
   supportsServiceTierRecovery?: boolean;
-};
-
-type FastModeAnswer = {
-  pluginId: string;
-  resolve: () => boolean | undefined;
-  support: boolean | undefined;
 };
 
 export function createModelSpeedPolicyResolver(params: {
@@ -67,37 +66,30 @@ export function createModelSpeedPolicyResolver(params: {
         ),
       ),
   );
+  const answers = new Map<string, FastModeQuestion & { pluginId: string }>();
   const catalog = {
-    answers: new Map<string, FastModeAnswer>(),
     isCurrent: params.isCurrent ?? (() => true),
-    refresh(pluginId: string) {
-      let changed = false;
-      for (const answer of this.answers.values()) {
-        if (answer.pluginId !== pluginId) {
-          continue;
-        }
-        try {
-          const support = answer.resolve();
-          changed ||= support !== answer.support;
-          answer.support = support;
-        } catch {
-          continue;
-        }
-      }
-      return changed;
-    },
+    refresh: (pluginId: string) =>
+      refreshFastModeQuestions(
+        [...answers.values()].filter((answer) => answer.pluginId === pluginId),
+      ),
   };
   const answerFastMode = (
     pluginId: string,
+    resolve: FastModeQuestion["resolve"],
     context: ProviderFastModePolicyContext,
-    resolve: () => boolean | undefined,
-  ): Readonly<FastModeAnswer> => {
-    if (catalog.answers.size === 0) {
+  ): Readonly<FastModeQuestion> => {
+    const key = JSON.stringify(context);
+    const kept = answers.get(key);
+    if (kept) {
+      return kept;
+    }
+    if (answers.size === 0) {
       trackFastModeCatalog(catalog);
     }
-    const key = JSON.stringify(context);
-    const answer = catalog.answers.get(key) ?? { pluginId, resolve, support: resolve() };
-    catalog.answers.set(key, answer);
+    const answer = { pluginId, resolve, context, support: resolve(context) };
+    answers.set(key, answer);
+    recordServedFastModeSupport(pluginId, key, answer);
     return answer;
   };
   const prepare = (
@@ -158,10 +150,11 @@ export function createModelSpeedPolicyResolver(params: {
           baseUrl: route.baseUrl,
         }),
     };
-    const resolveFastMode = () => policy.resolveFastModeSupport?.(context);
-    const answer = policy.fastModePluginId
-      ? answerFastMode(policy.fastModePluginId, context, resolveFastMode)
-      : { support: resolveFastMode() };
+    const resolveFastMode = policy.resolveFastModeSupport;
+    const answer =
+      policy.fastModePluginId && resolveFastMode
+        ? answerFastMode(policy.fastModePluginId, resolveFastMode, context)
+        : { support: resolveFastMode?.(context) };
     let current: ModelSpeedPolicy = { supportsFastMode: answer.support, ...stable };
     return () => {
       if (current.supportsFastMode !== answer.support) {

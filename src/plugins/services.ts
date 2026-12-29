@@ -1,4 +1,7 @@
-import { publishChangedFastModeSupport } from "../agents/fast-mode-support.js";
+import {
+  publishChangedFastModeSupport,
+  trackServedFastModeSupport,
+} from "../agents/fast-mode-support.js";
 import { STATE_DIR } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
@@ -487,17 +490,22 @@ async function startPreparedPluginServices({
         instance,
         lease,
       });
-      const resolvesFastMode = registry.providers.some(
+      const fastMode = registry.providers.some(
         ({ pluginId, provider }) => pluginId === entry.pluginId && provider.resolveFastModeSupport,
-      );
+      )
+        ? trackServedFastModeSupport(entry.pluginId)
+        : undefined;
+      if (fastMode) {
+        lease.retain(fastMode.release);
+      }
       return createPluginServiceScheduler(scheduler, (work) =>
         runScheduled(async () => {
           instance?.markServiceSchedulerCall();
           try {
             return await work();
           } finally {
-            if (resolvesFastMode && lease.isActive()) {
-              publishChangedFastModeSupport(entry.pluginId);
+            if (fastMode && lease.isActive()) {
+              publishChangedFastModeSupport(fastMode.served);
             }
           }
         }),

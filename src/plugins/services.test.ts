@@ -16,7 +16,7 @@ vi.mock("../logging/subsystem.js", () => ({
   createSubsystemLogger: () => mockedLogger,
 }));
 
-import { trackFastModeCatalog } from "../agents/fast-mode-support.js";
+import { recordServedFastModeSupport, trackFastModeCatalog } from "../agents/fast-mode-support.js";
 import { registerPreparedModelRuntimePublicationListener } from "../agents/prepared-model-runtime.publication-events.js";
 import {
   emitTrustedDiagnosticEvent,
@@ -305,6 +305,16 @@ describe("startPluginServices", () => {
     ]);
     registry.providers.push({ pluginId: "plugin:test", source: "test", provider });
     const handle = await start(registry);
+    const serve = () =>
+      recordServedFastModeSupport("plugin:test", "question", {
+        resolve: provider.resolveFastModeSupport,
+        context: {
+          provider: "fixture",
+          modelId: "model",
+          requestCapabilities: { endpointClass: "default", allowsAnthropicServiceTier: false },
+        },
+        support,
+      });
     await runJob();
     expect(published).not.toHaveBeenCalled();
 
@@ -321,6 +331,16 @@ describe("startPluginServices", () => {
       expect(refresh.mock.calls).toEqual([["plugin:test"], ["plugin:test"], ["plugin:test"]]);
     }
     expect(retired.refresh).not.toHaveBeenCalled();
+
+    published.mockClear();
+    serve();
+    catalogs.forEach(({ refresh }) => refresh.mockReturnValue(false));
+    await runJob();
+    expect(published).not.toHaveBeenCalled();
+    await runJob(() => {
+      support = false;
+    });
+    expect(published).toHaveBeenCalledOnce();
     await handle.stop();
   });
 
