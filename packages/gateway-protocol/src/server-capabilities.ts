@@ -13,6 +13,7 @@ export const GATEWAY_SERVER_CAPS = {
   CHAT_INPUT_CUSTODY: "chat-input-custody-v1",
   CHAT_SEND_REQUIRE_IDLE,
   CHAT_SEND_ROUTING_CONTRACT: "chat-send-routing-contract",
+  COMPUTER_DESKTOP_SETUP: "computer-desktop-setup-v1",
   COMPUTER_RUN_STEPS: "computer-run-steps",
   CONTROL_UI_BROWSER_FOCUS: "control-ui-browser-focus",
   CONTROL_UI_DASHBOARD_PANELS: "control-ui-dashboard-panels",

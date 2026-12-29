@@ -1,6 +1,7 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
+import { desktopActions } from "./computer.js";
 import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
 import {
   SetupInferenceActivationRecoverySchema,
@@ -14,13 +15,32 @@ const WizardRunStatusSchema = Type.Union([
   Type.Literal("error"),
 ]);
 
-export const WizardStartParamsSchema = closedObject({
-  mode: Type.Optional(Type.Union([Type.Literal("local"), Type.Literal("remote")])),
-  workspace: Type.Optional(Type.String()),
-  installDaemon: Type.Optional(Type.Boolean()),
-  flow: Type.Optional(Type.Union([Type.Literal("setup"), Type.Literal("channels")])),
-  channel: Type.Optional(NonEmptyString),
-});
+const desktopOutcome = Type.Optional(Type.Enum(["unchanged", "saved", "off", "unknown"]));
+export const WizardStartParamsSchema = Type.Object(
+  {
+    mode: Type.Optional(Type.Union([Type.Literal("local"), Type.Literal("remote")])),
+    workspace: Type.Optional(Type.String()),
+    installDaemon: Type.Optional(Type.Boolean()),
+    flow: Type.Optional(Type.Enum(["setup", "channels", "desktop"])),
+    channel: Type.Optional(NonEmptyString),
+    desktopAction: Type.Optional(Type.Enum([...desktopActions])),
+  },
+  {
+    additionalProperties: false,
+    allOf: [
+      Type.Union([
+        Type.Object(
+          { flow: Type.Optional(Type.Enum(["setup", "channels"])) },
+          { not: { required: ["desktopAction"] } },
+        ),
+        closedObject({
+          flow: Type.Literal("desktop"),
+          desktopAction: Type.Enum([...desktopActions]),
+        }),
+      ]),
+    ],
+  },
+);
 
 const McpBrowserLogin = { sessionId: NonEmptyString, serverName: NonEmptyString };
 
@@ -117,6 +137,7 @@ const WizardConfiguredAccountSchema = closedObject({
 });
 
 const WizardResultFields = {
+  desktopOutcome,
   done: Type.Boolean(),
   step: Type.Optional(WizardStepSchema),
   status: Type.Optional(WizardRunStatusSchema),
@@ -150,6 +171,7 @@ export const McpAuthLoginResultSchema = Type.Union([
 ]);
 
 export const WizardStatusResultSchema = closedObject({
+  desktopOutcome,
   status: WizardRunStatusSchema,
   error: Type.Optional(Type.String()),
 });
