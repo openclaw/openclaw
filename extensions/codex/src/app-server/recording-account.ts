@@ -39,6 +39,23 @@ export function resolveCodexRecordingIdentity(
   return expected?.chatgptUserId && expected.chatgptAccountId ? expected : undefined;
 }
 
+export function matchesCodexRecordingAccount(
+  account: CodexGetAccountResponse | undefined,
+  expected: ReturnType<typeof resolveCodexRecordingIdentity>,
+  nativeLogin?: boolean,
+): boolean {
+  return Boolean(
+    account?.requiresOpenaiAuth &&
+    account.account?.type === "chatgpt" &&
+    account.userId?.trim() &&
+    account.workspaceRouting?.chatgptAccountId?.trim() &&
+    (expected
+      ? account.userId === expected.chatgptUserId &&
+        account.workspaceRouting.chatgptAccountId === expected.chatgptAccountId
+      : nativeLogin),
+  );
+}
+
 export async function verifyCodexRecordingAccount(params: {
   client: CodexAppServerClient;
   expected: ReturnType<typeof resolveCodexRecordingIdentity>;
@@ -59,13 +76,7 @@ export async function verifyCodexRecordingAccount(params: {
   }
   const assertCurrent = () => {
     if (
-      !account?.requiresOpenaiAuth ||
-      account.account?.type !== "chatgpt" ||
-      !account.userId?.trim() ||
-      !account.workspaceRouting?.chatgptAccountId?.trim() ||
-      (expected &&
-        (account.userId !== expected.chatgptUserId ||
-          account.workspaceRouting.chatgptAccountId !== expected.chatgptAccountId)) ||
+      !matchesCodexRecordingAccount(account, expected, params.nativeLogin) ||
       client.getModelCatalogRevision() !== revision
     ) {
       throw recordingAccountChanged();

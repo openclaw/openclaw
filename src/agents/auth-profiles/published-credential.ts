@@ -6,6 +6,7 @@ import { resolveOpenAICodexRecordingIdentity } from "../../plugin-sdk/provider-o
 import { secretRefKey } from "../../secrets/ref-contract.js";
 import { resolveAuthProfileSecretOwnerId } from "../../secrets/runtime-auth-profile-owner.js";
 import { findActiveDegradedSecretOwner } from "../../secrets/runtime-degraded-state.js";
+import { swapSecretSentinelsInText } from "../../secrets/sentinel.js";
 import { normalizeOptionalSecretInput } from "../../utils/normalize-secret-input.js";
 import { resolveRuntimeAuthProfileAgentDir } from "./runtime-scope.js";
 import {
@@ -132,9 +133,13 @@ export function sameRecordingApiKey(
       : undefined;
   };
   const key = effectiveKey(first, firstId, left);
+  const selected = resolvedApiKey ? swapSecretSentinelsInText(resolvedApiKey) : undefined;
+  if (selected?.unknown.length) {
+    throw new Error("Could not verify the recording credential.");
+  }
   return Boolean(
     key &&
-    key === (normalizeOptionalSecretInput(resolvedApiKey) ?? effectiveKey(second, secondId, right)),
+    key === (normalizeOptionalSecretInput(selected?.text) ?? effectiveKey(second, secondId, right)),
   );
 }
 

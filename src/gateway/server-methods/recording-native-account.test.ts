@@ -12,6 +12,7 @@ import {
 } from "../../agents/model-input.js";
 import { nativeModelCatalogEntry } from "../../agents/native-owned-model.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { sealSecretSentinel } from "../../secrets/sentinel.js";
 import {
   createModelsListTestContext,
   modelAuthStore,
@@ -198,10 +199,15 @@ it("applies an owned key's recording restriction to its alias, not a different k
 
 it("keeps a text-only restriction when a retry forwards only the key alias", () => {
   const { authStore: store, row, agentDir } = recordingKeyFixture();
-  const blocked = (id: string) => {
+  const blocked = (id: string, resolvedApiKey?: string) => {
     const authStore = createScopedAuthProfileStore(store, [id]);
     expect(Object.keys(authStore.profiles)).toEqual([id]);
-    return nativeRuntimeRejectsAudio(row, row, id, { authStore, agentDir });
+    return nativeRuntimeRejectsAudio(row, row, id, { authStore, agentDir, resolvedApiKey });
   };
   expect([blocked(backup), blocked("other")]).toEqual([true, false]);
+  const wrapped = (key: string) => sealSecretSentinel(key, { label: "model-auth:openai" });
+  expect([blocked("ref", wrapped("one")), blocked("separate", wrapped("two"))]).toEqual([
+    true,
+    false,
+  ]);
 });

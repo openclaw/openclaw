@@ -30,6 +30,10 @@ import {
   type CodexConfigReadResponse,
   type CodexGetAccountResponse,
 } from "./protocol.js";
+import {
+  matchesCodexRecordingAccount,
+  resolveCodexRecordingIdentity,
+} from "./recording-account.js";
 import { withCodexAppServerJsonClient, type CodexAppServerScopedRequest } from "./request.js";
 import { isCodexResponsesOAuthCredential } from "./responses-oauth.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
@@ -120,8 +124,8 @@ export function createCodexAppServerModelCatalog(runtime: string) {
   type Discovery = CodexModelListing & {
     models: CodexAppServerModel[];
     scope: CatalogScope;
-    chatgptAccountId?: string;
-    chatgptUserId?: string;
+    accountKey: string | null | undefined;
+    allowRecording: boolean;
     client: CodexAppServerClient;
     account: string;
     isCurrent: () => boolean;
@@ -278,9 +282,23 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             return {
               models: listed.models,
               scope,
-              chatgptUserId: settled.userId ?? undefined,
-              chatgptAccountId:
-                accountType === "chatgpt" ? settled.workspaceRouting?.chatgptAccountId : undefined,
+              accountKey:
+                accountType === "chatgpt" &&
+                settled.userId &&
+                settled.workspaceRouting?.chatgptAccountId
+                  ? sha256Hex(
+                      JSON.stringify([settled.userId, settled.workspaceRouting.chatgptAccountId]),
+                    )
+                  : accountType === "apiKey"
+                    ? undefined
+                    : null,
+              allowRecording:
+                ownsLocalProcess ||
+                matchesCodexRecordingAccount(
+                  settled,
+                  resolveCodexRecordingIdentity(client),
+                  start.homeScope === "user",
+                ),
               client,
               account,
               isCurrent: () => sameAccount && isCurrent(),
@@ -332,18 +350,8 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           runtime,
           result.scope,
           ownsLocalProcess ? authProfileId : undefined,
-          result.chatgptUserId && result.chatgptAccountId
-            ? sha256Hex(JSON.stringify([result.chatgptUserId, result.chatgptAccountId]))
-            : result.accountType === "apiKey"
-              ? undefined
-              : null,
-          ownsLocalProcess ||
-            options.start.homeScope !== "user" ||
-            Boolean(
-              result.accountType === "chatgpt" &&
-              result.chatgptUserId?.trim() &&
-              result.chatgptAccountId?.trim(),
-            ),
+          result.accountKey,
+          result.allowRecording,
         ),
         outcomes: [
           {
