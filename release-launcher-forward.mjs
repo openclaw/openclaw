@@ -79,7 +79,7 @@ function isUnreadableWindowsReleaseLink(error, launcher) {
 }
 
 /** Imports the launcher and returns true when this tree should not run itself. */
-export async function forwardToReleaseLauncher(rootUrl) {
+export async function forwardToReleaseLauncher(rootUrl, beforeProfileLaunch) {
   if (process.env[FORWARDED_ENV] === "1") {
     return false;
   }
@@ -90,11 +90,13 @@ export async function forwardToReleaseLauncher(rootUrl) {
     path.basename(path.dirname(root)) === "node_modules" &&
     process.argv.some((arg) => arg === "--profile" || arg.startsWith("--profile="))
   ) {
-    const { resolveProfileLauncher } = await import(
-      new URL("dist/cli/profile-launcher.js", rootUrl).href
-    );
-    const candidate = await resolveProfileLauncher(root, marker).catch(() => null);
+    const candidate = await import(new URL("dist/cli/profile-launcher.js", rootUrl).href)
+      .then(({ resolveProfileLauncher }) => resolveProfileLauncher(root, marker))
+      .catch(() => null);
     launcher = trustedLauncher(candidate);
+    if (launcher && (await beforeProfileLaunch?.())) {
+      return true;
+    }
   }
   launcher ??= trustedLauncher(marker);
   if (!launcher && marker) {

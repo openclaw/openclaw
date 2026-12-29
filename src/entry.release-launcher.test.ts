@@ -27,10 +27,10 @@ it("runs CLI commands before activation and follows the selected release afterwa
   const launcher = await writeLauncher(prefix);
   const slot = path.join(prefix, "openclaw");
   fs.symlinkSync(runtime, slot, "junction");
-  const run = (args = ["--version"]) =>
+  const run = (args = ["--version"], script = "dist/entry.js") =>
     runCliProcessChild({
       nodeExecutable: resolveTestNodeExecPath(),
-      nodeArgs: [path.join(runtime, "dist", "entry.js"), ...args],
+      nodeArgs: [path.join(runtime, script), ...args],
       nodeArgsPolicy: "caller",
       cwd: runtime,
       env: {
@@ -69,7 +69,7 @@ it("runs CLI commands before activation and follows the selected release afterwa
   const rescue = await run(["--profile", "rescue", "doctor", "--fix"]);
   expect(rescue.code, rescue.stderr).toBe(17);
   fs.unlinkSync(path.join(runtime, ".openclaw-launcher"));
-  const work = await run(["--profile", "work", "--version"]);
+  const work = await run(["--profile", "work", "--version"], "openclaw.mjs");
   expect(work.stdout.trim(), work.stderr).toBe("selected release --profile work --version");
   const restart = await run(["--profile", "work", "gateway", "restart", "--help"]);
   expect(restart.code, restart.stderr).toBe(0);
