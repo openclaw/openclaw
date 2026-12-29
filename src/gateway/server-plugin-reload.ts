@@ -156,6 +156,13 @@ export async function reloadGatewayPlugins(
     clients,
     broadcast,
   } = runtime;
+  const announceUpdate = () => {
+    try {
+      broadcast?.("plugins.update.changed", {}, { dropIfSlow: true });
+    } catch (notificationError) {
+      log.warn(`Could not announce plugin update status: ${formatErrorMessage(notificationError)}`);
+    }
+  };
   const previousRegistry = pluginRuntime.registry;
   const saved = new Map<
     string,
@@ -642,7 +649,7 @@ export async function reloadGatewayPlugins(
                 pluginIds: changedPluginIds,
               });
               retirementErrors.push(
-                ...pluginRuntimeGeneration.recordBuildFailures(retired.failures),
+                ...pluginRuntimeGeneration.recordBuildFailures(retired.failures, announceUpdate),
               );
             }
             await attempt(activationErrors, () =>
@@ -677,7 +684,7 @@ export async function reloadGatewayPlugins(
         recordCleanup(retired);
         activationErrors.push(
           ...retirementErrors,
-          ...pluginRuntimeGeneration.recordBuildFailures(retired.failures),
+          ...pluginRuntimeGeneration.recordBuildFailures(retired.failures, announceUpdate),
         );
         throwCollectedErrors(activationErrors, activationErrors.map(formatErrorMessage).join("; "));
         recordCleanup(await kernel.pluginMetadata.waitForRetirement());
@@ -916,9 +923,19 @@ export async function reloadGatewayPlugins(
             : undefined;
         if (waiting) {
           waiting.waitUntilIdle = new Set(saved.keys());
+          facts.phase = "drain";
         }
         if (!(error instanceof GatewayConfigReloadSupersededError)) {
           for (const [id, versions] of saved) {
+            const previous = pluginRuntimeGeneration.updates.get(id);
+            if (
+              waiting &&
+              previous?.status === "failed" &&
+              previous.installedVersion === versions.installedVersion &&
+              versions.runningVersion === versions.installedVersion
+            ) {
+              continue;
+            }
             const serving = pluginRuntime.registry.plugins.find((record) => record.id === id);
             const instance = serving && getPluginInstance(serving);
             pluginRuntimeGeneration.updates.set(id, {
@@ -937,13 +954,7 @@ export async function reloadGatewayPlugins(
             });
           }
           if (saved.size) {
-            try {
-              broadcast?.("plugins.update.changed", {}, { dropIfSlow: true });
-            } catch (notificationError) {
-              log.warn(
-                `Could not announce plugin update status: ${formatErrorMessage(notificationError)}`,
-              );
-            }
+            announceUpdate();
           }
         }
         throw new PluginRuntimeApplicationError(

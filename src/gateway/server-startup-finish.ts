@@ -515,7 +515,10 @@ export async function finishGatewayStartup(params: {
     registerGatewayLifetimeSidecars(tlsRenewal);
   }
   let appliedCustomPluginUiEnabled = isCustomPluginUiEnabled(gatewayPluginConfigAtStart);
-  function reconcileUpdates(records?: import("./config-reload.types.js").PluginInstallRecords) {
+  function reconcileUpdates(
+    records?: import("./config-reload.types.js").PluginInstallRecords,
+    outcome?: "applied" | "failed",
+  ) {
     const updates = kernel.pluginRuntimeGeneration.updates;
     let changed = false;
     for (const [id, update] of updates) {
@@ -525,8 +528,13 @@ export async function finishGatewayStartup(params: {
       if (!records) {
         update.status = "manual";
       } else if (
-        records[update.owner]?.version === update.runningVersion &&
-        update.installedVersion === update.runningVersion
+        outcome === "failed" &&
+        records[update.owner]?.version === update.installedVersion
+      ) {
+        update.status = "failed";
+      } else if (
+        outcome === "applied" &&
+        records[update.owner]?.version === update.runningVersion
       ) {
         updates.delete(id);
       } else {
@@ -546,7 +554,7 @@ export async function finishGatewayStartup(params: {
         reconcileUpdates();
       }
     },
-    onPluginInstallsApplied: reconcileUpdates,
+    onPluginInstallsSettled: reconcileUpdates,
     configRevisionProjector: gatewayRequestContext.configRevisionProjector,
     resolveGatewayContext: resolvePluginGatewayContext,
     minimalTestGateway,

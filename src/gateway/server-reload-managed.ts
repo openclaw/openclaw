@@ -303,7 +303,7 @@ export function startManagedGatewayConfigReloader(
   const configReloader = startGatewayConfigReloader({
     scheduler: params.scheduler,
     onReloadEnabledChange: params.onReloadEnabledChange,
-    onPluginInstallsApplied: params.onPluginInstallsApplied,
+    onPluginInstallsSettled: params.onPluginInstallsSettled,
     initialConfig: params.initialConfig,
     initialCompareConfig: params.initialCompareConfig,
     initialSnapshotRawHash: params.initialSnapshotRawHash,

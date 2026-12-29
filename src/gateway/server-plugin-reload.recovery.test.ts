@@ -318,8 +318,16 @@ it.each([
       });
       expect(readiness().coreReady).toBe(true);
       if (late) {
+        vi.mocked(fixture.runtime.broadcast).mockClear();
         late.resolve();
         await vi.waitFor(() => expect(pool.closed).toBe(true));
+        expect(fixture.runtime.broadcast).toHaveBeenCalledWith(
+          "plugins.update.changed",
+          {},
+          {
+            dropIfSlow: true,
+          },
+        );
         await expect(fixture.reload()).resolves.toMatchObject({
           runtime: { pluginIds: [pluginId] },
         });

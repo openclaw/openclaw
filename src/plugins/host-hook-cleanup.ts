@@ -187,6 +187,10 @@ export async function retirePluginBuilds(params: {
         } catch (error) {
           retirement.state = "failed";
           throw error;
+        } finally {
+          const notify = retirement.onSettled;
+          delete retirement.onSettled;
+          notify?.();
         }
       });
       cleanupCount++;

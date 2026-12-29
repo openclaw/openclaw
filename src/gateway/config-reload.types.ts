@@ -60,7 +60,7 @@ export type GatewayConfigReloaderOptions = {
   testDebounceMs?: number;
   onWatcherReady?: () => void;
   onReloadEnabledChange?: (enabled: boolean) => void;
-  onPluginInstallsApplied?: (records: PluginInstallRecords) => void;
+  onPluginInstallsSettled?: (records: PluginInstallRecords, outcome: "applied" | "failed") => void;
   prepareConfigCandidate?: (params: {
     runtimeConfig: OpenClawConfig;
     sourceConfig: OpenClawConfig;

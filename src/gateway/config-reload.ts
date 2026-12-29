@@ -551,7 +551,7 @@ export function startGatewayConfigReloader(
           );
           opts.onReloadEnabledChange?.(nextSettings.mode !== "off");
           if (runtimeApplied && !pluginDrainRetry && !pluginLifecycle) {
-            opts.onPluginInstallsApplied?.(nextPluginInstallRecords);
+            opts.onPluginInstallsSettled?.(nextPluginInstallRecords, "applied");
           }
           if (changedPaths.length > 0) {
             opts.onConfigCandidateCommitted?.({
@@ -729,6 +729,14 @@ export function startGatewayConfigReloader(
           deferredPluginApplication.readyIds = readyIds;
           pending = true;
         }
+      } else if (
+        !pluginLifecycle &&
+        !independent &&
+        plan.drainedPluginInstances &&
+        !isConfigReloadSuperseded(error) &&
+        source.observation.revision === initialEpoch
+      ) {
+        opts.onPluginInstallsSettled?.(nextPluginInstallRecords, "failed");
       }
       throw error;
     }

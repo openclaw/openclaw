@@ -23,10 +23,16 @@ export function createGatewayPluginRuntimeGeneration(params: {
     retirement: NonNullable<PluginHostCleanupFailure["retirement"]>;
   }>();
   return {
-    recordBuildFailures(failures: readonly PluginHostCleanupFailure[]): unknown[] {
+    recordBuildFailures(
+      failures: readonly PluginHostCleanupFailure[],
+      onSettled?: () => void,
+    ): unknown[] {
       const errors: unknown[] = [];
       for (const { pluginId, retirement, error } of failures) {
         if (retirement) {
+          if (retirement.state === "pending") {
+            retirement.onSettled = onSettled;
+          }
           blocked.add({ pluginId, retirement });
           errors.push(error);
         }
