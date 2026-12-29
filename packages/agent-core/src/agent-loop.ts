@@ -527,8 +527,8 @@ async function executeToolCalls(
     config.toolRepeatGuard === false
       ? undefined
       : await guardToolRepeatBatch(batch, toolCalls, toolRepeatState, resolveToolCallTool);
-  if (scheduling?.commitAssistant) {
-    await scheduling.commitAssistant(stopped !== undefined);
+  if (scheduling?.onRepeatDecision) {
+    await scheduling.onRepeatDecision(stopped !== undefined || batch.repeatBlocks !== undefined);
   }
   if (stopped) {
     return completeToolRepeatStopBatch(batch, stopped, toolRepeatState.recovery);

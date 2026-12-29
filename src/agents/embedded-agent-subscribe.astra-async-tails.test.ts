@@ -159,14 +159,20 @@ const syncLookup = (index: number) => ({
   id: "fc_" + index,
   call_id: "call_" + index,
 });
-it.each([true, false])(
-  "keeps the answer after a streamed repeat alongside an independent tool (terminal=%s)",
-  async (terminal) => {
+it.each(
+  [true, false].flatMap((terminal) =>
+    [true, false].flatMap((asyncRead) =>
+      [true, false].map((asyncLookup) => ({ terminal, asyncRead, asyncLookup })),
+    ),
+  ),
+)(
+  "keeps the answer after a repeat beside another tool (terminal=$terminal, async read=$asyncRead, async lookup=$asyncLookup)",
+  async ({ terminal, asyncRead, asyncLookup }) => {
     const responses: Request[] = [
       Array.from({ length: 19 }, (_, i) => syncLookup(i)),
       [
-        { ...syncLookup(19), async: true },
-        lookupCall,
+        { ...syncLookup(19), async: asyncRead },
+        { ...lookupCall, async: asyncLookup },
         finalAnswer("msg_note", "Checking the result.", "commentary"),
         finalAnswer("msg_answer", answer, null),
       ],
@@ -214,6 +220,27 @@ it.each([true, false])(
     }
     const last = agent.state.messages.findLast((m) => m.role === "assistant");
     expect(extractStoredAssistantText(last)).toBe(terminal ? answer : "Updated from the lookup.");
+    expect(last?.stopReason).toBe("stop");
+    expect(last?.content.some((block) => block.type === "toolCall")).toBe(false);
+    const source = agent.state.messages.filter(
+      (message): message is Message =>
+        message.role === "assistant" || message.role === "user" || message.role === "toolResult",
+    );
+    const replay = convertResponsesMessages(
+      model,
+      { messages: structuredClone(source) },
+      new Set(["openai"]),
+    );
+    expect(
+      replay.slice(terminal ? -6 : -7, terminal ? undefined : -1).map((item) => item.type),
+    ).toEqual([
+      "function_call",
+      "function_call",
+      "message",
+      "message",
+      "function_call_output",
+      "function_call_output",
+    ]);
   },
 );
 

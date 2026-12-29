@@ -45,7 +45,7 @@ import type {
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
 
 export type AsyncToolBatchScheduling = {
-  commitAssistant?: (blocked: boolean) => Promise<void>;
+  onRepeatDecision?: (blocked: boolean) => Promise<void> | void;
   waitForPrevious: () => Promise<void>;
   onParallelStarted: () => void;
   onTerminalLoop: () => void;
@@ -267,9 +267,12 @@ export async function streamAgentResponse(
       }
     }
   };
+  const recoveryEnabled =
+    Boolean(config.toolRepeatRecoveryAttempts) && config.toolRepeatGuard !== false;
+  let responseHasDenial = false;
   const enqueueTools = (
     message: AssistantMessage,
-    commitAssistant?: AsyncToolBatchScheduling["commitAssistant"],
+    commitAssistant?: (hasDenial: boolean) => Promise<void>,
   ) => {
     if (message.stopReason === "error" || message.stopReason === "aborted") {
       return;
@@ -302,7 +305,12 @@ export async function streamAgentResponse(
           await previousExecutions;
         }
         const batch = await executeAsyncTools(message, calls, batchSignal, emitToolEvent, {
-          commitAssistant,
+          onRepeatDecision: recoveryEnabled
+            ? (blocked) => {
+                responseHasDenial ||= blocked;
+                return commitAssistant?.(responseHasDenial);
+              }
+            : undefined,
           waitForPrevious: () => previousExecutions,
           onParallelStarted: releaseAdmission,
           onTerminalLoop,
@@ -566,27 +574,16 @@ export async function streamAgentResponse(
               }),
             ),
           );
-          const canFinish =
-            config.toolRepeatRecoveryAttempts &&
-            config.toolRepeatGuard !== false &&
-            hasFinalAnswerAfterToolCalls(finalMessage);
+          const canFinish = recoveryEnabled && hasFinalAnswerAfterToolCalls(finalMessage);
           if (
             canFinish &&
             finalMessage.content.some(
               (item) => item.type === "toolCall" && !executedIds.has(item.id),
             )
           ) {
-            const previousExecutions = executions;
             const original = finalMessage;
-            enqueueTools(original, async (blocked) => {
-              if (blocked) {
-                await previousExecutions;
-              }
-              if (
-                !blocked ||
-                executionFailure ||
-                !batches.every((batch) => batch.repeatStop || batch.terminate)
-              ) {
+            enqueueTools(original, async (hasDenial) => {
+              if (!hasDenial || executionFailure) {
                 return commitFragment(original);
               }
               const boundary =
