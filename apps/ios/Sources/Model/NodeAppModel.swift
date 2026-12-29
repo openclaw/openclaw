@@ -1618,7 +1618,7 @@ final class NodeAppModel {
     /// Upper bound for holding a wake open for queued chat sends; a slow reconnect leaves less.
     private static let backgroundWakeChatOutboxDrainTimeoutMs = 8000
     private static let preferredCameraFacingKey = "camera.preferredFacing"
-    private static let foregroundResumeHealthTimeoutSeconds = 1
+    private static let foregroundResumeHealthTimeoutSeconds = 2
 
     var cameraFlashNonce: Int = 0
     var screenRecordActive: Bool = false
