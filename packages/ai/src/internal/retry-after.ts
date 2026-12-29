@@ -485,7 +485,7 @@ function normalizeHttpRetryRecord(
           {
             ...attempt,
             details: Array.isArray(details)
-              ? details.every((value) => typeof ownDataValue(value, "@type") === "string")
+              ? details.every((entry) => typeof ownDataValue(entry, "@type") === "string")
                 ? details
                 : undefined
               : (normalizeHttpRetryRecord(details, remaining - 1) ?? details),
@@ -574,10 +574,10 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
       const delays = HTTP_DIAGNOSTIC_FIELDS.map((key) => messageDelay(record, record[key]));
       if (Array.isArray(record.details)) {
         for (const value of record.details.slice(0, MAX_GOOGLE_ERROR_DETAILS)) {
-          const decoded = timingDetails(value);
-          const detail = normalizeHttpRetryRecord(decoded, 1);
+          const decodedDetail = timingDetails(value);
+          const detail = normalizeHttpRetryRecord(decodedDetail, 1);
           delays.push(
-            detail ? messageDelay(detail, detail.message) : messageDelay(record, decoded),
+            detail ? messageDelay(detail, detail.message) : messageDelay(record, decodedDetail),
           );
         }
       }
