@@ -26,6 +26,14 @@ export type SubagentSessionCompletion = {
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
 
+export function isIndependentSessionOwnedByAnotherRun(
+  entry: Pick<SessionEntry, "createdIndependently" | "lifecycleRunId" | "lastRunId"> | undefined,
+  runId: string,
+): boolean {
+  const owner = entry?.lifecycleRunId ?? entry?.lastRunId;
+  return entry?.createdIndependently === true && owner !== undefined && owner !== runId;
+}
+
 function terminalSessionTimestamp(sessionEntry: SessionEntry | undefined): number | undefined {
   return asFiniteNumber(sessionEntry?.endedAt) ?? asFiniteNumber(sessionEntry?.updatedAt);
 }
@@ -114,6 +122,7 @@ export function resolveCompletionFromSessionEntry(
 }
 
 export async function resolveSubagentSessionCompletion(params: {
+  runId: string;
   childSessionKey: string;
   childAgentId?: string;
   fallbackEndedAt: number;
@@ -122,9 +131,11 @@ export async function resolveSubagentSessionCompletion(params: {
   assertCurrent?: () => void;
 }): Promise<SubagentSessionCompletion | null> {
   return withSubagentSessionEntry(params, (entry) =>
-    resolveCompletionFromSessionEntry(entry, params.fallbackEndedAt, {
-      notBeforeMs: params.notBeforeMs,
-    }),
+    isIndependentSessionOwnedByAnotherRun(entry, params.runId)
+      ? null
+      : resolveCompletionFromSessionEntry(entry, params.fallbackEndedAt, {
+          notBeforeMs: params.notBeforeMs,
+        }),
   );
 }
 
@@ -163,6 +174,7 @@ export async function withSubagentSessionEntry<T>(
 }
 
 export async function resolveSubagentSessionStartedAt(params: {
+  runId: string;
   childSessionKey: string;
   childAgentId?: string;
   notBeforeMs?: number;
@@ -170,6 +182,7 @@ export async function resolveSubagentSessionStartedAt(params: {
   assertCurrent?: () => void;
 }): Promise<number | undefined> {
   return withSubagentSessionEntry(params, (entry) =>
+    !isIndependentSessionOwnedByAnotherRun(entry, params.runId) &&
     isFreshForRun(entry, params.notBeforeMs)
       ? freshSessionStartedAt(entry, params.notBeforeMs)
       : undefined,

@@ -17,6 +17,7 @@ import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import { resolveSubagentChildSessionOwner } from "./subagent-child-session-owner.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { isIndependentSessionOwnedByAnotherRun } from "./subagent-session-reconciliation.js";
 
 export type SubagentKillSession = {
   agentId: string;
@@ -213,6 +214,7 @@ export async function prepareSubagentKillSession(
 }
 
 export async function persistSubagentAbortedLastRun(params: {
+  runId: string;
   childSessionKey: string;
   session: Pick<SubagentKillSession, "storePath" | "entry">;
   abortedLastRun: boolean;
@@ -246,6 +248,7 @@ export async function persistSubagentAbortedLastRun(params: {
           current &&
           current.sessionId === sessionId &&
           current.lifecycleRevision === lifecycleRevision &&
+          !isIndependentSessionOwnedByAnotherRun(current, params.runId) &&
           params.isCurrent?.(current) !== false;
         if (changed && current.abortedLastRun === params.abortedLastRun) {
           assertCommitAllowed();

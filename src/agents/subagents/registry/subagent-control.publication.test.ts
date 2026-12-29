@@ -292,6 +292,7 @@ it("does not refresh session metadata when an owned abort marker is already pers
   const before = read();
   expect(before?.abortedLastRun).toBe(true);
   const marker = {
+    runId: "root-run",
     childSessionKey: rootKey,
     session: { storePath, entry: before },
     abortedLastRun: true,

@@ -9,7 +9,16 @@ import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gatew
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 
 export async function prepareReplySubagentContinuation(
-  turn: AgentTurnParams,
+  turn: Pick<
+    AgentTurnParams,
+    | "followupRun"
+    | "getActiveSessionEntry"
+    | "opts"
+    | "replyOperation"
+    | "resumedCollector"
+    | "sessionCtx"
+    | "sessionKey"
+  >,
   runId: string,
   cfg: OpenClawConfig,
   admission: PreparedAgentRunAdmission,

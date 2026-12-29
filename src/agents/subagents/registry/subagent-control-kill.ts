@@ -840,6 +840,7 @@ export async function killSubagentRunAdmin(
         resolved
       ) {
         await persistSubagentAbortedLastRun({
+          runId: stopped.entry.runId,
           childSessionKey: targetSessionKey,
           session: resolved,
           abortedLastRun: false,

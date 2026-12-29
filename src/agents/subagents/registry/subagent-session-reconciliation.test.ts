@@ -25,17 +25,19 @@ const terminalSession: SessionEntry = {
 
 async function expectCompletion(target: Parameters<typeof loadEntry>[0], sessionId: string) {
   expect((await loadEntry(target))?.sessionId).toBe(sessionId);
-  expect(await readCompletion({ ...target, fallbackEndedAt: 3_000 })).toMatchObject({
+  const read = { ...target, runId: "child-run" };
+  expect(await readCompletion({ ...read, fallbackEndedAt: 3_000 })).toMatchObject({
     endedAt: 2_000,
     outcome: { status: "ok" },
   });
-  expect(await readStartedAt(target)).toBe(1_000);
+  expect(await readStartedAt(read)).toBe(1_000);
 }
 
 async function completionFor(childKey: string, storedKey: string, entry = terminalSession) {
   return withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     replaceSessionEntrySync({ sessionKey: storedKey, env: state.env }, entry);
     return readCompletion({
+      runId: "child-run",
       childSessionKey: childKey,
       fallbackEndedAt: 3_000,
       notBeforeMs: 0,
@@ -151,3 +153,26 @@ it.each(["main", "worker"])(
     });
   },
 );
+
+it("does not read a newer run of an independent session as an earlier run's result", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const childSessionKey = "agent:main:dashboard:independent";
+    replaceSessionEntrySync(
+      { agentId: "main", sessionKey: childSessionKey },
+      {
+        ...terminalSession,
+        createdVia: "spawn",
+        createdIndependently: true,
+        lastRunId: "newer-follow-up",
+      },
+    );
+    const read = (runId: string) => {
+      const target = { runId, childSessionKey, cfg: {}, notBeforeMs: 500 };
+      return Promise.all([
+        readCompletion({ ...target, fallbackEndedAt: 3_000 }),
+        readStartedAt(target),
+      ]);
+    };
+    expect(await read("earlier-follow-up")).toEqual([null, undefined]);
+    expect(await read("newer-follow-up")).toMatchObject([{ outcome: { status: "ok" } }, 1_000]);
+  }));

@@ -252,6 +252,7 @@ export abstract class SubagentWaitManager {
       const observedStartedAt =
         asFiniteNumber(wait.startedAt) ??
         (await this.options.resolveSubagentSessionStartedAt({
+          runId,
           childSessionKey: entry.childSessionKey,
           childAgentId: entry.childAgentId,
           notBeforeMs: entry.execution.startedAt ?? entry.createdAt,
@@ -292,6 +293,7 @@ export abstract class SubagentWaitManager {
             ? hardDeadlineMs
             : undefined;
         const completion = await this.options.resolveSubagentSessionCompletion({
+          runId,
           childSessionKey: entry.childSessionKey,
           childAgentId: entry.childAgentId,
           fallbackEndedAt:

@@ -12,6 +12,8 @@ import { subagentRuns } from "../agents/subagents/registry/subagent-registry-mem
 import { prepareReplySubagentContinuation } from "../auto-reply/reply/agent-runner-subagent.js";
 import { createTestFollowupRun } from "../auto-reply/reply/agent-runner.test-fixtures.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
+import { createReplyActorFixture } from "../auto-reply/reply/reply-actor.test-support.js";
+import { createReplyInputAdmission } from "../auto-reply/reply/reply-input-admission.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -21,6 +23,7 @@ import {
 } from "../auto-reply/reply/session-event-target.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import {
   loadExactSessionEntry,
   readLatestSessionTranscriptReport,
@@ -42,6 +45,10 @@ import {
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -54,7 +61,9 @@ import {
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import * as runErrors from "../sessions/session-run-error.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   readAgentDatabaseAdmissionRefusal,
@@ -66,6 +75,7 @@ import { readUserProfileIdentity } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { registerChatAbortController } from "./chat-abort.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
 import { recoveryFixture } from "./operator-run-recovery.test-support.js";
@@ -286,7 +296,7 @@ it.each(["interrupted", "earlier"] as const)(
             sessionCtx: ctx,
             sessionKey: worker.sessionKey,
             getActiveSessionEntry: () => loadExactSessionEntry(worker)?.entry,
-          } as Parameters<typeof prepareReplySubagentContinuation>[0],
+          },
           "resumed-run",
           cfg,
           prepareAgentRunAdmission({
@@ -315,6 +325,91 @@ it.each(["interrupted", "earlier"] as const)(
       }
     }),
 );
+
+it("saves the sender's access when an approved opening message is committed by its recorder", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const registry = createEmptyPluginRegistry();
+    registry.typedHooks.push({
+      pluginId: "policy-gate",
+      hookName: "before_agent_run",
+      handler: async () => ({ outcome: "pass" }),
+      source: "test",
+    });
+    initializeGlobalHookRunner(registry);
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:opening",
+      sessionId: "opening",
+      storePath: resolveDefaultSessionStorePath("main"),
+    };
+    const { sourceAuthority } = await recoveryFixture(
+      stateDir,
+      ensureGatewayOwnerProfile(null).id,
+      { config: cfg },
+    );
+    const entry = {
+      sessionId: target.sessionId,
+      updatedAt: Date.now(),
+      createdVia: "spawn" as const,
+      createdIndependently: true as const,
+    };
+    replaceSessionEntrySync(target, entry);
+    const runId = "opening-run";
+    const recorder = createUserTurnTranscriptRecorder({
+      input: {
+        text: "Do the work",
+        idempotencyKey: `${runId}:user`,
+        provenance: { kind: "inter_session", sourceTool: "sessions_create" },
+      },
+      target: { ...target, sessionEntry: entry },
+    });
+    await recorder.stageApproved!({ runId, assertCurrent() {} });
+    await using actor = createReplyActorFixture({
+      ...target,
+      getSessionId: () => target.sessionId,
+    });
+    const { operation } = await actor.bind();
+    const rpc = registerChatAbortController({
+      ...target,
+      runId,
+      kind: "chat-send",
+      timeoutMs: 30_000,
+      target: captureSessionTarget({
+        ...target,
+        storeScope: target.storePath,
+        physicalStorePath: target.storePath,
+        incarnation: target.sessionId,
+      }),
+    });
+    try {
+      const followupRun = createTestFollowupRun({
+        ...target,
+        config: cfg,
+        inputProvenance: { kind: "inter_session", sourceTool: "sessions_create" },
+      });
+      followupRun.controllerInput = rpc.entry!.input;
+      followupRun.operatorAuthority = sourceAuthority;
+      followupRun.originatingChannel = "webchat";
+      await createReplyInputAdmission({
+        ...target,
+        followupRun,
+        replyOperation: operation,
+        runId,
+        setEntry() {},
+      }).admitUserTurn(recorder);
+      expect(recorder.hasPersisted()).toBe(false);
+      await recorder.persistApproved();
+      expect(loadExactSessionEntry(target)?.entry).toMatchObject({
+        lifecycleRunId: runId,
+        resumeAfterRestart: { sourceRunId: runId, admittedSource: { kind: "gateway" } },
+      });
+    } finally {
+      rpc.cleanup();
+      resetGlobalHookRunner();
+    }
+  }));
 
 it("recovers an interrupted run after one transient discovery worker exit", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {

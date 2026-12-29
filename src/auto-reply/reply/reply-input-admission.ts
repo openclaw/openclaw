@@ -117,7 +117,9 @@ export function createReplyInputAdmission(params: {
         (input?.protocolRunId &&
           getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind ===
             "chat-send" &&
-          (!provenance || provenance.kind === "external_user")) ||
+          (!provenance ||
+            provenance.kind === "external_user" ||
+            (provenance.kind === "inter_session" && entry.createdIndependently))) ||
         (followupRun.run.internalEventExecution &&
           provenance?.kind === "internal_system" &&
           provenance.sourceTool === "restart")

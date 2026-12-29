@@ -123,7 +123,7 @@ function persistRequesterRecovery(
   const entry = selected?.entry;
   if (
     entry?.sessionId !== scope.sessionId ||
-    entry.activeWriterRunId !== runId ||
+    (entry.activeWriterRunId !== runId && entry.lifecycleRunId !== runId) ||
     entry.lastRunId === runId ||
     restartResumeSkipReason(scope.sessionKey, entry)
   ) {

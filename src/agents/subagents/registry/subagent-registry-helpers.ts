@@ -33,7 +33,10 @@ import {
   getSubagentSessionStartedAt,
   resolveSubagentSessionStatus,
 } from "./subagent-session-metrics.js";
-import { resolveCompletionFromSessionEntry } from "./subagent-session-reconciliation.js";
+import {
+  isIndependentSessionOwnedByAnotherRun,
+  resolveCompletionFromSessionEntry,
+} from "./subagent-session-reconciliation.js";
 
 export const PROVISIONAL_KILL_RECONCILIATION_MS = 5 * 60_000;
 export const GATEWAY_ADMISSION_RETRY_DELAY_MS = 1_000;
@@ -132,11 +135,7 @@ export async function persistSubagentSessionTiming(
     : undefined;
   const update = (sessionEntry: InternalSessionEntry) => {
     const settled = options?.settledQueuedCancellation;
-    if (
-      sessionEntry.createdIndependently &&
-      sessionEntry.lifecycleRunId &&
-      sessionEntry.lifecycleRunId !== entry.runId
-    ) {
+    if (isIndependentSessionOwnedByAnotherRun(sessionEntry, entry.runId)) {
       return null;
     }
     if (

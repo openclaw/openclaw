@@ -8,6 +8,7 @@ import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { RUNTIME_EVENT_USER_PROMPT } from "../agents/internal-runtime-context.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { loadSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
+import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import {
   captureSessionEventTarget,
@@ -753,11 +754,21 @@ it("lets the trusted agent create and message workers as the owner however its t
   expect(refusal).not.toHaveProperty("sessionKey");
 }, 60_000);
 
-it.for(["opening", "followup"] as const)(
+it.for(["opening", "approved opening", "followup", "approved followup"] as const)(
   "saves the sender's access for a crash while an independent session works (%s)",
   async (kind, { signal }) => {
-    const marker = `PROVENANCE_SOURCE_crash_access_${kind}`;
-    const sender = `agent:main:dashboard:crash-access-${kind}`;
+    const slug = kind.replace(" ", "-");
+    const marker = `PROVENANCE_SOURCE_crash_access_${slug}`;
+    const sender = `agent:main:dashboard:crash-access-${slug}`;
+    const followup = kind.endsWith("followup");
+    const hookRunner = getGlobalHookRunner()!;
+    const hasHooks = hookRunner.hasHooks.bind(hookRunner);
+    using _ = vi
+      .spyOn(hookRunner, "hasHooks")
+      .mockImplementation(
+        (name, ...rest) =>
+          (kind.startsWith("approved") && name === "before_agent_run") || hasHooks(name, ...rest),
+      );
     const work = `${marker}_WORK`;
     const created = Promise.withResolvers<string>();
     const checked = Promise.withResolvers<ReturnType<typeof loadSessionEntry>>();
@@ -773,12 +784,12 @@ it.for(["opening", "followup"] as const)(
       }
       if (!requested) {
         requested = true;
-        const args = kind === "opening" ? { message: work } : { label: marker };
+        const args = followup ? { label: marker } : { message: work };
         return { tool: { name: "sessions_create", args } };
       }
       if (typeof result?.sessionKey === "string") {
         created.resolve(result.sessionKey);
-        if (kind === "followup" && !sent) {
+        if (followup && !sent) {
           sent = true;
           await updateSessionEntry({ agentId: "main", sessionKey: result.sessionKey }, () => ({
             permissionMode: "full",
@@ -795,17 +806,15 @@ it.for(["opening", "followup"] as const)(
     });
     await start(sender, `${marker}_START`, signal);
     const running = await checked.promise;
-    // A new session keeps its creator's limit in its own settings.
     expect(running).toMatchObject({
       createdIndependently: true,
-      permissionMode: kind === "opening" ? "guarded" : "full",
+      permissionMode: followup ? "full" : "guarded",
     });
     expect(running?.resumeAfterRestart).toMatchObject({
       sourceRunId: running?.lifecycleRunId,
       admittedSource: {
         kind: "gateway",
-        // The follow-up reaches a wider session, so its sender's limit is saved with it.
-        ...(kind === "followup" ? { permissionCeiling: "guarded" } : {}),
+        ...(followup ? { permissionCeiling: "guarded" } : {}),
       },
     });
     await expectProofIdle();

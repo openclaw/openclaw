@@ -353,44 +353,76 @@ it("rolls transcript promotion and custody consumption back together", async () 
 });
 
 it.each([
-  ["announce:requester-settle:child-result", "subagent_settle"],
-  ["follow-up", "sessions_send"],
-])(
-  "commits %s recovery with the transcript before lifecycle publication",
-  async (runId, sourceTool) => {
-    const recoverySource = {
+  ["announce:requester-settle:child-result", "subagent_settle", "writer"],
+  ["follow-up", "sessions_send", "writer"],
+  ["cli-follow-up", "sessions_send", "lifecycle"],
+  ["opening", "sessions_create", "writer"],
+] as const)("commits %s recovery with the transcript", async (runId, sourceTool, owner) => {
+  const recoverySource = {
+    kind: "channel-owner",
+    sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
+  } as const;
+  await upsertSessionEntryCore(scope(), {
+    sessionId,
+    updatedAt: 1,
+    ...(owner === "writer"
+      ? { activeWriterRunId: runId }
+      : { activeWriterRunId: "finished-run", lifecycleRunId: runId }),
+  });
+  const receipt = await stage(runId, {
+    message: {
+      ...message(runId, "Helper result"),
+      provenance: { kind: "inter_session", sourceTool },
+    },
+    recoverySource,
+    trackCompletion: true,
+  });
+  const readEntry = () => loadExactSessionEntry(scope())?.entry;
+  const before = readEntry();
+  expect(before?.resumeAfterRestart).toBeUndefined();
+
+  custodyFault.enable();
+  await expect(promote(receipt)).rejects.toThrow("consume failed");
+  expect(readEntry()).toEqual(before);
+  expect((await readPending(receipt.inputId))?.state).toBe("queued");
+
+  custodyFault.disable();
+  expect(await promote(receipt)).toMatchObject(appendResult(receipt.inputId));
+  await closeOpenClawAgentDatabasesAsync();
+  expect(readEntry()).toMatchObject({
+    lifecycleRunId: runId,
+    resumeAfterRestart: { sourceRunId: runId, admittedSource: recoverySource },
+  });
+  expect(await submitted(`${runId}:user`)).toEqual(receipt.message);
+});
+
+it("replaces a late commit of the previous run with the newer writer's own recovery", async () => {
+  await upsertSessionEntryCore(scope(), {
+    sessionId,
+    updatedAt: 1,
+    lifecycleRunId: "previous",
+    activeWriterRunId: "newer",
+  });
+  const sourceFor = (senderId: string) =>
+    ({
       kind: "channel-owner",
-      sender: { channelId: "telegram", accountId: "test", senderId: "1001" },
-    } as const;
-    await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1, activeWriterRunId: runId });
+      sender: { channelId: "telegram", accountId: "test", senderId },
+    }) as const;
+  for (const runId of ["previous", "newer"]) {
     const receipt = await stage(runId, {
       message: {
-        ...message(runId, "Helper result"),
-        provenance: { kind: "inter_session", sourceTool },
+        ...message(runId, "Do the work"),
+        provenance: { kind: "inter_session", sourceTool: "sessions_send" },
       },
-      recoverySource,
-      trackCompletion: true,
+      recoverySource: sourceFor(runId),
     });
-    const readEntry = () => loadExactSessionEntry(scope())?.entry;
-    const before = readEntry();
-    expect(before?.lifecycleRunId).toBeUndefined();
-    expect(before?.resumeAfterRestart).toBeUndefined();
-
-    custodyFault.enable();
-    await expect(promote(receipt)).rejects.toThrow("consume failed");
-    expect(readEntry()).toEqual(before);
-    expect((await readPending(receipt.inputId))?.state).toBe("queued");
-
-    custodyFault.disable();
-    expect(await promote(receipt)).toMatchObject(appendResult(receipt.inputId));
-    await closeOpenClawAgentDatabasesAsync();
-    expect(readEntry()).toMatchObject({
-      lifecycleRunId: runId,
-      resumeAfterRestart: { sourceRunId: runId, admittedSource: recoverySource },
-    });
-    expect(await submitted(`${runId}:user`)).toEqual(receipt.message);
-  },
-);
+    await promote(receipt);
+  }
+  expect(loadExactSessionEntry(scope())?.entry).toMatchObject({
+    lifecycleRunId: "newer",
+    resumeAfterRestart: { sourceRunId: "newer", admittedSource: sourceFor("newer") },
+  });
+});
 
 it("lets a channel redelivery reopen its own cancelled attempt under a fresh run", async () => {
   const acceptedMessage: PersistedUserTurnMessage = {
