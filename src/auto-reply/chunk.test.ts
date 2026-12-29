@@ -219,6 +219,11 @@ describe("chunkMarkdownText", () => {
       ["- Run:\n", "> ```md\n> Example:\n>     ```\n> ```", "> ```md\n> Done\n> ```\n- Done"],
     ],
     [
+      "a quote in a list with a carriage return after a fence marker in its code",
+      "- Run:\n\n  > ```md\n  > Example:\n  > \t```\r  > Done\n  > ```\n- Done",
+      ["- Run:\n", "> ```md\n> Example:\n>     ```\n> ```", "> ```md\n> Done\n> ```\n- Done"],
+    ],
+    [
       "a list item with a tab before a fence marker in its code",
       "10. Run:\n\n    ```md\n    Example:\n    \t```\n    Done, then go\n    ```\n11. Done",
       ["10. Run:\n", "```md\nExample:\n\t```\n```", "```md\nDone, then go\n```\n\n11. Done"],

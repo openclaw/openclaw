@@ -38,7 +38,7 @@ const TAB_BEFORE_CLOSING_LINE_RE = /^ *\t[ \t]*(?=(?:`{3,}|~{3,})[ \t]*(?:\r?\n|
 const INDENTED_OR_NESTED_FENCE_RE =
   /^(?:[ \t>]|[-+*](?=[ \t])|\d{1,9}[.)](?=[ \t]))+(?:`{3,}[^`\n]*$|~{3})/m;
 const JOINS_PRECEDING_PARAGRAPH_RE =
-  /^((?: {0,3}> ?)*) {0,3}(?:(?!1[.)])\d+[.)](?=\s|$)|[-=]+\s*$)/;
+  /^((?: {0,3}>(?: {0,4}>)* ?)?) {0,3}(?:(?!1[.)])\d+[.)](?=\s|$)|[-=]+\s*$)/;
 
 export function findMarkdownSplitSpans(source: string): MarkdownSplitSpans {
   const markdown = replaceLeadingByteOrderMark(source);
