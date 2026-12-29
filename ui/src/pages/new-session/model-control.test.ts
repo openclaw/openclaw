@@ -1293,13 +1293,13 @@ function setupRecovered(
 
 it("shows the recovered effort slider over a startup fallback roster", async () => {
   const { control, changed, slider } = setupRecovered({ thinkingLevel: "high" });
-  await waitForFast(() => expect(slider()).toBe("default,low,medium,high,ultra"));
+  await waitForFast(() => expect(slider()).toBe("default,low,medium,high,xhigh,ultra"));
   expect(control.thinkingLevel).toBe("high");
   expect(changed).not.toHaveBeenCalled();
 });
 
 it.each([
-  { roster: "a placeholder roster", agent: startupRoster, stops: "low,medium,high,ultra" },
+  { roster: "a placeholder roster", agent: startupRoster, stops: "low,medium,high,xhigh,ultra" },
   {
     roster: "an inherited roster of another runtime",
     agent: { ...startupRoster, agentRuntime: { id: "codex", source: "implicit" as const } },
@@ -1308,7 +1308,7 @@ it.each([
   {
     roster: "a roster sharing only placeholders and Ultra",
     agent: { ...startupRoster, thinkingLevels: placeholderLevels(["off"]) },
-    stops: "default,ultra",
+    stops: "low,medium,high,xhigh,ultra",
   },
 ])("keeps every level offered over $roster through the next load", async ({ agent, stops }) => {
   const offCatalog = {
@@ -1352,9 +1352,23 @@ it("leaves the slider of a different concrete runtime unchanged", async () => {
   await waitForFast(() => expect(slider()).toBe("low,medium,high,xhigh,ultra"));
 });
 
-it("repairs a saved effort the roster rejects and does not offer it", async () => {
+it("keeps a saved Extra high that the recovered catalog offers", async () => {
   const { control, changed, slider } = setupRecovered({ thinkingLevel: "xhigh" });
-  await waitForFast(() => expect(slider()).toBe("low,medium,high,ultra"));
+  await waitForFast(() => expect(slider()).toBe("default,low,medium,high,xhigh,ultra"));
+  expect(control.thinkingLevel).toBe("xhigh");
+  expect(changed).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: "a level the recovered catalog omits", saved: "off", offered: recoveredSol },
+  {
+    name: "any level when the catalog has none",
+    saved: "high",
+    offered: { ...recoveredSol, thinkingLevels: [] },
+  },
+])("clears $name", async ({ saved, offered }) => {
+  const { control, changed } = setupRecovered({ thinkingLevel: saved }, [offered]);
+  await waitForFast(() => expect(changed).toHaveBeenCalled());
   expect(control.thinkingLevel).toBe("");
   expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ thinkingLevel: "" }));
 });
@@ -1375,7 +1389,7 @@ it("repairs a saved model that the catalog omits", async () => {
 
 it.each([
   { recoverEffortLevels: false, expected: ["off", "minimal", "low", "medium", "high", "ultra"] },
-  { recoverEffortLevels: true, expected: ["low", "medium", "high", "ultra"] },
+  { recoverEffortLevels: true, expected: ["low", "medium", "high", "xhigh", "ultra"] },
 ])("recovers effort levels only when the caller asks %j", ({ recoverEffortLevels, expected }) => {
   const { thinkingDefaults } = modelTarget.resolveDraftModelControls({
     model: "",
@@ -1500,8 +1514,34 @@ it("saves Effort after a complete catalog dropped the remembered model", async (
   await waitForFast(() => expect(state.request).toHaveBeenCalledTimes(2));
   await control.metadataRead;
   expect(control.thinkingLevel).toBe("");
-  (control as unknown as { selectThinkingLevel: (value: string) => void }).selectThinkingLevel(
-    "low",
-  );
+  const props = control.renderProps({
+    context: state.context,
+    agent,
+    agentId: "main",
+    sending: false,
+  });
+  props.onThinkingSelect?.("low", props.sessionKey);
   expect(stored).toMatchObject({ model: "", thinkingLevel: "low" });
+});
+
+it("drops the runtime with the remembered model before a failed refresh", async () => {
+  const state = contextWith([{ provider: "example", id: "default", name: "Default" }]);
+  state.context.config.current.newSessionModelDefaults = "last-used";
+  const models = [{ provider: "example", id: "default", name: "Default" }];
+  state.request.mockResolvedValueOnce({ models });
+  state.request.mockRejectedValue(new Error("refresh failed"));
+  const stored: Record<string, unknown> = { model: "remembered/model", agentRuntime: "openclaw" };
+  const control = managed.make(
+    () => undefined,
+    (patch) => Object.assign(stored, patch),
+  );
+  const agent = { id: "main", model: { primary: "example/default" } };
+  control.load(state.context, "main", true, { agent, preference: { ...stored } });
+  await waitForFast(() => expect(stored.model).toBe(""));
+  state.emitCatalogChanged();
+  await waitForFast(() => expect(state.request).toHaveBeenCalledTimes(2));
+  await control.metadataRead?.catch(() => undefined);
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  expect(control.modelForSubmission()).toBe("");
+  expect(control.agentRuntime).toBeUndefined();
 });

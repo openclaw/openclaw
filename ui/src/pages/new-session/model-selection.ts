@@ -301,6 +301,7 @@ export abstract class NewSessionModelSelection {
       return false;
     }
     const selection = reconcileDraftModelSelection({
+      recoverEffortLevels: true,
       model:
         options.linkedModel ??
         restoreSavedModelRef(preference.model?.trim() ?? "", options.catalog),
@@ -329,6 +330,7 @@ export abstract class NewSessionModelSelection {
     catalogReady: boolean,
   ) {
     const selection = reconcileDraftModelSelection({
+      recoverEffortLevels: true,
       model,
       agentRuntime,
       thinkingLevel: this.thinkingLevel,

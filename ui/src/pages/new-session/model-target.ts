@@ -131,31 +131,14 @@ export function resolveDraftModelControls(params: {
     params.recoverEffortLevels && entry?.reasoning !== false
       ? resolveThinkingDisplayProfile(...thinkingArgs)
       : submissionProfile;
-  const submittable = model
-    ? undefined
-    : submissionProfile?.thinkingLevels?.map((level) => normalizeThinkingOptionValue(level.id));
-  const recoveredLevels = recovered?.thinkingLevels?.filter(
-    (level) => !submittable || submittable.includes(normalizeThinkingOptionValue(level.id)),
-  );
-  const saved = selection.thinkingLevel
-    ? normalizeThinkingOptionValue(selection.thinkingLevel)
-    : undefined;
-  const useSubmission =
-    recoveredLevels?.length === 0 ||
-    Boolean(
-      saved &&
-      recoveredLevels?.every(
-        (level) => level.fallback || normalizeThinkingOptionValue(level.id) !== saved,
-      ),
-    );
-  const thinkingProfile = useSubmission ? submissionProfile : recovered;
+  const thinkingProfile = recovered;
   const thinkingSession = resolveDraftThinkingTarget(selectedTarget, undefined, selection);
   const thinkingDefaults = {
     modelProvider: defaultTarget?.provider ?? null,
     model: defaultTarget?.model ?? null,
     contextTokens: policy?.restricted ? null : (defaults?.contextTokens ?? null),
     agentRuntime: thinkingProfile?.agentRuntime,
-    thinkingLevels: useSubmission ? submissionProfile?.thinkingLevels : recoveredLevels,
+    thinkingLevels: thinkingProfile?.thinkingLevels,
     thinkingDefault: thinkingProfile?.thinkingDefault,
   };
   const offersReset = (profile: typeof thinkingDefaults) =>
@@ -167,7 +150,6 @@ export function resolveDraftModelControls(params: {
       sessionsResult: null,
     }).options.some((option) => !option.value);
   const keepThinkingReset =
-    !useSubmission &&
     !offersReset(thinkingDefaults) &&
     offersReset({
       ...thinkingDefaults,
@@ -368,6 +350,7 @@ export function reconcileDraftModelSelection(params: {
   thinkingLevel: string;
   fastMode?: FastMode;
   modelSwitch?: boolean;
+  recoverEffortLevels?: boolean;
   agent?: GatewayAgentRow;
   defaults?: SessionsListResult["defaults"];
   catalog: ModelCatalogEntry[];
@@ -427,7 +410,10 @@ export function reconcileDraftModelSelection(params: {
   if (!params.thinkingLevel) {
     return { ...selection, thinkingLevel: "", repaired };
   }
-  const thinkingProfile = resolveThinkingProfileForSession(
+  const resolveProfile = params.recoverEffortLevels
+    ? resolveThinkingDisplayProfile
+    : resolveThinkingProfileForSession;
+  const thinkingProfile = resolveProfile(
     resolveDraftThinkingTarget(selectedTarget ?? defaultTarget, selected ? undefined : agent, {
       agentRuntime: params.agentRuntime,
     }),

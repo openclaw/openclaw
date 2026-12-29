@@ -141,6 +141,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
             this.initialModelPending = false;
             if (!this.draftAccount && result.modelSelectionPolicy?.restricted && this.selected) {
               const selection = reconcileDraftModelSelection({
+                recoverEffortLevels: true,
                 model: this.selected,
                 agentRuntime: this.agentRuntime,
                 thinkingLevel: this.thinkingLevel,
@@ -551,6 +552,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.pendingPreference = {
         ...this.pendingPreference,
         model: this.selected ? this.pendingPreference.model : undefined,
+        agentRuntime: this.selected ? this.pendingPreference.agentRuntime : undefined,
         thinkingLevel: this.thinkingLevel || undefined,
       };
     }
