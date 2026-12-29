@@ -920,15 +920,26 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await vi.advanceTimersByTimeAsync(ms % 4_000);
   }
 
+  const builtInHistory = { timeoutMs: 30_000, defaultTimeout: true } as const;
   it.each([
-    { watchdog: 40_000, rpc: 30_000, responsive: true },
-    { watchdog: 40_000, rpc: 30_000, responsive: false },
-    { watchdog: 90_000, rpc: 30_000, responsive: true },
-    { watchdog: 10_000, rpc: 5_000, responsive: true },
-    { watchdog: 500, rpc: 250, responsive: true },
-  ])(
-    "checks history within its $watchdog ms first-reply window (responsive=$responsive)",
-    async ({ watchdog, rpc, responsive }) => {
+    [40_000, { timeoutMs: 30_000 }, 40_000, "healthy"],
+    [40_000, { timeoutMs: 30_000 }, 40_000, "one-way"],
+    [90_000, { timeoutMs: 30_000 }, 90_000, "healthy"],
+    [10_000, { timeoutMs: 5_000 }, 10_000, "healthy"],
+    [500, { timeoutMs: 250 }, 500, "healthy"],
+    [undefined, builtInHistory, 60_000, "healthy"],
+    [30_000, builtInHistory, 30_000, "healthy"],
+    [10_000, builtInHistory, 10_000, "healthy"],
+    [10_000, builtInHistory, 10_000, "one-way"],
+    [10_000, { timeoutMs: 30_000 }, 30_000, "healthy"],
+    [10_000, { timeoutMs: 30_000 }, 30_000, "one-way"],
+    [10_000, { timeoutMs: 0 }, 10_000, "unsent"],
+    [10_000, { timeoutMs: null }, 10_000, "unbounded"],
+    [10_000, { ...builtInHistory, background: true }, 10_000, "background"],
+    [10_000, builtInHistory, 10_000, "nonhistory"],
+  ] as const)(
+    "first reply %s, request %j: at %i ms the connection is %s",
+    async (watchdog, options, deadline, outcome) => {
       onTestFinished(
         bindUiTimeouts((key) => (key === "ui.gateway.first-reply" ? watchdog : undefined)),
       );
@@ -942,10 +953,11 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
         gatewaySuccessFrame(JSON.parse(ws.sent.at(-1)!).id, { runId, status: "started" }),
       );
       await send;
-      const history = client
-        .request("chat.history", { sessionKey }, { timeoutMs: rpc })
-        .catch((error: unknown) => error);
-      const beforeProbe = Math.max(0, watchdog - 15_000);
+      const method = outcome === "nonhistory" ? "sessions.list" : "chat.history";
+      const failed = vi.fn();
+      void client.request(method, { sessionKey }, options).catch(failed);
+      const rpc = options.timeoutMs;
+      const beforeProbe = Math.max(0, deadline - 15_000);
       if (beforeProbe > 0) {
         await advanceWithTicks(ws, beforeProbe - 1);
         expect(probes(ws)).toHaveLength(0);
@@ -953,19 +965,39 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       } else {
         await vi.advanceTimersByTimeAsync(0);
       }
-      expect(probes(ws).map((p) => p.method)).toEqual(["health.ping"]);
-      await advanceWithTicks(ws, watchdog - beforeProbe - 1);
-      expect(await history).toMatchObject({ code: "CLIENT_TIMEOUT" });
+      const shouldProbe = outcome === "healthy" || outcome === "one-way";
+      const sentProbes = probes(ws);
+      expect.soft(sentProbes.map((p) => p.method)).toEqual(shouldProbe ? ["health.ping"] : []);
+      await advanceWithTicks(ws, deadline - beforeProbe - 1);
+      const rpcTimeout = expect.objectContaining({
+        code: "CLIENT_TIMEOUT",
+        requestSent: outcome !== "unsent",
+        timeoutMs: rpc,
+      });
+      if (rpc !== null && rpc < deadline) {
+        expect(failed).toHaveBeenCalledWith(rpcTimeout);
+      } else {
+        expect(failed).not.toHaveBeenCalled();
+      }
       expect(ws.lastClose).toBeNull();
-      if (responsive) {
-        ws.emitMessage(gatewaySuccessFrame(probes(ws)[0]!.id, {}));
+      if (outcome === "healthy" && sentProbes[0]) {
+        ws.emitMessage(gatewaySuccessFrame(sentProbes[0].id, {}));
       }
       await vi.advanceTimersByTimeAsync(1);
-      if (!responsive) {
+      if (outcome === "one-way" || outcome === "unbounded" || outcome === "nonhistory") {
         expect(ws.lastClose).toEqual({ code: 4000, reason: "gateway first reply timeout" });
         return;
       }
       expect(ws.lastClose).toBeNull();
+      if (rpc !== null && rpc > deadline) {
+        await advanceWithTicks(ws, rpc - deadline - 1);
+        expect(failed).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(failed).toHaveBeenCalledWith(rpcTimeout);
+      expect(probes(ws)).toHaveLength(shouldProbe ? 1 : 0);
+      expect(ws.lastClose).toBeNull();
+      expect(wsInstances).toHaveLength(1);
       const payload = {
         sessionKey,
         runId,

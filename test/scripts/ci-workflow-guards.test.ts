@@ -8771,6 +8771,41 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
+it.skipIf(process.platform !== "linux" || !["x64", "arm64"].includes(process.arch))(
+  "passes exact AppImage connection and download deadlines to curl",
+  () => {
+    const root = tempDirs.make("openclaw-appimage-deadlines-");
+    writeExecutable(path.join(root, "curl"), ["#!/bin/sh", 'printf "%s\\n" "$@"', "exit 23"]);
+    const settings = (connect: unknown, download: unknown) =>
+      JSON.stringify({
+        "build.linux.appimage-connect": connect,
+        "build.linux.appimage-download": download,
+      });
+    for (const [timeouts, connect, download] of [
+      [undefined, "10", "120"],
+      ["not JSON", "10", "120"],
+      [settings(1, 2_147_000_000), "0.001", "2147000"],
+      [settings(0, 2_147_000_001), "10", "120"],
+      [settings("500", 1.5), "10", "120"],
+      [settings(500, 1_625), "0.5", "1.625"],
+      [settings(1_275, 500), "1.275", "0.5"],
+    ] as const) {
+      const result = spawnSync("bash", ["apps/linux/scripts/tauri-appimage-tools.sh", "prepare"], {
+        encoding: "utf8",
+        env: {
+          PATH: `${root}${path.delimiter}${process.env.PATH}`,
+          OPENCLAW_TIMEOUTS: timeouts,
+          XDG_CACHE_HOME: path.join(root, "cache"),
+        },
+      });
+      expect(result.status, result.stderr).toBe(23);
+      const args = result.stdout.trimEnd().split("\n");
+      expect(args[args.indexOf("--connect-timeout") + 1], timeouts).toBe(connect);
+      expect(args[args.indexOf("--max-time") + 1], timeouts).toBe(download);
+    }
+  },
+);
+
 it("isolates release credentials and verifies trusted AppImage and signing tools", () => {
   for (const [file, job, checkoutName] of [
     ["linux-app-release.yml", "validate_release", "Checkout selected tag"],

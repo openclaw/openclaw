@@ -4,7 +4,7 @@ set -euo pipefail
 stage_timeout_seconds() {
   if [[ -z "${OPENCLAW_TIMEOUTS:-}" ]]; then printf '%s\n' "$2"; return; fi
   node -e 'let value; try { value = JSON.parse(process.env.OPENCLAW_TIMEOUTS)[process.argv[1]]; } catch {}
-    console.log(Number.isSafeInteger(value) && value > 0 && value <= 2147000000 ? Math.ceil(value / 1000) : process.argv[2])' "$1" "$2"
+    console.log(Number.isSafeInteger(value) && value > 0 && value <= 2147000000 ? value / 1000 : process.argv[2])' "$1" "$2"
 }
 
 usage() {

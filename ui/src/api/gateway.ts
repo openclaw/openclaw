@@ -1142,7 +1142,7 @@ export class GatewayBrowserClient {
           }, watchMs);
           this.#awaitingReply.set(requestId, pending);
           const limit = requestOptions.timeoutMs;
-          if (browserHistory && typeof limit === "number" && limit >= 0 && limit <= firstReplyMs) {
+          if (browserHistory && typeof limit === "number" && Number.isFinite(limit) && limit >= 0) {
             pending.historyDeadline = now.monotonic + watchMs;
             if (watchMs <= HISTORY_PROBE_WINDOW_MS) {
               queueMicrotask(() => this.checkInboundSilence());
