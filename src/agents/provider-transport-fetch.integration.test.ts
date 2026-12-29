@@ -16,33 +16,49 @@ import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { expectCollected } from "../test-utils/retention.js";
+import { attachModelProviderRequestTransport } from "./provider-request-config.js";
 import { buildGuardedModelFetch } from "./provider-transport-fetch.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
-it("names the blocked redirect destination in the model fetch warning", async () => {
+it.each([
+  { expected: "name=SsrFBlockedError", allowLoopback: false, closedPort: false },
+  { expected: "causeCode=blocked_port", allowLoopback: true, closedPort: false },
+  { expected: "causeCode=ECONNREFUSED", allowLoopback: true, closedPort: true },
+])("records the redirect target for $expected", async ({ expected, allowLoopback, closedPort }) => {
+  let destination = "http://127.0.0.1:9";
   const server = createServer((_request, response) => {
-    response.writeHead(303, { location: "http://127.0.0.1:9/private-path?q=private-query" }).end();
+    response.writeHead(303, { location: `${destination}/private-path?q=private-query` }).end();
   });
   const baseUrl = await httpFixtures.listenLoopback(server);
   const capture = createDiagnosticLogRecordCapture();
   setLoggerOverride({ level: "warn", consoleLevel: "silent" });
   try {
+    // Fetch blocks port 9 before opening a socket. Refusal needs a permitted port.
+    if (closedPort) {
+      const listener = createServer();
+      destination = await httpFixtures.listenLoopback(listener);
+      await httpFixtures.closeHttpServer(listener);
+    }
+    const model = makeProviderModelFixture({
+      id: "redirect",
+      provider: "loopback",
+      api: "openai-responses",
+      baseUrl,
+    });
     const send = buildGuardedModelFetch(
-      makeProviderModelFixture({
-        id: "redirect",
-        provider: "loopback",
-        api: "openai-responses",
-        baseUrl,
-      }),
+      allowLoopback
+        ? attachModelProviderRequestTransport(model, { allowPrivateNetwork: true })
+        : model,
     );
     await expect(send(baseUrl, { method: "POST" })).rejects.toThrow();
     await capture.flush();
     const warning = capture.records.find((record) =>
       record.message.includes("[model-fetch] error"),
     )?.message;
-    expect(warning).toContain("name=SsrFBlockedError");
-    expect(warning).toContain("origin=http://127.0.0.1:9 ");
+    expect(warning).toContain(expected);
+    expect(warning).toContain(`origin=${destination} `);
+    expect(warning).not.toContain(baseUrl);
     expect(warning).not.toContain("private");
   } finally {
     capture.cleanup();
