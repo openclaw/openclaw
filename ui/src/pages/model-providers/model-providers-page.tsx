@@ -216,7 +216,9 @@ function ModelProvidersPageBody(props: ModelProvidersPageProps) {
   // Until the loader answers, the URL decides. Starting as plain Settings would replace the page,
   // and drop what the person already chose, once the data arrives.
   const firstRun = createMemo(
-    () => props.routeData?.firstRun ?? new URLSearchParams(window.location.search).has("firstRun"),
+    () =>
+      props.routeData?.firstRun ??
+      ["1", "explicit"].includes(new URLSearchParams(window.location.search).get("firstRun") ?? ""),
   );
   return (
     <Show when={firstRun()} fallback={<SettingsModelProviders {...props} />}>

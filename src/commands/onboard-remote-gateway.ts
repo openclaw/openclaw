@@ -4,6 +4,7 @@ import type {
   SystemAgentChatResult,
   SystemAgentSetupDetectResult,
   SystemAgentSetupVerifyResult,
+  WizardNextParams,
   WizardNextResult,
   WizardStartResult,
 } from "../../packages/gateway-protocol/src/index.js";
@@ -20,13 +21,10 @@ import type {
   ActivateSetupInferenceResult,
   SetupInferenceDetection,
 } from "../system-agent/setup-inference.js";
+import { sleep } from "../utils/sleep.js";
 import { t } from "../wizard/i18n/index.js";
 import { WizardCancelledError, type WizardPrompter } from "../wizard/prompts.js";
-import {
-  answerGatewayWizardStep,
-  completeGatewayBrowserStep,
-  GATEWAY_SIGN_IN_STEP_TIMEOUT_MS,
-} from "./gateway-wizard-step.js";
+import { answerGatewayWizardStep, completeGatewayBrowserStep } from "./gateway-wizard-step.js";
 import { requestOnboardingWelcome } from "./onboard-welcome.js";
 
 const GATEWAY_SETUP_DETECT_TIMEOUT_MS = 40_000;
@@ -132,13 +130,45 @@ export async function runRemoteGatewayInferenceOnboarding(
     try {
       // The Gateway starts a new provider sign-in through its own method; the other one refuses it.
       const signIn = params.kind === "provider-auth";
-      const next = async (answer?: { stepId: string; value: unknown }) =>
-        await request<WizardNextResult>({
+      let lastContact = performance.now();
+      const contact = () => {
+        lastContact = performance.now();
+      };
+      const offlineBudgetMs = () =>
+        lastContact + GATEWAY_RESTART_WAIT_TIMEOUT_MS - performance.now();
+      const send = async (answer?: WizardNextParams["answer"]) => {
+        const current = await request<WizardNextResult>({
           method: "wizard.next",
           params: { sessionId, ...(answer ? { answer } : {}) },
           signal: params.signal,
-          timeoutMs: signIn ? GATEWAY_SIGN_IN_STEP_TIMEOUT_MS : activationTimeoutMs(params.kind),
+          timeoutMs: signIn
+            ? Math.max(1, Math.min(GATEWAY_SIGN_IN_POLL_TIMEOUT_MS, offlineBudgetMs()))
+            : activationTimeoutMs(params.kind),
+          onHelloOk: contact,
         });
+        contact();
+        return current;
+      };
+      const poll = async (answer?: WizardNextParams["answer"]) => {
+        try {
+          return await send(answer);
+        } catch (error) {
+          gatewayOffline = isGatewayTransportError(error) && offlineBudgetMs() <= 0;
+          if (!signIn || gatewayOffline || !isGatewayTransportError(error)) {
+            throw error;
+          }
+          return undefined;
+        }
+      };
+      const next = async (answer?: WizardNextParams["answer"]) => {
+        contact();
+        let current = await poll(answer);
+        while (!current) {
+          await sleep(1_000, params.signal);
+          current = await poll();
+        }
+        return current;
+      };
       result = await request<WizardStartResult>({
         method: signIn ? "openclaw.setup.auth.start" : "openclaw.setup.activate.start",
         params: {
@@ -176,40 +206,12 @@ export async function runRemoteGatewayInferenceOnboarding(
             await prompter.note(step.message ?? shownDeviceCode, step.title ?? "Device code");
           }
           if (step.type === "text" && step.externalUrl) {
-            let lastContact = performance.now();
+            contact();
             result = await completeGatewayBrowserStep({
               step,
               signal: params.signal,
               prompt: async (signal) => await answerGatewayWizardStep(step, prompter, { signal }),
-              poll: async () => {
-                const remainingMs = () =>
-                  lastContact + GATEWAY_RESTART_WAIT_TIMEOUT_MS - performance.now();
-                try {
-                  const current = await request<WizardNextResult>({
-                    method: "wizard.next",
-                    params: { sessionId },
-                    signal: params.signal,
-                    timeoutMs: Math.max(
-                      1,
-                      Math.min(GATEWAY_SIGN_IN_POLL_TIMEOUT_MS, remainingMs()),
-                    ),
-                    onHelloOk: () => {
-                      lastContact = performance.now();
-                    },
-                  });
-                  lastContact = performance.now();
-                  return current;
-                } catch (error) {
-                  if (!isGatewayTransportError(error)) {
-                    throw error;
-                  }
-                  gatewayOffline = remainingMs() <= 0;
-                  if (gatewayOffline) {
-                    throw error;
-                  }
-                  return undefined;
-                }
-              },
+              poll,
               submit: next,
             });
             continue;

@@ -3,8 +3,6 @@ import { registerSecretValueForRedaction } from "../logging/secret-redaction-reg
 import { sleep } from "../utils/sleep.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 
-export const GATEWAY_SIGN_IN_STEP_TIMEOUT_MS = 25 * 60_000;
-
 export async function completeGatewayBrowserStep(params: {
   step: WizardStep;
   signal?: AbortSignal;

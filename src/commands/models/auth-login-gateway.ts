@@ -29,11 +29,7 @@ import {
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { WizardCancelledError, type WizardPrompter } from "../../wizard/prompts.js";
-import {
-  answerGatewayWizardStep,
-  completeGatewayBrowserStep,
-  GATEWAY_SIGN_IN_STEP_TIMEOUT_MS,
-} from "../gateway-wizard-step.js";
+import { answerGatewayWizardStep, completeGatewayBrowserStep } from "../gateway-wizard-step.js";
 import { readGatewayApiKeyParams } from "./auth-gateway.js";
 import { normalizeManualAuthProvider } from "./auth-manual-input.js";
 
@@ -163,7 +159,7 @@ export async function runGatewayLoginWizard(
       await request<WizardNextResult>(
         "wizard.next",
         { sessionId, ...(answer ? { answer } : {}) },
-        { signal, timeoutMs: GATEWAY_SIGN_IN_STEP_TIMEOUT_MS },
+        { signal, timeoutMs: 25 * 60_000 },
       );
     let result = await next();
     while (!result.done) {

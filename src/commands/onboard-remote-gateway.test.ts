@@ -412,10 +412,14 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
   });
 
   it.each([
-    { mode: "refuses connections", hello: false, ends: true },
-    { mode: "never answers", hello: false, ends: true },
-    { mode: "is busy", hello: true, ends: false },
-  ])("limits a browser sign-in to 45 s without contact: $mode", async ({ mode, hello, ends }) => {
+    { mode: "refuses connections", hello: false, step: "browser", ends: true },
+    { mode: "never answers", hello: false, step: "browser", ends: true },
+    { mode: "never answers", hello: false, step: "pasted address", ends: true },
+    { mode: "never answers", hello: false, step: "device code", ends: true },
+    { mode: "is busy", hello: true, step: "browser", ends: false },
+    { mode: "is busy", hello: true, step: "device code", ends: false },
+  ])("ends a $step sign-in after 45 s without contact: Gateway $mode", async (scenario) => {
+    const { mode, hello, step, ends } = scenario;
     vi.useFakeTimers();
     try {
       const call = vi.fn(async (options: CallGatewayCliOptions): Promise<unknown> => {
@@ -424,7 +428,10 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
             sessionId: "browser",
             done: false,
             status: "running",
-            step: { id: "code", type: "text", externalUrl: "https://example.test/authorize" },
+            step:
+              step === "device code"
+                ? { id: "code", type: "progress", message: "Waiting for approval…" }
+                : { id: "code", type: "text", externalUrl: "https://example.test/authorize" },
           };
         }
         if (hello) {
@@ -444,7 +451,10 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
       const prompter = createWizardPrompter({
         text: vi.fn(
           async ({ signal }) =>
-            await new Promise<string>((_resolve, reject) => {
+            await new Promise<string>((resolve, reject) => {
+              if (step === "pasted address") {
+                resolve("pasted-address");
+              }
               signal?.addEventListener("abort", () => reject(new WizardCancelledError()), {
                 once: true,
               });
@@ -470,7 +480,7 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
       });
       await vi.advanceTimersByTimeAsync(40_000);
       expect(failure).toBeUndefined();
-      await vi.advanceTimersByTimeAsync(ends ? 15_000 : 300_000);
+      await vi.advanceTimersByTimeAsync(ends ? 15_000 : 14 * 60_000);
       if (ends) {
         expect(failure).toMatchObject({
           errors: expect.arrayContaining([
@@ -524,11 +534,6 @@ describe("runRemoteGatewayInferenceOnboarding", () => {
     expect(notes.filter((message) => message.includes("ABCD-1234"))).toEqual([
       expect.stringContaining("Code expires in 15 minutes."),
     ]);
-    for (const [options] of call.mock.calls) {
-      if (options.method === "wizard.next") {
-        expect(options.timeoutMs).toBeGreaterThan(15 * 60_000);
-      }
-    }
   });
 
   it("reports an unreachable provider after one check", async () => {
