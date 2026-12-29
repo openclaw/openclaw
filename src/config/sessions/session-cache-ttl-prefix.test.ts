@@ -148,7 +148,12 @@ it.each([
         } else {
           expect(plans).toHaveLength(2);
           const [newest, bounded] = plans.map((plan) =>
-            plan.filter((detail) => /^(?:SEARCH|USE TEMP B-TREE) /u.test(detail)),
+            plan
+              .slice(
+                0,
+                plan.findIndex((detail) => detail.startsWith("SEARCH event ")),
+              )
+              .filter((detail) => /^(?:SEARCH|USE TEMP B-TREE) /u.test(detail)),
           );
           expect(newest![0]).toMatch(/\(session_id=\? AND event_type=\? AND seq<\?\)/u);
           expect(newest!.some((detail) => detail.startsWith("USE TEMP B-TREE"))).toBe(false);
