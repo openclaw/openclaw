@@ -389,6 +389,37 @@ describe("minimax provider hooks", () => {
   );
 
   it.each([
+    [65_536, 65_536],
+    [m31Model.maxTokens, 131_072],
+    [600_000, 524_288],
+  ])("prepares the Flash output budget for a %i-token model", (maxTokens, expected) => {
+    const model = { ...m31Model, maxTokens };
+    const ref = { provider: model.provider, modelId: model.id, model };
+    expect(apiProvider.prepareExtraParams?.(ref)).toEqual({ maxTokens: expected });
+    for (const key of ["maxTokens", "max_tokens", "max_completion_tokens"]) {
+      const extraParams = { [key]: 4096 };
+      expect(apiProvider.prepareExtraParams?.({ ...ref, extraParams })).toEqual(extraParams);
+    }
+  });
+
+  it.each([
+    { ...m31Model, api: "openai-completions" as const },
+    { ...m31Model, id: "MiniMax-M3.1-Flash-Preview" },
+    { ...m31Model, id: "custom-MiniMax-M3.1-Flash" },
+  ])("does not default the budget for $api/$id", async (model) => {
+    const ref = { provider: model.provider, modelId: model.id, model };
+    expect(apiProvider.prepareExtraParams?.(ref)).toBeUndefined();
+    const capture = vi.fn<StreamFn>(() => createAssistantMessageEventStream());
+    const wrapped = apiProvider.wrapStreamFn?.({ ...ref, streamFn: capture });
+    await wrapped?.(model, { messages: [] }, {});
+    expect(capture).toHaveBeenCalledOnce();
+    expect(capture.mock.calls[0]?.[2]?.maxTokens).toBeUndefined();
+  });
+
+  it.each([
+    ["max", "max", 65_536, undefined, m31Model.id],
+    ["max", "max", 131_072, undefined, m31Model.id],
+    ["max", "max", 600_000, undefined, m31Model.id],
     [undefined, "max", m31Model.maxTokens, 500, m31Model.id],
     ["low", "low", m31Model.maxTokens, 500, m31Model.id],
     ["high", "high", 128, 500, m31Model.id],
@@ -456,7 +487,7 @@ describe("minimax provider hooks", () => {
                   ? { low: 0, medium: 0, high: 0, max: 0 }
                   : undefined,
               onPayload: (value) => {
-                payload = value;
+                payload = JSON.parse(JSON.stringify(value));
                 throw new Error("stop before network");
               },
             },
@@ -464,7 +495,7 @@ describe("minimax provider hooks", () => {
           expect(await stream.result()).toMatchObject({ errorMessage: "stop before network" });
           expect(payload).toMatchObject({
             thinking: { type: "adaptive" },
-            max_tokens: Math.min(requestedMaxTokens ?? m31Model.maxTokens, modelMaxTokens),
+            max_tokens: Math.min(requestedMaxTokens ?? 524_288, modelMaxTokens),
             output_config: { effort },
           });
           expect(payload).not.toHaveProperty("thinking.budget_tokens");

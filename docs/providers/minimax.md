@@ -41,6 +41,8 @@ Model refs follow the auth path: `minimax/<model>` for API-key setups, `minimax-
 
 `MiniMax-M3.1-Flash` supports text and image input with a 1,000,000-token context window. It is available with pay-as-you-go API keys as well as Token Plan and MiniMax Code. Its bundled cost fields use MiniMax's published per-token pricing: $0.15 input, $0.60 output, and $0.015 cache read per 1M tokens. `MiniMax-M3` remains the default model.
 
+For `MiniMax-M3.1-Flash` on the MiniMax Anthropic-compatible route, OpenClaw uses the model's output limit, bounded by MiniMax's published 512K maximum (524,288 tokens), when no request limit is set. The bundled default remains 128K (131,072 tokens); smaller model limits and explicit request limits still apply. Thinking is included in this budget, not added on top. Sources checked 2026-12-29: [model limits](https://platform.minimax.io/docs/guides/text-models-matrix.md), [token units](https://platform.minimax.io/docs/m-plan/codex.md), and [thinking accounting](https://platform.minimax.io/docs/api-reference/text-anthropic-api.md). This does not change arbitrary custom-provider IDs.
+
 `MiniMax-M3.1-Flash-Preview` remains recognized for saved configurations, with the same M3.1 capabilities and effort handling. Its legacy Token Plan cost fields remain zero because no per-token Preview pricing was published; this does not mean the service is free. Provider-side availability of the Preview id can change; select `MiniMax-M3.1-Flash` for new configurations.
 
 MiniMax M3 and M3.1 Flash are preferred [Code Mode](/tools/code-mode) models on both API-key and OAuth routes. With no global Code Mode setting, the automatic tier can engage it; explicit agent or model settings still take precedence.

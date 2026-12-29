@@ -8,6 +8,7 @@ import {
   type ProviderAuthResult,
   type ProviderCatalogContext,
   type ProviderCatalogResult,
+  type ProviderPlugin,
   type ProviderResolveDynamicModelContext,
   type ProviderRuntimeModel,
   type ProviderWrapStreamFnContext,
@@ -71,12 +72,32 @@ import { buildMinimaxVideoGenerationProvider } from "./video-generation-provider
 const FAST_MODE_HOOKS = buildProviderStreamFamilyHooks("minimax-fast-mode");
 const M31_MAX_TOKENS = buildMinimaxApiModelDefinition(MINIMAX_M31_MODEL_ID).maxTokens;
 
+function resolveMinimaxM31DefaultMaxTokens(
+  model?: ProviderRuntimeModel,
+  api = model?.api,
+): number | undefined {
+  if (
+    api !== "anthropic-messages" ||
+    model?.id.toLowerCase() !== MINIMAX_M31_MODEL_ID.toLowerCase()
+  ) {
+    return undefined;
+  }
+  // Published output maximum, not the bundled 128K default. Read before raising the replay donor.
+  return Math.min(model.maxTokens, 524_288);
+}
+
 function wrapMinimaxProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
   const underlying = FAST_MODE_HOOKS.wrapStreamFn?.(ctx) ?? ctx.streamFn ?? streamSimple;
-  return (model, context, options) => {
-    if ((ctx.sourceApi ?? model.api) !== "anthropic-messages") {
-      return underlying(model, context, options);
+  return (model, context, rawOptions) => {
+    const api = ctx.sourceApi ?? model.api;
+    if (api !== "anthropic-messages") {
+      return underlying(model, context, rawOptions);
     }
+    const defaultMaxTokens = resolveMinimaxM31DefaultMaxTokens(model, api);
+    const options =
+      defaultMaxTokens !== undefined && rawOptions?.maxTokens === undefined
+        ? { ...rawOptions, maxTokens: defaultMaxTokens }
+        : rawOptions;
     if (
       !isMinimaxLegacyThinkingModel(model.id) &&
       ((ctx.thinkingLevel === undefined && options?.reasoning === undefined) ||
@@ -150,11 +171,20 @@ const MINIMAX_PROVIDER_HOOKS = {
     family: "hybrid-anthropic-openai",
     anthropicModelDropThinkingBlocks: true,
   }),
+  prepareExtraParams: ({ model, extraParams }) => {
+    const maxTokens = resolveMinimaxM31DefaultMaxTokens(model);
+    return maxTokens === undefined ||
+      extraParams?.maxTokens !== undefined ||
+      extraParams?.max_tokens !== undefined ||
+      extraParams?.max_completion_tokens !== undefined
+      ? extraParams
+      : { ...extraParams, maxTokens };
+  },
   wrapStreamFn: wrapMinimaxProviderStream,
   wrapSimpleCompletionStreamFn: wrapMinimaxProviderStream,
   resolveReasoningOutputMode: () => "native" as const,
   isModernModelRef: ({ modelId }: { modelId: string }) => isMiniMaxModernModelId(modelId),
-};
+} satisfies Partial<ProviderPlugin>;
 
 function getProviderBaseUrl(cfg: OpenClawConfig, providerId: string): string | undefined {
   return normalizeOptionalString(cfg.models?.providers?.[providerId]?.baseUrl);
