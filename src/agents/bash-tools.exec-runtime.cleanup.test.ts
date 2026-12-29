@@ -492,6 +492,8 @@ it.each([
   "no scanner",
   "archive without scanner",
   "agent deletion without scanner",
+  "archive during finalization",
+  "agent deletion during finalization",
   "empty during shutdown",
   "no process",
   "stop",
@@ -507,8 +509,9 @@ it.each([
 ])("sandbox launcher exit: %s", async (mode) => {
   const release = vi.fn();
   const retainSurvivors = vi.fn(() => release);
-  const lifecycleDrain =
-    mode === "archive without scanner" || mode === "agent deletion without scanner";
+  const lateDrain = mode.endsWith("during finalization");
+  const lifecycleDrain = lateDrain || mode.endsWith("without scanner");
+  const confirmStopped = vi.fn(async () => false);
   const noScanner = mode === "no scanner" || lifecycleDrain;
   const requestRetry = mode === "request retry" || mode === "request retry fails";
   const retry = requestRetry || mode === "retry" || mode === "early retry";
@@ -529,7 +532,7 @@ it.each([
       if (mode === "cancel during probe") {
         stop.cancel();
       } else if (
-        lifecycleDrain ||
+        (lifecycleDrain && !lateDrain) ||
         requestRetry ||
         mode === "shutdown during probe" ||
         mode === "empty during shutdown" ||
@@ -570,12 +573,17 @@ it.each([
       warnings,
       sandbox: {
         containerName: "shared-fixture",
+        finalizeExec: async () => {
+          if (lateDrain) {
+            await probeGate.wait();
+          }
+        },
         workspaceDir: "/workspace",
         containerWorkdir: "/workspace",
         prepareProcessCleanup: (env) => ({
           env,
           terminate,
-          [sandboxSurvivors]: { probe, retain: retainSurvivors },
+          [sandboxSurvivors]: { probe, retain: retainSurvivors, confirmStopped },
           interrupt: async () => false,
         }),
         buildExecSpec: async ({ env }) => ({
@@ -586,14 +594,25 @@ it.each([
       },
     });
     if (lifecycleDrain) {
-      await probeGate.waitForEntry(run.promise, "launcher did not probe");
-      const drain =
-        mode === "archive without scanner"
-          ? stopSessionExecProcesses(["sandbox-handoff"], vi.fn())
-          : drainAgentExecProcesses("main", vi.fn());
+      if (lateDrain) {
+        markBackgrounded(run.session);
+      }
+      await probeGate.waitForEntry(run.promise, "launcher did not reach drain gate");
+      const drain = mode.startsWith("archive")
+        ? stopSessionExecProcesses(["sandbox-handoff"], vi.fn())
+        : drainAgentExecProcesses("main", vi.fn());
       probeGate.release();
       await expect(drain).rejects.toThrow(/command cleanup is still draining/);
       expect(run.session.cleanupUncertain).toBe(true);
+      if (mode === "agent deletion during finalization") {
+        await expect(drainAgentExecProcesses("main", vi.fn())).rejects.toThrow(
+          /command cleanup is still draining/,
+        );
+        confirmStopped.mockResolvedValue(true);
+        await expect(drainAgentExecProcesses("main", vi.fn())).resolves.toBeUndefined();
+        expect(confirmStopped).toHaveBeenCalledTimes(2);
+        expect(run.session.cleanupUncertain).toBe(false);
+      }
     }
     if (requestRetry) {
       await probeGate.waitForEntry(run.promise, "launcher did not probe");
@@ -636,10 +655,11 @@ it.each([
     if (noScanner || mode === "empty during shutdown") {
       expect(result).toMatchObject({ status: "completed", exitCode: 0 });
       expect(run.session.finalizationFailed).not.toBe(true);
-      expect(warnings.join(" ")).not.toContain("as session");
+      const notice = lateDrain ? result.aggregated : warnings.join(" ");
+      expect(notice).not.toContain("as session");
       expect(terminate).toHaveBeenCalledTimes(noScanner ? 0 : 1);
       if (noScanner) {
-        expect(warnings.join(" ")).toContain("tracking unavailable");
+        expect(notice).toContain("tracking unavailable");
       }
       expect(retainSurvivors).not.toHaveBeenCalled();
       expect(

@@ -41,6 +41,7 @@ export function createSandboxProcessCleanup(
   runShellCommand: SandboxBackendHandle["runShellCommand"],
   env: Record<string, string>,
   runTermination: SandboxBackendHandle["runShellCommand"] = runShellCommand,
+  confirmStopped?: (signal: AbortSignal) => Promise<boolean>,
 ): {
   env: Record<string, string>;
   [sandboxSurvivors]?: SandboxSurvivors;
@@ -51,6 +52,12 @@ export function createSandboxProcessCleanup(
   return {
     ...createShellCleanup(runShellCommand, env, { marker, runTermination }),
     [sandboxSurvivors]: {
+      ...(confirmStopped
+        ? {
+            confirmStopped: () =>
+              confirmStopped(AbortSignal.timeout(SANDBOX_PROCESS_REAP_TIMEOUT_MS)),
+          }
+        : {}),
       probe: async () => {
         const result = await runTermination({
           // Nonzero exits trigger the container adapter's stopped-container fallback.

@@ -451,6 +451,8 @@ export async function runExecProcess({
   let prepareSandboxCurrent: (() => Promise<void>) | undefined;
   let sandboxPrepared = false;
   let retainSandboxGroup: (() => () => void) | undefined;
+  let scanUnavailable = false;
+  let confirmSandboxStopped: (() => Promise<boolean>) | undefined;
   let probeSandboxProcess: (() => Promise<boolean>) | undefined;
   let terminateSandboxProcess: (() => Promise<void>) | undefined;
   let sandboxTermination: Promise<{ error: unknown } | undefined> | undefined;
@@ -550,11 +552,7 @@ export async function runExecProcess({
           },
           opts.processContinuationAvailable !== false,
           () => {
-            // Lifecycle drains flag a finalizing launcher without starting a Stop.
-            // If a Stop did start, its own result determines cleanup instead.
-            if (session.requestCancelled && !sandboxTermination) {
-              session.cleanupUncertain = true;
-            }
+            scanUnavailable = true;
           },
         );
       }
@@ -569,6 +567,11 @@ export async function runExecProcess({
         }),
       ]);
       const termination = sandboxTermination ? await sandboxTermination : undefined;
+      // Drains can start while artifact cleanup is still pending.
+      if (scanUnavailable && session.requestCancelled && !sandboxTermination) {
+        session.cleanupUncertain = true;
+        session.confirmSandboxStopped = confirmSandboxStopped;
+      }
       const errors = [
         ...(stopFailure === undefined ? [] : [stopFailure]),
         ...(termination && !sandboxTerminationHandled ? [termination.error] : []),
@@ -631,6 +634,7 @@ export async function runExecProcess({
       const survivors = getSandboxSurvivors(cleanup);
       retainSandboxGroup = survivors?.retain;
       probeSandboxProcess = survivors?.probe;
+      confirmSandboxStopped = survivors?.confirmStopped;
       const backendExecSpec = await opts.sandbox.buildExecSpec({
         command: execCommand,
         workdir: opts.containerWorkdir ?? opts.sandbox.containerWorkdir,

@@ -345,7 +345,8 @@ export function bindLocalSandboxWorkspace(
     backend.prepareProcessCleanup = (env) => {
       projection.assertCurrent();
       const cleanup = prepareCleanup(env);
-      const probe = getSandboxSurvivors(cleanup)?.probe;
+      const survivors = getSandboxSurvivors(cleanup);
+      const probe = survivors?.probe;
       // The backend can finish before the projection checkpoints final writes.
       // Retry under the same cleanup lease without signaling the group again.
       let adopted = false;
@@ -368,6 +369,8 @@ export function bindLocalSandboxWorkspace(
         ...(probe
           ? {
               [sandboxSurvivors]: {
+                // Container state remains observable after the projection expires.
+                confirmStopped: survivors?.confirmStopped,
                 probe: async () => {
                   const running =
                     !groupFinished &&

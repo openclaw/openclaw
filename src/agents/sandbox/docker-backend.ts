@@ -337,6 +337,22 @@ async function createContainerSandboxBackend(
                 throw error;
               }
             },
+            async (signal) => {
+              if (wasTerminated()) {
+                return true;
+              }
+              try {
+                if (boundEngine.id === "docker") {
+                  await validateSandboxContainerEngineTarget(boundEngine, engineTarget, signal);
+                }
+                return (
+                  (await containerHasTerminated(boundEngine, containerId, signal)) ||
+                  wasTerminated()
+                );
+              } catch {
+                return wasTerminated();
+              }
+            },
           );
         },
         runShellCommand(command) {

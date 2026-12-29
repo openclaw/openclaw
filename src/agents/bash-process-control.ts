@@ -154,6 +154,18 @@ async function drainExecSessions(
           accepted.push(session);
         }
         session.requestCancelled = true;
+        if (session.exited && session.cleanupUncertain && session.confirmSandboxStopped) {
+          const confirm = session.confirmSandboxStopped;
+          stops.push(
+            (async () => {
+              if (await confirm().catch(() => false)) {
+                assertCurrent();
+                session.cleanupUncertain = false;
+                delete session.confirmSandboxStopped;
+              }
+            })(),
+          );
+        }
         if (!session.exited && !session.finalizing) {
           markCancellationRequested(session);
           if (session.adopted) {
