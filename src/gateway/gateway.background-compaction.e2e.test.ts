@@ -1326,21 +1326,26 @@ it("stops an idle summary when the chat starts over, then pings the next chat", 
   expect(stored(key)?.idleSummary).toBeUndefined();
 }, 180_000);
 
-it("sends no idle summary for a chat that started over just before", async () => {
+it("stops an idle summary for a chat that started over just before it was sent", async () => {
   contextWindow = 400_000;
-  summaries = "write";
-  await start();
+  await start("memory");
   const key = "agent:main:idle-reset-before-send";
   await fill(key, 250_000);
   const original = sessionFork.runSessionFork;
-  vi.spyOn(sessionFork, "runSessionFork").mockImplementationOnce(async (params, settle) => {
-    await chat.client.request("sessions.reset", { key });
-    return await original(params, settle);
-  });
+  const fork = vi
+    .spyOn(sessionFork, "runSessionFork")
+    .mockImplementationOnce(async (params, settle) => {
+      await chat.client.request("sessions.reset", { key });
+      return await original(params, settle);
+    });
   const { idle } = await runIdleSummary(key);
-  await idle;
-  expect(requests).toEqual(["answer"]);
+  let ended = false;
+  void idle.finally(() => (ended = true));
+  await until(() =>
+    expect({ forks: fork.mock.calls.length, ended }).toEqual({ forks: 1, ended: true }),
+  );
   expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+  expect(stored(key)?.idleSummary).toBeUndefined();
 }, 180_000);
 
 it("drops an idle summary when background summaries are turned off while it is written", async () => {
