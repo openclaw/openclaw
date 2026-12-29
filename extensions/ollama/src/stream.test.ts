@@ -817,7 +817,11 @@ describe("native Ollama reasoning", () => {
   });
 });
 
-it.each([STREAM_MODEL.baseUrl, "http://127.0.0.1:11435"])("vision auth at %s", async (baseUrl) => {
+it.each([
+  [STREAM_MODEL.baseUrl, true],
+  [STREAM_MODEL.baseUrl, false],
+  ["http://127.0.0.1:11435", false],
+] as const)("vision auth at %s (explicit=%s)", async (baseUrl, authorization) => {
   const model = {
     ...STREAM_MODEL,
     headers: { "x-chat-key": "chat-only", "x-api-key": "provider-only" },
@@ -829,7 +833,7 @@ it.each([STREAM_MODEL.baseUrl, "http://127.0.0.1:11435"])("vision auth at %s", a
     requestEndpoint: {
       baseUrl,
       headers: {
-        authorization: "Bearer vision-only",
+        ...(authorization ? { authorization: "Bearer vision-only" } : {}),
         "x-api-key": "vision-only",
         "x-plain-image": "plain-image",
       },
@@ -850,7 +854,9 @@ it.each([STREAM_MODEL.baseUrl, "http://127.0.0.1:11435"])("vision auth at %s", a
   const headers = new Headers(request.init.headers);
   expect(request.url).toBe(baseUrl + "/api/chat");
   expect(request.originBoundHeaderNames).toEqual(["x-api-key"]);
-  expect(headers.get("authorization")).toBe("Bearer vision-only");
+  expect(headers.get("authorization")).toBe(
+    authorization ? "Bearer vision-only" : baseUrl === model.baseUrl ? "Bearer chat-only" : null,
+  );
   expect(headers.get("x-api-key")).toBe("vision-only");
   expect(headers.get("x-plain-image")).toBe("plain-image");
   expect(headers.has("x-chat-key")).toBe(baseUrl === model.baseUrl);

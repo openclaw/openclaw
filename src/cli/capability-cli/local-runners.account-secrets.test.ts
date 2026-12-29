@@ -207,9 +207,10 @@ it.each(imageAuthScopes)("uses %s credentials", async (scope) =>
     setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
     const file = path.join(state.workspaceDir, "input.png");
     await writeFile(file, createSolidPngBuffer(2, 2, { r: 10, g: 20, b: 30 }));
-    const requestedModels = named
-      ? [imageDefault ? undefined : "vision"]
-      : [undefined, "vision", "vision:latest"];
+    const requestedModels =
+      scope === "model"
+        ? [undefined, "vision", "vision:latest"]
+        : [imageDefault ? undefined : "vision"];
     for (const requested of requestedModels) {
       const override = requested ? ["--model", `ollama/${requested}`] : [];
       await runLocalCapability(["image", "describe", "--file", file, ...override]);

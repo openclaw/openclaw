@@ -200,7 +200,6 @@ export async function runImagePrompt(params: {
         const providerMethod = useMultipleImages
           ? imageProvider?.describeImages
           : imageProvider?.describeImage;
-        let endpointPromise: ReturnType<typeof resolveImageRequestEndpoint> | undefined;
         const request = {
           provider,
           model: modelId,
@@ -219,9 +218,6 @@ export async function runImagePrompt(params: {
             : {
                 resolveRequestEndpoint: () => {
                   assertCurrent();
-                  if (endpointPromise) {
-                    return endpointPromise;
-                  }
                   let endpointEntry = transportEntry;
                   if (exact?.request?.auth?.mode === "header" && transportEntry !== exact) {
                     const imageBaseUrl = normalizeBaseUrl(media?.image?.baseUrl);
@@ -267,10 +263,7 @@ export async function runImagePrompt(params: {
                       },
                     };
                   }
-                  return (endpointPromise ??= resolveImageRequestEndpoint(
-                    media?.image,
-                    endpointEntry,
-                  ));
+                  return resolveImageRequestEndpoint(media?.image, endpointEntry);
                 },
               }),
           profile: selected?.entry.profile,
