@@ -79,6 +79,7 @@ export type PreparedSessionSourceAuthority = {
   hasOpaqueCheck?: boolean;
   assertCurrent: () => void;
   assertPreparedCurrent?: () => void;
+  renewable?: false;
   checks: {
     predicate: SessionSourcePredicate;
     refuse: (facts: SessionSourcePredicateFacts) => never;
@@ -155,7 +156,7 @@ export function acceptSessionSourceValidation(
 }
 
 const sessionSourceScopes = new AsyncLocalStorage<
-  ReadonlyMap<SessionSourceAssertion, Pick<PreparedSessionSourceAuthority, "assertCurrent">>
+  Map<SessionSourceAssertion, Pick<PreparedSessionSourceAuthority, "assertCurrent">>
 >();
 
 const synchronousSources = new WeakSet<SessionSourceAssertion>();
@@ -286,6 +287,32 @@ export async function prepareSessionSourceScope(
   return assertion?.prepareSessionSourceScope?.();
 }
 
+const heldSourceScopes = new WeakMap<object, PreparedSessionSourceAuthority[]>();
+
+export async function renewSessionSourceScope(
+  assertion: SessionSourceAssertion | undefined,
+): Promise<void> {
+  const scopes = sessionSourceScopes.getStore();
+  const held = scopes && heldSourceScopes.get(scopes);
+  if (!assertion || !held || !scopes.has(assertion)) {
+    return;
+  }
+  const sources = held.flatMap((source) => [source, ...(source.scopedSources?.values() ?? [])]);
+  if (sources.some((source) => source.renewable === false)) {
+    return;
+  }
+  const prepared = await prepareSessionSourceScope(assertion);
+  if (!prepared) {
+    return;
+  }
+  held.push(prepared);
+  for (const [source, authority] of prepared.scopedSources ?? []) {
+    scopes.set(source, authority);
+  }
+  scopes.set(assertion, prepared);
+  (prepared.assertPreparedCurrent ?? prepared.assertCurrent)();
+}
+
 export async function runWithSessionSourceScope<T>(
   assertion: SessionSourceAssertion | undefined,
   run: () => Promise<T>,
@@ -307,6 +334,8 @@ export async function runWithSessionSourceScope<T>(
     ...(prepared.scopedSources ?? []),
   ]);
   scopes.set(assertion, prepared);
+  const held = [prepared];
+  heldSourceScopes.set(scopes, held);
   const errors: unknown[] = [];
   try {
     return await runWithAsyncStore(sessionSourceScopes, scopes, async () => {
@@ -321,7 +350,7 @@ export async function runWithSessionSourceScope<T>(
     errors.push(error);
     throw error;
   } finally {
-    await releaseSessionSourceAuthorities([prepared], errors);
+    await releaseSessionSourceAuthorities(held, errors);
   }
 }
 

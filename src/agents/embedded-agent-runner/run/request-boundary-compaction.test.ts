@@ -14,6 +14,11 @@ import { makeCompletionsChunk } from "../../../../packages/ai/src/transports/ope
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../../config/sessions/session-message-rewrite.js";
+import {
+  composeSessionSourceAssertion,
+  renewSessionSourceScope,
+  type SessionSourceAssertion,
+} from "../../../config/sessions/session-source-authority.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
 import * as transcriptAnchors from "../../../config/sessions/session-transcript-anchor-read.js";
 import { runWithSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
@@ -156,6 +161,7 @@ let requestUrls: string[];
 let replies: Reply[];
 let slowGapMs: number;
 let slowDeltas: number;
+let onRequest: (() => void) | undefined;
 
 const anthropicEvents = (
   reply: Exclude<
@@ -255,6 +261,7 @@ beforeEach(() => {
   requests = [];
   requestUrls = [];
   replies = [];
+  onRequest = undefined;
   slowGapMs = 300;
   slowDeltas = 6;
   const captureFetch: typeof fetch = async (input, init) => {
@@ -268,6 +275,7 @@ beforeEach(() => {
       ).toString(),
     ) as Payload;
     requests.push(payload);
+    onRequest?.();
     const next = replies.shift() ?? "done";
     if (next === "too-long") {
       const message = "Your input exceeds the context window of this model.";
@@ -359,6 +367,54 @@ const isSummaryRequest = (payload: Payload) =>
     CHECKPOINT_INSTRUCTION_MARKER,
   );
 
+function forkSource() {
+  let revision = 0;
+  let lost: string | undefined;
+  const refusals: string[] = [];
+  const refuse = (reason: string): never => {
+    refusals.push(reason);
+    throw new Error(reason);
+  };
+  const assertLive = () => {
+    if (lost === "delete") {
+      refuse("source chat deleted");
+    }
+  };
+  const assertHostActive = composeSessionSourceAssertion([
+    Object.assign(() => assertLive(), {
+      assertScopeCurrent: assertLive,
+      prepareSessionSourceScope: async () => {
+        assertLive();
+        if (lost === "edit") {
+          refuse("reviewed history changed");
+        }
+        const receipt = revision;
+        return {
+          assertCurrent: () => {
+            assertLive();
+            if (receipt !== revision) {
+              refuse("receipt expired");
+            }
+          },
+          checks: [],
+        };
+      },
+    }),
+  ]);
+  return {
+    assertHostActive,
+    refusals,
+    change: (kind: "none" | "append" | "edit" | "delete") => {
+      if (kind !== "none") {
+        revision++;
+      }
+      if (kind === "edit" || kind === "delete") {
+        lost = kind;
+      }
+    },
+  };
+}
+
 async function outputResolver(selected: Model, provider?: string | null) {
   if (!provider) {
     return provider === null
@@ -418,6 +474,7 @@ async function fixture(
       typeof createRequestBoundaryCompaction
     >[0]["onFallbackRequested"];
     summaryHandOff?: Parameters<typeof createRequestBoundaryCompaction>[0]["summaryHandOff"];
+    assertHostActive?: SessionSourceAssertion;
   } = {},
 ) {
   const systemPrompt = options.systemPrompt ?? "stable system";
@@ -501,7 +558,8 @@ async function fixture(
           shortenedHistory: options.shortenedHistory,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
-          assertActive: () => {},
+          assertActive: () => options.assertHostActive?.(),
+          renewSource: () => renewSessionSourceScope(options.assertHostActive),
           withTranscriptWrite,
           onCompacted,
           onHistoryOmitted,
@@ -532,6 +590,7 @@ async function fixture(
         replayCurrentTranscript: options.replayCurrentTranscript,
       },
       activeSession: session,
+      assertHostActive: options.assertHostActive,
       contextTokenBudget,
       ...(boundary ? { compactBeforeRequest: boundary } : {}),
       images: [],
@@ -701,6 +760,52 @@ describe("history guard compaction at the request boundary", () => {
       ).not.toHaveProperty("qualityDegraded");
     },
   );
+
+  describe("for a fork of a chat that changes during the summary", () => {
+    async function guardedFork(source: ReturnType<typeof forkSource>) {
+      const { scope, writer } = await stored();
+      for (let i = 0; i < 16; i++) {
+        await appendTurn(writer, i);
+      }
+      return fixture({
+        history: await open(scope),
+        initialHistoryGuard: true,
+        model: guardModel,
+        contextTokenBudget: 128_000,
+        settingsManager: settings(),
+        assertHostActive: source.assertHostActive,
+      });
+    }
+
+    it.each(["none", "append"] as const)(
+      "keeps the summary when the change is %s",
+      async (change) => {
+        const source = forkSource();
+        const f = await guardedFork(source);
+        replies = ["summary"];
+        onRequest = () => source.change(change);
+        await f.submit("review this chat");
+        expect(requests.map(isSummaryRequest)).toEqual([true]);
+        expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+        expect(f.onCompacted).toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ["edit", "reviewed history changed"],
+      ["delete", "source chat deleted"],
+    ] as const)("refuses the summary when the change is %s", async (change, reason) => {
+      const source = forkSource();
+      const f = await guardedFork(source);
+      replies = ["summary"];
+      onRequest = () => source.change(change);
+      await f.submit("review this chat").catch(() => {});
+      expect(requests.map(isSummaryRequest)).toEqual([true]);
+      expect(source.refusals).toContain(reason);
+      expect(completedCompactions(f.events)).toHaveLength(0);
+      expect(f.onCompacted).not.toHaveBeenCalled();
+    });
+  });
 
   it("retains adjacent model and thinking state after a guarded checkpoint and reopen", async () => {
     const { scope, writer } = await stored();
@@ -2883,6 +2988,17 @@ describe("warm text compaction at the request boundary", () => {
       "Your previous reply was not accepted",
     );
     expect(completedCompactions(f.events)).toHaveLength(1);
+  });
+
+  it("sends the request when its optional summary fails and the forked chat gets a message", async () => {
+    replies = ["length", "done", "done"];
+    const source = forkSource();
+    onRequest = () => source.change("append");
+    const f = await fixture({ assertHostActive: source.assertHostActive });
+    await f.submit();
+    expect(completedCompactions(f.events)).toHaveLength(0);
+    expect(source.refusals).toEqual([]);
+    expect(f.session.getLastAssistantText()).toBe("done");
   });
 
   it("continues without compacting when warm and cold both fail", async () => {

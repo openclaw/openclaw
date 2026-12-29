@@ -912,7 +912,12 @@ async function runSessionForkInner(
       const token = validatedWriteToken;
       const assertCurrent = () => assertReceiptCurrent(token);
       assertCurrent();
-      return { assertCurrent, checks: [], release };
+      return {
+        assertCurrent,
+        checks: [],
+        release,
+        ...(params.currentContext ? { renewable: false as const } : {}),
+      };
     } catch (error) {
       release();
       throw error;

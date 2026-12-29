@@ -4,6 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
+import {
+  renewSessionSourceScope,
+  runWithSessionSourceScope,
+} from "../config/sessions/session-source-authority.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import * as contextReader from "../config/sessions/session-transcript-read-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -596,6 +602,109 @@ describe("settled fork cache identity and fastMode propagation", () => {
     });
     return { capturedCall, sourceSessionId, admittedReadOnly };
   }
+
+  it.each([
+    "append",
+    "append without renewal",
+    "edit",
+    "edit of a loaded message after the anchor",
+  ] as const)("checks its source after a long wait: %s", async (change) => {
+    await withSessionState(`fork-wait-${change.replaceAll(" ", "-")}`, async (fixture) => {
+      const { scope } = fixture;
+      const manager = SessionManager.open(scope);
+      const questionId = await manager.appendMessageAsync({
+        role: "user",
+        content: "original question",
+        timestamp: 100,
+      });
+      const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
+        role: "assistant",
+        content: [{ type: "text", text: "ok" }],
+        api: "openai-responses",
+        provider: model.provider,
+        model: model.model,
+        usage: {
+          input: 10,
+          output: 2,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 12,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: 200,
+      });
+      const currentContext = change === "edit of a loaded message after the anchor";
+      const editedId = currentContext
+        ? await manager.appendMessageAsync({
+            role: "user",
+            content: "a message loaded with the current context",
+            timestamp: 250,
+          })
+        : questionId;
+      vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (call) => {
+        const assertSource = call.preparedRunAdmission?.assertSourceCurrent;
+        await runWithSessionSourceScope(
+          assertSource,
+          async () => {
+            if (change.startsWith("edit")) {
+              const edited = await readActiveTranscriptEntryAnchorAsync({
+                ...scope,
+                entryId: editedId!,
+              });
+              await rewritePreparedTranscriptMessageAtAnchor(edited!, (message) => ({
+                ...(message as Record<string, unknown>),
+                content: "edited message",
+              }));
+            } else {
+              await manager.appendMessageAsync({
+                role: "user",
+                content: "a later message",
+                timestamp: 300,
+              });
+            }
+            if (change !== "append without renewal") {
+              await renewSessionSourceScope(assertSource);
+            }
+            assertSource?.();
+          },
+          { checkAfter: false },
+        );
+        return {
+          payloads: [],
+          meta: { durationMs: 1, agentMeta: { sessionId: "fork", ...model } },
+        };
+      });
+      const outcome = await runSessionFork(
+        {
+          config: {},
+          source: anchor!,
+          currentContext,
+          prompt: "review this chat",
+          tools: [],
+          runId: `fork-wait-${change.replaceAll(" ", "-")}`,
+          owner: "plugin:skill-workshop",
+          model,
+          workspaceDir: fixture.state.workspaceDir,
+          timeoutMs: 30_000,
+        },
+        async (result) => result,
+      );
+      if (change === "append") {
+        expect(outcome).toMatchObject({ ok: true });
+      } else {
+        expect(outcome).toMatchObject({
+          ok: false,
+          error: expect.objectContaining({
+            message:
+              change === "edit"
+                ? "Completed-turn transcript anchor changed"
+                : "Session transcript changed during context read",
+          }),
+        });
+      }
+    });
+  });
 
   it("reports the restriction of a queued fork that starts in a read-only session", async () => {
     const { capturedCall, admittedReadOnly } = await runSettledPrewarmFixture({

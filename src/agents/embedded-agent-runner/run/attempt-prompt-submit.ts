@@ -2,6 +2,7 @@ import { withProviderAcceptanceObserver } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import {
+  renewSessionSourceScope,
   runWithSessionSourceScope,
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
@@ -238,6 +239,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
                     input.prepareRequestTokenPressure?.(compactionContext),
                     extendsRequest,
                   );
+                  await renewSessionSourceScope(input.assertHostActive);
                   assertRequestCurrent();
                   input.startProviderRequestPreparation?.();
                   return baseStreamFn(compactionModel, compactionContext, compactionOptions);

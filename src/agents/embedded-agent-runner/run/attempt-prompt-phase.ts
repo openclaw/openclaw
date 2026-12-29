@@ -1,6 +1,7 @@
 import { resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
+import { renewSessionSourceScope } from "../../../config/sessions/session-source-authority.js";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import {
@@ -637,6 +638,7 @@ export async function runEmbeddedAttemptPromptPhase(
                   runAbortController.signal.throwIfAborted();
                   promptAssembly.assertHostActive?.();
                 },
+                renewSource: () => renewSessionSourceScope(promptAssembly.assertHostActive),
                 withTranscriptWrite,
                 onCompacted: () => {
                   requestBoundaryCompacted = true;
