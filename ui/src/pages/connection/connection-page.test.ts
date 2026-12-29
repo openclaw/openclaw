@@ -184,7 +184,17 @@ const desktopHello = (scope: string) => {
   };
 };
 
-it.each(["stale", "failed", "pending", "cancelled", "revoked", "replacement", "off"])(
+const receiptStates = [
+  "stale",
+  "failed",
+  "pending",
+  "cancelled",
+  "revoked",
+  "replacement",
+  "off",
+  "interrupted",
+];
+it.each(receiptStates)(
   "keeps saved access revocable only on the original authorized connection: %s",
   async (state) => {
     const pending = deferred<typeof desktopStatus>();
@@ -227,7 +237,9 @@ it.each(["stale", "failed", "pending", "cancelled", "revoked", "replacement", "o
       .mockResolvedValue(
         state === "failed"
           ? { done: true, status: "error" }
-          : { done: true, desktopOutcome: "unknown" },
+          : state === "interrupted"
+            ? { done: true, status: "error", desktopOutcome: "unknown" }
+            : { done: true, desktopOutcome: "unknown" },
       );
     const request = vi.fn(async (method: string, params?: unknown) => {
       switch (method) {
@@ -293,6 +305,9 @@ it.each(["stale", "failed", "pending", "cancelled", "revoked", "replacement", "o
         state === "failed" ? "The desktop check failed" : "The result is uncertain",
       ),
     );
+    if (state === "interrupted") {
+      expect(page.textContent).not.toContain("The desktop check failed");
+    }
     pending.resolve({ desktop: { ...desktopStatus.desktop, selection: "off" } });
     await waitForPage(() => expect(button("Refresh Computer Control")).toBeDefined());
     expect(button(revoke)?.disabled).toBe(false);
@@ -303,8 +318,20 @@ it.each(["stale", "failed", "pending", "cancelled", "revoked", "replacement", "o
   },
 );
 
-it.each(["manual", "managed", "failed", "pending", "stale", "applied", "incomplete", "unknown"])(
-  "checks effective access after an Off receipt: %s",
+const offStates = [
+  "manual",
+  "managed",
+  "failed",
+  "pending",
+  "stale",
+  "applied",
+  "incomplete",
+  "unknown",
+  "stale-on",
+  "failed-on",
+];
+it.each(offStates)(
+  "checks effective access and subsequent refresh after an Off receipt: %s",
   async (state) => {
     const manual = {
       desktop: {
@@ -322,6 +349,23 @@ it.each(["manual", "managed", "failed", "pending", "stale", "applied", "incomple
     }
     if (state === "pending") {
       readStatus.mockReturnValueOnce(pending.promise);
+    }
+    const enabled = {
+      desktop: {
+        ...desktopStatus.desktop,
+        platform: "darwin",
+        target: "interactive",
+        selection: "on",
+        approval: "valid",
+        availability: "available",
+        actions: ["test", "repair", "off"],
+      },
+    };
+    if (state === "stale-on") {
+      readStatus.mockResolvedValueOnce(enabled).mockResolvedValueOnce(enabled);
+    }
+    if (state === "failed-on") {
+      readStatus.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(enabled);
     }
     if (state === "stale") {
       readStatus.mockResolvedValueOnce(manual);
@@ -380,26 +424,26 @@ it.each(["manual", "managed", "failed", "pending", "stale", "applied", "incomple
       await waitForPage(() => expect(page.textContent).toContain(guidance));
       expect(page.textContent).not.toContain(success);
       expect(page.textContent).not.toContain("Off · Available");
+      if (state === "stale-on") {
+        expect(findButton(page, "Test again")).toBeUndefined();
+        expect(page.textContent).not.toContain("On · Available");
+      }
       if (state === "pending") {
         pending.resolve(applied);
       } else {
         findButton(page, "Refresh Computer Control")!.click();
       }
     }
-    await waitForPage(() => expect(page.textContent).toContain(success));
+    const reenabled = state === "stale-on" || state === "failed-on";
+    if (!reenabled) {
+      await waitForPage(() => expect(page.textContent).toContain(success));
+    }
     if (state === "applied") {
-      readStatus.mockResolvedValueOnce({
-        desktop: {
-          ...desktopStatus.desktop,
-          platform: "darwin",
-          target: "interactive",
-          selection: "on",
-          approval: "valid",
-          availability: "available",
-          actions: ["test", "repair", "off"],
-        },
-      });
+      readStatus.mockResolvedValueOnce(enabled);
       findButton(page, "Refresh Computer Control")!.click();
+    }
+    if (state === "applied" || reenabled) {
+      expect(page.textContent).not.toContain("The desktop check failed");
       await waitForPage(() => expect(findButton(page, "Test again")).toBeDefined());
       expect(findButton(page, "Repair")).toBeDefined();
       expect(page.textContent).toContain("On · Available");

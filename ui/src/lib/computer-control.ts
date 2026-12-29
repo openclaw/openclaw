@@ -57,7 +57,7 @@ export class ComputerControlSession {
     readonly sessionKey?: string,
   ) {}
 
-  async refresh() {
+  async refresh(source: "refresh" | "receipt" = "refresh") {
     if (this.retired || this.reading || this.busy || this.step) {
       return;
     }
@@ -77,7 +77,10 @@ export class ComputerControlSession {
         this.saved = false;
         this.message = "off";
       }
-      if (this.message === "off" && this.offState === "off") {
+      if (
+        this.message === "off" &&
+        (this.offState === "off" || (source === "refresh" && this.desktop?.selection === "on"))
+      ) {
         this.message = undefined;
       }
     } catch {
@@ -225,7 +228,9 @@ export class ComputerControlSession {
         return;
       }
       this.message =
-        result.desktopOutcome === "saved" || result.desktopOutcome === "off"
+        result.desktopOutcome === "saved" ||
+        result.desktopOutcome === "off" ||
+        result.desktopOutcome === "unknown"
           ? result.desktopOutcome
           : result.status === "error"
             ? "failed"
@@ -294,7 +299,7 @@ export class ComputerControlSession {
     this.step = undefined;
     this.busy = false;
     this.cancelling = false;
-    return this.refresh();
+    return this.refresh("receipt");
   }
   dispose() {
     this.retired = true;
