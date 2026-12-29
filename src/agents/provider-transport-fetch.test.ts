@@ -394,7 +394,7 @@ describe("buildGuardedModelFetch", () => {
         .filter((message) => message.includes("[model-fetch] error"));
       expect(warnings).toHaveLength(2);
       for (const warning of warnings) {
-        expect(warning).toContain("origin=https://example.test:8443 ");
+        expect(warning).toContain("lastRequestOrigin=https://example.test:8443 ");
         expect(warning).not.toContain("private");
       }
       expect(warnings[0]).toContain("causeCode=blocked_port");
