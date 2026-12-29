@@ -41,6 +41,7 @@ import {
   type WorkerWorkspaceApplyResult,
 } from "./workspace-reconcile-core.js";
 import { reconciliationDirectories } from "./workspace-reconcile-derived-paths.js";
+import { removeCutOffWorkspaceFile } from "./workspace-reconcile-fs.js";
 import { recoverWorkerWorkspaceReconciliation } from "./workspace-reconcile-recovery.js";
 
 type WorkspaceApplyParameters = {
@@ -340,6 +341,13 @@ export async function applyStagedWorkerWorkspace(
       }
       params.assertCurrent?.();
       try {
+        await removeCutOffWorkspaceFile({
+          root,
+          stagingRoot: params.stagingRoot,
+          appliedEntries,
+          error,
+          assertCurrent: filesystemAuthority.assertCurrent,
+        });
         await recoverWorkerWorkspaceReconciliation({
           root: params.root,
           journal,

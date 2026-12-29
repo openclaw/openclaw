@@ -217,7 +217,7 @@ async function settleTerminalNoVisibleDelivery(
   return toTelegramReplyDeliveryResult(turn, false);
 }
 
-async function adoptProgressDraft(
+export async function adoptProgressDraft(
   turn: Turn,
   payload: ReplyPayload,
   info: Parameters<NonNullable<Deliver>>[1],

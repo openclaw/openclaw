@@ -176,6 +176,7 @@ export type CreateGatewaySessionParams = {
     assertCurrent?: () => void;
   };
   succeedsParent?: boolean;
+  sidebarRoot?: boolean;
   emitCommandHooks?: boolean;
   resetMainWhenUnspecified?: boolean;
   commandSource: string;
@@ -197,6 +198,7 @@ export type CreateGatewaySessionParams = {
     surface?: SessionEntry["createdSurface"];
     createdIndependently?: true;
     actor?: SessionCreatedActor;
+    requesterSessionKey?: string;
     requesterProfileId?: string;
     gitContributorProfileId?: string;
     requesterSenderIsOwner?: boolean;

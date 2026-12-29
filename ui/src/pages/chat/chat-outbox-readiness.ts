@@ -12,7 +12,7 @@ import {
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isSessionTurnOpen } from "../../lib/session-run-state.ts";
 import {
   scopedAgentListParamsForRefreshTarget,
   visibleStoredSessionMatches,
@@ -440,7 +440,7 @@ export async function reconcileStoredChatOutboxHead(
     if (backgroundRetryLeaf !== undefined && (emptyRetry || !chatOutboxRequiresIdle(item))) {
       return { status: "send", item: current, backgroundRetryLeaf };
     }
-    if (!row || row.hasActiveRun === true || isSessionRunStateActive(row)) {
+    if (!row || row.hasActiveRun === true || isSessionTurnOpen(row)) {
       return "blocked";
     }
     // Carry our accepted binding into the drain's version fence; unrelated writes still invalidate it.
@@ -479,7 +479,7 @@ export async function reconcileStoredChatOutboxHead(
         result.row.sessionId !== sessionId ||
         result.row.lastRunId !== runId ||
         result.row.hasActiveRun === true ||
-        isSessionRunStateActive(result.row)
+        isSessionTurnOpen(result.row)
       ) {
         return "blocked";
       }

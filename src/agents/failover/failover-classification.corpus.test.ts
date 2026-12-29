@@ -155,6 +155,15 @@ it("preserves model-unavailable guidance from the canonical reason", () => {
   });
 });
 
+it("recognizes Copilot's monthly quota without an HTTP status", () =>
+  expectClassification(
+    {
+      provider: "github-copilot",
+      message: "You have exceeded your monthly quota (Request ID: example)",
+    },
+    "rate_limit",
+  ));
+
 it("preserves quota guidance for generic provider text with HTTP 429 evidence", () =>
   expectRequest(
     "Something went wrong while processing your request. Please try again.",

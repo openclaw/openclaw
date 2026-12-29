@@ -12,11 +12,14 @@ const MARKER_BYTES = Buffer.from(UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT);
 
 function hasPrivacyMarker(directory: string): boolean {
   const markerPath = path.join(directory, UPDATE_CAPTURE_PRIVACY_MARKER);
-  let before: fs.BigIntStats;
+  let before: fs.BigIntStats | undefined;
   try {
-    before = fs.lstatSync(markerPath, { bigint: true });
+    before = fs.lstatSync(markerPath, { bigint: true, throwIfNoEntry: false });
+    if (!before) {
+      return false;
+    }
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR")) {
+    if (hasErrnoCode(error, "ENOTDIR")) {
       return false;
     }
     throw new Error("Private update capture marker is unreadable; export refused.", {
@@ -86,11 +89,14 @@ function resolveCapturePath(
         return undefined;
       }
       const entry = path.resolve(current.path, component);
-      let stat: fs.Stats;
+      let stat: fs.Stats | undefined;
       try {
-        stat = fs.lstatSync(entry);
+        stat = fs.lstatSync(entry, { throwIfNoEntry: false });
+        if (!stat) {
+          return undefined;
+        }
       } catch (error) {
-        if (["ENOENT", "ENOTDIR", "ELOOP"].some((code) => hasErrnoCode(error, code))) {
+        if (hasErrnoCode(error, "ENOTDIR") || hasErrnoCode(error, "ELOOP")) {
           return undefined;
         }
         throw new Error("Private update capture marker is unreadable; export refused.", {

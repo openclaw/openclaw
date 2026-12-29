@@ -111,7 +111,7 @@ struct ChatActivityChild: Equatable, Identifiable {
 }
 
 /// Membership belongs to the current chat, not to the last page of the session picker.
-struct ChatActivityChildren {
+struct ChatActivityChildren: Equatable {
     enum Load { case pending, complete, failed }
     enum Source: Equatable {
         case partial

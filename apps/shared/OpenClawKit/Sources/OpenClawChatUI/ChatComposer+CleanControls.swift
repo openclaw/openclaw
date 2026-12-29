@@ -490,6 +490,9 @@ extension OpenClawChatComposer {
     }
 
     private var cleanInlineModelDisabledHint: String? {
+        if self.viewModel.composerAccessRefreshing {
+            return String(localized: "Loading chat settings…")
+        }
         if !self.viewModel.composerModelMutationAvailable {
             #if os(iOS)
             return String(localized: "You don’t have permission to change the model.")
@@ -508,6 +511,9 @@ extension OpenClawChatComposer {
 
     #if !os(iOS)
     private var cleanInlineEffortDisabledHint: String? {
+        if self.viewModel.composerAccessRefreshing {
+            return String(localized: "Loading chat settings…")
+        }
         if !self.viewModel.composerEffortMutationAvailable {
             return String(localized: "Thinking and Fast controls require operator.write or operator.admin access.")
         }
