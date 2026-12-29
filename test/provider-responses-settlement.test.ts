@@ -1230,6 +1230,92 @@ it.each(
   expect(await exportedTiming()).toEqual({ bound: 20, first: undefined, generation: undefined });
 });
 
+it.each(
+  ["echo", "crossed", "revisions"].flatMap((mode) =>
+    [false, true].map((projected) => ({ mode, projected })),
+  ),
+)("Responses repeated index: $mode projected=$projected", async ({ mode, projected }) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const { model, source, stream, requestObservation, projectSnapshotText } =
+    await observeInterruptedResponses(projected ? "unused" : undefined);
+  const block = (text: string) => ({ type: "output_text", text, annotations: [] });
+  const item = { id: "msg", type: "message", role: "assistant" };
+  const echo = mode === "echo";
+  const crossed = mode === "crossed";
+  const texts = echo
+    ? ["Hello world"]
+    : crossed
+      ? ["header", "status ready", "footer"]
+      : ["go now"];
+  const final = { ...item, content: texts.map(block) };
+  const add = (index: number, text: string) => ({
+    type: "response.content_part.added",
+    item_id: "msg",
+    output_index: 0,
+    content_index: index,
+    part: block(text),
+  });
+  const done = (text: string) => ({
+    type: "response.output_text.done",
+    item_id: "msg",
+    output_index: 0,
+    content_index: 1,
+    text,
+  });
+  async function* wire() {
+    clock.mockReturnValue(start + 20);
+    yield {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { ...item, content: echo ? [block("Hello")] : [] },
+    };
+    if (!echo) {
+      yield add(1, crossed ? "ready" : "go");
+    }
+    clock.mockReturnValue(start + 40);
+    yield echo ? add(0, "Hello") : crossed ? add(0, "header") : done("go now");
+    clock.mockReturnValue(start + 60);
+    yield echo
+      ? {
+          type: "response.output_text.delta",
+          item_id: "msg",
+          output_index: 0,
+          content_index: 0,
+          delta: " world",
+        }
+      : crossed
+        ? add(0, "status ready")
+        : done("go? go now");
+    clock.mockReturnValue(start + 100);
+    yield { type: "response.output_item.done", output_index: 0, item: final };
+    yield {
+      type: "response.completed",
+      response: { id: "resp", status: "completed", output: [final] },
+    };
+  }
+  const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+  const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
+    requestObservation,
+    projectSnapshotText,
+  });
+  source.push({ type: "done", reason: "stop", message }, terminalAt);
+  source.end(message);
+  const rendered = [];
+  for await (const event of stream) {
+    if (event.type === "text_end") {
+      rendered.push(event.content);
+    }
+  }
+  expect(rendered).toEqual([texts.join("")]);
+  expect((await stream.result()).content).toMatchObject([{ type: "text", text: texts.join("") }]);
+  expect(await exportedTiming()).toEqual({
+    bound: crossed ? 40 : 20,
+    first: undefined,
+    generation: undefined,
+  });
+});
+
 const partFrames = ["content_part.added", "content_part.done", "output_text.done"] as const;
 it.each(
   ["item", "response"].flatMap((boundary) =>

@@ -610,9 +610,10 @@ function alignTextSnapshots(
       const samePart =
         !projected && successor.refusal === origin.refusal ? successor.text.indexOf(fragment) : -1;
       const next =
-        samePart >= 0
+        samePart >= 0 && !successor.text.includes(fragment, samePart + 1)
           ? samePart
-          : (source.align ??= alignTextParts([source], [successor]))(0, fragment, at);
+          : ((source.align ??= alignTextParts([source], [successor]))(0, fragment, at) ??
+            (samePart >= 0 ? samePart : undefined));
       if (next === undefined) {
         return undefined;
       }
@@ -633,7 +634,7 @@ function alignTextSnapshots(
     if (
       match === undefined &&
       retained &&
-      unclaimedParts.has(slot) &&
+      unclaimedParts.has(origin.index) &&
       (!projected || (origin.revision && source === origin && source.text === fragment))
     ) {
       return indexed;
@@ -991,7 +992,7 @@ export function createResponsesOutputTracker(
         const previous = current.get(part.index);
         const source: TextOrigin = { ...part };
         if (previous) {
-          if (part.revision) {
+          if (part.revision || (previous.refusal === part.refusal && previous.text === part.text)) {
             previous.next = source;
           } else {
             (history.priorParts ??= []).push(previous);
