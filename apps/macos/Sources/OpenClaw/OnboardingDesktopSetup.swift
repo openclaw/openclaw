@@ -314,7 +314,8 @@ struct OnboardingDesktopSetupView: View {
             }
         case "off": Text("Gateway computer control is off. macOS permissions are unchanged.")
         case "unchanged": Text("Computer settings are unchanged.")
-        default: Text("Could not confirm computer access. Check Settings → Gateway → Computer Control before trying again.")
+        default:
+            Text("Could not confirm computer access. Check Settings → Gateway → Computer Control before trying again.")
         }
         if let desktop = self.model.desktop, outcome != "off" {
             if desktop.actions.contains("test") {
