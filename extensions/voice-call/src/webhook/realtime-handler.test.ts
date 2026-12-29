@@ -1044,8 +1044,8 @@ describe("RealtimeCallHandler path routing", () => {
   });
 
   it.each([
-    { direction: "inbound", paced: true, endsAfter: 2_500 },
-    { direction: "outbound", paced: true, endsAfter: 2_500 },
+    { direction: "inbound", paced: true, endsAfter: 1_400 },
+    { direction: "outbound", paced: true, endsAfter: 1_400 },
     { direction: "inbound", paced: false, endsAfter: 1_000 },
   ] as const)(
     "starts $direction idle after a late opening answer (paced=$paced)",
@@ -1069,7 +1069,9 @@ describe("RealtimeCallHandler path routing", () => {
         await syncOpeningCarrier(ws);
         await vi.advanceTimersByTimeAsync(20);
       }
-      expect(sendAudio.mock.calls.map(([audio]) => audio)).toEqual(frames);
+      expect(sendAudio.mock.calls.map(([audio]) => audio)).toEqual(
+        paced ? frames.slice(55) : frames,
+      );
       await vi.advanceTimersByTimeAsync(endsAfter - 1);
       expect(triggerGreeting).toHaveBeenCalledOnce();
       expect(endCall).not.toHaveBeenCalled();
@@ -1110,6 +1112,32 @@ describe("RealtimeCallHandler path routing", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(triggerGreeting).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    { name: "silence", speech: [0, 0], level: 0x02, paced: true, sent: 0 },
+    { name: "a short answer", speech: [30, 40], level: 0x02, paced: true, sent: 10 },
+    { name: "a soft answer", speech: [30, 40], level: 0x50, paced: true, sent: 10 },
+    { name: "a short answer", speech: [30, 40], level: 0x02, paced: false, sent: 75 },
+  ])(
+    "replays $sent of 75 held frames for $name (paced=$paced)",
+    async ({ speech, level, paced, sent }) => {
+      const { callbacks, sendAudio, ws } = await bargeInHarness({
+        providerCallId: "CA-trimmed-answer",
+        initialGreeting: "Hello, how can I help?",
+        bridge: { outputAudioMode: "continuous", pacesInputAudio: paced },
+        handlesProviderBargeIn: true,
+      });
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      callbacks.onReady?.();
+      callbacks.onAudio(Buffer.alloc(160, 0x80));
+      for (let i = 0; i < 75; i += 1) {
+        sendMedia(ws, Buffer.alloc(160, i >= speech[0]! && i < speech[1]! ? level : 0xff));
+      }
+      await syncOpeningCarrier(ws);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(sendAudio).toHaveBeenCalledTimes(sent);
+    },
+  );
 
   it("waits for speech at the end of a carrier burst behind the replay", async () => {
     const { callbacks, triggerGreeting, ws } = await bargeInHarness({

@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import type {
-  RealtimeVoiceBridgeSession,
-  RealtimeVoiceSessionHarness,
+import {
+  isRealtimeVoiceAudioAudible,
+  REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
+  type RealtimeVoiceBridgeSession,
+  type RealtimeVoiceSessionHarness,
 } from "openclaw/plugin-sdk/realtime-voice";
 import type { InternalRealtimeVoiceProviderCapabilities } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
@@ -23,6 +25,13 @@ import type { StreamFrameAdapter } from "./stream-frame-adapter.js";
 
 const MAX_REALTIME_WS_BUFFERED_BYTES = 1024 * 1024;
 const HOST_SPEECH_QUIET_MS = 1_500;
+
+function trimReplaySilence(frames: Buffer[]): Buffer[] {
+  const hasSound = (audio: Buffer) =>
+    isRealtimeVoiceAudioAudible(audio, REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ);
+  const first = frames.findIndex(hasSound);
+  return first < 0 ? [] : frames.slice(first, frames.findLastIndex(hasSound) + 1);
+}
 
 export function createRealtimeCallPlayback(params: {
   ws: WebSocket;
@@ -303,17 +312,19 @@ export function createRealtimeCallPlayback(params: {
     // A short idle deadline must not hang up or replace an answer waiting
     // for the greeting to finish. Restart the clock when the gate opens.
     onOpeningGateChange: (): void => activity.noteSpeech(),
-    replayCallerAudio: (frames) => {
+    replayCallerAudio: (held) => {
       const session = params.getSession();
       if (!session) {
         return;
       }
+      // A paced bridge never catches up, so replayed silence would delay the whole call.
+      const frames = session.bridge.pacesInputAudio ? trimReplaySilence(held) : held;
       // Timer delivery runs outside the websocket's input error handler.
       try {
         for (const frame of frames) {
           session.sendAudio(frame);
         }
-        if (session.bridge.pacesInputAudio) {
+        if (session.bridge.pacesInputAudio && frames.length > 0) {
           activity.notePacedReplay(frames);
         }
       } catch (error) {

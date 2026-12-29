@@ -377,7 +377,7 @@ export function createRealtimeCallActivityController(params: {
     notePacedReplay(frames: Buffer[]) {
       const bytes = frames.reduce((sum, frame) => sum + frame.length, 0);
       const queuedUntil = performance.now() + bytes / MULAW_BYTES_PER_MS;
-      replay = { queuedUntil, speechUntil: frames.some(isAudible) ? queuedUntil : 0 };
+      replay = { queuedUntil, speechUntil: queuedUntil };
       resetIdle();
     },
     resetPacedReplay() {
