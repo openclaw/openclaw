@@ -428,7 +428,7 @@ async function removeHooksKeepingBashSyntax(
     return removed;
   }
   const originalValid = await isBashSyntaxValid(original);
-  if (originalValid === undefined || (originalValid === false && !retireWhenUnverified)) {
+  if (originalValid === undefined || (!originalValid && !retireWhenUnverified)) {
     return removed;
   }
   const retired = new Set(Array.from({ length: hookCount }, (_, index) => index));
