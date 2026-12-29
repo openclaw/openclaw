@@ -106,28 +106,33 @@ vi.mock("../process/exec.js", async (original) => {
         return actual.runCommandWithTimeout(child, options);
       }
       const receipts = getReceipts();
+      const signal = options.signal
+        ? AbortSignal.any([options.signal, fixture.signal])
+        : fixture.signal;
+      signal.throwIfAborted();
+      const resumeClock = () => vi.setTimerTickMode("interval");
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      signal.addEventListener("abort", resumeClock, { once: true });
       try {
-        const command = actual.runCommandWithTimeout(child, {
-          ...options,
-          signal: options.signal
-            ? AbortSignal.any([options.signal, fixture.signal])
-            : fixture.signal,
-        });
+        const command = actual.runCommandWithTimeout(child, { ...options, signal });
         await awaitGateBeforeSettlement(
           receipts.waitFor(gate, "ready"),
           command,
           "npm install exited before ready",
         );
+        if (signal.aborted) {
+          return await command;
+        }
         const workMs = 1800;
         vi.advanceTimersByTime(workMs);
         if (options.timeoutMs !== undefined && options.timeoutMs <= workMs) {
-          vi.setTimerTickMode("interval");
+          resumeClock();
         } else {
           receipts.release(gate, "complete");
         }
         return await command;
       } finally {
+        signal.removeEventListener("abort", resumeClock);
         vi.useRealTimers();
       }
     },
