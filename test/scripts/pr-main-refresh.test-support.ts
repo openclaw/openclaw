@@ -613,7 +613,7 @@ if (args[0] === 'pr' && args[1] === 'view') {
     }))];
   } else if (endpoint === 'repos/fixture/repo/pulls/' + control.metadata.number) {
     if (control.moveReviewWorktreeOnMetadata) {
-      runGit(['-C', canonical, 'worktree', 'move', ${JSON.stringify(worktree)}, ${JSON.stringify(join(root, 'moved-review'))}]);
+      runGit(['-C', canonical, 'worktree', 'move', ${JSON.stringify(worktree)}, ${JSON.stringify(join(root, "moved-review"))}]);
       control.moveReviewWorktreeOnMetadata = false;
       writeFileSync(controlFile, JSON.stringify(control));
     }

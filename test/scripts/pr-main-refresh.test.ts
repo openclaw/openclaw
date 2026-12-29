@@ -1206,7 +1206,9 @@ ${readFileSync(gitShim, "utf8")}
     const setup = f.run(["review-setup", "42", "--existing-only"]);
 
     expect(setup.status).toBe(1);
-    expect(setup.stderr).toContain("Existing-only review setup requires a registered PR #42 worktree");
+    expect(setup.stderr).toContain(
+      "Existing-only review setup requires a registered PR #42 worktree",
+    );
     expect(existsSync(f.worktree)).toBe(false);
     expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-workflow-bindings")).toBe("");
     expect(f.git(f.canonical, "for-each-ref", "refs/heads/temp/pr-42")).toBe("");
@@ -1223,7 +1225,9 @@ ${readFileSync(gitShim, "utf8")}
     expect(setup.status).toBe(1);
     expect(setup.stderr).toContain("worktree changed after qualification");
     expect(existsSync(f.worktree)).toBe(false);
-    expect(readFileSync(join(f.root, "moved-review", ".local", "review.json"), "utf8")).toBe(before);
+    expect(readFileSync(join(f.root, "moved-review", ".local", "review.json"), "utf8")).toBe(
+      before,
+    );
     expect(f.git(f.canonical, "for-each-ref", "refs/heads/temp/pr-42")).toBe("");
     expect(f.events().filter((event) => event.kind === "main-fetch")).toEqual([]);
   });
