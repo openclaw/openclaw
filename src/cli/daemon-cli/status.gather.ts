@@ -436,7 +436,7 @@ async function gatherDaemonStatusImpl(
     runtime,
     portSource: gateway.portSource,
   });
-  const checkLocalStartup = async () => {
+  const checkLocalStartup = async (signal?: AbortSignal) => {
     if (
       hasUrlOverride ||
       configMismatch ||
@@ -454,6 +454,7 @@ async function gatherDaemonStatusImpl(
       return opts.deep
         ? isLoopbackGatewayStartupEligible(cliCfg)
         : checkGatewayForegroundStartup({
+            signal,
             env: process.env,
             configPath: cliConfigSummary.path,
           }).catch(() => false);
@@ -466,6 +467,8 @@ async function gatherDaemonStatusImpl(
       port: daemonPort,
       configPath: daemonConfigSummary.path,
       serviceVersion: serviceLayout?.packageVersion,
+      callerValidated: opts.deep,
+      signal,
     }).catch(() => false);
   };
   const rpc = shouldProbe

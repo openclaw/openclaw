@@ -206,8 +206,7 @@ export function buildStatusOverviewSurfaceRows(params: {
       : canShowStartupAdvice &&
           startupCommand &&
           (startupCommand === "start"
-            ? params.cfg.gateway?.mode === "local" &&
-              (!params.cfg.gateway.bind || params.cfg.gateway.bind === "loopback")
+            ? params.cfg.gateway?.mode === "local"
             : isLoopbackGatewayStartupEligible(params.cfg))
         ? formatLocalGatewayStartHint({
             stoppedService: startupCommand === "start",

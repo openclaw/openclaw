@@ -11,7 +11,7 @@ import { resolveGatewayService } from "../../daemon/service.js";
 import { isImplicitLocalGatewayTarget } from "../../gateway/call.js";
 import { resolveGatewayProbeAuthSafeWithSecretInputs } from "../../gateway/probe-auth.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
-import { readGatewayOwnerLease } from "../../infra/gateway-owner-lease.js";
+import { readGatewayOwnerLeaseAsync } from "../../infra/gateway-owner-lease.js";
 import { inspectPortUsage } from "../../infra/ports-inspect.js";
 import { LOOPBACK_PORT_PROBE_HOSTS } from "../../infra/ports-probe.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
@@ -117,7 +117,7 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
   try {
     const readRuntime: GatewayService["readRuntime"] = async (env, options) => {
       const owner = await deadline.read("diagnostic:owner", async () =>
-        readGatewayOwnerLease({ env, port }),
+        readGatewayOwnerLeaseAsync({ env, port, signal: deadline.signal }),
       );
       if (
         owner?.state === "live" &&
@@ -228,6 +228,7 @@ export async function waitForGatewayDiagnosticReadiness(opts: {
             command,
             configPath: resolveConfigPath(process.env),
             port,
+            signal: deadline.signal,
           });
         })
         .catch(ignoreNonCleanupCommandError);

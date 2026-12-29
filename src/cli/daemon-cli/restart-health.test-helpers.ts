@@ -134,6 +134,11 @@ vi.mock("../../infra/startup-migration-checkpoint.js", () => ({
 }));
 
 vi.mock("../../infra/gateway-owner-lease.js", () => ({
+  readGatewayOwnerLeaseAsync: async (params: {
+    env?: NodeJS.ProcessEnv;
+    port?: number;
+    signal?: AbortSignal;
+  }) => readGatewayOwnerLease(params),
   readGatewayOwnerLease: (params: { env?: NodeJS.ProcessEnv; port?: number }) =>
     readGatewayOwnerLease(params),
 }));

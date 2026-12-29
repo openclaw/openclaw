@@ -230,6 +230,14 @@ describe("status-all format", () => {
     row("Gateway", params).not.toContain("Start it with");
   });
 
+  it("uses the verified service bind even when the caller resolves a LAN bind", () => {
+    row("Gateway", {
+      ...refusedLocalGateway,
+      cfg: { gateway: { mode: "local" as const, bind: "lan" as const } },
+      gatewayProbe: { startupCommand: "start" as const },
+    }).toContain("Start it with `openclaw gateway start`.");
+  });
+
   it("uses the verified service credentials only for the service command", () => {
     const params = {
       ...refusedLocalGateway,
@@ -283,10 +291,10 @@ describe("status-all format", () => {
       },
     },
     {
-      name: "only loopback checked for a LAN bind",
+      name: "only loopback checked for a foreground LAN bind",
       overrides: {
         cfg: { gateway: { mode: "local" as const, bind: "lan" as const } },
-        gatewayProbe: { startupCommand: "start" as const },
+        gatewayProbe: { startupCommand: "run" as const },
       },
     },
     { name: "missing remote url", overrides: { remoteUrlMissing: true } },

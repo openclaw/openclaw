@@ -227,6 +227,9 @@ vi.mock("../../config/io.runtime.js", () => ({
         readConfigFileSnapshotCalls(configPath);
         const issues =
           pluginValidation === "full" ? [...configIssues, ...pluginIssues] : configIssues;
+        if (pluginValidation === "full" && env.TEST_TELEGRAM_POLICY === "not-a-policy") {
+          issues.push({ path: "channels.telegram.dmPolicy", message: "invalid value" });
+        }
         return {
           path: configPath,
           exists: true,
@@ -447,6 +450,7 @@ describe("gatherDaemonStatus", () => {
     });
     envSnapshot = captureEnv([
       "GATEWAY_MODE",
+      "TEST_TELEGRAM_POLICY",
       "OPENCLAW_STATE_DIR",
       "OPENCLAW_CONFIG_PATH",
       "OPENCLAW_GATEWAY_PORT",
@@ -694,6 +698,25 @@ describe("gatherDaemonStatus", () => {
       });
     },
   );
+
+  it("checks the caller channel settings before recommending an installed service", async () => {
+    setTestEnvValue("OPENCLAW_STATE_DIR", daemonEnvironment.OPENCLAW_STATE_DIR);
+    setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);
+    setTestEnvValue("TEST_TELEGRAM_POLICY", "not-a-policy");
+    daemonLoadedConfig = {
+      gateway: { mode: "local", bind: "loopback" },
+      channels: { telegram: { dmPolicy: "${TEST_TELEGRAM_POLICY}" } },
+    };
+    serviceReadRuntime.mockResolvedValueOnce({ status: "stopped" });
+    serviceReadCommand.mockResolvedValueOnce({
+      programArguments: ["gateway", "--port", "18789"],
+      environment: { ...daemonEnvironment, TEST_TELEGRAM_POLICY: "pairing" },
+    });
+    await gatherStatus();
+    expect(await probeInput().checkLocalStartup?.()).toEqual({
+      recovery: expect.stringContaining("channels.telegram.dmPolicy"),
+    });
+  });
 
   it("withholds startup for a different service state directory sharing the config", async () => {
     setTestEnvValue("OPENCLAW_CONFIG_PATH", daemonEnvironment.OPENCLAW_CONFIG_PATH);

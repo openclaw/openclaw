@@ -14,7 +14,7 @@ import { isGatewayTransportError } from "../../gateway/transport-error.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { GatewayCrashRecord } from "../../infra/gateway-crash.js";
-import { canSuggestGatewayStartup, type GatewayStartupCheck } from "../gateway-start-hint.js";
+import { checkGatewayStartup, type GatewayStartupCheck } from "../gateway-start-hint.js";
 import { withProgress } from "../progress.js";
 
 const CONNECT_ERROR_DETAIL_CODE_VALUES: ReadonlySet<string> = new Set(
@@ -113,7 +113,7 @@ export async function probeGatewayStatus(opts: {
   token?: string;
   password?: string;
   config?: OpenClawConfig;
-  checkLocalStartup?: () => Promise<GatewayStartupCheck>;
+  checkLocalStartup?: (signal?: AbortSignal) => Promise<GatewayStartupCheck>;
   tlsFingerprint?: string;
   timeoutMs: number;
   signal?: AbortSignal;
@@ -158,10 +158,16 @@ export async function probeGatewayStatus(opts: {
     ) {
       return failure;
     }
-    const checked = opts.checkLocalStartup
-      ? await opts.checkLocalStartup()
-      : resolveGatewayProbeTarget(opts.config ?? {}).mode !== "remote";
-    if (!checked || !(await canSuggestGatewayStartup({ deadlineMs, signal: opts.signal }))) {
+    if (!opts.checkLocalStartup && resolveGatewayProbeTarget(opts.config ?? {}).mode === "remote") {
+      return failure;
+    }
+    const checked = await checkGatewayStartup({
+      deadlineMs,
+      signal: opts.signal,
+      checkLaunch: opts.checkLocalStartup,
+    });
+    opts.signal?.throwIfAborted();
+    if (!checked) {
       return failure;
     }
     return {

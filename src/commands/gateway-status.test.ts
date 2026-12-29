@@ -108,7 +108,10 @@ const defaultConfigReader = expectDefined(
 
 const { readOwner, readLock } = vi.hoisted(() => ({ readOwner: vi.fn(), readLock: vi.fn() }));
 vi.mock("../infra/gateway-lock.js", () => ({ readActiveGatewayLockIdentity: readLock }));
-vi.mock("../infra/gateway-owner-lease.js", () => ({ readGatewayOwnerLease: readOwner }));
+vi.mock("../infra/gateway-owner-lease.js", () => ({
+  readGatewayOwnerLease: readOwner,
+  readGatewayOwnerLeaseAsync: readOwner,
+}));
 vi.mock("../config/config.js", () => ({
   readBestEffortConfigSnapshot: async () => ({
     config: await mocks.readBestEffortConfig(),
@@ -590,7 +593,7 @@ describe("gateway-status command", () => {
         MISSING_GATEWAY_PASSWORD: undefined,
         FLY_MACHINE_ID: name === "Fly with Tailscale Serve" ? "instance" : undefined,
         FLY_APP_NAME: name === "Fly with Tailscale Serve" ? "app" : undefined,
-        OPENCLAW_GATEWAY_URL: opts.port ? "ws://remote.example:18789" : undefined,
+        OPENCLAW_GATEWAY_URL: "port" in opts ? "ws://remote.example:18789" : undefined,
       },
       async () => {
         await expect(run({ ...opts, json: false })).rejects.toThrow("__exit__:1");
@@ -631,6 +634,37 @@ describe("gateway-status command", () => {
       );
     },
   );
+
+  it("cancels lease inspection if the remaining probe budget expires", async () => {
+    vi.useFakeTimers();
+    const lease = Promise.withResolvers<undefined>();
+    const started = Promise.withResolvers<AbortSignal>();
+    readOwner.mockImplementationOnce(({ signal }) => {
+      started.resolve(signal);
+      return lease.promise;
+    });
+    readBestEffortConfig.mockResolvedValueOnce(localGatewayConfig());
+    probeGateway.mockImplementationOnce(async ({ url }) => {
+      vi.advanceTimersByTime(70);
+      return {
+        ...createUnreachableGatewayProbe(url, "connection refused"),
+        connectSocketCode: "ECONNREFUSED",
+      };
+    });
+    const done = expect(run({ json: false, timeout: "100" })).rejects.toThrow("__exit__:1");
+    try {
+      const signal = await started.promise;
+      await vi.advanceTimersByTimeAsync(30);
+      expect(signal?.aborted).toBe(true);
+      await done;
+      expect(readLock).not.toHaveBeenCalled();
+      expect(capture.runtimeLogs.join("\n")).not.toContain("Start it with");
+      expect(capture.runtimeLogs.join("\n")).toContain("connection refused");
+    } finally {
+      lease.resolve(undefined);
+      await done;
+    }
+  });
 
   it.each([70, 100])(
     "gives lock inspection only the remaining probe time after %d ms",

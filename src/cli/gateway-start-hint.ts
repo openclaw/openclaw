@@ -10,7 +10,6 @@ import { hasAmbiguousGatewayAuthModeConfig } from "../gateway/auth-mode-policy.j
 import { resolveGatewayAuthForConfig } from "../gateway/auth-resolve.js";
 import { assertGatewayAuthNotKnownWeak } from "../gateway/known-weak-gateway-secrets.js";
 import { defaultGatewayBindMode } from "../gateway/net.js";
-import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   formatExternalSupervisorActionRequired,
   isGatewayExternallySupervised,
@@ -19,9 +18,9 @@ import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { isBuiltInDefaultSecretProviderRef } from "../secrets/ref-contract.js";
 import { isUnsafeGatewayTailscaleNoAuth } from "../shared/gateway-tailscale-auth-policy.js";
-import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
 import { formatRecoveryCommand } from "./command-format.js";
+import { createGatewayRestartDeadline } from "./daemon-cli/restart-health-deadline.js";
 
 export function isStoppedGatewayServiceTarget(params: {
   target: boolean;
@@ -43,19 +42,24 @@ export type GatewayStartupCheck = boolean | { recovery: string };
 async function readLaunchConfig(
   env: NodeJS.ProcessEnv,
   configPath: string,
+  signal?: AbortSignal,
 ): Promise<{ cfg: OpenClawConfig } | { recovery: string }> {
   const { readDaemonStatusConfig } = await import("./daemon-cli/status.config.js");
+  signal?.throwIfAborted();
   const { cfg, summary } = await readDaemonStatusConfig({
     env: { ...env },
     configPath,
     deep: true,
   });
+  signal?.throwIfAborted();
   if (!summary.valid) {
     const issue = summary.issues?.[0];
-    const detail = issue ? " " + formatConfigIssueLine(issue, "", { normalizeRoot: true }) : "";
+    const detail = issue
+      ? " (" + formatConfigIssueLine(issue, "", { normalizeRoot: true }) + ")"
+      : "";
     const validate = formatRecoveryCommand("openclaw config validate");
     return {
-      recovery: "Invalid Gateway configuration." + detail + " Run `" + validate + "` for details.",
+      recovery: "Invalid Gateway configuration" + detail + ". Run `" + validate + "` for details.",
     };
   }
   return { cfg };
@@ -64,8 +68,9 @@ async function readLaunchConfig(
 export async function checkGatewayForegroundStartup(params: {
   env: NodeJS.ProcessEnv;
   configPath: string;
+  signal?: AbortSignal;
 }): Promise<GatewayStartupCheck> {
-  const result = await readLaunchConfig(params.env, params.configPath);
+  const result = await readLaunchConfig(params.env, params.configPath, params.signal);
   if ("recovery" in result) {
     return result;
   }
@@ -80,6 +85,8 @@ export async function checkGatewayServiceStartup(params: {
   configPath: string;
   port: number;
   serviceVersion?: string;
+  callerValidated?: boolean;
+  signal?: AbortSignal;
 }): Promise<GatewayStartupCheck> {
   const { command, configPath, port } = params;
   if (
@@ -92,7 +99,13 @@ export async function checkGatewayServiceStartup(params: {
   ) {
     return false;
   }
-  const result = await readLaunchConfig(command.environment ?? {}, configPath);
+  if (!params.callerValidated) {
+    const caller = await readLaunchConfig(process.env, configPath, params.signal);
+    if ("recovery" in caller) {
+      return caller;
+    }
+  }
+  const result = await readLaunchConfig(command.environment ?? {}, configPath, params.signal);
   if ("recovery" in result) {
     return result;
   }
@@ -180,55 +193,49 @@ export function isLoopbackGatewayStartupEligible(
     : tailscale?.mode !== "funnel";
 }
 
-export async function canSuggestGatewayStartup(params: {
+export async function checkGatewayStartup(params: {
   deadlineMs: number;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
-}): Promise<boolean> {
-  const { deadlineMs, env = process.env } = params;
-  const remainingMs = () => Math.ceil(deadlineMs - performance.now());
-  if (params.signal?.aborted || remainingMs() <= 0) {
+  checkLaunch?: (signal: AbortSignal) => Promise<GatewayStartupCheck>;
+}): Promise<GatewayStartupCheck> {
+  const env = params.env ?? process.env;
+  const timeoutMs = params.deadlineMs - performance.now();
+  if (params.signal?.aborted || timeoutMs <= 0) {
     return false;
   }
-  const controller = new AbortController();
-  const signal = params.signal
-    ? AbortSignal.any([params.signal, controller.signal])
-    : controller.signal;
-  const cancel = scheduleAbsoluteDeadline(
-    deadlineMs,
-    () => controller.abort(),
-    () => performance.now(),
-  );
+  const deadline = createGatewayRestartDeadline({ timeoutMs, signal: params.signal });
   try {
-    const { readGatewayOwnerLease } = await import("../infra/gateway-owner-lease.js");
-    if (signal.aborted || remainingMs() <= 0) {
-      return false;
-    }
-    const owner = readGatewayOwnerLease({ env });
-    if (owner && owner.state !== "dead") {
-      return false;
-    }
-    const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
-    const timeoutMs = remainingMs();
-    if (signal.aborted || timeoutMs <= 0) {
-      return false;
-    }
-    const lock = await racePromiseWithAbortSignal(
-      readActiveGatewayLockIdentity({
+    return await deadline.read("diagnostic:startup-advice", async () => {
+      const { signal } = deadline;
+      const { readGatewayOwnerLeaseAsync } = await import("../infra/gateway-owner-lease.js");
+      signal.throwIfAborted();
+      const owner = await readGatewayOwnerLeaseAsync({ env, signal });
+      if ((owner && owner.state !== "dead") || deadline.remainingMs() <= 0) {
+        return false;
+      }
+      const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
+      const remainingMs = deadline.remainingMs();
+      if (signal.aborted || remainingMs <= 0) {
+        return false;
+      }
+      const lock = await readActiveGatewayLockIdentity({
         env,
-        timeoutMs,
+        timeoutMs: remainingMs,
         signal,
         requireInspection: true,
         includeEmbedded: true,
         includeMaintenance: true,
-      }),
-      signal,
-    );
-    return lock === undefined && !signal.aborted && remainingMs() > 0;
+      });
+      if (lock || signal.aborted || deadline.remainingMs() <= 0) {
+        return false;
+      }
+      return params.checkLaunch ? params.checkLaunch(signal) : true;
+    });
   } catch {
     return false;
   } finally {
-    cancel();
+    deadline.dispose();
   }
 }
 

@@ -41,7 +41,13 @@ vi.mock("../../daemon/service-layout.js", () => ({
 }));
 vi.mock("./status.config.js", () => ({
   readDaemonStatusConfig: async ({ env }: { env: NodeJS.ProcessEnv }) => ({
-    summary: { valid: true },
+    summary:
+      env.TEST_TELEGRAM_POLICY === "not-a-policy"
+        ? {
+            valid: false,
+            issues: [{ path: "channels.telegram.dmPolicy", message: "invalid value" }],
+          }
+        : { valid: true },
     cfg: {
       meta: { lastTouchedVersion: env.TEST_TOUCHED_VERSION },
       gateway: { mode: env.GATEWAY_MODE, bind: "loopback", auth: { mode: env.GATEWAY_AUTH_MODE } },
@@ -123,6 +129,7 @@ beforeEach(() => {
   isLoaded.mockReset().mockResolvedValue(true);
   isDefaultInstallIdentity.mockReset().mockReturnValue(true);
   vi.stubEnv("OPENCLAW_GATEWAY_URL", undefined);
+  vi.stubEnv("TEST_TELEGRAM_POLICY", undefined);
   vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
 });
 afterEach(() => {
@@ -191,6 +198,17 @@ it.each([true, false])(
     expectNoCalls(callGateway, requestStartupProbe);
   },
 );
+
+it("checks caller preflight even with valid installed channel settings", async () => {
+  vi.stubEnv("TEST_TELEGRAM_POLICY", "not-a-policy");
+  readCommand.mockResolvedValue({
+    ...nativeCommand,
+    environment: { GATEWAY_MODE: "local", TEST_TELEGRAM_POLICY: "pairing" },
+  });
+  const result = await waitForReadiness({ checkServiceStart: true, timeoutMs: 60_000 });
+  expect(result?.canStartService).not.toBe(true);
+  expect(result?.startupRecovery).toContain("channels.telegram.dmPolicy");
+});
 
 it("uses the installed binary version when the service predates the config", async () => {
   readCommand.mockResolvedValue({

@@ -7,7 +7,7 @@ import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.
 import { formatRecoveryCommand } from "../cli/command-format.js";
 import { parseGatewayClientPortOption } from "../cli/gateway-port-option.js";
 import {
-  canSuggestGatewayStartup,
+  checkGatewayStartup,
   formatLocalGatewayStartHint,
   isLoopbackGatewayStartupEligible,
 } from "../cli/gateway-start-hint.js";
@@ -240,7 +240,7 @@ export async function gatewayStatusCommand(
               !isProbeReachable(probe) &&
               probe.connectSocketCode === "ECONNREFUSED" &&
               isLoopbackGatewayStartupEligible(cfg) &&
-              (await canSuggestGatewayStartup({ deadlineMs, signal: controller.signal }));
+              (await checkGatewayStartup({ deadlineMs, signal: controller.signal })) === true;
             return {
               target,
               probe,
