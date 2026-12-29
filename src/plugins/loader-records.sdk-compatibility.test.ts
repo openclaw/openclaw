@@ -5,10 +5,9 @@ import { afterEach, expect, it } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { VERSION } from "../version.js";
-import { recordPluginError } from "./loader-records.js";
+import { createPluginRecord, recordPluginError } from "./loader-records.js";
 import { writeArtifact, writeArtifacts } from "./public-surface.test-support.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
-import { createOwnershipRecord } from "./registry-ownership.test-support.js";
 
 const tempDirs = createTempDirTracker();
 afterEach(() => tempDirs.cleanup());
@@ -16,10 +15,20 @@ const importProbe =
   'try { await import(process.argv[1]); console.log("null"); } catch (error) { console.log(JSON.stringify({name:error.name,message:error.message,code:error.code})); }';
 
 it.each([
-  ["wrapped missing export", false, true, undefined, undefined],
-  ["channel setup classification", true, false, "channel-setup-failure", undefined],
-  ["plugin id requiring quoting", false, false, undefined, "custom plugin"],
-] as const)("diagnoses %s", (_name, nestedSdk, wrapped, diagnosticCode, pluginId) => {
+  ["exact ClawHub pin", false, true, undefined, undefined, "clawhub:community/fixture@1.2.3"],
+  ["floating ClawHub tag", false, true, undefined, undefined, "clawhub:community/fixture@beta"],
+  ["invalid package name", false, false, undefined, undefined, "clawhub:bad;name@1.2.3"],
+  ["wrapped missing export", false, true, undefined, undefined, undefined],
+  [
+    "channel setup classification",
+    true,
+    false,
+    "channel-setup-failure",
+    undefined,
+    "clawhub:community/fixture@1.2.3",
+  ],
+  ["plugin id requiring quoting", false, false, undefined, "custom plugin", undefined],
+] as const)("diagnoses %s", (_name, nestedSdk, wrapped, diagnosticCode, pluginId, clawhubSpec) => {
   const project = tempDirs.make("openclaw-sdk-skew-");
   const id = pluginId ?? (nestedSdk ? "third-party-fixture" : "whatsapp");
   const packageName = nestedSdk ? "@fixture/third-party" : "@openclaw/whatsapp";
@@ -42,7 +51,11 @@ it.each([
   const args = ["--input-type=module", "-e", importProbe, pathToFileURL(source).href];
   const result = JSON.parse(execFileSync(resolveTestNodeExecPath(), args, { encoding: "utf8" }));
   const nativeError = Object.assign(new Error(result.message), result);
-  const record = createOwnershipRecord(id, {
+  const record = createPluginRecord({
+    id,
+    origin: "global",
+    enabled: true,
+    configSchema: false,
     source,
     rootDir,
     builtWithOpenClawVersion: "2026.7.1",
@@ -54,6 +67,7 @@ it.each([
     seenIds: new Map(),
     phase: "load",
     diagnosticCode,
+    clawhubSpec,
     error: wrapped ? new Error("native import failed", { cause: nativeError }) : nativeError,
   });
   expect(registry.diagnostics[0]).toMatchObject({
@@ -66,6 +80,17 @@ it.each([
       nestedSdk,
     },
   });
+  if (clawhubSpec === "clawhub:bad;name@1.2.3") {
+    expect(record.error).toContain("pinned to 1.2.3");
+    expect(record.error).not.toContain("openclaw plugins");
+    return;
+  }
+  if (!nestedSdk && clawhubSpec === "clawhub:community/fixture@1.2.3") {
+    expect(record.error).toContain("pinned to 1.2.3");
+    expect(record.error).toContain("openclaw plugins install clawhub:community/fixture --force");
+    expect(record.error).not.toContain("plugins update whatsapp");
+    return;
+  }
   const action = nestedSdk
     ? "This plugin bundles an incompatible OpenClaw SDK; update it or contact its author"
     : pluginId

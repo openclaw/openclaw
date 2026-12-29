@@ -500,6 +500,7 @@ export function* loadRuntimePluginCandidate(params: {
           run,
         )
       : run();
+  const installOwner = resolvePluginCandidateInstallOwner(candidate);
   try {
     const moduleOwner = {
       preparationClosed: false,
@@ -509,7 +510,7 @@ export function* loadRuntimePluginCandidate(params: {
       standalone: manifestRecord.manifestPath === candidate.source,
       immutableInstallIdentity: resolveImmutableInstallIdentity(
         candidate.origin,
-        resolvePluginCandidateInstallOwner(candidate),
+        installOwner,
         context.installRecords,
       ),
     };
@@ -712,8 +713,10 @@ export function* loadRuntimePluginCandidate(params: {
       );
     }
     params.registryBuilder.rollbackPluginGlobalSideEffects(record.id, record);
+    const install = installOwner ? context.installRecords[installOwner] : undefined;
     recordPluginError({
       logger: params.logger,
+      clawhubSpec: install?.source === "clawhub" ? install.spec : undefined,
       registry,
       record,
       seenIds: state.seenIds,
