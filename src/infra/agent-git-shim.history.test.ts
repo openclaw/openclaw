@@ -796,7 +796,7 @@ git update-index --add --cacheinfo 100644,${missing},cold.txt
 );
 
 it.skipIf(process.platform === "win32")(
-  "bounds zero-context show patches for one full object ID in shared blobless clones",
+  "bounds show patches with zero or one line of context for one full object ID in shared blobless clones",
   () =>
     withHistoryFixture(async ({ root, origin, seed, file, git, reader }) => {
       const { base, linked, invoke } = await reader();
@@ -805,6 +805,7 @@ it.skipIf(process.platform === "win32")(
       const sibling = path.join(root, "nested", "sibling");
       git(base, ["worktree", "add", "--detach", "--no-checkout", sibling]);
       git(base, ["remote", "set-url", "origin", path.relative(linked, origin)]);
+      const objectChecks = new Map<string, number>();
       const traceShow = async (name: string, args: string[], cwd = linked, offline = false) => {
         const trace = path.join(root, `show-${name}.trace`);
         const result = await invoke(args, cwd, {
@@ -822,6 +823,10 @@ it.skipIf(process.platform === "win32")(
           // and probe config again. Git gives those descendants a slash in their ID.
           .filter(({ event, sid }) => event === "start" && !sid.includes("/"))
           .map(({ argv }) => argv ?? []);
+        objectChecks.set(
+          name,
+          direct.filter((argv) => argv.some((arg) => arg.startsWith("--batch-check="))).length,
+        );
         const show = direct.find((argv) => argv.includes("show"));
         expect(show).toBeDefined();
         return {
@@ -845,12 +850,28 @@ it.skipIf(process.platform === "win32")(
         bounded,
       );
       expect(await traceShow("offline", patch, linked, true)).toEqual(bounded);
+      expect(await traceShow("one-line", ["-C", ".", "show", "-U1", tip])).toEqual(bounded);
+      expect(objectChecks.get("one-line")).toBe(1);
+      const cold = await reader();
+      expect(await traceShow("first-read", ["show", "-U1", tip], cold.linked)).toEqual(bounded);
+      expect(await traceShow("unified", ["show", "--unified=1", tip], linked, true)).toEqual(
+        bounded,
+      );
       const native = { settings: [], probes: 0 };
+      const blob = git(origin, ["rev-parse", `${tip}:${file}`]).trim();
+      expect(await traceShow("raw-blob", ["show", "-U1", blob])).toEqual(native);
+      expect(await traceShow("mixed-blob", ["show", "-U1", "-U0", blob])).toEqual(native);
+      expect(await traceShow("mixed-commit", ["show", "--unified=0", "-U1", tip])).toEqual(native);
+      expect(await traceShow("offline-blob", ["show", "--unified=1", blob], linked, true)).toEqual(
+        native,
+      );
+      expect(await traceShow("wider", ["show", "-U2", tip])).toEqual(native);
       expect(await traceShow("content", ["show", "--no-color", `${tip}:${file}`])).toEqual(native);
       expect(await traceShow("offline-path", ["show", `HEAD:${file}`], linked, true)).toEqual(
         native,
       );
       expect(await traceShow("value", ["show", "--line-prefix", "-U0", tip])).toEqual(native);
+      expect(await traceShow("line-prefix", ["show", "--line-prefix", "-U1", tip])).toEqual(native);
       expect(await traceShow("names", ["show", "-U0", "--name-only", tip])).toEqual(native);
       git(base, ["config", "core.packedGitLimit", "96m"]);
       expect((await traceShow("local", patch)).settings).toEqual(["core.packedGitWindowSize=32m"]);
