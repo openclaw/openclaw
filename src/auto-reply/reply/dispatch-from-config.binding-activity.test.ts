@@ -22,6 +22,7 @@ import {
   globalBeforeAll0,
   setNoAbort,
 } from "./dispatch-from-config.test-support.js";
+import { createReplyDispatcher, type ReplyDispatcherOptions } from "./reply-dispatcher.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 beforeAll(globalBeforeAll0);
@@ -454,4 +455,91 @@ describe("channel-derived ACP route admission", () => {
       expect(runtime.runTurn.mock.calls[0]?.[0].handle.sessionKey).toBe(target);
     },
   );
+
+  it.each([
+    {
+      label: "bound parent-linked persistent ACP child delivers replies in-thread",
+      bound: true,
+      parentLinked: true,
+      threadId: undefined,
+      expectedDelivered: true,
+    },
+    {
+      label: "thread-scoped parent-linked ACP child replies through its prepared dispatcher",
+      bound: true,
+      parentLinked: true,
+      threadId: "1234:42",
+      expectedDelivered: true,
+    },
+    {
+      label: "unbound parent-linked background ACP child stays silent",
+      bound: false,
+      parentLinked: true,
+      threadId: undefined,
+      expectedDelivered: false,
+    },
+    {
+      label: "bound standalone persistent ACP session delivers replies in-thread",
+      bound: true,
+      parentLinked: false,
+      threadId: undefined,
+      expectedDelivered: true,
+    },
+  ])("$label", async ({ bound, parentLinked, threadId, expectedDelivered }) => {
+    acpMocks.readAcpSessionEntry.mockReturnValue({
+      entry: {
+        sessionId: "acp-child-session",
+        updatedAt: 1,
+        ...(parentLinked
+          ? { spawnedBy: "agent:main:main", parentSessionKey: "agent:main:main" }
+          : {}),
+      },
+      acp: {
+        backend: "acpx",
+        agent: "main",
+        runtimeSessionName: "runtime:bound-child",
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: 1,
+      },
+    });
+    const runtime = createAcpRuntime([
+      { type: "text_delta", text: "Reply from ACP session" },
+      { type: "done" },
+    ]);
+    acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
+    sessionBindingMocks.resolveByConversationAsync.mockImplementation(async (ref) =>
+      bound && ref.conversationId === binding.conversation.conversationId ? binding : null,
+    );
+    const deliver = vi.fn<ReplyDispatcherOptions["deliver"]>(async () => undefined);
+    const dispatcher = createReplyDispatcher({ deliver });
+    const replyResolver = vi.fn();
+    try {
+      await dispatchReplyFromConfig({
+        ctx: prepareContext(bound, threadId),
+        cfg: { acp: { enabled: true, dispatch: { enabled: true } } },
+        dispatcher,
+        replyResolver,
+      });
+    } finally {
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    }
+
+    const target = threadId
+      ? `${binding.targetSessionKey}:thread:${threadId}`
+      : binding.targetSessionKey;
+    expect(runtime.runTurn).toHaveBeenCalledOnce();
+    expect(runtime.runTurn.mock.calls[0]?.[0].handle.sessionKey).toBe(target);
+    expect(replyResolver).not.toHaveBeenCalled();
+    expect(mocks.routeReply).not.toHaveBeenCalled();
+    if (expectedDelivered) {
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ text: "Reply from ACP session" }),
+        expect.objectContaining({ kind: "final" }),
+      );
+    } else {
+      expect(deliver).not.toHaveBeenCalled();
+    }
+  });
 });

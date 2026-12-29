@@ -91,9 +91,7 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
       stored.length !== expected.length ||
       stored.some((row, index) => !isDeepStrictEqual(projectRetained(row.event), expected[index]))
     ) {
-      throw new Error(
-        `SQLite transcript changed while preparing suffix removal for ${input.scope.sessionId}`,
-      );
+      throw new SqliteTranscriptMutationConflictError(input.scope.sessionId);
     }
     let common = 0;
     while (
