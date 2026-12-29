@@ -2304,6 +2304,12 @@ describe("keep-warm eligibility", () => {
       busy: true,
       slot: "none",
     },
+    {
+      name: "a last look to a waiting summary",
+      busy: true,
+      afterDueMs: 50_000,
+      slot: "none",
+    },
     // The full source refuses the summary, and the copied chat still gets no ping.
     {
       name: "a copied chat another model answered before the planning window",
@@ -2552,7 +2558,9 @@ describe("keep-warm eligibility", () => {
           ).mockResolvedValue({ routeContext: { peerId: routePeer } } as never);
         }
         vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
-        const now = vi.spyOn(Date, "now").mockReturnValue(replyTs + 28 * 60_000 + 1_000);
+        const now = vi
+          .spyOn(Date, "now")
+          .mockReturnValue(replyTs + 28 * 60_000 + ("afterDueMs" in row ? row.afterDueMs : 1_000));
         const lateAt = replyTs + 3 * 3_600_000;
         const modelResolver = await import("./embedded-agent-runner/model.js");
         vi.spyOn(modelResolver, "resolveModelAsync").mockResolvedValue(resolvedTestModel(400_000));
@@ -2695,6 +2703,11 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if ("afterDueMs" in row) {
+          const next = promptCacheKeepWarmState.candidates.get(key)?.dueAtMs;
+          expect(next).toBeGreaterThan(Date.now());
+          expect(next).toBeLessThan(replyTs + 29 * 60_000);
+        }
         if ("late" in row) {
           expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
         }
