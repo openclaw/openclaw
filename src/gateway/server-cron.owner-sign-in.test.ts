@@ -1,3 +1,4 @@
+import { existsSync, writeFileSync } from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../test/helpers/cron/service-regression-fixtures.js";
@@ -12,6 +13,7 @@ import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { CronHumanOwnerUnavailableError } from "../cron/human-owner.js";
+import * as isolatedAgent from "../cron/isolated-agent.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
 import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import { ensureOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
@@ -152,6 +154,106 @@ it("runs an automation without a saved sign-in only while its owner can still si
     },
   );
 });
+
+it.each([true, false])(
+  "starts the turn after a watched command only while its owner can still sign in (allowed=%s)",
+  async (allowed) => {
+    const runIsolatedTurn = vi
+      .spyOn(isolatedAgent, "runCronIsolatedAgentTurn")
+      .mockResolvedValue({ status: "ok" });
+    try {
+      await withOpenClawTestState(
+        { scenario: "minimal", prepareProfileCatalog: true },
+        async (state) => {
+          const alice = ensureProfileForEmail("alice@example.test");
+          let cfg: OpenClawConfig;
+          const allow = (user: string) => {
+            cfg = {
+              agents: { entries: { main: { workspace: state.workspaceDir } } },
+              gateway: {
+                openclawId: { enabled: true },
+                auth: {
+                  mode: "trusted-proxy",
+                  trustedProxy: { userHeader: "x-forwarded-user", allowUsers: [user] },
+                },
+              },
+            };
+            setRuntimeConfigSnapshot(cfg);
+            return cfg;
+          };
+          const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+          context.resolveGatewayContext = () => context;
+          const started = state.path("watched-started");
+          const release = state.path("watched-release");
+          const ended = state.path("watched-ended");
+          const command = await state.writeText(
+            "watched.mjs",
+            `import { existsSync, writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(started)}, "");
+while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setTimeout(done, 20));
+writeFileSync(${JSON.stringify(ended)}, "");
+`,
+          );
+          const { cron } = buildGatewayCronService({
+            cfg: allow("alice@example.test"),
+            storePath: state.path("cron", "jobs.json"),
+            scheduler: createTestGatewayScheduler(),
+            deps: createDefaultDeps(),
+            broadcast: vi.fn(),
+            resolveGatewayContext: () => context,
+          });
+          context.cron = cron;
+          try {
+            await cron.start();
+            const job = await cron.add(
+              {
+                name: "after the build",
+                enabled: true,
+                agentId: "main",
+                schedule: {
+                  kind: "on-exit",
+                  command: `${JSON.stringify(process.execPath)} ${JSON.stringify(command)}`,
+                },
+                deleteAfterRun: false,
+                sessionTarget: "isolated",
+                wakeMode: "now",
+                delivery: { mode: "none" },
+                payload: { kind: "agentTurn", message: "Review the build." },
+              },
+              { saver: { profileId: alice.id } },
+            );
+            await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 15_000 });
+            if (!allowed) {
+              allow("bob@example.test");
+            }
+            writeFileSync(release, "");
+            await vi.waitFor(
+              async () => expect((await cron.readJob(job.id))?.state.lastStatus).toBeDefined(),
+              { timeout: 15_000 },
+            );
+            expect(existsSync(ended)).toBe(true);
+            expect(runIsolatedTurn).toHaveBeenCalledTimes(allowed ? 1 : 0);
+            expect((await cron.readJob(job.id))?.state).toMatchObject(
+              allowed
+                ? { lastStatus: "ok" }
+                : {
+                    lastStatus: "error",
+                    lastError: expect.stringContaining(
+                      "The access of the person who started it has ended.",
+                    ),
+                  },
+            );
+          } finally {
+            await cron.stopAndDrain?.();
+          }
+        },
+      );
+    } finally {
+      runIsolatedTurn.mockRestore();
+      clearRuntimeConfigSnapshot();
+    }
+  },
+);
 
 it.each([false, true])(
   "reports an owner's ended sign-in as an owner problem (retry=%s)",
