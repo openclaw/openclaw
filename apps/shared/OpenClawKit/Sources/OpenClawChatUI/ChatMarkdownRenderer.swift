@@ -1474,9 +1474,14 @@ enum ChatMarkdownDisplayPreprocessor {
             let line = transcriptLines.contains(index) ? "\\" + lines[index] : lines[index]
             guard index < lines.index(before: lines.endIndex),
                   !codeLines.contains(index),
-                  !codeLines.contains(index + 1),
-                  self.shouldPreserveSoftBreak(after: lines[index], before: lines[index + 1])
+                  !codeLines.contains(index + 1)
             else { return line }
+            if transcriptLines.contains(index), !transcriptLines.contains(index + 1),
+               lines[index + 1].prefixMatch(of: /\ {0,3}\[[^\[\]]+\]:/) != nil
+            {
+                return line + "\n"
+            }
+            guard self.shouldPreserveSoftBreak(after: lines[index], before: lines[index + 1]) else { return line }
             return line + "  "
         }.joined(separator: "\n")
     }

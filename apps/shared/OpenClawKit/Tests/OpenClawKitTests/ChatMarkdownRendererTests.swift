@@ -36,6 +36,13 @@ struct ChatMarkdownRendererTests {
                 }
             }
 
+            let above = ChatMarkdownProse(
+                markdown: "[Guide][1]\n\n\(line)\n[1]: https://example.com",
+                isComplete: true,
+                preparesReveal: false)
+            #expect(String(above.attributed.characters) == "Guide\n\n\(line)")
+            #expect(above.attributed.runs.first?.link == URL(string: "https://example.com"))
+
             let snapshot = ChatMarkdownRenderSnapshot(
                 text: "\(line)\n\n\(line)\n\nUse `\(line)`\n\n`a\n\u{00A0}\n\(line)\nb`\n\n```text\n\(line)\n```",
                 isComplete: true,
