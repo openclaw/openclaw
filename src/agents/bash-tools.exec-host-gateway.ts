@@ -54,6 +54,7 @@ import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
   buildExecAutoReviewDeniedToolResult,
+  buildNonInteractiveApprovalDeniedText,
   beginExecAutoReview,
   recordExecAutoReview,
 } from "./bash-tools.exec-approval-output.js";
@@ -352,7 +353,7 @@ export async function processGatewayAllowlist(
   const denyHeadlessApproval = (): ProcessGatewayAllowlistResult => {
     const text = params.approvalFollowupText
       ? `${params.approvalFollowupText}\nCommand: ${params.command}`
-      : `Exec denied (approval_required): ${params.command}`;
+      : buildNonInteractiveApprovalDeniedText(params.command);
     return {
       deniedResult: buildExecApprovalDeniedToolResult(text, params.workdir, "approval_required"),
     };

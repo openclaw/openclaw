@@ -136,7 +136,6 @@
     <string name="pulse_phase_counts" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"कतार में %1$d, चल रहे %2$d, पूरे हुए %3$d, विफल %4$d, छिपे हुए %5$d"</string>
     <string name="pulse_more_phases" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"अन्य चरण नहीं दिखाए गए"</string>
     <string name="pulse_unknown" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"अज्ञात"</string>
-    <string name="spoken_reply_preview" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"जवाब की शुरुआत यह है। %1$s"</string>
     <string name="read_full_reply" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"पूरा उत्तर पढ़ें"</string>
     <string name="reply_stream_preview" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"लाइव पूर्वावलोकन। जवाब पूरा होने पर उसे पूरा पढ़ें।"</string>
     <string name="reply_previous_page" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"पिछला भाग"</string>

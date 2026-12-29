@@ -765,12 +765,6 @@ it.each(["NO_REPLY", []])("refreshes a session message when its turn ends with %
     stopReason: "end_turn",
   });
   expect(await readResponse(scope, open.deltaCursor)).toEqual({ kind: "reset" });
-  const refreshed = await readTail(scope);
-  expect(refreshed.messages).toContainEqual(
-    expect.objectContaining({
-      __openclaw: expect.objectContaining({ id: "notice", silentTurnInput: {} }),
-    }),
-  );
 });
 
 it("restores hidden activity when delivery arrives after a silent snapshot", async () => {

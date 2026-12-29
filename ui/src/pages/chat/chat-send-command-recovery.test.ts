@@ -26,6 +26,43 @@ const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 
 useChatSendBrowserFixture();
 
+it.each(["/help x", " /HELP x ", "/help: x", "/help\u00a0x"])(
+  "sends the task after inline help to the Gateway: %s",
+  async (input) => {
+    const host = makeChatHost({
+      chatMessage: input,
+      requestHandlers: { "chat.send": () => ({ runId: "help-task", status: "started" }) },
+    });
+    await handleSendChat(host);
+    expect(findChatSendPayload(host)).toMatchObject({ message: input.trim() });
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+  },
+);
+
+it.each(["/help", " /HELP ", "/help: ", "/help\nx"])(
+  "keeps existing local help behavior for %s",
+  async (input) => {
+    const host = makeChatHost({ chatMessage: input, requestHandlers: {} });
+    await handleSendChat(host);
+    expect(host.request).not.toHaveBeenCalledWith("chat.send", expect.anything());
+    expect(host.chatMessages).toHaveLength(1);
+  },
+);
+
+it("keeps an inline-help task recoverable when session sending is disabled", async () => {
+  const host = makeChatHost({
+    chatMessage: "/help x",
+    requestHandlers: {},
+    sessionsResult: sessionsResult(
+      [row("agent:main", { sendDisabledReason: "Session sending is disabled." })],
+      0,
+    ),
+  });
+  await handleSendChat(host);
+  expect(host.request).not.toHaveBeenCalledWith("chat.send", expect.anything());
+  expect(host.chatMessage).toBe("/help x");
+});
+
 it.each([
   "local",
   "history first",
@@ -613,13 +650,23 @@ describe("sending a recalled prompt over a reply draft", () => {
     return host;
   };
 
-  it("keeps the reply and paste on the restored draft after /help", async () => {
-    const host = await recallAndSend("/help", {});
-    expect(host.request).not.toHaveBeenCalledWith("chat.send", expect.anything());
-    expect(host).toMatchObject(draft);
-    await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
-    expect(host.chatMessage).toBe("/help");
-  });
+  it.each(["/help", "/model"])(
+    "keeps the reply and paste on the restored draft after %s",
+    async (command) => {
+      const host = await recallAndSend(command, {
+        "sessions.describe": () => ({ session: row("main", { model: "example-model" }) }),
+      });
+      expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(0);
+      expect(host).toMatchObject(draft);
+      if (command === "/model") {
+        expect(host.chatMessages).toContainEqual(
+          expect.objectContaining({ content: "**Current model:** `example-model`" }),
+        );
+      }
+      await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+      expect(host.chatMessage).toBe(command);
+    },
+  );
 
   it("applies a recalled /usage mode and keeps the paste on the restored draft", async () => {
     const host = await recallAndSend("/usage tokens", {

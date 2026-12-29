@@ -36,6 +36,7 @@ import {
   type VapidKeyPair,
   type WebPushSubscription,
   type WebPushMutationGuard,
+  withBoundWebPushSubscriptions,
 } from "./push-web-store.js";
 
 export type WebPushSendResult = {
@@ -185,6 +186,29 @@ export async function registerWebPushSubscription(
     nowMs: Date.now(),
     stateDir: baseDir,
   });
+}
+
+/** Deletes the subscriptions that these OpenClaw ID devices registered. */
+export async function deleteWebPushSubscriptionsOfPeers(
+  peerKeys: readonly string[],
+  stateDir?: string,
+): Promise<void> {
+  const ended = await withBoundWebPushSubscriptions(stateDir, (subscriptions) => ({
+    start: async () =>
+      subscriptions.filter(
+        ({ openclawIdPrincipal }) =>
+          openclawIdPrincipal && peerKeys.includes(openclawIdPrincipal.peerKey),
+      ),
+  }));
+  await Promise.all(
+    (ended ?? []).map((subscription) =>
+      deleteWebPushSubscriptionIfCurrent({
+        endpointHash: hashWebPushEndpoint(subscription.endpoint),
+        subscription,
+        stateDir,
+      }),
+    ),
+  );
 }
 
 export async function clearBoundWebPushSubscription(params: {

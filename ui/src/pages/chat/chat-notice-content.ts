@@ -240,34 +240,6 @@ export function subagentDeliveryFailure(
       };
 }
 
-/** Notes that a chat read another session's message but shows nothing in response to it. */
-export function addUnansweredNotice(
-  items: ChatItem[],
-  { key: messageKey, message }: Extract<ChatItem, { kind: "message" }>,
-  shown: { showToolCalls?: boolean; showReasoning?: boolean; persistCommentary?: boolean },
-  hideSearchMiss: (message: unknown, key: string) => void,
-): void {
-  const response = asRecord(asRecord(asRecord(message)?.["__openclaw"])?.silentTurnInput);
-  if (
-    !response ||
-    (response.tools && shown.showToolCalls) ||
-    (response.reasoning && shown.showReasoning) ||
-    (response.commentary && shown.persistCommentary !== false)
-  ) {
-    return;
-  }
-  const key = `notice:no-response:${messageKey}`;
-  hideSearchMiss(message, key);
-  items.push({
-    kind: "notice",
-    key,
-    text: t("chat.systemNotice.readWithoutResponse"),
-    columnStyle:
-      "width: fit-content; margin-block-start: calc(4px - var(--chat-turn-gap)); margin-inline: 0; text-align: start",
-    timestamp: safeNormalizeMessage(message)?.timestamp ?? 0,
-  });
-}
-
 export function buildGuardianNoticeItem(
   notice: ChatGuardianNotice,
 ): Extract<ChatItem, { kind: "notice" }> {

@@ -62,28 +62,19 @@ suite.define(() => {
           const pane = page.locator(".chat-pane-cache__pane--active");
           const response = pane.getByText("The stuck job came from my queue.", { exact: false });
           await response.waitFor({ state: "visible" });
-          const unanswered = pane.getByText("Read · no response written", { exact: true });
-          await unanswered.waitFor({ state: "visible" });
-          expect(await unanswered.count()).toBe(1);
-          const noticeBox = await pane
-            .getByText("The disk is free again.", { exact: false })
-            .boundingBox();
-          const unansweredBox = await unanswered.boundingBox();
-          expect(unansweredBox!.x).toBeLessThanOrEqual(noticeBox!.x);
-          // Rows clip what is drawn outside them, which a visibility check does not notice.
-          const unclipped = await unanswered.evaluate((element) => {
-            const { left, top, bottom } = element.getBoundingClientRect();
-            return [top + 1, bottom - 1].every((y) =>
-              element.contains(document.elementFromPoint(left + 2, y)),
-            );
-          });
-          expect(unclipped).toBe(true);
+          const secondMessage = pane.getByText("The disk is free again.", { exact: false });
+          await secondMessage.waitFor({ state: "visible" });
           expect(await pane.locator(".chat-activity-group").count()).toBe(1);
           expect(await pane.getByText("The background command finished.").count()).toBe(0);
           if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-            const frame = await takeControlUiScreenshotFrame(page, pane, [response, unanswered], {
-              animations: "disabled",
-            });
+            const frame = await takeControlUiScreenshotFrame(
+              page,
+              pane,
+              [response, secondMessage],
+              {
+                animations: "disabled",
+              },
+            );
             await writeFile(
               path.join(suite.artifactDir, `session-message-response-${name}.png`),
               frame.png,

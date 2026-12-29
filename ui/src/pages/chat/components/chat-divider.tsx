@@ -272,7 +272,6 @@ function OrdinaryNotice(props: ChatNoticeProps) {
       class={[
         "chat-notice",
         {
-          "chat-group tool": Boolean(props.item.columnStyle),
           "chat-notice--model-change": Boolean(props.item.modelChange || props.item.sentenceCase),
         },
         props.item.tone === "danger" ? "chat-notice--danger callout danger" : "",
@@ -280,7 +279,6 @@ function OrdinaryNotice(props: ChatNoticeProps) {
       data-chat-row-key={props.item.key}
       data-ts={String(props.item.timestamp)}
       role={props.item.tone === "danger" ? "alert" : undefined}
-      style={props.item.columnStyle}
     >
       <Show when={props.item.label}>
         <SystemLine
