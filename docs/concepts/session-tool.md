@@ -494,12 +494,11 @@ every agent on the Gateway, including other people's transcripts.
 </Warning>
 
 - `tools.agentToAgent.enabled: false` blocks access to other agents. `tools.agentToAgent.allow` limits it to agent pairs. Children that the session started stay reachable under `tree` and `all`.
-- `agent` does not include children owned by another agent.
+- `agent` excludes children owned by another agent.
 - An agent's `tools.agentToAgent.send` list allows sending only, not reading.
-- Incognito sessions are hidden from all session tools.
-- A [private session](/concepts/private-sessions) is hidden from every session except itself and the subagents it started.
+- All session tools hide incognito sessions, and hide [private sessions](/concepts/private-sessions) from unrelated ones.
 
-A sandboxed session can reach only the sessions it spawned. There is one exception. When a
+A sandboxed session can reach only the sessions it spawned. Exception: when a
 signed-in person who is not the owner or an admin asks from a **Draft** session, the
 read-only tools also reach the other sessions that person created. Main, `global`, group,
 and channel sessions stay out. Text in those sessions can then reach the sandboxed run,
