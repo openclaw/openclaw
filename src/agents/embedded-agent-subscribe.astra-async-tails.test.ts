@@ -317,7 +317,14 @@ const deliveryCases = [
 it.each(
   (["text_end", "message_end"] as const).flatMap((blockReplyBreak) =>
     deliveryPaths.flatMap((mode) =>
-      deliveryCases.map((example) => Object.assign({ blockReplyBreak }, mode, example)),
+      [
+        ...deliveryCases,
+        ...(!mode.deferred && !mode.asyncCall
+          ? (["leading-pair", "leading-full"] as const).flatMap((path) =>
+              [true, false].map((stop) => ({ path, attempts: 1 as const, stop })),
+            )
+          : []),
+      ].map((example) => Object.assign({ blockReplyBreak }, mode, example)),
     ),
   ),
 )(
@@ -325,7 +332,8 @@ it.each(
   async ({ blockReplyBreak, mode, asyncCall, deferred, path, attempts, stop }) => {
     const ordinary = path === "ordinary";
     const unfinished = path === "unfinished" || path === "unfinished-fresh";
-    const leading = path === "leading";
+    const prior = ordinary || path === "leading-full" ? 0 : path === "leading-pair" ? 18 : 19;
+    const leading = path === "leading" || path === "leading-pair" || path === "leading-full";
     const continuing = path === "continuation";
     const denied =
       leading || continuing || path === "denied" || path === "unfinished" || path === "narration";
@@ -379,7 +387,7 @@ it.each(
         return { content: [], details: {}, terminate };
       },
     };
-    const targetRequest = ordinary ? 1 : denied || unfinished ? 2 : 3;
+    const targetRequest = prior === 0 ? 1 : denied || unfinished ? 2 : 3;
     const tools = [read, { ...read, name: "inspect" }];
     let count = 0;
     const { agent } = captureAgent(deferred ? [] : tools, {
@@ -395,10 +403,10 @@ it.each(
       },
       streamFn: () => {
         count++;
-        if (!ordinary && count === 1) {
+        if (prior && count === 1) {
           return responsesStream(
             "resp_start",
-            Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+            Array.from({ length: prior }, (_, i) => syncLookup(i)),
           );
         }
         if (continuing && count === 3) {
@@ -426,7 +434,12 @@ it.each(
         return responsesStream(
           "resp_answer",
           [
-            ...(leading ? [finalAnswer("msg_lead", "I’ll check again", null)] : []),
+            ...(leading
+              ? [
+                  finalAnswer("msg_lead", "I’ll check again", null),
+                  ...Array.from({ length: 19 - prior }, (_, i) => syncLookup(prior + i)),
+                ]
+              : []),
             call,
             ...(ordinary ? [finalAnswer("msg_progress", "Checking.", "commentary")] : []),
             ...(path === "narration"
@@ -485,7 +498,7 @@ it.each(
     await subscription.waitForPendingEvents();
     expect(count).toBe(continuing && !stop ? 3 : targetRequest);
     expect(reads).toEqual([
-      ...Array<string>(ordinary ? 1 : 19).fill("counter.txt"),
+      ...Array<string>(ordinary ? 1 : prior).fill("counter.txt"),
       ...(targetRequest === 3 || path === "unfinished-fresh" ? ["fresh.txt"] : []),
     ]);
     if (ordinary) {
@@ -499,9 +512,21 @@ it.each(
   },
 );
 
-it.each([18, 19])(
-  "releases a text-only answer exactly once after %i identical reads",
-  async (prior) => {
+it.each([
+  { prior: 18, attempts: 1, kind: "marked", live: true },
+  { prior: 19, attempts: 1, kind: "marked", live: false },
+  { prior: 18, attempts: 0, kind: "unmarked", live: true },
+  { prior: 18, attempts: 1, kind: "unmarked", live: false },
+  { prior: 18, attempts: 1, kind: "multipart", live: false },
+] as const)(
+  "releases a $kind answer once after $prior reads (attempts=$attempts)",
+  async ({ prior, attempts, kind, live }) => {
+    const response =
+      kind === "marked"
+        ? answer
+        : kind === "multipart"
+          ? [finalAnswer("msg_first", "First part.", null), finalAnswer("msg_last", answer, null)]
+          : [finalAnswer("msg_text", answer, null)];
     const sent: string[] = [];
     const { emit, subscription } = createSubscribedSessionHarness({
       runId: "text-only-" + prior,
@@ -524,10 +549,10 @@ it.each([18, 19])(
                 "resp_prior",
                 Array.from({ length: prior }, (_, i) => syncLookup(i)),
               )
-            : responsesStream("resp_text", answer),
+            : responsesStream("resp_text", response),
       },
     );
-    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 1 });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: attempts });
     let atTextEnd: string[] = [];
     agent.subscribe(async (event) => {
       emit(event);
@@ -539,8 +564,8 @@ it.each([18, 19])(
     await agent.prompt("Check the counter.");
     expect(requests).toHaveLength(2);
     expect(reads).toHaveLength(prior);
-    expect(atTextEnd).toEqual(prior === 18 ? [answer] : []);
-    expect(sent).toEqual([answer]);
+    expect(atTextEnd).toEqual(live ? [answer] : []);
+    expect(sent).toEqual([kind === "multipart" ? "First part.\n" + answer : answer]);
   },
 );
 

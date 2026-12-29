@@ -5,6 +5,7 @@ import {
 } from "@openclaw/llm-core/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readAnthropicProgressUpdateSignature } from "./providers/anthropic-progress-update.js";
+import { OPENAI_RESPONSES_APIS } from "./transports/openai-responses-contracts.js";
 import { parseOpenAIResponsesTextSignature } from "./utils/text-signature.js";
 
 type AssistantTurnLike = {
@@ -72,6 +73,15 @@ export function restoreSplitResponses(messages: Context["messages"]): Context["m
     }
   }
   return restored;
+}
+
+export function isUnphasedResponsesText(message: AssistantMessage, index: number): boolean {
+  const block = message.content[index];
+  return (
+    block?.type === "text" &&
+    OPENAI_RESPONSES_APIS.has(message.api) &&
+    !parseOpenAIResponsesTextSignature(block.textSignature)?.phase
+  );
 }
 
 export function hasFinalAnswerAfterToolCalls(

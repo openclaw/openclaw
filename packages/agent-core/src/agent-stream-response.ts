@@ -1,5 +1,9 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
-import { hasFinalAnswerAfterToolCalls, prepareSystemPrompt } from "@openclaw/ai/internal/shared";
+import {
+  hasFinalAnswerAfterToolCalls,
+  isUnphasedResponsesText,
+  prepareSystemPrompt,
+} from "@openclaw/ai/internal/shared";
 import { createEmptyTransportUsage } from "@openclaw/ai/transports";
 import {
   appendTextDeltaToAssistantMessage,
@@ -290,6 +294,8 @@ export async function streamAgentResponse(
   };
   const recoveryEnabled =
     Boolean(config.toolRepeatRecoveryAttempts) && config.toolRepeatGuard !== false;
+  const canRecoverToolCalls =
+    recoveryEnabled && Boolean(llmContext.tools?.length || config.resolveDeferredTool);
   let classifiedContentCount = 0;
   let responseHasDenial = false;
   let pendingHold: boolean | undefined =
@@ -391,6 +397,7 @@ export async function streamAgentResponse(
         let partialMessage: AssistantMessage | null = null;
         let partialIndex: number | undefined;
         let committedContentCount = 0;
+        let heldNarration = false;
         let streamedTurnId: string | undefined;
 
         const remainingFragment = (message: AssistantMessage) =>
@@ -574,7 +581,9 @@ export async function streamAgentResponse(
                   (event.type === "text_start" ||
                     event.type === "text_delta" ||
                     event.type === "text_end") &&
-                  (pendingHold ??= shouldHoldForSettlement(message.content, unfinishedCalls));
+                  ((pendingHold ??= shouldHoldForSettlement(message.content, unfinishedCalls)) ||
+                    (canRecoverToolCalls && isUnphasedResponsesText(message, event.contentIndex)));
+                heldNarration ||= holdForToolSettlement;
                 await emit({
                   type: "message_update",
                   ...(holdForToolSettlement ? { holdForToolSettlement: true as const } : {}),
@@ -603,8 +612,10 @@ export async function streamAgentResponse(
                   prefix.usage = createEmptyTransportUsage();
                   prefix = prepareAssistantMessage(ensureToolTurnIdentity(prefix));
                   streamedTurnId ??= prefix.turnId;
-                  const progressOnly = shouldHoldForSettlement(message.content, unfinishedCalls);
+                  const progressOnly =
+                    heldNarration || shouldHoldForSettlement(message.content, unfinishedCalls);
                   await commitFragment(prefix, progressOnly ? "prefix" : undefined);
+                  heldNarration = false;
                   committedContentCount = event.contentIndex + 1;
                   enqueueTools(prefix);
                 }
