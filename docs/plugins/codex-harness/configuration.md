@@ -62,7 +62,9 @@ If a context engine must control history and compaction completely, use `agentRu
 
 After compaction, context usage shows Codex's new estimate, or unknown until Codex reports one. Total token usage doesn't reset.
 
-If the history a context engine selects, including restored attachments, exceeds the budget or transport limit, the turn stops with an error instead of sending part of it.
+If the selected chat history, including restored attachments, exceeds the budget or transport limit, OpenClaw stops before sending partial history. Even a short follow-up can hit the same limit.
+
+Start a new session with `/new` by default, or use your [configured reset trigger](/gateway/config-agents/sessions). The original session keeps its chat history. If your request did not start, resend it with a short summary of any context you still need. If work may have already run, check the result first and ask for only the remaining work.
 
 ### Direct API long context
 

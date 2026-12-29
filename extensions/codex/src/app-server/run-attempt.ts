@@ -1,6 +1,9 @@
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { CodexAppServerUnsafeSubscriptionError } from "./attempt-client-cleanup.js";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { createCodexAttemptPreparationTiming } from "./attempt-preparation-timing.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
+import { CodexHistoryOverflowError } from "./context-engine-history-items.js";
 import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import { codexPrewriteRejectionCause } from "./rpc-error.js";
 import { activateCodexAttemptTurn } from "./run-attempt-active-turn.js";
@@ -21,6 +24,25 @@ import { prepareCodexAttemptTurnRequest } from "./run-attempt-turn-request.js";
 import { startCodexAttemptTurn } from "./run-attempt-turn-start.js";
 import { createCodexAttemptTurnState } from "./run-attempt-turn-state.js";
 import type { CodexRunAttemptOptions } from "./run-attempt-types.js";
+
+function historyOverflowUserMessage(params: CodexRunAttemptParams): string {
+  const triggers = params.config?.session?.resetTriggers;
+  const command = triggers?.length
+    ? triggers.find((trigger) => /^\/[\w-]+$/u.test(trigger))
+    : "/new";
+  const startFresh = command
+    ? `Send ${command} to start a new session`
+    : "Start a new session using this chat's reset trigger";
+  if (
+    params.continuation ||
+    params.pluginRuntimeRefreshMessages ||
+    params.fallbackReason ||
+    params.suppressNextUserMessagePersistence
+  ) {
+    return `The saved chat history is too large to continue. Check what already ran. ${startFresh}, then ask for any remaining work.`;
+  }
+  return `Your request did not start because the saved chat history is too large. ${startFresh}, then resend your request.`;
+}
 
 export async function runCodexAppServerAttempt(
   params: CodexRunAttemptParams,
@@ -209,7 +231,16 @@ export async function runCodexAppServerAttempt(
       runtime.nativeExecutionPolicy.release();
     }
   } catch (error) {
-    throw codexPrewriteRejectionCause(error);
+    const cause = codexPrewriteRejectionCause(error);
+    const failure = cause instanceof CodexAppServerUnsafeSubscriptionError ? cause.cause : cause;
+    if (failure instanceof CodexHistoryOverflowError) {
+      throw new AgentHarnessPreflightError(failure.message, {
+        cause,
+        summaryAsTitle: true,
+        userMessage: historyOverflowUserMessage(params),
+      });
+    }
+    throw cause;
   } finally {
     try {
       connection.cancellation.dispose();

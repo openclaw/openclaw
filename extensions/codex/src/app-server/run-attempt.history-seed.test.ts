@@ -2,11 +2,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "openclaw/plugin-sdk/agent-harness";
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../../test-support/message-fixtures.test-support.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
@@ -336,6 +338,16 @@ it.each([
   },
 );
 
+it("counts the label and separator when restored file text exceeds the allowance", async () => {
+  await expect(
+    buildCodexSelectedHistoryItems({
+      messages: [userMessage("File", 1)],
+      tokenBudget: 4,
+      prepareFileContext: async () => ({ text: "ABCD", images: [] }),
+    }),
+  ).rejects.toThrow("category=attachment_text attemptedChars=17 maxChars=16");
+});
+
 it("rejects restored media that exceeds selected-history bytes despite fitting image tokens", async () => {
   await expect(
     buildCodexSelectedHistoryItems({
@@ -355,7 +367,7 @@ it("rejects restored media that exceeds selected-history bytes despite fitting i
         })),
       }),
     }),
-  ).rejects.toThrow("Selected history or restored attachments exceed their rendered allowance");
+  ).rejects.toThrow(/category=image attemptedChars=\d+ maxChars=400000/);
 });
 
 it("installs >1,048,576 characters in UTF-8-bounded quotes with ordered media before readiness", async () => {
@@ -553,17 +565,72 @@ it("delivers turns another model answered to a reused host-seeded thread", async
   expect(delivered.split("OFF_THREAD_ANSWER")).toHaveLength(2);
 });
 
-it("fails a resume whose missed turns fit in no form instead of dropping them", async () => {
+it("explains how to recover on each short follow-up when missed turns cannot fit", async () => {
   const { params, transcript, previous } = hostSeedParams();
+  params.messageChannel = "telegram";
   const harness = selectedHarness();
   await runTurn(params, harness, "codex-first");
   const later = Date.now() + 60_000;
   await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
   await transcript.appendMessageAsync(previous(`LONG_ANSWER ${"a".repeat(40_000)}`, later + 1));
   params.contextTokenBudget = 2_000;
-  await expect(runTurn(params, harness, "codex-resume")).rejects.toThrow(
-    "exceed their rendered allowance",
+  const saved = transcript.getEntries();
+  const checkpoint = (await readCodexAppServerBinding(params.sessionFile))?.historyCoveredThrough;
+  expect(checkpoint).toBeDefined();
+  const offset = harness.requests.length;
+  for (const [index, prompt] of ["hello", "???"].entries()) {
+    const attempt = runTurn({ ...params, prompt }, harness, `codex-resume-${index}`);
+    await expect(attempt).rejects.toBeInstanceOf(AgentHarnessPreflightError);
+    await expect(attempt).rejects.toMatchObject({
+      message: expect.stringMatching(/category=history_text attemptedChars=\d+ maxChars=\d+/),
+      userMessage:
+        "Your request did not start because the saved chat history is too large. Send /new to start a new session, then resend your request.",
+    });
+  }
+  await expect(
+    runTurn(
+      {
+        ...params,
+        prompt: "Deliver the completed reply",
+        suppressNextUserMessagePersistence: true,
+      },
+      harness,
+      "delivery-retry",
+    ),
+  ).rejects.toMatchObject({
+    userMessage:
+      "The saved chat history is too large to continue. Check what already ran. Send /new to start a new session, then ask for any remaining work.",
+  });
+  const failed = harness.requests.slice(offset);
+  expect(selectedHistoryRequests(failed)).toEqual([]);
+  expect(failed.some(({ method }) => method === "turn/start")).toBe(false);
+  expect(transcript.getEntries()).toEqual(saved);
+  expect((await readCodexAppServerBinding(params.sessionFile))?.historyCoveredThrough).toBe(
+    checkpoint,
   );
+});
+
+it("avoids advising a resend when a completed tool result blocks a continuation", async () => {
+  const { params } = seedParams();
+  params.config = { ...params.config, session: { resetTriggers: ["/fresh"] } };
+  params.authoredContextTokenCap = 40_000;
+  params.contextTokenBudget = 40_000;
+  params.continuation = {
+    prompt: "Continue",
+    messages: [
+      {
+        ...assistantMessage("", 2),
+        content: [{ type: "toolCall", id: "lookup", name: "read", arguments: {} }],
+        stopReason: "toolUse",
+      },
+      makeTextToolResult("lookup", "read", "x".repeat(180_000), false, 3),
+    ],
+  };
+  await expect(runTurn(params, selectedHarness(), "continue")).rejects.toMatchObject({
+    message: expect.stringContaining("category=tool_result"),
+    userMessage:
+      "The saved chat history is too large to continue. Check what already ran. Send /fresh to start a new session, then ask for any remaining work.",
+  });
 });
 
 it("delivers a missed tool result with its call to a reused host-seeded thread", async () => {
@@ -587,14 +654,9 @@ it("delivers a missed tool result with its call to a reused host-seeded thread",
     ["missed-call", "MISSED_RESULT_CODE", 2.1],
     ["second-call", "SECOND_RESULT_CODE", 2.2],
   ] as const) {
-    await transcript.appendMessageAsync({
-      role: "toolResult",
-      toolCallId: id,
-      toolName: "read",
-      content: [{ type: "text", text }],
-      isError: false,
-      timestamp: later + offset,
-    });
+    await transcript.appendMessageAsync(
+      makeTextToolResult(id, "read", text, false, later + offset),
+    );
   }
   await transcript.appendMessageAsync(previous("OFF_THREAD_ANSWER", later + 3));
   // The thread's own later call reuses the id; its result is already in the thread.
@@ -608,14 +670,9 @@ it("delivers a missed tool result with its call to a reused host-seeded thread",
       "codex-app-server:thread-selected-1:native-call",
     ),
   );
-  await transcript.appendMessageAsync({
-    role: "toolResult",
-    toolCallId: "missed-call",
-    toolName: "read",
-    content: [{ type: "text", text: "NATIVE_RESULT_CODE" }],
-    isError: false,
-    timestamp: later + 5,
-  });
+  await transcript.appendMessageAsync(
+    makeTextToolResult("missed-call", "read", "NATIVE_RESULT_CODE", false, later + 5),
+  );
   const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
   expect(delivered).toContain("OFF_THREAD_ANSWER");
   expect(delivered).toContain("MISSED_RESULT_CODE");
