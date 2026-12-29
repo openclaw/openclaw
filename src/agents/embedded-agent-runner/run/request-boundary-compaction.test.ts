@@ -827,6 +827,107 @@ describe("history guard compaction at the request boundary", () => {
     expect(requests.every(isSummaryRequest)).toBe(true);
   });
 
+  it("shows every image of a large step before a compaction can replace it", async () => {
+    const limits = { maxBytes: 262_144, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    await writer.appendMessageAsync({ role: "user", content: "Read every page", timestamp: 1 });
+    const outcomes: string[][] = [];
+    for (let step = 0; step < 3; step++) {
+      const history = await open(scope, limits);
+      const id = `call-${step}`;
+      await history.appendMessageAsync({
+        ...createAssistant(imageModel, "looking", "toolUse", 100),
+        content: [{ type: "toolCall", id, name: "read", arguments: {} }],
+      });
+      const images = Array.from({ length: 50 }, (_, index) => `S${step}P${index}E`);
+      await history.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        isError: false,
+        timestamp: 10 + step,
+        content: images.map((name) => ({
+          type: "image" as const,
+          data: `${name}${"A".repeat(4_680)}`,
+          mimeType: "image/jpeg",
+        })),
+      });
+      const attempts: string[] = [];
+      for (let attempt = 0; attempt < 3 && attempts.at(-1) !== "sent"; attempt++) {
+        const reopened = await open(scope, limits);
+        const f = await fixture({
+          history: reopened,
+          initialHistoryGuard: true,
+          model: imageModel,
+          contextTokenBudget: 128_000,
+          settingsManager: settings(),
+        });
+        f.session.agent.state.messages = reopened.buildSessionContext().messages;
+        replies = ["summary"];
+        attempts.push(
+          await f.prepareRequest(100).then(
+            () => "sent",
+            (error: unknown) => (error instanceof Error ? error.name : String(error)),
+          ),
+        );
+        const view = JSON.stringify(f.session.agent.state.messages);
+        expect(images.filter((name) => !view.includes(name))).toEqual([]);
+        f.session.dispose();
+      }
+      outcomes.push(attempts);
+    }
+    expect(outcomes).toEqual([
+      ["sent"],
+      ["RequestBoundaryCompactedSignal", "sent"],
+      ["RequestBoundaryCompactedSignal", "sent"],
+    ]);
+  });
+
+  it("sends unseen images with a later message that has images of its own", async () => {
+    const limits = { maxBytes: 262_144, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    const images = (name: string) =>
+      Array.from({ length: 3 }, (_, index) => ({
+        type: "image" as const,
+        data: `${name}${index}E${"A".repeat(39_997)}`,
+        mimeType: "image/jpeg",
+      }));
+    await writer.appendMessageAsync({ role: "user", content: "Read the pages", timestamp: 1 });
+    await writer.appendMessageAsync({
+      ...createAssistant(imageModel, "looking", "toolUse", 100),
+      content: [{ type: "toolCall", id: "call-1", name: "read", arguments: {} }],
+    });
+    await writer.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: "call-1",
+      toolName: "read",
+      isError: false,
+      timestamp: 2,
+      content: images("PAGE"),
+    });
+    await writer.appendMessageAsync({ role: "user", content: images("PHOTO"), timestamp: 3 });
+    const history = await open(scope, limits);
+    expect(history.getHistoryGuardPressure(limits).shouldCompact).toBe(true);
+    const f = await fixture({
+      history,
+      initialHistoryGuard: true,
+      model: imageModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+    });
+    f.session.agent.state.messages = history.buildSessionContext().messages;
+    replies = ["summary"];
+    await f.prepareRequest(100);
+    expect(completedCompactions(f.events)).toEqual([]);
+    const view = JSON.stringify(f.session.agent.state.messages);
+    expect(["PAGE0E", "PAGE2E", "PHOTO0E", "PHOTO2E"].filter((id) => !view.includes(id))).toEqual(
+      [],
+    );
+    f.session.dispose();
+  });
+
   it("summarizes the live chat when only its stored size trips the guard", async () => {
     const limits = { maxBytes: 65_536, maxEvents: 1_000 };
     const { scope, writer } = await stored();
@@ -1914,6 +2015,73 @@ describe("warm text compaction at the request boundary", () => {
     expect(requests.map(isSummaryRequest)).toEqual([true]);
     expect(requests[0]?.max_tokens).toBe(512);
   });
+
+  it.each([
+    { cause: "leaves room for a summary", promptTokens: 300_500, cached: true },
+    { cause: "leaves too little room", promptTokens: 342_000, cached: false },
+    {
+      cause: "leaves room and the provider sends no reply limit",
+      promptTokens: 300_500,
+      cached: true,
+      resolveOutputTokens: () => undefined,
+    },
+    {
+      cause: "leaves room but the provider limit is unknown",
+      promptTokens: 300_500,
+      cached: false,
+      resolveOutputTokens: () => null,
+    },
+    {
+      cause: "holds a reply that includes its thinking",
+      promptTokens: 328_000,
+      cached: true,
+      thinking: { id: "claude-sonnet-4-6", reasoning: true },
+    },
+    {
+      cause: "holds the configured reply limit",
+      promptTokens: 328_000,
+      cached: true,
+      thinking: { id: "claude-sonnet-4-6", reasoning: true },
+      limit: 16_000,
+    },
+    {
+      cause: "holds the reply and its thinking budget",
+      promptTokens: 320_000,
+      cached: true,
+      thinking: { id: "claude-sonnet-4-5", reasoning: true },
+    },
+    {
+      cause: "cannot hold the thinking budget too",
+      promptTokens: 328_000,
+      cached: false,
+      thinking: { id: "claude-sonnet-4-5", reasoning: true },
+    },
+  ])(
+    "summarizes a full chat from its cached prefix when it fits: the window $cause",
+    async ({ promptTokens, cached, thinking, limit, resolveOutputTokens }) => {
+      const f = await fixture({
+        model: { ...model, ...thinking, contextWindow: 353_000, maxTokens: 128_000 },
+        contextTokenBudget: 353_000,
+        maxOutputTokens: limit,
+        resolveOutputTokens,
+      });
+      const compact = vi
+        .spyOn(f.session, agentSessionRunWarmCompaction)
+        .mockResolvedValue(undefined);
+      await f.prepareRequest(promptTokens, thinking ? { reasoning: "high" } : {});
+      const warm = expectDefined(compact.mock.calls[0]?.[0], "cached summary");
+      replies = ["summary"];
+      const attempt = warm(CHECKPOINT_INSTRUCTION_MARKER, new AbortController().signal);
+      if (!cached) {
+        await expect(attempt).rejects.toThrow("exceed the context window");
+        expect(requests).toHaveLength(0);
+        return;
+      }
+      await attempt;
+      expect(requests.map(isSummaryRequest)).toEqual([true]);
+      expect(requests[0]?.max_tokens).toBeLessThanOrEqual(limit ?? 353_000 - promptTokens);
+    },
+  );
 
   it("summarizes cold when the warm request cannot carry its output in the window", async () => {
     replies = ["summary"];

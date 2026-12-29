@@ -93,7 +93,7 @@ pr_subcommand_classification() {
     ls | workspace | ci-dispatch)
       printf 'advisory\n'
       ;;
-    gc | lock-recover | dependency-cache-recover | dependency-hold-release | tooling-recover | review-transition-recover | worktree-recovery-plan | worktree-recover | review-init | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | review-tests | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-workflow-successor | prepare-publish-for-proof | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-push | prepare-sync-head | prepare-run | merge-verify | merge-run | merge-recover | merge-complete)
+    gc | lock-recover | dependency-cache-recover | dependency-hold-release | tooling-recover | review-transition-recover | worktree-recovery-plan | worktree-recover | review-init | review-setup | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | review-tests | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-workflow-successor | prepare-publish-for-proof | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-push | prepare-sync-head | prepare-run | merge-verify | merge-run | merge-recover | merge-complete)
       printf 'landing\n'
       ;;
     *) return 1 ;;
@@ -1353,16 +1353,14 @@ function checkLegacyInstallSpace(directory) {
   }
 }
 
-function dependencyKey(rows, tree, audit) {
+function dependencyKey(rows, tree, audit, readBlob) {
   let identity = tree;
   let reason = audit ? "runtime-mismatch" : "audit-missing";
   if (audit && audit.runtime.platform === process.platform && audit.runtime.arch === process.arch &&
       audit.runtime.modules === process.versions.modules) {
-    const { inputs, presence, hasDist } = projectDependencyInputs(rows, audit);
-    // Changed executable inputs may read new source paths. Keep the original
-    // full-tree contract until their read set (including dependency hooks) is audited.
-    const digest = createHash("sha256").update(inputs.join("\0")).digest("hex");
-    reason = digest !== audit.auditSha256 ? "audit-inputs-changed" : hasDist ? "tracked-dist" : null;
+    const { inputs, presence, hasDist, audited } = projectDependencyInputs(rows, audit, readBlob);
+    const matches = audited ?? createHash("sha256").update(inputs.join("\0")).digest("hex") === audit.auditSha256;
+    reason = !matches ? "audit-inputs-changed" : hasDist ? "tracked-dist" : null;
     if (reason === null) {
       identity = [inputs, presence];
     }
@@ -1447,7 +1445,10 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const auditPath = join(dirname(owner), "dependency-inputs.json");
   // Older retained wrappers without a read-set audit keep full-tree isolation.
   const audit = existsSync(auditPath) ? JSON.parse(readFileSync(auditPath, "utf8")) : null;
-  const identity = dependencyKey(sourceRows, tree, audit);
+  const identity = dependencyKey(sourceRows, tree, audit, (oid, maxBuffer) =>
+    execFileSync(gitBinary, ["--no-lazy-fetch", "-C", canonical, "cat-file", "blob", oid], {
+      timeout: 30_000, maxBuffer, stdio: ["ignore", "pipe", "pipe"],
+    }));
   const { key } = identity;
   const cache = dependencyCacheRoot();
   const entry = join(cache, key);
@@ -1936,6 +1937,7 @@ Usage:
     Preserve selected unknown file bytes and restore its journaled source; no transition completion or rebind.
     Requires current official-main tooling and the retained checkout. Exclude other writers until reconciliation.
   scripts/pr review-init <PR>
+  scripts/pr review-setup <PR>
   scripts/pr review-checkout-main <PR>
   scripts/pr review-checkout-pr <PR>
   scripts/pr review-claim <PR>
@@ -2324,6 +2326,9 @@ main() {
     ci-dispatch)
       [ "$#" -eq 1 ] || { [ "$#" -eq 3 ] && [ "$2" = --backend ] && [ "$3" = crabbox ]; } || { usage; exit 2; }
       ;;
+    review-setup)
+      [ "$#" -eq 1 ] || { usage; exit 2; }
+      ;;
     review-init | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-sync-head | prepare-run | merge-verify)
       [ "$#" -ge 1 ] || { usage; exit 2; }
       ;;
@@ -2407,6 +2412,9 @@ main() {
       local pr="${1-}"
       [ -n "$pr" ] || { usage; exit 2; }
       review_init "$pr"
+      ;;
+    review-setup)
+      review_init "$1" pr
       ;;
     review-checkout-main)
       local pr="${1-}"

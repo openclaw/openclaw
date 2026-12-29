@@ -1,6 +1,9 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
-import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
+import {
+  resolveScheduledToolPolicyContext,
+  type ScheduledOwnerSender,
+} from "../agents/scheduled-tool-policy.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
 import { captureTelegramPostingRestrictions } from "../channels/telegram-posting-restrictions.js";
 import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
@@ -41,6 +44,7 @@ import {
   type ScheduledOccurrence,
   unadmittedScheduledOccurrence,
 } from "./scheduled-occurrence.js";
+import { resolveCronOwnerSender } from "./scheduled-owner-sender.js";
 import { resolveCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
 import { assertCronScriptToolScopes } from "./script-activation.js";
 import { resolveCronSessionTargetSessionKey } from "./session-target.js";
@@ -179,6 +183,7 @@ export async function admitScheduledOccurrence(
   let pause: CronParentUnavailable | undefined;
   let childParent: ScheduledOccurrence["childParent"];
   let parentWatch: ParentResetWatch | undefined;
+  let ownerSender: ScheduledOwnerSender | undefined;
   try {
     if (params.trigger === "cron" && !job.operatorSource) {
       requester = resolveScheduledRequester(job);
@@ -259,6 +264,7 @@ export async function admitScheduledOccurrence(
   return {
     ...(pause ? { pause } : {}),
     ...(childParent ? { childParent } : {}),
+    ownerSender: () => ownerSender,
     async admitRequester(run) {
       await admitRequester(run);
     },
@@ -298,6 +304,10 @@ export async function admitScheduledOccurrence(
           job,
           run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
         );
+        ownerSender =
+          params.trigger === "cron" && result.status === "ready" && !result.facts.authority.owner
+            ? resolveCronOwnerSender(run.cfg, job)
+            : undefined;
         if (result.status === "ready" && job.operatorSource) {
           verifiedJobOwner = isJobOwnerSource(
             job.operatorSource.source.snapshot,
@@ -374,6 +384,7 @@ export async function admitScheduledOccurrence(
 export function resolveCronJobToolPolicyContext(
   job: CronStoredJob,
   toolsAllow: ToolGrant | undefined,
+  ownerSender?: ScheduledOwnerSender,
 ) {
   return resolveScheduledToolPolicyContext({
     toolsAllow,
@@ -384,5 +395,6 @@ export function resolveCronJobToolPolicyContext(
     }),
     callerOrigin: job.toolsAllowProvenance?.callerOrigin,
     execTarget: job.toolsAllowExecTarget,
+    ownerSender,
   });
 }
