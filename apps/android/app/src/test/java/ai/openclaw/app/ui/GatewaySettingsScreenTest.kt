@@ -49,6 +49,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -242,6 +243,7 @@ class GatewaySettingsScreenTest {
           }
         }
         assertEquals("", app.prefs.loadBrowserSessionProfiles()[target.browserSessionOrigin()])
+        composeRule.onNodeWithText("Sign in with browser").assertIsNotEnabled()
       } finally {
         cleanup.unlock()
       }
@@ -250,7 +252,11 @@ class GatewaySettingsScreenTest {
           while (owner.hasSession(target) || app.prefs.loadBrowserSessionProfiles()[target.browserSessionOrigin()] != "" || app.chatShareDraftQueue.ownerOf(104L) != null) delay(10)
         }
       }
-      composeRule.waitUntil { composeRule.onAllNodesWithText("Sign out of saved browser session").fetchSemanticsNodes().isEmpty() }
+      // The session disappears before the sign-out task re-enables the button on Main.
+      composeRule.waitUntil {
+        composeRule.onAllNodes(hasText("Sign in with browser") and isEnabled()).fetchSemanticsNodes().size == 1 &&
+          composeRule.onAllNodesWithText("Sign out of saved browser session").fetchSemanticsNodes().isEmpty()
+      }
       assertFalse(owner.hasSession(target))
       assertTrue(owner.hasSession(other))
       assertEquals(otherProfile, app.prefs.loadBrowserSessionProfiles()[other.browserSessionOrigin()])

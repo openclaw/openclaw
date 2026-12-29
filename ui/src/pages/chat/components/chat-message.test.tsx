@@ -50,7 +50,7 @@ it.each([
     7,
   ],
   ["escaped terminal-control filenames", ["src/line\nbreak.ts"], "claim-control", undefined],
-] as const)("renders %s in durable history", (_label, paths, ref, totalCount) => {
+] as const)("renders %s in durable history", async (_label, paths, ref, totalCount) => {
   const stagedResultRef = `refs/openclaw/worker-results/${ref}`;
   renderGroupedMessage(
     {
@@ -62,14 +62,14 @@ it.each([
     },
     "custom",
   );
-  expect(harness.view.textContent).toContain(stagedResultRef);
+  await waitForSolid(() => expect(harness.view.textContent).toContain(stagedResultRef));
   if (totalCount === undefined) {
     expect(elementText(".chat-workspace-conflict-paths code")).toBe("src/line\\u{000a}break.ts");
   } else {
     expectPresent(".chat-group.workspace-conflict");
     const card = requireElement(".chat-workspace-conflict-event", HTMLDivElement);
     expect(card.textContent).toContain("7 cloud workspace conflicts");
-    expect(card.querySelectorAll(".chat-workspace-conflict-paths li")).toHaveLength(5);
+    expect(card.querySelectorAll(".chat-workspace-conflict-paths li")).toHaveLength(6);
     expect(card.textContent).toContain("+2 more paths");
     expect(card.textContent).toContain(stagedResultRef);
     expect(card.querySelector(".chat-text")).toBeNull();
@@ -93,23 +93,30 @@ describe("grouped chat rendering", () => {
       onRewind: vi.fn(),
     });
   it.each([
-    { tools: ["upload"], canSteer: true },
-    { tools: [], canSteer: false, available: true },
-    { tools: [], canSteer: true },
+    { tools: ["upload"], canSteer: true, label: "Steering…" },
+    { tools: [], canSteer: false, available: true, label: "Steering…" },
+    { tools: [], canSteer: true, label: "Steering…" },
     { tools: [], canSteer: true, queued: true },
+    { tools: [], canSteer: true, refused: true },
   ])(
-    "marks the waiting bubble without a caption (%j)",
-    ({ tools, canSteer, queued, available }) => {
+    "labels a waiting steer until it enters or returns to the queue (%j)",
+    ({ tools, canSteer, queued, available, refused, label }) => {
       renderSteer(
         {
           ...steerInput({ status: available ? "available" : "blocked", tools }),
           queued: queued || undefined,
           sendNow: available || undefined,
+          steerOutcome: refused ? { status: "queued", reason: "unavailable" } : undefined,
         },
         canSteer,
       );
       expectPresent('.chat-bubble[aria-busy="true"]');
       expect(elementText(".chat-pending-description.sr-only")).toBe("Waiting to send");
+      if (label) {
+        expect(elementText(".chat-group-footer--send-status .chat-steer-now")).toBe(label);
+      } else {
+        expectAbsent(".chat-steer-now");
+      }
       expectAbsent(".chat-group-footer [role=status], .chat-steer-now button");
       const bubble = element(".chat-bubble");
       renderGroupedMessage(
@@ -120,13 +127,14 @@ describe("grouped chat rendering", () => {
       );
       expect(element(".chat-bubble")).toBe(bubble);
       expectAbsent('.chat-bubble[aria-busy="true"], .chat-pending-description.sr-only');
+      expectAbsent(".chat-steer-now");
     },
   );
   it("offers Send now only on the newest sendable steer", () => {
     renderSteer({ ...steerInput({ status: "available", tools: [] }), sendNow: true });
     expectPresent('.chat-bubble[aria-busy="true"]');
-    expectPresent(".chat-group-footer .chat-steer-now button");
-    expectAbsent(".chat-steer-now [role=status]");
+    expect(elementText(".chat-group-footer .chat-steer-now button")).toBe("Send now");
+    expect(elementText(".chat-steer-now__label")).toBe("Steering…");
   });
   it("distinguishes a recovered correction from a queued turn opener", () => {
     const input = (id: string) => ({

@@ -10,9 +10,12 @@ import {
   type CommandPaletteOpenInput,
   type CommandPaletteMode,
 } from "../components/command-palette-contract.ts";
-import { CommandPaletteModes, paletteDraftShape } from "../components/command-palette-mode.ts";
+import {
+  CommandPaletteModes,
+  keepPaletteReturnNative,
+  paletteDraftShape,
+} from "../components/command-palette-mode.ts";
 import type { OpenClawModalDialog } from "../components/modal-dialog.tsx";
-import { keepMobileReturnNative } from "../lib/browser-platform.ts";
 import type { ChatAttachment } from "../lib/chat/chat-types.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
@@ -404,7 +407,7 @@ function createCommandPaletteLoading(host: Pick<CommandPaletteShellHost, "contex
       publish({ ...current, mode: modes.current });
     },
     handleKeydown(event: KeyboardEvent): void {
-      if (keepMobileReturnNative(event)) {
+      if (keepPaletteReturnNative(event, current.mode)) {
         return;
       }
       if (composing || event.isComposing || event.keyCode === 229) {

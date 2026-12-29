@@ -33,6 +33,7 @@ export function captureChatRunRecoveryStart(params: {
   sessionKey: string;
   entry: SessionEntry | undefined;
   authority: AdmittedRunOperatorAuthority | undefined;
+  permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
   originatingChannel: string | undefined;
   memoryImport?: unknown;
 }) {
@@ -45,7 +46,7 @@ export function captureChatRunRecoveryStart(params: {
   const sessionKind = parseAgentSessionKey(params.sessionKey)?.rest.split(":", 1)[0];
   if (
     !memoryImport &&
-    ((sessionKind !== "task" && sessionKind !== "dashboard") ||
+    ((sessionKind !== "task" && !sessionKind?.startsWith("task-") && sessionKind !== "dashboard") ||
       restartResumeSkipReason(params.sessionKey, params.entry, false))
   ) {
     return undefined;
@@ -55,7 +56,9 @@ export function captureChatRunRecoveryStart(params: {
     ? {
         resumeAfterRestart: createRestartResumeMarker({
           sourceRunId: params.runId,
-          admittedSource,
+          admittedSource: params.permissionCeiling
+            ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
+            : admittedSource,
           ...(memoryImport && { memoryImport }),
         }),
       }

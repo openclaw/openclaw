@@ -1,3 +1,4 @@
+import type { ChatWorkContext } from "../../../packages/gateway-protocol/src/chat-work-context.ts";
 import type { PluginControlUiDiagnostic } from "../../../packages/gateway-protocol/src/schema/plugins.js";
 import type {
   ControlUiAction,
@@ -9,6 +10,7 @@ import type {
   ControlUiPanel,
   ControlUiReplacement,
   ControlUiSurface,
+  ControlUiView,
   ControlUiWidget,
 } from "../../../src/plugin-sdk/control-ui.js";
 
@@ -32,6 +34,11 @@ export type ControlUiContributions = {
   widgets: ControlUiWidget;
   inlineViews: Parameters<ControlUiHost["ui"]["registerInlineView"]>[0];
   noticeViews: Parameters<ControlUiHost["ui"]["registerNoticeView"]>[0];
+  filePreviewRenderers: {
+    id: string;
+    extensions: readonly string[];
+    mount: ControlUiView<{ name: string; bytes: Uint8Array }>;
+  };
   replacements: ControlUiReplacement;
 };
 
@@ -71,6 +78,12 @@ export type ControlUiPluginCapability = {
   reload: () => Promise<void>;
   refresh: () => Promise<void>;
   subscribe: (listener: () => void) => ControlUiDisposer;
+  openPanelReference?: (
+    event: MouseEvent & { currentTarget: HTMLElement },
+    context: Pick<ChatWorkContext, "page" | "detail">,
+    sessionKey?: string,
+    agentId?: string,
+  ) => void;
   registrations: <K extends keyof ControlUiContributions>(
     kind: K,
   ) => ControlUiRegistration<ControlUiContributions[K]>[];

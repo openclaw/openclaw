@@ -1,12 +1,15 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
+import { pathExists } from "../infra/fs-safe.js";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
+import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { VERSION } from "../version.js";
 import type { PlannedCliEntrypoint } from "./program-args.js";
+import { readGatewayServiceCommandLocation } from "./service-command.js";
 
 const realpathOrResolve = (target: string) => fs.realpath(target).catch(() => path.resolve(target));
 
@@ -30,8 +33,9 @@ function formatNpxCliCommand(
   version: string,
   args: string,
   env: NodeJS.ProcessEnv = process.env,
+  format: typeof formatCliCommand = formatCliCommand,
 ): string {
-  const command = formatCliCommand(args ? `openclaw ${args}` : "openclaw", env);
+  const command = format(args ? `openclaw ${args}` : "openclaw", env);
   return `npx ${command.replace(/^openclaw\b/u, `openclaw@${version}`)}`;
 }
 
@@ -40,6 +44,13 @@ export async function formatUserCliCommand(args = ""): Promise<string> {
     return formatNpxCliCommand(VERSION, args);
   }
   return formatCliCommand(args ? `openclaw ${args}` : "openclaw");
+}
+
+export async function formatUserRecoveryCliCommand(args = ""): Promise<string> {
+  if (await isDisposableEntrypoint(process.argv[1] ?? "")) {
+    return formatNpxCliCommand(VERSION, args, process.env, formatRecoveryCommand);
+  }
+  return formatRecoveryCommand(args ? `openclaw ${args}` : "openclaw");
 }
 
 export class DurableServiceCliError extends Error {
@@ -63,6 +74,7 @@ export function resolveDurableServiceBinDir(
 }
 
 export type DurableServiceCliReplacement = {
+  service: "gateway" | "node";
   version: string;
   globalRoot: string;
   packageRoot: string;
@@ -70,11 +82,7 @@ export type DurableServiceCliReplacement = {
 };
 
 async function collectDurableCopyErrors(packageRoot: string, version: string): Promise<string[]> {
-  const exists = await fs.access(path.join(packageRoot, "openclaw.mjs")).then(
-    () => true,
-    () => false,
-  );
-  if (!exists) {
+  if (!(await pathExists(path.join(packageRoot, "openclaw.mjs")))) {
     return ["missing"];
   }
   const [{ collectPackageDistContentInventoryErrors }, { collectInstalledGlobalPackageErrors }] =
@@ -136,6 +144,7 @@ export async function resolveDurableServiceCli(
     ...(options.install
       ? {
           replacement: {
+            service: options.service,
             version,
             globalRoot: layout.globalRoot,
             packageRoot,
@@ -152,6 +161,7 @@ export async function installDurableServiceCli(params: {
   install: (
     beforeMutation?: () => Promise<void>,
     beforeRecovery?: () => Promise<void>,
+    updateHint?: string,
   ) => Promise<void>;
   verify: () => Promise<boolean>;
   warn: (message: string) => void;
@@ -175,20 +185,45 @@ export async function installDurableServiceCli(params: {
   );
 }
 
+async function gatewayUsesCopy(env: NodeJS.ProcessEnv, packageRoot: string) {
+  const gateway = await readGatewayServiceCommandLocation(env);
+  if (!gateway) {
+    return false;
+  }
+  const { gatewayServiceCommandUsesTree, resolveServiceEntrypoint } =
+    await import("./service-layout.js");
+  if (!resolveServiceEntrypoint(gateway)) {
+    return false;
+  }
+  return gatewayServiceCommandUsesTree(packageRoot, gateway);
+}
+
 async function installUnderPackageLock(
   params: Parameters<typeof installDurableServiceCli>[0] & {
     replacement: DurableServiceCliReplacement;
   },
 ): Promise<void> {
   const replacement = params.replacement;
-  if ((await collectDurableCopyErrors(replacement.packageRoot, replacement.version)).length === 0) {
-    await params.install();
-    return;
+  const reusable =
+    (await collectDurableCopyErrors(replacement.packageRoot, replacement.version)).length === 0;
+  const exists = reusable || (await pathExists(replacement.packageRoot));
+  if (exists && replacement.service === "node") {
+    const shared = await gatewayUsesCopy(params.env, replacement.packageRoot).catch(
+      reusable ? ignoreNonCleanupCommandError : undefined,
+    );
+    if (shared !== false) {
+      const hint = shared
+        ? "The node and Gateway share this copy of OpenClaw. To update both, update the Gateway first. Learn more at https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand"
+        : "If this node shares its copy of OpenClaw with the Gateway, update the Gateway first.";
+      if (!reusable) {
+        throw new Error(`Neither service changed. ${hint}`);
+      }
+      return params.install(undefined, undefined, hint);
+    }
   }
-  const replacesExisting = await fs.access(replacement.packageRoot).then(
-    () => true,
-    () => false,
-  );
+  if (reusable) {
+    return params.install();
+  }
   const staged = await stageDurableCopy(params.env, replacement);
   let activation: Promise<void> | undefined;
   let swapped = false;
@@ -210,7 +245,7 @@ async function installUnderPackageLock(
     }
     await activation.catch(() => undefined);
     if (swapped) {
-      await settle(replacesExisting ? "restore" : "retire");
+      await settle(exists ? "restore" : "retire");
     }
   };
   try {
@@ -237,7 +272,7 @@ async function installUnderPackageLock(
       } catch (error) {
         params.warn(`Durable OpenClaw copy cleanup failed: ${String(error)}`);
       }
-    } else if (!settled && outcome === "failed" && replacesExisting && staged.published()) {
+    } else if (!settled && outcome === "failed" && exists && staged.published()) {
       params.warn(
         `The service install failed without a settled service recovery, so the durable OpenClaw copy at ${replacement.packageRoot} was left as installed and the previous copy's backup was kept. Check the service, then rerun the install.`,
       );

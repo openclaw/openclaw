@@ -5,6 +5,7 @@ import { testing as cliBackendsTesting } from "../agents/cli-backends.test-suppo
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
+import { persistHistory } from "../config/sessions/session-accessor.sqlite-history.test-support.js";
 import { importSqliteSessionRowsBatch } from "../config/sessions/session-accessor.sqlite-import.js";
 import { runSessionColdStorageMaintenance } from "../config/sessions/session-cold-storage.js";
 import { maintenanceConfig } from "../config/sessions/session-cold-storage.test-support.js";
@@ -62,6 +63,30 @@ function sessionDatabaseOptions(params: BackfillParams) {
   };
 }
 
+function readRowFacts(
+  sessionKey: string,
+  database: ReturnType<typeof sessionDatabaseOptions>,
+  fields?: { transcript: true },
+) {
+  return readSessionRowDatabaseFacts({
+    kind: "session-row-facts",
+    database,
+    env: process.env,
+    sessionKeys: [sessionKey],
+    ...fields,
+  }).rows[0];
+}
+
+function importTranscript(
+  params: BackfillParams,
+  source: Pick<
+    Parameters<typeof importSqliteSessionRowsBatch>[0][number],
+    "readTranscriptEvents" | "transcriptMtimeMs"
+  >,
+) {
+  return importSqliteSessionRowsBatch([{ ...params, entry: params.sessionEntry, ...source }]);
+}
+
 async function withColdStore(params: BackfillParams, read: () => Promise<void>) {
   const options = sessionDatabaseOptions(params);
   await waitForSessionTranscriptIndexReconcile(options);
@@ -108,10 +133,10 @@ async function withSession(
       sessionId: "legacy-session",
       lifecycleRevision: "legacy-lifecycle",
     };
-    await sessionAccessor.persistSessionTranscriptTurn(params, {
-      messages: messages.map((message) => ({ message })),
-      touchSessionEntry: false,
-    });
+    await persistHistory(
+      params,
+      messages.map((message) => ({ message })),
+    );
     await sessionAccessor.replaceSessionEntry(params, {
       sessionId: params.sessionId,
       lifecycleRevision: params.lifecycleRevision,
@@ -216,31 +241,27 @@ describe("session row transcript backfill", () => {
     "keeps %s markers out of saved-message facts",
     async (type) => {
       await withSession(async (params) => {
-        await importSqliteSessionRowsBatch([
-          {
-            ...params,
-            entry: params.sessionEntry,
-            readTranscriptEvents: (append) => {
-              if (type === "compaction") {
-                append({
-                  type: "message",
-                  id: "reply",
-                  message: { ...terminalAssistantMessage("Finished", "fallback"), timestamp: 100 },
-                });
-                append({
-                  type,
-                  id: "marker",
-                  parentId: "reply",
-                  firstKeptEntryId: "reply",
-                  summary: "x".repeat(70 * 1024),
-                  tokensBefore: 100,
-                });
-              } else {
-                append({ type, id: "marker", reason: "reset" });
-              }
-            },
+        await importTranscript(params, {
+          readTranscriptEvents: (append) => {
+            if (type === "compaction") {
+              append({
+                type: "message",
+                id: "reply",
+                message: { ...terminalAssistantMessage("Finished", "fallback"), timestamp: 100 },
+              });
+              append({
+                type,
+                id: "marker",
+                parentId: "reply",
+                firstKeptEntryId: "reply",
+                summary: "x".repeat(70 * 1024),
+                tokensBefore: 100,
+              });
+            } else {
+              append({ type, id: "marker", reason: "reset" });
+            }
           },
-        ]);
+        });
         expect(backfillInDatabase(params)).toMatchObject(
           type === "compaction"
             ? {
@@ -260,24 +281,15 @@ describe("session row transcript backfill", () => {
     const notice = "No answer was returned.";
     await withSession(async (params) => {
       const readFacts = () =>
-        readSessionRowDatabaseFacts({
-          kind: "session-row-facts",
-          database: sessionDatabaseOptions(params),
-          env: process.env,
-          sessionKeys: [params.sessionKey],
-          transcript: true,
-        }).rows[0];
-      await sessionAccessor.persistSessionTranscriptTurn(params, {
-        messages: [
-          {
-            message: {
-              ...terminalAssistantMessage(quoted, "fixture"),
-              __openclaw: { runId: "failed-run" },
-            },
+        readRowFacts(params.sessionKey, sessionDatabaseOptions(params), { transcript: true });
+      await persistHistory(params, [
+        {
+          message: {
+            ...terminalAssistantMessage(quoted, "fixture"),
+            __openclaw: { runId: "failed-run" },
           },
-        ],
-        touchSessionEntry: false,
-      });
+        },
+      ]);
       expect(readFacts()?.transcriptPreview).toBe(quoted);
       await recordGatewaySessionRunFailure({
         target: params,
@@ -297,10 +309,7 @@ describe("session row transcript backfill", () => {
           lastAssistantMessage: { text: notice },
         });
       });
-      await sessionAccessor.persistSessionTranscriptTurn(params, {
-        messages: [{ message: terminalAssistantMessage(quoted, "fixture") }],
-        touchSessionEntry: false,
-      });
+      await persistHistory(params, [{ message: terminalAssistantMessage(quoted, "fixture") }]);
       expect(readFacts()).toMatchObject({
         transcriptPreview: quoted,
         transcriptAssistantMessage: { text: quoted },
@@ -314,41 +323,34 @@ describe("session row transcript backfill", () => {
 
   it("retains the failure across a run of hidden bookkeeping markers", async () => {
     await withSession(async (params) => {
-      await importSqliteSessionRowsBatch([
-        {
-          ...params,
-          entry: params.sessionEntry,
-          readTranscriptEvents: (append) => {
+      await importTranscript(params, {
+        readTranscriptEvents: (append) => {
+          append({
+            type: "message",
+            id: "attempt",
+            message: terminalAssistantMessage("Example: <tool_call>fixture</tool_call>", "fixture"),
+          });
+          append({
+            type: "custom_message",
+            id: "failure",
+            parentId: "attempt",
+            timestamp: 100,
+            customType: "run-failed-before-reply",
+            content: "No answer was returned.",
+            display: true,
+            details: { runId: "terminal-run" },
+          });
+          for (let i = 0; i < 24; i++) {
             append({
-              type: "message",
-              id: "attempt",
-              message: terminalAssistantMessage(
-                "Example: <tool_call>fixture</tool_call>",
-                "fixture",
-              ),
+              type: "custom",
+              customType: "fixture-metadata",
+              id: `control-${i}`,
+              parentId: i === 0 ? "failure" : `control-${i - 1}`,
+              data: {},
             });
-            append({
-              type: "custom_message",
-              id: "failure",
-              parentId: "attempt",
-              timestamp: 100,
-              customType: "run-failed-before-reply",
-              content: "No answer was returned.",
-              display: true,
-              details: { runId: "terminal-run" },
-            });
-            for (let i = 0; i < 24; i++) {
-              append({
-                type: "custom",
-                customType: "fixture-metadata",
-                id: `control-${i}`,
-                parentId: i === 0 ? "failure" : `control-${i - 1}`,
-                data: {},
-              });
-            }
-          },
+          }
         },
-      ]);
+      });
       expect(backfillInDatabase(params)).toMatchObject({
         lastMessagePreview: "No answer was returned.",
       });
@@ -364,14 +366,7 @@ describe("session row transcript backfill", () => {
         error: "fixture",
         notice,
       });
-      expect(
-        readSessionRowDatabaseFacts({
-          kind: "session-row-facts",
-          database: sessionDatabaseOptions(params),
-          env: process.env,
-          sessionKeys: [params.sessionKey],
-        }).rows[0],
-      ).toMatchObject({
+      expect(readRowFacts(params.sessionKey, sessionDatabaseOptions(params))).toMatchObject({
         transcriptPreview: notice,
         transcriptHasMessages: false,
         transcriptTerminalModel: null,
@@ -389,14 +384,7 @@ describe("session row transcript backfill", () => {
     await withSession(
       async (params) => {
         const options = sessionDatabaseOptions(params);
-        const readFacts = () =>
-          readSessionRowDatabaseFacts({
-            kind: "session-row-facts",
-            database: options,
-            env: process.env,
-            sessionKeys: [params.sessionKey],
-            transcript: true,
-          }).rows[0];
+        const readFacts = () => readRowFacts(params.sessionKey, options, { transcript: true });
         const fields = expectDefined(backfillInDatabase(params), "seeded transcript fields");
         runOpenClawAgentWriteTransaction(({ db }) => {
           db.prepare("UPDATE session_windows SET row_transcript_json = ? WHERE session_id = ?").run(
@@ -421,19 +409,16 @@ describe("session row transcript backfill", () => {
             timestamp: 100,
           });
         });
-        await sessionAccessor.persistSessionTranscriptTurn(params, {
-          messages: [
-            {
-              message: {
-                role: "assistant",
-                content: "HEARTBEAT_OK",
-                timestamp: 300,
-                provenance: { kind: "inter_session", sourceTool: "sessions_send" },
-              },
+        await persistHistory(params, [
+          {
+            message: {
+              role: "assistant",
+              content: "HEARTBEAT_OK",
+              timestamp: 300,
+              provenance: { kind: "inter_session", sourceTool: "sessions_send" },
             },
-          ],
-          touchSessionEntry: false,
-        });
+          },
+        ]);
         await expect(backfillSessionRowTranscriptFields(params)).resolves.toMatchObject({
           lastAssistantMessage: { text: "HEARTBEAT_OK", timestamp: 300 },
         });
@@ -646,22 +631,12 @@ describe("session row transcript backfill", () => {
           lastMessagePreview: "First terminal reply",
           terminalModel: { runId: "terminal-run", modelProvider: "unit-test", model: "fallback" },
         });
-        await sessionAccessor.persistSessionTranscriptTurn(params, {
-          messages: [
-            {
-              message: terminalAssistantMessage("Next terminal reply", "next-fallback"),
-            },
-          ],
-          touchSessionEntry: false,
-        });
-        expect(
-          readSessionRowDatabaseFacts({
-            kind: "session-row-facts",
-            database: sessionDatabaseOptions(params),
-            env: process.env,
-            sessionKeys: [params.sessionKey],
-          }).rows[0],
-        ).toMatchObject({
+        await persistHistory(params, [
+          {
+            message: terminalAssistantMessage("Next terminal reply", "next-fallback"),
+          },
+        ]);
+        expect(readRowFacts(params.sessionKey, sessionDatabaseOptions(params))).toMatchObject({
           transcriptPreview: "Next terminal reply",
           transcriptTerminalModel: {
             runId: "terminal-run",
@@ -693,14 +668,7 @@ describe("session row transcript backfill", () => {
   it("reuses a completed backfill after reopening and invalidates an equal-mtime legacy import", async () => {
     await withSession(async (params) => {
       const options = sessionDatabaseOptions(params);
-      const readFacts = () =>
-        readSessionRowDatabaseFacts({
-          kind: "session-row-facts",
-          database: options,
-          env: process.env,
-          sessionKeys: [params.sessionKey],
-          transcript: true,
-        }).rows[0];
+      const readFacts = () => readRowFacts(params.sessionKey, options, { transcript: true });
       const transcriptMtimeMs = runOpenClawAgentWriteTransaction(({ db }) => {
         db.prepare(
           "UPDATE session_windows SET row_transcript_json = NULL, row_transcript_updated_at = NULL WHERE session_id = ?",
@@ -728,19 +696,15 @@ describe("session row transcript backfill", () => {
         });
       });
 
-      await importSqliteSessionRowsBatch([
-        {
-          ...params,
-          entry: params.sessionEntry,
-          transcriptMtimeMs,
-          readTranscriptEvents: (append) => {
-            append({
-              type: "message",
-              message: { role: "assistant", content: "Imported next" },
-            });
-          },
+      await importTranscript(params, {
+        transcriptMtimeMs,
+        readTranscriptEvents: (append) => {
+          append({
+            type: "message",
+            message: { role: "assistant", content: "Imported next" },
+          });
         },
-      ]);
+      });
       expect(
         openOpenClawAgentDatabase(options)
           .db.prepare("SELECT transcript_updated_at FROM session_windows WHERE session_id = ?")
@@ -771,14 +735,7 @@ describe("session row transcript backfill", () => {
           runSessionColdStorageMaintenance({ config: maintenanceConfig(params.storePath) }),
         ).resolves.toMatchObject({ archivedTranscripts: 1 });
         await withColdStore(params, async () => {
-          expect(
-            readSessionRowDatabaseFacts({
-              kind: "session-row-facts",
-              database: options,
-              env: process.env,
-              sessionKeys: [params.sessionKey],
-            }).rows[0],
-          ).toMatchObject({
+          expect(readRowFacts(params.sessionKey, options)).toMatchObject({
             transcriptPreview: "Preserved response",
             transcriptAssistantMessage: { text: "Preserved response", timestamp: 100 },
             transcriptTerminalModel: {

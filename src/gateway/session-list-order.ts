@@ -54,6 +54,9 @@ export function sortAndLimitSessionEntries(
   sortBy: SessionsListParams["sortBy"] = "updatedAt",
   personalPinRank?: SessionPinRank,
 ): SessionEntryPair[] {
+  if (limit === 0 || entries.length === 0) {
+    return [];
+  }
   const timestamps = new Float64Array(entries.length);
   const pins =
     personalPinRank || sortBy === "updatedAt" ? new Float64Array(entries.length) : undefined;

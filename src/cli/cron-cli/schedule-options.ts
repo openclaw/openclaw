@@ -93,6 +93,11 @@ export async function resolveCronEditSchedule(
       return { ...merged, command: schedule.command };
     }
     validateStreamScheduleMetadata(schedule);
+  } else if (schedule?.kind === "on-exit" && !normalized.onExitCwdSupplied) {
+    const { schedule: existing } = await loadExistingJob();
+    if (existing.kind === "on-exit" && existing.cwd !== undefined) {
+      return { ...schedule, cwd: existing.cwd };
+    }
   } else if (schedule?.kind === "cron" && schedule.tz === undefined) {
     const { schedule: existing } = await loadExistingJob();
     if (existing.kind === "cron" && existing.tz !== undefined) {
@@ -195,6 +200,7 @@ function normalizeScheduleOptions(options: ScheduleOptionInput) {
     cronExpr: normalizeOptionalString(options.cron) ?? "",
     onExitCommand,
     onExitCwd,
+    onExitCwdSupplied: options.onExitCwd !== undefined,
     streamCommand: parseCronStreamCommandArgv(options.streamCommand),
     streamCwd: readNonBlankString(options.streamCwd),
     streamCwdSupplied: options.streamCwd !== undefined,

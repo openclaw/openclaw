@@ -100,6 +100,9 @@ export type CommandOptions = CommandInputOptions & {
   killGraceMs?: number;
 };
 
+// Not part of CommandOptions, which the plugin SDK exports.
+export type AttachedCommandOptions = CommandOptions & { killAttachedProcessTree?: boolean };
+
 export async function runCommandWithTimeout(
   argv: string[],
   optionsOrTimeout: number | CommandOptions,
@@ -151,7 +154,7 @@ async function runCommandWithOutputEncoding(
   forceUtf8: boolean,
   raw = false,
 ): Promise<SpawnResult | BufferSpawnResult> {
-  const options: CommandOptions =
+  const options: AttachedCommandOptions =
     typeof optionsOrTimeout === "number" ? { timeoutMs: optionsOrTimeout } : optionsOrTimeout;
   const {
     timeoutMs,
@@ -163,6 +166,7 @@ async function runCommandWithOutputEncoding(
     env,
     noOutputTimeoutMs,
     killProcessTree,
+    killAttachedProcessTree,
     killSignal,
     killGraceMs,
   } = options;
@@ -247,6 +251,7 @@ async function runCommandWithOutputEncoding(
     executionScopeKey: options.executionScopeKey,
     buffer: false,
     cancelSignal: cancelController.signal,
+    ...(killAttachedProcessTree ? { cleanup: false } : {}),
     inheritScopeCancellation: false,
     cwd,
     detached: ownsExitedProcessTree,
@@ -319,7 +324,11 @@ async function runCommandWithOutputEncoding(
       cancelController,
       baseEnv,
       env,
-      processTree: killProcessTree ? { mode: "graceful" } : undefined,
+      processTree: killProcessTree
+        ? { mode: "graceful" }
+        : killAttachedProcessTree
+          ? { mode: "attached" }
+          : undefined,
       isChildExited: () => childExitState !== undefined,
       isCommandSettled: () => commandSettled,
       killGraceMs: resolvedKillGraceMs,
@@ -650,7 +659,9 @@ async function runCommandWithOutputEncoding(
       return recordCommandProcessCleanup(
         { ...stopped, ...finalizeOutput(stopped.cleanup) },
         supervised ||
-          (killProcessTree && nodeChild?.pid !== undefined && readsProcessStartTimeAsync)
+          ((killProcessTree || killAttachedProcessTree) &&
+            nodeChild?.pid !== undefined &&
+            readsProcessStartTimeAsync)
           ? processCleanup
           : undefined,
       );

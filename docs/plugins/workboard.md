@@ -254,7 +254,7 @@ its 4 newest within its 24 KiB metadata budget; `workboard_verify` returns an er
 One dispatch pass:
 
 1. Promotes dependency-ready cards.
-2. Blocks expired claims or timed-out runs.
+2. Blocks timed-out runs. After a claim and its grace period expire, the Gateway moves completed sessions to review and blocks the rest.
 3. Marks board-configured triage cards as orchestration candidates.
 4. Claims a small batch of ready cards and starts workers for them.
 
@@ -325,9 +325,10 @@ openclaw workboard dispatch [--board <id>] [--json]
 id prefix.
 
 <Warning>
-`list`, `create`, `show`, and `move` access local plugin state directly. Stop the Gateway before `create`, `move`, or data-only dispatch; while it
-runs, use the Control UI or Gateway RPC for changes. Any of these commands can upgrade the local database, so run
-the first one after an update with the Gateway stopped. A connection error does not prove that the Gateway stopped.
+After an update, let the Gateway finish activation or rollback. Stop it before the first local command: even `list` can upgrade the database.
+Stop it before `create`, `move`, or data-only dispatch. A connection error does not confirm shutdown. While running, use the Control UI or RPC.
+
+Before downgrading, [restore a matching backup](/cli/update/repair-and-recovery#downgrade). An older writer can leave new session links invisible.
 </Warning>
 
 See [Workboard CLI](/cli/workboard) for full flags and JSON output.
@@ -341,7 +342,7 @@ surfaces, or a Gateway client with `operator.write`/`operator.admin`.
 Use **Add to Workboard** in a session's header or the Sessions tab to capture it as a card. Its header then shows the linked card's title and
 status; select it to open the card.
 
-While a card is active, its status follows the linked session, even with no browser open:
+Active cards follow their sessions even with the browser closed. A timed claim keeps work `running` between turns through the heartbeat grace period.
 
 | Linked session state                  | Card status |
 | ------------------------------------- | ----------- |

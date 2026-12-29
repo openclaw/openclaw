@@ -497,6 +497,7 @@ export async function prepareGatewayOperatorRunAuthority(
       clientId: client.internal?.syntheticClient ? undefined : client.connect.client.id,
       recoverySnapshot,
       recoverySnapshotUnavailableReason,
+      openclawIdDeviceId: openclawIdPrincipal && client.connect.device?.id,
       device,
       deviceScopeCeiling: client.internal?.operatorDeviceScopeCeiling,
       authPolicy,

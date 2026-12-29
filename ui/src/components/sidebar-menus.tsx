@@ -101,10 +101,9 @@ export type SidebarMenus = ReturnType<typeof createSidebarMenus>;
 
 export function createSidebarMenus(deps: {
   host: SidebarMenusOwner;
-  element: HTMLElement;
   commit: () => Promise<boolean>;
 }) {
-  const { host, element, commit } = deps;
+  const { host, commit } = deps;
   const catalogMenu = createSidebarCatalogMenu(host, () => {
     menus.dismissTransientMenus();
     loadMenuRenderer();
@@ -264,7 +263,6 @@ export function createSidebarMenus(deps: {
         }
       };
     },
-    element,
     triggers,
     railPins: new Map<string, HTMLElement>(),
     get focusAgentRoster() {

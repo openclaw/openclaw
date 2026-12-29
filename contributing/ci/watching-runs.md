@@ -17,10 +17,12 @@ exit code, or repeated attempts on one PR do not count. Use the links to confirm
 on main: independent branches can still change the same behavior. This report
 never changes a PR gate or reruns CI.
 
-To inspect a past window with read-only GitHub access, pass its UTC bounds:
+To inspect a past window locally, authenticate `gh` with read-only GitHub access
+and put Info-ZIP `unzip` on your path. Use Node.js 24.16 or later in the 24.x
+line, or Node.js 26.1 or later. Pass the UTC bounds:
 
 ```bash
-python3 scripts/ci-failure-clusters.py 2026-12-01T00:00:00Z 2026-12-01T04:00:00Z
+node scripts/ci-failure-clusters.mjs 2026-12-01T00:00:00Z 2026-12-01T04:00:00Z
 ```
 
 By default it scans up to 100 failed PR CI runs created in the last four hours.
@@ -220,17 +222,14 @@ admission.
 only reconciles that outcome, even if the original body file was removed; it
 never dispatches another request or changes an accepted message.
 
-### Fix failed tests locally
+<a id="fix-failed-tests-locally" />
 
-PR CI runs the broad suites to completion and publishes a failure table comparing
-failed jobs with scheduled `main` CI. After a run fails:
+### Fix failed PR tests
 
-1. Run `pnpm test:ci-failed <pr>` to read the failed jobs, their
-   pre-existing/new/unknown classification, failed test files, and one local
-   rerun command.
-2. Fix new failures and investigate unknown ones. Use
-   `pnpm test:ci-failed <pr> --run` until the selected tests pass locally.
-3. Push the repair once. Let the new head's PR CI provide broad proof.
+PR CI publishes a failure table comparing failed jobs with scheduled `main` CI.
+Run `pnpm test:ci-failed <pr>` to inspect the classification, files and rerun
+command. Follow [CI failure handling](../../.agents/skills/openclaw-testing/SKILL.md#ci-failures)
+for host selection, investigation and repair. PR CI checks the repaired head.
 
 Each invocation revalidates run and job metadata. It also accepts colored job
 logs for parsing when the installed GitHub CLI supports that option.
@@ -281,19 +280,10 @@ bypass it or dispatch another full suite hoping to replace its status.
 
 ## PR context and evidence
 
-External contributor PRs run a PR context and evidence gate from
-`.github/workflows/real-behavior-proof.yml`. The workflow checks out the
-trusted workflow revision (`github.workflow_sha`) and evaluates the PR body
-only; it does not execute code from the contributor branch.
-
-The gate applies to PR authors who are not repository owners, members,
-collaborators, or bots. It passes when the PR body contains authored
-`What Problem This Solves` and `Evidence` sections. Evidence can be a focused
-test, CI result, screenshot, recording, terminal output, live observation,
-redacted log, or artifact link. The body provides intent and useful validation;
-reviewers inspect the code, tests, and CI to assess correctness.
-
-When the check fails, update the PR body instead of pushing another code commit.
+Use the [PR template](../../.github/pull_request_template.md) as writing guidance.
+CI checks the change. Reviewers judge whether the description explains the
+problem and its impact. You can link a relevant result without copying the
+test log into the PR.
 
 ## Adaptive test observations
 

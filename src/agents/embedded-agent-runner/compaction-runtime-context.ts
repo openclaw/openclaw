@@ -2,8 +2,9 @@ import {
   asFiniteNumber,
   floorPositiveFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
-import type { ThinkLevel, ThinkingCatalogEntry } from "../../auto-reply/thinking.js";
+import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { Model } from "../../llm/types.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
 import {
@@ -13,10 +14,12 @@ import {
 import { resolveContextWindowInfo } from "../context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { readModelServingContextWindow } from "../model-serving-context.js";
+import { projectRuntimeThinkingEntry } from "../model-thinking-compat.js";
 import { agentRuntimeAuthPlanMatchesTarget } from "../runtime-plan/prepare-auth.js";
 import type { AgentRuntimePlan } from "../runtime-plan/types.js";
-import { resolveCandidateThinkingLevel } from "../thinking-runtime.js";
+import { prepareCandidateThinkingPolicy } from "../thinking-runtime.js";
 import type { CompactEmbeddedAgentSessionParams } from "./compact.types.js";
+import { prepareEmbeddedThinking } from "./utils.js";
 
 type NullableCompactionContextKey =
   | "sessionKey"
@@ -50,23 +53,29 @@ type EmbeddedCompactionRuntimeContextParams = Omit<
   activeProcessSessions?: ActiveProcessSessionReference[];
 };
 
-export function resolveEmbeddedCompactionThinkingLevel(params: {
+export function prepareEmbeddedCompactionThinking(params: {
   config?: OpenClawConfig;
-  provider: string;
-  modelId: string;
-  compactionThinkingDefault?: ProviderRuntimeModel["compactionThinkingDefault"];
-  catalog?: ThinkingCatalogEntry[];
+  model: Model & { compactionThinkingDefault?: ThinkLevel };
   agentId?: string;
   sessionKey?: string;
   agentRuntime?: string | null;
-}): ThinkLevel {
-  return (
-    resolveCandidateThinkingLevel({
-      ...params,
-      cfg: params.config,
-      level: params.compactionThinkingDefault ?? "low",
-    }) ?? "off"
-  );
+}) {
+  const { model } = params;
+  const policy = prepareCandidateThinkingPolicy({
+    cfg: params.config,
+    provider: model.provider,
+    modelId: model.id,
+    catalog: [projectRuntimeThinkingEntry(model)],
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    agentRuntime: params.agentRuntime,
+  });
+  const selection = policy.select(model.compactionThinkingDefault ?? "low");
+  return {
+    policy,
+    selection,
+    initial: prepareEmbeddedThinking(selection.level, policy.providerLevel),
+  };
 }
 
 export function resolveEmbeddedCompactionTarget(params: {

@@ -8,6 +8,9 @@
   "enabledByDefault": true,
   "name": "Inworld",
   "description": "Inworld streaming text-to-speech (MP3, OGG_OPUS, PCM telephony).",
+  "homepage": "https://inworld.ai/",
+  "privacyPolicyUrl": "https://inworld.ai/privacy",
+  "termsOfServiceUrl": "https://inworld.ai/terms",
   "setup": {
     "providers": [
       {

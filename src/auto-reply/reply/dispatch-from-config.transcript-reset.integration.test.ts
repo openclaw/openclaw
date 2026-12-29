@@ -11,6 +11,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { useTempSessionsFixture } from "../../config/sessions/test-helpers.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createRuntimeChannel } from "../../plugins/runtime/runtime-channel.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
@@ -20,11 +21,12 @@ import { createReplyDispatcher } from "./reply-dispatcher.js";
 const sessionKey = "agent:main:proof-delivery-reset";
 const sessionId = "proof-original-session";
 const text = "Accepted reply must survive its reset boundary.";
+const resetCases = [false, true, "plugin"] as const;
 
 describe("accepted dispatch reply transcript custody", () => {
   const fixture = useTempSessionsFixture("dispatch-transcript-reset-");
 
-  it.for([false, true])("records the accepted reply before reset=%s", async (reset, { signal }) => {
+  it.for(resetCases)("records the accepted reply before reset=%s", async (reset, { signal }) => {
     const storePath = fixture.storePath();
     const target = { agentId: "main", sessionKey, sessionId, storePath };
     const cfg: OpenClawConfig = {
@@ -58,10 +60,16 @@ describe("accepted dispatch reply transcript custody", () => {
         return { visibleReplySent: true };
       },
     });
-    const dispatch = withReplyDispatcher({
+    const settle: typeof withReplyDispatcher =
+      reset === "plugin" ? ({ run }) => run() : withReplyDispatcher;
+    const dispatchReply =
+      reset === "plugin"
+        ? createRuntimeChannel().reply.dispatchReplyFromConfig
+        : dispatchReplyFromConfig;
+    const dispatch = settle({
       dispatcher,
       run: () =>
-        dispatchReplyFromConfig({
+        dispatchReply({
           cfg,
           dispatcher,
           ctx: {

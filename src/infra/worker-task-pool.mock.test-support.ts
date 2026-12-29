@@ -18,6 +18,7 @@ export function createOwnedWorkerTaskPoolMock<Input, Output>(
 ): Pool<Input, Output> {
   let closed = false;
   return {
+    prewarm: () => {},
     run: unexpectedTask,
     runTask: unexpectedTask,
     startTask: unexpectedTask,

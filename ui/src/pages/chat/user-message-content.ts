@@ -5,6 +5,7 @@ import type { ChatAttachment, ChatQueueItem, HumanMention } from "../../lib/chat
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import type { SenderIdentity } from "../../lib/chat/sender-label.ts";
 import { hasVideoMediaFileExtension } from "../../lib/media-file-extension.ts";
+import { payloads } from "./attachment-payload-lifecycle.ts";
 import {
   getChatAttachmentDataUrl,
   getChatAttachmentPreviewUrl,
@@ -33,6 +34,7 @@ type LocalUserMessageInput = {
   mentions?: readonly HumanMention[];
   createdAt: number;
   pending?: {
+    reconciling?: boolean;
     error?: string;
     id?: string;
     state?: string;
@@ -96,6 +98,7 @@ export function buildLocalUserMessage(
     if (attachment.mimeType.startsWith("image/")) {
       content.push({
         type: "image",
+        ...(payloads.get(attachment.id)?.imageSize ?? attachment.imageSize),
         url: previewUrl,
         ...(attachment.fileName ? { fileName: attachment.fileName } : {}),
         source: { type: "url", url: previewUrl },
@@ -145,6 +148,7 @@ export function buildLocalUserMessage(
             ...(pending.id ? { id: pending.id } : {}),
             ...(pending.state ? { state: pending.state } : {}),
             ...(pending.error ? { error: pending.error } : {}),
+            ...(pending.reconciling ? { reconciling: true } : {}),
           }
         : {}),
       ...(input.replyToId ? { replyToId: input.replyToId } : {}),

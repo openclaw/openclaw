@@ -141,6 +141,7 @@ export function adoptCronRunRequests(
     const launch: CronLaunchContext = {
       job: entry.job,
       receipt: entry.runReceipt,
+      releasedRetryAtMs: entry.releasedRetryAtMs,
       context,
       options: Object.assign({}, options, {
         commitGuard: options.event ? options.commitGuard : undefined,

@@ -8,6 +8,7 @@ import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { buildUpdateRestartSentinelPayload } from "../../infra/update-restart-sentinel-payload.js";
 import { createUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
 import { defaultRuntime } from "../../runtime.js";
+import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import type { UpdateCommandOptions } from "./shared.js";
 import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
@@ -35,7 +36,12 @@ vi.mock("./shared.js", async (original) => ({
   tryWriteCompletionCache: async () => undefined,
 }));
 
-const dirs = useAutoCleanupTempDirTracker(afterEach);
+const dirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawStateDatabaseAsync();
+    cleanup();
+  }),
+);
 let base: string;
 let callerEnv: NodeJS.ProcessEnv;
 let serviceEnv: NodeJS.ProcessEnv;

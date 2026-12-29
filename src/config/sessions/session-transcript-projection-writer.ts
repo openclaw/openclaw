@@ -3,6 +3,7 @@ import { setImmediate as yieldToGateway } from "node:timers/promises";
 import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import {
   getOpenClawAgentDatabaseIfOpen,
@@ -30,7 +31,13 @@ import {
   publishUnchangedSessionTranscriptAuthority,
   publishUnchangedSessionTranscriptReceipts,
 } from "./session-transcript-authority.js";
-import { drainTranscriptIndexStatus } from "./session-transcript-index-maintenance.js";
+import {
+  drainTranscriptIndexStatus,
+  resumeTranscriptIndexScan,
+  type TranscriptIndexProgress,
+  type TranscriptIndexScan,
+  type TranscriptIndexScanPage,
+} from "./session-transcript-index-maintenance.js";
 import { isSessionTranscriptIndexReady } from "./session-transcript-index-readiness.js";
 import {
   deleteOrphanedTranscriptIndexRowsInTransaction,
@@ -48,6 +55,8 @@ import {
   type PreparedSessionTranscriptProjectionMetadata,
 } from "./session-transcript-projection-rebuild.js";
 import type { EncodedTranscriptFtsChunk } from "./session-transcript-reconcile.worker.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 
 const PROJECTION_WRITE_CHUNK_ROWS = 512;
 export type ReconcileDatabaseOptions = OpenClawAgentDatabaseOptions & {
@@ -63,21 +72,72 @@ type ProjectionStatus = TranscriptProjectionPublicationOperations["listPendingSe
 type ProjectionRows = Parameters<
   typeof appendPreparedSessionTranscriptProjectionChunkInTransaction
 >[1];
+const SCAN_FINDINGS_PER_WRITE = 128;
+
+/** Reads ahead of the writer's cursor so an idle traversal does not hold up session writes. */
+function createTranscriptIndexScanner(
+  options: ReconcileDatabaseOptions,
+  assertCurrent: () => void,
+  signal: AbortSignal,
+) {
+  let scan: TranscriptIndexScan | undefined;
+  let busyTraversal: number | undefined;
+  return async (
+    traversal: TranscriptIndexProgress["traversal"],
+  ): Promise<TranscriptIndexScan | undefined> => {
+    scan = resumeTranscriptIndexScan(scan, traversal);
+    if (!scan) {
+      return undefined;
+    }
+    const current = scan;
+    while (
+      busyTraversal !== current.from.completedTraversals &&
+      !current.end &&
+      current.sessionIds.length < SCAN_FINDINGS_PER_WRITE
+    ) {
+      let page: TranscriptIndexScanPage;
+      try {
+        page = await withSessionHistoryWorkerDatabase(
+          options,
+          (owner) => owner.scanProjections({ env: options.env, after: current.through }, signal),
+          sessionStoreLane,
+        );
+      } catch (error) {
+        // The writer can page by itself. Asking again would repeat the capacity wait on every page.
+        if (error instanceof WorkerTaskError && error.code === "overloaded") {
+          busyTraversal = current.from.completedTraversals;
+          break;
+        }
+        throw error;
+      }
+      assertCurrent();
+      current.sessionIds.push(...page.sessionIds);
+      current.through = page.through;
+      current.end = page.end;
+    }
+    return current.end || current.through !== current.from.after ? current : undefined;
+  };
+}
+
 export async function readTranscriptIndexBacklog(
+  options: ReconcileDatabaseOptions,
   client: OpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations>,
   assertCurrent: () => void,
   signal: AbortSignal,
 ): Promise<ProjectionStatus> {
   let traversal: ProjectionStatus["traversal"];
+  const scanAhead = createTranscriptIndexScanner(options, assertCurrent, signal);
   while (true) {
     assertCurrent();
     const status = await drainTranscriptIndexStatus<ProjectionStatus>(async () => {
+      const scan = await scanAhead(traversal);
       const receipt = await client.executeExisting(
-        { type: "listPendingSessions", input: { previous: traversal } },
+        { type: "listPendingSessions", input: { previous: traversal, scan } },
         assertCurrent,
         { signal },
       );
-      traversal = receipt?.value.traversal;
+      // A turn lost to a busy database reports no position; keep the scan for the retry.
+      traversal = receipt?.value.traversal ?? traversal;
       return receipt?.value ?? { sessionIds: [], hasMore: false, traversalComplete: true };
     }, traversal);
     assertCurrent();

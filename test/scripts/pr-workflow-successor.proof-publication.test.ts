@@ -21,16 +21,22 @@ import {
 } from "./pr-workflow-successor.test-support.js";
 
 const proofBaseFixture = reuseBaselineFixture((root) => createBaselineFixture(root, 1));
+const refreshedProofBaseFixture = reuseBaselineFixture((root) => {
+  const f = createBaselineFixture(root, 1);
+  f.pass("prepare-baseline-refresh", f.manifest(f.advanceMain("proof baseline")));
+  f.approve();
+  return f;
+});
 const blockerProofBaseFixture = reuseBaselineFixture((root) =>
   createBaselineFixture(root, 1, "BLOCKER"),
 );
 
 function proofFixture(successor = false, baseline = false, resolvedBlocker = false) {
-  const f = resolvedBlocker ? blockerProofBaseFixture() : proofBaseFixture();
-  if (baseline) {
-    f.pass("prepare-baseline-refresh", f.manifest(f.advanceMain("proof baseline")));
-    f.approve();
-  }
+  const f = resolvedBlocker
+    ? blockerProofBaseFixture()
+    : baseline
+      ? refreshedProofBaseFixture()
+      : proofBaseFixture();
   const binding = f.git(f.repo, "rev-parse", bindingRef);
   const source = JSON.parse(f.git(f.repo, "show", `${binding}:binding.json`)).source as string;
   const head = f.prepGit("rev-parse", "HEAD");
@@ -107,6 +113,31 @@ function proofFixture(successor = false, baseline = false, resolvedBlocker = fal
     reviewOid,
     writeReview,
     args,
+  };
+}
+
+function observePushes(f: ReturnType<typeof proofFixture>) {
+  const backend = spawnSync("sh", ["-c", "command -v git"], { env: f.env, encoding: "utf8" });
+  expectExit(backend, 0);
+  const git = join(f.root, "observe-push");
+  writeFileSync(
+    git,
+    `#!/bin/sh
+set -eu
+if [ ! -f "$0.pushes" ]; then : >> "$0.pushes"; fi
+for arg do
+  if [ "$arg" = push ]; then
+    echo push >> "$0.pushes"
+    break
+  fi
+done
+exec "$FIXTURE_GIT" "$@"
+`,
+    { mode: 0o700 },
+  );
+  return {
+    env: { OPENCLAW_PR_GIT: git, FIXTURE_GIT: backend.stdout.trim() },
+    attempts: () => readFileSync(git + ".pushes", "utf8"),
   };
 }
 
@@ -639,83 +670,98 @@ os.execv(${JSON.stringify(realGit)},[${JSON.stringify(realGit)},*args])
     "refuses $fault mutation during the hosted read, published=$published",
     ({ fault, published }) => {
       const f = proofFixture();
-      const proxy = join(f.root, "observation-fault");
-      const realGit = spawnSync("sh", ["-c", "command -v git"], {
-        env: f.env,
-        encoding: "utf8",
-      }).stdout.trim();
-      const gitProxy = join(f.root, "publication-git");
-      const marker = join(f.root, "observation-fault-reached");
-      const attempts = join(f.root, "push-attempts");
+      const hosted = published ? f.head : f.incoming;
+      const review = f.readLocal("correction-review.json").toString();
+      const outcomeRef = "refs/openclaw/pr-merge-outcomes/42";
+      const pushes = observePushes(f);
+      const gh = join(f.root, "observe-hosted");
       writeFileSync(
-        gitProxy,
-        `#!/usr/bin/env node
-const fs=require('node:fs'),cp=require('node:child_process'),args=process.argv.slice(2);
-if(args.includes('push')) fs.appendFileSync(${JSON.stringify(attempts)},'push\\n');
-const result=cp.spawnSync(${JSON.stringify(realGit)},args,{stdio:'inherit'});
-process.exit(result.status??1);
-`,
-        { mode: 0o700 },
-      );
-      writeFileSync(
-        proxy,
-        `#!/usr/bin/env node
-const fs=require('node:fs'),cp=require('node:child_process');
-const args=process.argv.slice(2);
-const git=(args,input)=>cp.execFileSync(${JSON.stringify(realGit)},['-C',${JSON.stringify(f.repo)},...args],{encoding:'utf8',input}).trim();
-const published=git(['rev-parse','topic'])===${JSON.stringify(f.head)};
-if(args.includes('graphql') && !fs.existsSync(${JSON.stringify(marker)}) && published===${published}) {
- const fault=${JSON.stringify(fault)}, record={fault,published};
- if(fault==='review') fs.appendFileSync(${JSON.stringify(f.local("correction-review.json"))},'\\n');
- if(fault==='branch') cp.execFileSync(${JSON.stringify(realGit)},['-C',${JSON.stringify(f.worktree)},'switch','-qc','different-preparation-owner']);
- if(fault==='capture') fs.writeFileSync(${JSON.stringify(f.local("merge-output.log"))},'');
- if(fault==='outcome') git(['update-ref','refs/openclaw/pr-merge-outcomes/42',${JSON.stringify(f.head)}]);
- if(fault==='binding' || fault==='lock') {
-  record.ref=fault==='binding'?${JSON.stringify(bindingRef)}:${JSON.stringify(lockRef)};
-  record.admitted=git(['rev-parse',record.ref]);
-  if(fault==='binding') {
-   record.replacement=git(['commit-tree',git(['rev-parse',record.admitted+'^{tree}']),'-p',${JSON.stringify(f.source)},'-m','Replacement binding owner']);
-  } else {
-   const payload=git(['cat-file','blob',record.admitted]);
-   if(!payload.startsWith('version=3\\nstate=active\\n')) throw new Error('Expected active lock');
-   record.replacement=git(['hash-object','-w','--stdin'],payload.replace(/^token=.*$/m,'token='+require('node:crypto').randomUUID())+'\\n');
-  }
-  git(['update-ref','--no-deref',record.ref,record.replacement,record.admitted]);
- }
- fs.writeFileSync(${JSON.stringify(marker)},JSON.stringify(record));
-}
-const result=cp.spawnSync(${JSON.stringify(f.env.OPENCLAW_GH_BIN)},args,{stdio:'inherit'});
-process.exit(result.status??1);
+        gh,
+        String.raw`#!/bin/sh
+set -eu
+if [ "$1" != api ] || [ "$2" != graphql ] || [ -f "$0.observed" ]; then
+  exec "$FIXTURE_GH" "$@"
+fi
+response=$("$FIXTURE_GH" "$@")
+observed=$(git -C "$FIXTURE_REPO" rev-parse refs/heads/topic)
+if [ "$observed" = "$FIXTURE_HEAD" ]; then
+  cd "$FIXTURE_PREP"
+  replacement=
+  case "$FIXTURE_FAULT" in
+    review) printf '\n' >> .local/correction-review.json ;;
+    branch) git switch -qc replacement-preparation ;;
+    binding)
+      tree=$(git rev-parse "$FIXTURE_BINDING^{tree}")
+      replacement=$(git commit-tree "$tree" -p "$FIXTURE_SOURCE" -m 'Replacement binding')
+      git update-ref --no-deref "$BINDING_REF" "$replacement" "$FIXTURE_BINDING" ;;
+    lock)
+      owner=$(git rev-parse "$LOCK_REF")
+      git cat-file blob "$owner" > "$0.owner"
+      sed 's/^token=.*/token=11111111-2222-4333-8444-555555555555/' "$0.owner" > "$0.next"
+      replacement=$(git hash-object -w "$0.next")
+      git update-ref --no-deref "$LOCK_REF" "$replacement" "$owner" ;;
+    outcome) git update-ref "$OUTCOME_REF" HEAD "" ;;
+    capture) : > .local/merge-output.log ;;
+    *) exit 99 ;;
+  esac
+  printf '%s %s %s\n' "$FIXTURE_FAULT" "$observed" "$replacement" > "$0.observed"
+fi
+printf '%s\n' "$response"
 `,
         { mode: 0o700 },
       );
       const result = f.run("prepare-publish-for-proof", [], {
-        OPENCLAW_GH_BIN: proxy,
-        OPENCLAW_PR_GIT: gitProxy,
+        ...pushes.env,
+        OPENCLAW_GH_BIN: gh,
+        FIXTURE_GH: f.env.OPENCLAW_GH_BIN,
+        FIXTURE_PREP: f.worktree,
+        FIXTURE_HEAD: hosted,
+        FIXTURE_FAULT: fault,
+        FIXTURE_BINDING: f.binding,
+        FIXTURE_SOURCE: f.source,
+        BINDING_REF: bindingRef,
+        LOCK_REF: lockRef,
+        OUTCOME_REF: outcomeRef,
       });
-      expect(result.status, result.stdout + result.stderr).not.toBe(0);
-      const trace = JSON.parse(readFileSync(marker, "utf8"));
-      expect(trace).toMatchObject({ fault, published });
-      if (fault === "review") {
-        expect(result.stdout + result.stderr).toContain("Correction review authority changed");
-      }
-      expect(f.git(f.repo, "rev-parse", "topic")).toBe(published ? f.head : f.incoming);
-      if (published) {
-        expect(readFileSync(attempts, "utf8")).toBe("push\n");
-      } else {
-        expect(existsSync(attempts)).toBe(false);
-      }
-      if (fault === "binding" || fault === "lock") {
-        expect(trace.replacement).not.toBe(trace.admitted);
-        expect(f.git(f.repo, "rev-parse", trace.ref)).toBe(trace.replacement);
-      }
-      if (fault === "outcome") {
-        expect(f.git(f.repo, "rev-parse", "refs/openclaw/pr-merge-outcomes/42")).toBe(f.head);
-      }
-      if (fault === "capture") {
-        expect(f.readLocal("merge-output.log").length).toBe(0);
-      }
+      expect(result.error).toBeUndefined();
+      expect(result.signal).toBeNull();
+      expectExit(result, 1);
+      const [injected, observed, replacement] = readFileSync(gh + ".observed", "utf8")
+        .trim()
+        .split(" ");
+      expect(injected).toBe(fault);
+      expect(observed).toBe(hosted);
+      expect(pushes.attempts()).toBe(published ? "push\n" : "");
+      expect(f.git(f.repo, "rev-parse", "refs/heads/topic")).toBe(hosted);
       f.expectAbsent("prepare-push-result.env", "prep.env", "gates.env");
+      if (fault === "review") {
+        expect(result.stderr).toContain("Correction review authority changed");
+        expect(f.readLocal("correction-review.json").toString()).toBe(review + "\n");
+      } else if (fault === "branch") {
+        expect(f.git(f.repo, "for-each-ref", "--format=%(refname)", lockRef)).toBe("");
+        expect(f.prepGit("branch", "--show-current")).toBe("replacement-preparation");
+        expect(f.prepGit("rev-parse", "HEAD")).toBe(f.head);
+      } else if (fault === "binding") {
+        expect(result.stderr).toContain("Workflow binding changed before proof publication");
+        expect(replacement).not.toBe(f.binding);
+        expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(replacement);
+      } else if (fault === "lock") {
+        expect(result.stderr).toContain("Operation custody changed before proof publication");
+        const owner = readFileSync(gh + ".owner", "utf8").trim();
+        expect(owner).toMatch(/^version=3\nstate=active\n/u);
+        const active = f.git(f.repo, "cat-file", "blob", lockRef);
+        expect(active).not.toBe(owner);
+        expect(active).toBe(
+          owner.replace(/^token=.*$/mu, "token=11111111-2222-4333-8444-555555555555"),
+        );
+        expect(f.git(f.repo, "rev-parse", lockRef)).toBe(replacement);
+      } else if (fault === "outcome") {
+        expect(result.stderr).toContain("corrupt or mismatched retained record");
+        expect(f.git(f.repo, "rev-parse", outcomeRef)).toBe(f.head);
+      } else {
+        expect(result.stderr).toContain("Retained merge evidence must be reconciled");
+        expect(f.readLocal("merge-output.log")).toHaveLength(0);
+      }
     },
   );
 
@@ -725,47 +771,69 @@ process.exit(result.status??1);
     "reconciles an externally published correction range, baseline=$baseline, signed=$signed",
     ({ baseline, signed }) => {
       const f = proofFixture(false, baseline);
+      expect(existsSync(f.local("prepare-baseline.json"))).toBe(baseline);
+      if (baseline) {
+        expect(f.readLocal("prep-context.env").toString()).toContain(
+          `PREP_BASELINE_REFRESH_HEAD=${f.head}\n`,
+        );
+      }
       f.prepGit(
-        "-c",
-        `commit.gpgsign=${signed}`,
         "commit",
         "--allow-empty",
+        signed ? "-S" : "--no-gpg-sign",
         "-qm",
-        "Intermediate correction",
+        "First correction",
       );
-      f.prepGit("commit", "--allow-empty", "-qm", "Signed correction tip");
+      f.prepGit("commit", "--allow-empty", "-S", "-qm", "Final correction");
       const head = f.prepGit("rev-parse", "HEAD");
       f.prepGit("verify-commit", head);
+      expect(f.prepGit("log", "-1", "--format=%G?", "HEAD^")).toBe(signed ? "G" : "N");
       f.review.pr.headSha = head;
       f.review.simplification.head = head;
       f.review.correction.proofPublication.headSha = head;
       f.writeReview();
-      f.git(f.repo, "update-ref", "refs/heads/topic", head);
       const before = f.snapshot([
         "review.json",
         "correction-review.json",
         "correction-incoming-review.json",
       ]);
-      const result = f.run("prepare-publish-for-proof");
+      const reviewOid = f.reviewOid();
+      f.git(f.repo, "update-ref", "refs/heads/topic", head, f.incoming);
+      f.expectAbsent("prepare-push-result.env");
+      const pushes = observePushes(f);
+
+      const result = f.run("prepare-publish-for-proof", [], pushes.env);
       expect(result.error).toBeUndefined();
       expect(result.signal).toBeNull();
       expectExit(result, signed ? 0 : 1);
+      expect(pushes.attempts()).toBe("");
+      expect(f.git(f.repo, "rev-parse", "refs/heads/topic")).toBe(head);
       f.expectSnapshot(before);
-      expect(f.git(f.repo, "rev-parse", "topic")).toBe(head);
       f.expectAbsent("prep.env", "gates.env");
-      if (signed) {
-        expect(result.stdout).toContain("Remote branch already at local prep HEAD; skipping push.");
-        const receipt = f.readLocal("prepare-push-result.env").toString();
-        expect(receipt).toContain(`PUSHED_FROM_SHA=${f.incoming}\n`);
-        expect(receipt).toContain(`PUSH_PREP_HEAD_SHA=${head}\n`);
-        expect(receipt).toContain("PUSH_PURPOSE=proof\n");
-      } else {
-        expect(result.stderr).toContain("requires a signed correction range");
+      if (!signed) {
+        expect(result.stderr).toContain(
+          "Proof publication requires a signed correction range from the reviewed hosted head.",
+        );
         expect(result.stderr).toContain(
           "its process group and every notification-pipe holder exited.",
         );
         f.expectAbsent("prepare-push-result.env");
+        return;
       }
+      expect(result.stdout).toContain("Remote branch already at local prep HEAD; skipping push.");
+      const receipt = f.readLocal("prepare-push-result.env").toString().trimEnd().split("\n");
+      expect(receipt.toSorted()).toEqual(
+        [
+          `PUSH_PREP_HEAD_SHA=${head}`,
+          `PUSH_LOCAL_PREP_HEAD_SHA=${head}`,
+          `PUSHED_FROM_SHA=${f.incoming}`,
+          "PUSH_REPLACED_HOSTED_ANCESTRY=false",
+          `PR_HEAD_SHA_AFTER_PUSH=${head}`,
+          "PUSH_PURPOSE=proof",
+          `PUSH_REVIEW_OID=${reviewOid}`,
+          "PUSH_PENDING_FINDINGS=I1",
+        ].toSorted(),
+      );
     },
   );
 

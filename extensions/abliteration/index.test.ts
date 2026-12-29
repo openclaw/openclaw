@@ -51,12 +51,21 @@ it("publishes the default model in the static catalog without credentials", asyn
   const catalog = await provider.staticCatalog?.run({} as never);
   assert(catalog && "provider" in catalog, "Missing static Abliteration catalog");
   expect(catalog.provider.models[0]?.id).toBe("abliterated-model-large-flash");
+  expect(catalog.provider.models.find((model) => model.id === "arlen-1")).toMatchObject({
+    input: ["text", "image"],
+    contextWindow: 1_048_576,
+    maxTokens: 1_048_576,
+    cost: { input: 3, output: 10, cacheRead: 0.3 },
+  });
 });
 
 it("sends native reasoning efforts and cache keys through Chat Completions", () => {
   const provider = buildAbliterationProvider();
   for (const [id, reasoning, effort] of [
     ["abliterated-model-large-flash", "off", "none"],
+    ["arlen-1", "off", "none"],
+    ["arlen-1", "max", "max"],
+    ["abliterated-model-large-flash-v2", "off", "none"],
     ["abliterated-model-large-v2", "high", "high"],
     ["abliterated-model-large-v2", "off", "low"],
     ["abliterated-model-large-v2", "medium", "low"],

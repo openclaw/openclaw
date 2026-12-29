@@ -584,6 +584,15 @@ it("uses the original sign-in policy on a new sandbox process start", async () =
   });
 });
 
+it("applies the owner's per-person limit to a stream whose payload has no tool list", async () => {
+  await withAuthorityFixture(async (fixture) => {
+    fixture.job.payload = { kind: "systemEvent", text: "watch" };
+    (await fixture.prepare()).release();
+    fixture.config.tools = { toolsBySender: { [`id:${fixture.profileId}`]: { deny: ["exec"] } } };
+    await expect(fixture.prepare()).rejects.toThrow("owner isn't allowed to run commands");
+  });
+});
+
 it("denies exec to a stream that runs in a fork of a restricted room", async () => {
   await withAuthorityFixture(async (fixture) => {
     const ownerSessionKey = fixture.target.sessionKey;

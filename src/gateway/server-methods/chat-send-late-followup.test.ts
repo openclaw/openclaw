@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import type { QueuedFollowupReplyBatch } from "../../auto-reply/reply/queue/types.js";
 import { createChatSendLateFollowupDisposition } from "./chat-send-late-followup.js";
 
 function createFixture(originatingChannel = "webchat") {
@@ -78,6 +79,45 @@ describe("chat.send late queued follow-up disposition", () => {
       }),
     );
     expect(disposition.deliver.ownsCompletion("webchat")).toBe(false);
+  });
+
+  it("revokes pending progress and drops later media at intake when Stop settles the queue", async () => {
+    let current: (() => boolean) | undefined;
+    const gate = createDeferred();
+    const deliver = vi.fn(async (input: { isCurrent: () => boolean }) => {
+      current = input.isCurrent;
+      await gate.promise;
+      return { kind: "delivered" as const };
+    });
+    const disposition = createChatSendLateFollowupDisposition({
+      runId: "source",
+      originatingChannel: "webchat",
+      logGateway: { info: vi.fn() } as never,
+      deliver,
+    });
+    disposition.recordQueued();
+    const progress: QueuedFollowupReplyBatch = {
+      ...batch("followup"),
+      completion: { kind: "progress", toolResult: true },
+      payloads: [{ mediaUrl: "https://example.test/held.png" }],
+    };
+    const pending = disposition.deliver(progress);
+    expect(current?.()).toBe(true);
+    disposition.settleStopped();
+    expect(current?.()).toBe(false);
+    gate.resolve();
+    await pending;
+    const readMedia = vi.fn(() => progress.payloads);
+    await disposition.deliver({
+      ...progress,
+      get payloads() {
+        return readMedia();
+      },
+    });
+    await disposition.deliver(batch("followup"));
+    expect(readMedia).not.toHaveBeenCalled();
+    expect(deliver).toHaveBeenCalledOnce();
+    expect(() => disposition.deliver.createSourceRetry()).toThrow();
   });
 
   it("keeps tool summaries out of the WebChat answer and keeps media and prompts", async () => {

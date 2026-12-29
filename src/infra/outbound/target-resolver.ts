@@ -4,6 +4,7 @@ import type {
   ChannelDirectoryEntry,
   ChannelDirectoryEntryKind,
   ChannelId,
+  ChannelMessageActionName,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
@@ -216,6 +217,7 @@ export async function resolveChannelTarget(params: {
   input: string;
   accountId?: string | null;
   preferredKind?: ChannelDirectoryEntryKind;
+  messageAction?: ChannelMessageActionName;
   runtime?: RuntimeEnv;
   unknownTargetMode?: "error" | "normalized";
   plugin?: ChannelPlugin;

@@ -49,7 +49,7 @@ export function isKeyedAssistantStreamFallbackMessage(message: unknown): boolean
 
 export function optionalRunIdentity(value: unknown) {
   const runId = normalizeOptionalString(value);
-  return runId ? { runId, boundaryId: `send:${runId}` } : undefined;
+  return runId ? { runId } : undefined;
 }
 
 export function optionalBoundaryIdentity(value: unknown): { boundaryId: string } | undefined {
