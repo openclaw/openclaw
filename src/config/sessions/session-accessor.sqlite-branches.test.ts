@@ -51,6 +51,8 @@ import {
   sessionKey,
   useSessionMessageCutFixtures,
 } from "./session-accessor.sqlite-message-cut.test-support.js";
+import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
+import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { rewriteTranscriptEventRowsExact } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
@@ -536,7 +538,7 @@ describe("SQLite session branches", () => {
     expect(readSessionBranchSummariesInWorker(request)).toEqual(first);
   });
 
-  it.each(["unchanged", "extended", "rewritten"] as const)(
+  it.each(["unchanged", "extended", "rewritten", "copied"] as const)(
     "finishes a long branch list from where a timed-out request stopped (chat %s)",
     async (chat) => {
       const { scope } = await createSession();
@@ -590,11 +592,16 @@ describe("SQLite session branches", () => {
         });
       } else if (chat === "rewritten") {
         await replaceTranscriptEvents(scope, events("other", { 100: 50, 5_500: 4_000 }));
+      } else if (chat === "copied") {
+        await closeOpenClawAgentDatabaseByPathAsync(databasePath, agentId);
+        fs.copyFileSync(databasePath, `${databasePath}.copy`);
+        fs.renameSync(`${databasePath}.copy`, databasePath);
       }
       starts.length = 0;
       const retry = new AbortController();
       const active = {
         unchanged: summary("event-10999", "text 10999", 9_501, true),
+        copied: summary("event-10999", "text 10999", 9_501, true),
         extended: summary("event-new", "text new", 9_502, true),
         rewritten: summary("event-10999", "other 10999", 9_452, true),
       }[chat];
@@ -632,6 +639,43 @@ describe("SQLite session branches", () => {
       summary("event-10999", "text 10999", 11_000),
     ]);
     expect(reads).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads many new messages of a listed chat in parts", async () => {
+    const { scope } = await createSession();
+    const messages = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, index) =>
+        branchMessage(
+          `event-${from + index}`,
+          from + index === 0 ? null : `event-${from + index - 1}`,
+          `text ${from + index}`,
+        ),
+      );
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      ...messages(0, 10),
+    ]);
+    const list = async () =>
+      requireBranches(await listSessionBranches({ ...scope, signal: AbortSignal.timeout(30_000) }));
+    expect(await list()).toMatchObject([summary("event-9", "text 9", 10, true)]);
+    const append = (events: ReturnType<typeof messages>) => {
+      const database = openOpenClawAgentDatabase(scope);
+      runSqliteImmediateTransactionSync(database.db, () => {
+        appendTranscriptEventsInTransaction(database, resolveSqliteTranscriptScope(scope), events);
+      });
+    };
+    append(messages(10, 11_010));
+    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
+    expect(await list()).toMatchObject([summary("event-11009", "text 11009", 11_010, true)]);
+    expect(reads).toHaveBeenCalledTimes(3);
+
+    append([...messages(11_010, 17_010), branchMessage("event-side", "event-9", "side text")]);
+    reads.mockClear();
+    expect(await list()).toMatchObject([
+      summary("event-side", "side text", 11, true),
+      summary("event-17009", "text 17009", 17_010),
+    ]);
+    expect(reads).toHaveBeenCalledTimes(5);
   });
 
   it("recomputes summaries after physical database replacement with identical watermarks", async () => {

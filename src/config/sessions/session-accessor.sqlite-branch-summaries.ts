@@ -24,7 +24,7 @@ type BranchPathSummary = { messageCount: number; candidate: HeadlineCandidate | 
 type SessionBranchSummaries = {
   branches: SessionBranchSummary[];
   appendSafe: boolean;
-  progress?: { scan: Uint8Array[]; maxSeq: number };
+  progress?: { scan?: Uint8Array[]; maxSeq: number };
 };
 type NavigationRow = {
   entry: SessionBranchTranscriptEntry | undefined;
@@ -156,6 +156,7 @@ export function readSessionBranchSummaries(
     let tail = { ...active };
     let candidate: HeadlineCandidate | undefined;
     let appendSafe = true;
+    let maxSeq = previous.maxSeq;
     for (const row of iterateSqliteQuerySync(
       database.db,
       navigationQuery
@@ -168,7 +169,8 @@ export function readSessionBranchSummaries(
             .whereRef("seq", "=", "transcript_events.seq")
             .limit(1)
             .as("identity_id"),
-        ),
+        )
+        .$if(typeof lastSeq === "number", (bounded) => bounded.limit(MIN_BRANCH_SCAN_ROWS)),
     )) {
       const entry = projectSessionBranchEntry(JSON.parse(row.event_json), row.seq);
       if (
@@ -182,6 +184,7 @@ export function readSessionBranchSummaries(
         appendSafe = false;
         break;
       }
+      maxSeq = row.seq;
       if (entry.headlineCandidate) {
         candidate = { seq: row.seq, previous: candidate };
       }
@@ -198,6 +201,7 @@ export function readSessionBranchSummaries(
       return {
         branches: [tail, ...previous.branches.filter((branch) => !branch.active)],
         appendSafe,
+        ...(maxSeq < (lastSeq ?? -1) ? { progress: { maxSeq } } : {}),
       };
     }
   }

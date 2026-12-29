@@ -79,7 +79,7 @@ export async function listSessionBranches(
             params.signal,
           );
           if (result.status === "ok") {
-            cacheSessionBranchSummaries(database.path, sourceKey, writeToken, result);
+            cacheSessionBranchSummaries(database.path, sourceKey, writeToken, result, previous);
           }
           if (result.status !== "partial") {
             return result;
