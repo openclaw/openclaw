@@ -8,7 +8,6 @@ const unregister: Array<() => void> = [];
 
 beforeEach(() => {
   exits = new EventEmitter();
-  // Exercise Node's real listener snapshots without exiting the test worker.
   for (const method of ["on", "once", "removeListener"] as const) {
     const original = process[method].bind(process);
     vi.spyOn(process, method).mockImplementation((event, listener) => {

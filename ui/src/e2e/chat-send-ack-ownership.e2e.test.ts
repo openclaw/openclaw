@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { exactButton } from "./chat-flow.test-support.ts";
+import { advancePastPointerSendGuard } from "./chat-run-lifecycle.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI input ACK ownership" });
@@ -15,6 +16,9 @@ suite.define(() => {
   ])("$ownership survives a steer $status receipt", async ({ ownership, status }) => {
     await suite.withPage({ viewport: { width: 1200, height: 800 } }, async ({ page }) => {
       const sessionKey = "agent:main:main";
+      if (ownership === "adopted-a") {
+        await page.clock.install();
+      }
       const gateway = await installMockGateway(page, { sessionKey });
       const chat = (payload: Record<string, unknown>) =>
         gateway.emitGatewayEvent("chat", { sessionKey, ...payload });
@@ -51,7 +55,6 @@ suite.define(() => {
       const steerRunId = String(asOptionalRecord(steer.params)?.idempotencyKey);
       expect(steerRunId).not.toBe(runId);
       await composer.fill("Keep this next message draft.");
-      // The loading placeholder shares the summary class; wait for the resolved command row.
       const successorTool = page.locator(".chat-tool-msg-summary").filter({
         has: page.locator(".chat-tool-row__cmd"),
         hasText: toolText,
@@ -60,7 +63,6 @@ suite.define(() => {
         await gateway.emitChatFinal({ runId, text: "Original task completed." });
         await bubble("Original task completed.").waitFor();
         const observerRun = "observer-tool-run";
-        // C is another client's run: no local send or text delta adopts it here.
         await chat({ runId: observerRun, seq: 1, state: "status", phase: "starting_model" });
         await gateway.emitGatewayEvent("session.tool", {
           sessionKey,
@@ -82,7 +84,6 @@ suite.define(() => {
 
       const historyRequests = (await gateway.getRequests("chat.history")).length;
       if (status === "ok") {
-        // Delayed history must not hide loss of another live run's state.
         await gateway.deferNext("chat.history");
       }
       await gateway.resolveDeferred("chat.send", {
@@ -106,9 +107,10 @@ suite.define(() => {
         await chat({ runId, seq: 2, state: "delta", deltaText: " Still streaming." });
         await bubble(`${progress} Still streaming.`).waitFor();
         await composer.fill("");
+        await advancePastPointerSendGuard(page);
         await stop.click();
-        const aborted = await gateway.waitForRequest("chat.abort");
-        expect(aborted.params).toEqual({ sessionKey, runId, userInitiated: true });
+        const aborted = await gateway.waitForRequest("sessions.abort");
+        expect(aborted.params).toEqual({ key: sessionKey, userInitiated: true });
       } else {
         expect(await successorTool.isVisible()).toBe(true);
         expect(await successorTool.locator(".chat-tool-row__cmd").textContent()).toContain(

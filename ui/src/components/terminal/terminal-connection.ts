@@ -1,5 +1,3 @@
-// Typed terminal RPCs plus per-session event routing; DOM-free for focused tests.
-
 import type {
   EventFrame,
   SessionsCatalogStartTerminalParams,
@@ -18,7 +16,6 @@ registerTerminalEnglish();
 
 type TerminalRequestOptions = { timeoutMs?: number | null; signal?: AbortSignal };
 
-/** Minimal gateway surface the terminal needs; GatewayBrowserClient satisfies it. */
 export interface TerminalGatewayClient {
   request<T = unknown>(
     method: string,
@@ -29,7 +26,6 @@ export interface TerminalGatewayClient {
   readonly recoveryScope?: string;
   readonly recoveryScopeReady?: boolean;
   readonly offlineRecoveryRetired?: boolean;
-  /** Recovers unreplayable output gaps and terminal-open watchdog failures. */
   forceReconnect(reason: string): void;
 }
 
@@ -45,7 +41,6 @@ type TerminalExitInfo = {
 
 type SessionSink = {
   onData: (data: string) => void;
-  /** Replays a ring snapshot into a fresh sink or replaces a gapped live sink. */
   onReplay: (replay: {
     data: string;
     newlyObservedFrom: number;
@@ -66,8 +61,6 @@ type PendingEvent =
   | { kind: "data"; seq: number; data: string }
   | { kind: "exit"; info: TerminalExitInfo };
 
-// The Gateway owns the 30s open deadline. This longer browser watchdog only
-// recovers a half-open socket when the Gateway's response cannot arrive.
 const TERMINAL_OPEN_WATCHDOG_MS = 35_000;
 export class TerminalOpenTimeoutError extends Error {
   constructor(cause: unknown) {
@@ -76,9 +69,6 @@ export class TerminalOpenTimeoutError extends Error {
   }
 }
 
-/** A session opened without the fields the protocol guarantees cannot drive a
- *  tab label, uploads, or a replay. Fail here so the panel reports an unusable
- *  gateway instead of surfacing a downstream TypeError as its only content. */
 export class TerminalOpenUnusableSessionError extends Error {
   constructor(readonly field: string) {
     super(`terminal session response is missing ${field}`);
@@ -86,9 +76,6 @@ export class TerminalOpenUnusableSessionError extends Error {
   }
 }
 
-/** Names the first protocol-required field the payload failed to deliver.
- *  `terminal.open`/`terminal.attach` responses reach the panel through a bare
- *  cast, so every consumer downstream would otherwise trust unchecked data. */
 function missingTerminalSessionField(result: Partial<TerminalAttachResult>): string | null {
   for (const field of ["sessionId", "agentId", "shell", "cwd"] as const) {
     if (!readNonEmptyStringPreservingWhitespace(result[field])) {
@@ -101,7 +88,6 @@ function missingTerminalSessionField(result: Partial<TerminalAttachResult>): str
 function assertTerminalReplay(
   result: TerminalAttachResult,
 ): asserts result is TerminalAttachResult & { seq: number } {
-  // The bundled UI always advertises terminal-offset-seq to its same-version Gateway.
   const missingField =
     missingTerminalSessionField(result) ??
     (typeof result.buffer === "string" ? null : "buffer") ??
@@ -127,26 +113,19 @@ function isTerminalOpenTimeout(error: unknown): boolean {
   );
 }
 
-/** Routes the shared terminal event stream to the session that owns each id. */
 export class TerminalConnection {
   private readonly streams = new Map<string, StreamState>();
-  // Events can race ahead of open/attach responses. Preserve their seq so a
-  // capped buffer becomes a detectable gap instead of silent output loss.
   private readonly pending = new Map<string, BoundedBuffer<PendingEvent>>();
   private unsubscribe: (() => void) | null = null;
-  // Fence for replies that outlive dispose(): without it a late open/attach
-  // would resurrect stream state after its panel is gone or replaced by a reconnect.
   private disposed = false;
   private suspended = false;
   private transportGeneration = 0;
   private pendingOpenCount = 0;
 
-  // Failed opens never register, so bound their pre-registration output.
   private static readonly MAX_PENDING_EVENTS = 512;
 
   constructor(private readonly client: TerminalGatewayClient) {}
 
-  /** Starts listening for terminal events; idempotent. */
   private ensureSubscribed(): void {
     if (this.unsubscribe) {
       return;
@@ -189,7 +168,6 @@ export class TerminalConnection {
     });
   }
 
-  /** Opens a session and registers its output/exit sinks before returning. */
   open(params: TerminalOpenParams, sink: SessionSink): Promise<TerminalOpenResult> {
     return this.openRequest("terminal.open", params, sink);
   }
@@ -219,17 +197,12 @@ export class TerminalConnection {
         throw error;
       }
       if (isTerminalOpenRequestTimeout(error)) {
-        // The server should answer first. A later browser timeout means this
-        // socket cannot carry the response, so disconnect to cancel ownership.
         this.client.forceReconnect("terminal open watchdog timeout");
       }
       throw new TerminalOpenTimeoutError(error);
     }
     const missingField = missingTerminalSessionField(result);
     if (missingField) {
-      // The gateway already created the session. Without the fields the protocol
-      // guarantees it cannot be driven, so release it here instead of leaving a
-      // live server session that nothing owns and nothing can close.
       if (readNonEmptyStringPreservingWhitespace(result.sessionId)) {
         void this.close(result.sessionId);
       }
@@ -246,7 +219,6 @@ export class TerminalConnection {
     return result;
   }
 
-  /** Rebinds a session and resets the emulator to its authoritative replay. */
   async attach(sessionId: string, sink: SessionSink): Promise<TerminalAttachResult> {
     const generation = this.transportGeneration;
     const result = await this.requestReplay(sessionId);
@@ -311,7 +283,6 @@ export class TerminalConnection {
     }
   }
 
-  /** Validates one frame's arithmetic continuity before exposing its bytes. */
   private deliverData(
     sessionId: string,
     stream: StreamState,
@@ -334,7 +305,6 @@ export class TerminalConnection {
     this.recoverGap(sessionId, stream, frame);
   }
 
-  /** Re-attaches once; its snapshot includes the frame that exposed the gap. */
   private recoverGap(
     sessionId: string,
     stream: StreamState,
@@ -365,9 +335,6 @@ export class TerminalConnection {
         }
         const offset = result.seq;
         const previouslyObservedThrough = stream.expectedSeq;
-        // The ring may include both bytes already delivered and the gap's
-        // missing suffix. Preserve that boundary so response-producing
-        // emulators do not answer historical control queries twice.
         const replayStart = offset - result.buffer.length;
         const newlyObservedFrom = Math.max(
           0,
@@ -397,8 +364,6 @@ export class TerminalConnection {
         }
         const queued = this.pending.get(sessionId)?.drain();
         if (gapFrame && queued?.some((event) => event.kind === "exit")) {
-          // The process can exit before the recovery attach finds it. Preserve
-          // every received tail frame, then surface the terminal exit once.
           this.pending.delete(sessionId);
           stream.recovering = false;
           stream.sink.onData(gapFrame.data);
@@ -418,7 +383,6 @@ export class TerminalConnection {
       });
   }
 
-  /** Retain stream offsets and sinks, but retire every request from the old transport. */
   suspend(): void {
     this.suspended = true;
     this.transportGeneration += 1;
@@ -455,8 +419,6 @@ export class TerminalConnection {
       if (this.streams.get(sessionId) !== stream) {
         break;
       }
-      // A successful attach reestablishes ownership after earlier events. A
-      // preceding detach notice is stale and must not kill the rebound stream.
       if (
         coveredThroughSeq !== undefined &&
         event.kind === "exit" &&
@@ -465,9 +427,6 @@ export class TerminalConnection {
         continue;
       }
       if (event.kind === "data") {
-        // Frames emitted before the server took its attach snapshot can reach
-        // the browser first. The replay already contains them; never duplicate
-        // them or mistake them for a second gap.
         if (coveredThroughSeq !== undefined && event.seq <= coveredThroughSeq) {
           continue;
         }
@@ -480,7 +439,6 @@ export class TerminalConnection {
     }
   }
 
-  /** Own cleanup: replayed exits can arrive before the caller records the session id. */
   private deliverExit(sessionId: string, stream: StreamState, info: TerminalExitInfo): void {
     this.removeStream(sessionId);
     stream.sink.onExit(info);
@@ -535,7 +493,6 @@ export class TerminalConnection {
     if (result.ok || !stream || this.streams.get(sessionId) !== stream) {
       return;
     }
-    // Transport failures stay with Gateway reconnect; only a negative acknowledgment ends this stream.
     this.deliverExit(sessionId, stream, {
       exitCode: null,
       signal: null,
@@ -554,7 +511,6 @@ export class TerminalConnection {
     this.removeStream(sessionId);
     this.pending.delete(sessionId);
     await this.client.request("terminal.close", { sessionId }).catch(() => undefined);
-    // terminal.exit precedes the close response and can otherwise be buffered.
     this.pending.delete(sessionId);
     this.maybeUnsubscribe();
   }

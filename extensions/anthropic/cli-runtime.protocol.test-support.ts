@@ -352,6 +352,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       continue;
     }
+    if (scenario === "large-image-tool-result") {
+      const images = Array.from({ length: 13 }, (_, index) => ({ type: "image",
+        source: { type: "base64", media_type: "image/jpeg", data: String(index % 10).repeat(475_000) } }));
+      userRecord([{ type: "tool_result", tool_use_id: "toolu_images", content: images }],
+        { tool_use_result: images });
+      nativeResult("inspected");
+      continue;
+    }
     if (scenario === "large-split-record") {
       const record = JSON.stringify({ type: "assistant", message: { role: "assistant",
         content: [{ type: "text", text: "🦞" + "x".repeat(300_000) + "🦞" }] } });

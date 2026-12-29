@@ -4,8 +4,9 @@ import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveUserFilesystemPath } from "../infra/home-dir.js";
 
+export { isImmutableGitCommitRef } from "../infra/git-commit-ref.js";
+
 const GIT_SPEC_PREFIX = "git:";
-const FULL_GIT_COMMIT_PATTERN = /^[0-9a-f]{40}$/i;
 
 type ParsedGitPluginSpec = {
   input: string;
@@ -14,10 +15,6 @@ type ParsedGitPluginSpec = {
   label: string;
   normalizedSpec: string;
 };
-
-export function isImmutableGitCommitRef(ref: string | undefined): boolean {
-  return FULL_GIT_COMMIT_PATTERN.test(ref ?? "");
-}
 
 function splitGitSpecRef(input: string): { base: string; ref?: string } {
   const hashIndex = input.lastIndexOf("#");
@@ -57,7 +54,6 @@ function splitGitSpecRef(input: string): { base: string; ref?: string } {
   return { base: input };
 }
 
-/** Render a local Git install source without changing its transport URL or stored selector. */
 export function formatLocalGitSpecForDisplay(spec: string): string | undefined {
   if (!/^git:file:\/\//i.test(spec)) {
     return undefined;
@@ -148,7 +144,6 @@ function normalizeGitLabel(value: string): string {
 }
 
 export function formatGitPluginSpec(url: string, ref?: string): string {
-  // A normalized Windows path can make an @ref mistaken for part of a local repository path.
   const separator = process.platform === "win32" && path.isAbsolute(url) ? "#" : "@";
   return `git:${url}${ref ? `${separator}${ref}` : ""}`;
 }

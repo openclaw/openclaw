@@ -16,9 +16,11 @@ import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   captureActivePluginRegistrySnapshot,
   createPluginRegistryOwner,
+  getActivePluginRegistry,
   listImportedRuntimePluginIds,
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
+  waitForPluginRegistryRetirement,
 } from "../plugins/runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
@@ -59,7 +61,11 @@ function withStatusState(run: (state: OpenClawTestState) => Promise<void>) {
     try {
       await run(state);
     } finally {
+      const retiring = getActivePluginRegistry();
       restoreActivePluginRegistrySnapshot(previous);
+      if (retiring && retiring !== previous.activeRegistry) {
+        await waitForPluginRegistryRetirement(retiring);
+      }
     }
   });
 }
@@ -259,7 +265,6 @@ describe("transcript library capture health", () => {
         manifestRegistry: { plugins: [], diagnostics: [] },
       });
       const scoped = { ...metadata, pluginIds: ["limited-scope"] };
-      // An agent-scoped metadata generation cannot establish Gateway-wide absence.
       const result = await withPluginMetadataSnapshotScope(
         scoped,
         () => readTranscriptLibraryStatus(store, cfg),
@@ -475,7 +480,6 @@ describe("configured transcript cleanup custody", () => {
           expect(start).toHaveBeenCalledOnce();
           expect(await f.store.listSessionEntries()).toHaveLength(1);
           expect(await f.store.readUtterancesForSession(session)).toMatchObject([{ text }]);
-          // The same raw ID on a later day belongs to a distinct lifecycle.
           vi.setSystemTime(new Date(Date.parse(session.startedAt) + 86_400_000));
           await f.start({ ...room, sessionId: session.sessionId });
           await service.stop();

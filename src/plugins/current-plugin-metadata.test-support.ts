@@ -5,7 +5,6 @@ import type { PluginManifestRecord, PluginManifestRegistry } from "./manifest-re
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 import { createIndexFixture } from "./test-helpers/installed-plugin-index-fixture.js";
 
-/** Replaces a test fixture through the operation lifecycle's clear and adopt boundaries. */
 export function setCurrentPluginMetadataSnapshot(
   snapshot: PluginMetadataSnapshot | undefined,
   options?: Parameters<typeof adoptCurrentPluginMetadataSnapshotIfAbsent>[1],

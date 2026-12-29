@@ -35,7 +35,6 @@ it.each([
     { runtime: { running: true, connected: false } },
     { linked: true, running: true, connected: false },
   ],
-  // Socketless transports must not acquire a manufactured connected:false.
   [{}, { linked: true, running: true }],
   [
     { runtime: { connected: true, lastError: "transport failed" } },

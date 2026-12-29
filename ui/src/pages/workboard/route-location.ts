@@ -7,7 +7,6 @@ import {
   restoreBridgedRouteLocation,
   workboardBoardIdFromPath,
 } from "../../app-route-paths.ts";
-// Existing Workboard URLs persist this value for the all-boards route.
 const WORKBOARD_ALL_BOARDS_FILTER = "__all__";
 
 export type WorkboardRouteData = {
@@ -17,8 +16,6 @@ export type WorkboardRouteData = {
 };
 
 export function workboardRouteLocation(location: RouteLocation): RouteLocation {
-  // The router's private bridge must not masquerade as the public legacy
-  // `board` query, or its canonical redirect survives after the real path wins.
   return restoreBridgedRouteLocation(location, INTERNAL_WORKBOARD_PATH_PARAM);
 }
 

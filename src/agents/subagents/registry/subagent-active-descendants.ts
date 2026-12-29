@@ -4,7 +4,6 @@ import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import { isSameSubagentRun } from "./subagent-run-generation.js";
 import { getSubagentRunStaleAt, hasSubagentRunEnded } from "./subagent-run-liveness.js";
 
-/** Latest children own ancestor contributions; readers consume the maintained facts. */
 export function buildSubagentActiveDescendants<T extends SubagentRunReadRecord>(
   latestRunsByChildSessionKey: ReadonlyMap<string, T>,
   inMemoryDisplayByChildSessionKey: ReadonlyMap<string, T>,
@@ -68,9 +67,8 @@ export function buildSubagentActiveDescendants<T extends SubagentRunReadRecord>(
     }
     const roots = refreshRoots || !previous ? new Set<string>() : previous.roots;
     if (roots !== previous?.roots) {
-      // Follow latest requester links through ended ancestors and count cycles once.
       let root = entry.requesterSessionKey;
-      while (root && !roots.has(root)) {
+      while (root && root !== child && !roots.has(root)) {
         roots.add(root);
         root = latestRunsByChildSessionKey.get(root)?.requesterSessionKey ?? "";
       }
@@ -154,7 +152,6 @@ export function buildSubagentActiveDescendants<T extends SubagentRunReadRecord>(
       }
       let children = affected;
       if (membershipChanged) {
-        // The old contribution index also covers descendants of a missing parent.
         const changed = new Set<string>();
         for (const child of affected) {
           changed.add(child);

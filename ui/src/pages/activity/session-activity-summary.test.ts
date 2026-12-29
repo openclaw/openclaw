@@ -57,7 +57,7 @@ describe("Activity recap feedback", () => {
   });
 
   it.each([true, false])(
-    "retains a cached recap after refresh failure (canEnsure=%s)",
+    "falls back to the saved recap, then the assistant reply (canEnsure=%s)",
     (canEnsure) => {
       const retry = vi.fn();
       const row = session({
@@ -65,12 +65,12 @@ describe("Activity recap feedback", () => {
         text: "Fixed the search. Tests passed.",
         canEnsure,
       });
-      const { recap } = showRecap(row, retry);
+      const lastAssistantMessage = { text: "Checking the search.", timestamp: 1 };
+      const { recap, update } = showRecap({ ...row, lastAssistantMessage }, retry);
       flush();
       const container = recap();
-      expect(container.textContent).toContain("Fixed the search. Tests passed.");
-      expect(container.textContent).toContain("Couldn’t refresh the recap. Try again.");
-      expect(container.textContent).not.toContain("Recap unavailable");
+      expect(container.querySelector("p")?.textContent).toBe("Fixed the search. Tests passed.");
+      expect(container.querySelector(".activity-feed__note span")).toBeNull();
       const button = container.querySelector<HTMLButtonElement>(
         ".activity-feed__note .activity-feed__note-action",
       );
@@ -78,6 +78,18 @@ describe("Activity recap feedback", () => {
       button?.click();
       expect(retry).toHaveBeenCalledTimes(canEnsure ? 1 : 0);
       expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+
+      const empty = session({ state: "unavailable", canEnsure });
+      update({ ...empty, lastAssistantMessage, lastMessagePreview: "User request" });
+      flush();
+      expect(recap().textContent).toContain(lastAssistantMessage.text);
+      const notice = { text: "No answer was returned.", timestamp: 2 };
+      update({ ...empty, status: "failed", lastAssistantMessage: notice });
+      flush();
+      expect(recap().textContent).not.toContain(notice.text);
+      update({ ...empty, lastMessagePreview: "User request" });
+      flush();
+      expect(recap().textContent).not.toContain("User request");
     },
   );
 

@@ -1,5 +1,3 @@
-// Contained reads of active-run lifecycle probes. A handle probe that throws must
-// never escape into steering or cancellation callers.
 import { diagnosticLogger as diag } from "../../logging/diagnostic-runtime.js";
 import type { EmbeddedAgentQueueHandle } from "../../sessions/session-controller.contracts.js";
 
@@ -12,7 +10,6 @@ export function isEmbeddedRunHandleInProgress(
   try {
     return handle ? !handle.isAborted?.() : false;
   } catch {
-    // A failed optional status probe cannot prove that live work has ended.
     return true;
   }
 }
@@ -35,8 +32,6 @@ export function isEmbeddedRunHandleAbortable(
   }
 }
 
-// Returns undefined when the probe itself fails so each caller picks its own
-// indeterminate outcome: queueing fails closed, abort selection skips the handle.
 export function isEmbeddedRunHandleCompacting(
   sessionId: string,
   handle: CompactionProbe,
@@ -59,7 +54,6 @@ export function resolveEmbeddedRunCompactionSteeringRejection(
   handle: CompactionProbe & Pick<EmbeddedAgentQueueHandle, "messageInjectionV2">,
 ): "compaction_in_progress" | "compaction_state_unavailable" | undefined {
   const compacting = isEmbeddedRunHandleCompacting(sessionId, handle);
-  // Only guarded V2 injection can revalidate final dispatch during compaction.
   return compacting === undefined
     ? "compaction_state_unavailable"
     : compacting && handle.messageInjectionV2?.version !== 2

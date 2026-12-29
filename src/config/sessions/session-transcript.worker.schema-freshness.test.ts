@@ -137,7 +137,6 @@ it("borrows canonical writer proof without a native reader and still fences fore
       canonicalReady,
     };
     await closeOpenClawAgentDatabaseByPathAsync(database.path);
-    // A reader worker starts without the writer's process-local validation metadata.
     releaseOpenClawAgentDatabaseReadValidation([{ path: database.path }]);
     expect(getOpenClawAgentDatabaseValidationForTransfer(database)).toBeUndefined();
     const request = {
@@ -211,7 +210,9 @@ it("distinguishes maintenance reads over the same branch without exposing their 
         {
           store: {
             incremental: false,
-            writes: new Map([["key", { value: "synthetic-value", networkContent: true }]]),
+            writes: new Map([
+              [null, new Map([["key", { value: "synthetic-value", networkContent: true }]])],
+            ]),
           },
         },
       ],
@@ -417,7 +418,6 @@ it.for([
       const { path } = opened;
       const database = { agentId: opened.agentId, path };
       const { sessionKey } = scope;
-      // The registered handler must use its real retained read-only scope, not a host writer.
       await closeOpenClawAgentDatabaseByPathAsync(path);
       const request: SessionTranscriptWorkerInput = {
         kind: "session-entry-list",
@@ -433,8 +433,6 @@ it.for([
       };
       const opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
       const countOpens = () => opens.mock.calls.filter(([filename]) => filename === path).length;
-      // Foreign commits must be visible on the next read without a scheduled turn.
-      // Native SQLite and the retained reader remain real.
       vi.useFakeTimers({ toFake: ["setImmediate"] });
       let pending: Promise<unknown> | undefined;
       try {
@@ -446,7 +444,6 @@ it.for([
         pending = worker.read(request);
         await expect(racePromiseWithAbortSignal(pending, signal)).resolves.toMatchObject(expected);
         expect(countOpens()).toBe(1);
-        // A raw native peer reproduces a different worker/process: no local schema publication.
         {
           using writer = new (nodeSqlite.requireNodeSqlite().DatabaseSync)(path);
           writer.exec(sql);
@@ -462,7 +459,6 @@ it.for([
         } else {
           expect(result).toMatchObject(expected);
         }
-        // The same retained reader handles the changed file.
         expect(countOpens()).toBe(1);
         if (!error) {
           const receipt = getOpenClawAgentDatabaseValidationForTransfer(database);

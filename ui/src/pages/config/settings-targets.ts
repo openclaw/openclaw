@@ -22,8 +22,6 @@ export const CONNECTION_SETTINGS_TARGET_IDS = {
   host: "settings-connection-host",
 } as const;
 
-// Stable scroll-target id predates the dedicated Notifications page; keeping it
-// preserves old deep links and the settings-search hash.
 export const COMMUNICATION_SETTINGS_TARGET_IDS = {
   notifications: "settings-communications-notifications",
   meetingCapture: "settings-communications-meeting-capture",
@@ -51,8 +49,6 @@ export type SettingsSearchTarget = {
   readonly requiresNativeDeviceSettings?: true;
 };
 
-// Keep destinations and translation keys together without importing page
-// renderers: settings search runs before the destination page is loaded.
 export const SETTINGS_SEARCH_TARGETS = {
   codeMode: {
     routeId: "ai-agents",
@@ -105,12 +101,27 @@ export const SETTINGS_SEARCH_TARGETS = {
     hash: `#${SESSION_STORAGE_SETTINGS_TARGET_ID}`,
     searchKeys: [
       "configView.sessionStorage.automatic",
-      "configView.sessionStorage.afterDays",
       "configView.backups.title",
       "configView.backups.locations",
     ],
     aliases:
       "database disk size chats chat history transcripts storage cleanup archive compression retention backup offsite snapshot restore",
+  },
+  archiveOlderChats: {
+    routeId: "ai-agents",
+    labelKey: "configView.sessionStorage.enabled",
+    search: "?section=session",
+    hash: "#session.maintenance.coldStorage.enabled",
+    searchKeys: [],
+    aliases: "automatically archive old chats session.maintenance.coldStorage.enabled",
+  },
+  archiveAfterDays: {
+    routeId: "ai-agents",
+    labelKey: "configView.sessionStorage.afterDays",
+    search: "?section=session",
+    hash: "#session.maintenance.coldStorage.afterDays",
+    searchKeys: [],
+    aliases: "archive after inactive days session.maintenance.coldStorage.afterDays",
   },
   meetingCapture: {
     routeId: "communications",
@@ -415,6 +426,9 @@ export const SETTINGS_SEARCH_TARGETS = {
     ...appearanceSettingsRouteTarget(APPEARANCE_SETTINGS_TARGET_IDS.chat),
     labelKey: "configView.chatPrefs.title",
     searchKeys: [
+      "configView.chatPrefs.githubLinks",
+      "configView.chatPrefs.githubReader",
+      "configView.chatPrefs.githubWebsite",
       "configView.chatPrefs.openLinksExternally",
       "configView.chatPrefs.openLinksExternallyHint",
       "configView.chatPrefs.messageWidth",
@@ -478,7 +492,6 @@ export const SETTINGS_SEARCH_TARGETS = {
     ],
     aliases: "vapid gateway",
   },
-  // Workspace pages without config schemas need explicit search destinations.
   usage: {
     routeId: "usage",
     labelKey: "profilePage.usageStatistics",

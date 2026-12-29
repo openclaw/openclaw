@@ -19,7 +19,6 @@ import {
 } from "./session-participant-identity.js";
 import type { SessionParticipantRecordInput } from "./session-sharing-store.types.js";
 
-/** A resident contribution changes one row; aliases, new participants and reordering keep the transaction. */
 export function prepareSessionParticipantContribution(
   database: OpenClawAgentDatabase,
   scope: SessionAccessScope,

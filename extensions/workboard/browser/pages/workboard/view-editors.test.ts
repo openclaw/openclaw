@@ -465,7 +465,7 @@ describe("WorkboardView", () => {
     const allowed: boolean[] = [];
     link.addEventListener("click", (event) => {
       allowed.push(!event.defaultPrevented);
-      event.preventDefault(); // Record navigation admission without leaving the test page.
+      event.preventDefault();
     });
     const click = (init: MouseEventInit = {}) =>
       link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
@@ -527,7 +527,6 @@ describe("WorkboardView", () => {
       container.querySelector<HTMLElement>(".workboard-detail__labels-popover"),
       ".workboard-detail__labels-popover",
     );
-    // Native top-layer geometry is covered in the browser; this suite covers editor ownership.
     popup.showPopover = vi.fn();
     const trigger = expectDefined(
       container.querySelector<HTMLButtonElement>(".workboard-detail__text-trigger--labels"),
@@ -660,7 +659,7 @@ describe("WorkboardView", () => {
         operation === "conflict" ? "Internal card-revision diagnostic" : `${operation} unavailable`;
       const displayMessage =
         operation === "conflict"
-          ? "The card changed while you were editing. Review the latest values before saving your edits."
+          ? "The card changed, and Workboard kept your edits. Review the form before you save again."
           : message;
       const error =
         operation === "conflict"
@@ -714,6 +713,7 @@ describe("WorkboardView", () => {
         "Unsaved notes",
       );
       if (operation === "conflict") {
+        expect(client.request).toHaveBeenCalledTimes(1);
         expect(
           container.querySelector<HTMLInputElement>('input[name="priority"]:checked')?.value,
         ).toBe("high");

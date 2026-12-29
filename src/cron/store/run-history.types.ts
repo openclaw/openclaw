@@ -6,7 +6,6 @@ export type CronJsonValue =
   | CronJsonValue[]
   | { [key: string]: CronJsonValue };
 
-/** Only cron's persisted history/recovery facts, not a generic execution registry. */
 export type CronRunRecord = {
   id: string;
   jobId: string | null;
@@ -30,7 +29,8 @@ export type CronRunHistoryWrite = {
   runId: string;
   agentId?: string;
   startedAt: number;
-  endedAt: number;
+  endedAt?: number;
+  lastEventAt?: number;
   sessionKey?: string;
   status: string;
   error?: string;

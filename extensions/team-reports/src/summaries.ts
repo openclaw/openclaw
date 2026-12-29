@@ -220,7 +220,6 @@ function parseResponse(raw: string, report: ReportDocument): SummaryResponse {
   const parsed = summaryResponseSchema.safeParse(value);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    // Schema paths/codes are safe; issue messages can echo response keys or values.
     throw new SummaryResponseError(
       issue ? `${issue.path.join(".") || "response"}: ${issue.code}` : "Invalid response shape.",
     );
@@ -325,7 +324,6 @@ export async function generateSummaries(params: {
     previous?.summary.fingerprint === fingerprint &&
     previous.report.period.period === report.period.period &&
     previous.report.period.key === report.period.key &&
-    // Enabled runs retry a stored fallback; disabled runs never carry a model-failure warning forward.
     (options.enabled ? previous.summary.source === "model" : !previous.summary.warnings?.length)
   ) {
     const storedMembers = new Map(previous.report.members.map((member) => [member.login, member]));
@@ -349,7 +347,6 @@ export async function generateSummaries(params: {
     { role: "system", content: SYSTEM_PROMPT },
     { role: "user", content: digest },
   ];
-  // Reserve overview space plus per-member prose for the complete roster on either attempt.
   const maxTokens = Math.min(32_000, 4_000 + 300 * report.members.length);
   let failureReason = "Model summary unavailable: invalid JSON after repair";
   for (let attempt = 0; attempt < 2; attempt += 1) {

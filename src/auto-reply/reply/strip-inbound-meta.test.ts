@@ -1,4 +1,3 @@
-// Tests stripping untrusted inbound metadata while preserving user-visible content.
 import { describe, it, expect } from "vitest";
 import {
   MESSAGE_TOOL_DELIVERY_HINTS,
@@ -29,7 +28,6 @@ const LEGACY_PRETTY_CONV_BLOCK = metadataBlock(
   true,
 );
 
-// Frozen #159694 producer bytes, from when the hint was outside JSON.
 const LEGACY_REQUESTER_HINT =
   'requester_profile is the verified linked requester. For "assign to me", use sessions assign_owner with ownerType="human" and ownerId=requester_profile.id, if available.';
 const LEGACY_REQUESTER_BLOCK = `${markInboundContextLabel("Conversation info:")}\n\`\`\`json\n${JSON.stringify({ requester_profile: { id: "human-1", display_name: "Ada" } })}\n\`\`\``;
@@ -202,6 +200,42 @@ Real user content`;
 Hello from user`;
     expect(stripInboundMetadata(input)).toBe("Hello from user");
     expect(extractInboundSenderLabel(input)).toBeNull();
+  });
+
+  it.each([
+    ["Context:\nbody\n\r\n\n", "Context:\nbody"],
+    ["Context:\nbody\r\r\n", "Context:\nbody\r"],
+  ])("trims trailing line breaks of %j", (input, expected) => {
+    expect(stripInboundMetadata(input)).toBe(expected);
+  });
+
+  // Sizes keep quadratic scans well above the bound while linear scans stay far below it.
+  it.each([
+    ["\n", 128_000],
+    ["\r\n", 64_000],
+  ])("keeps a long run of %j line breaks in linear time", (newline, count) => {
+    const input = `Context:${newline.repeat(count)}x`;
+    const startedAt = performance.now();
+    expect(stripInboundMetadata(input)).toBe(input);
+    expect(performance.now() - startedAt).toBeLessThan(1000);
+  });
+
+  it("keeps unclosed active-memory blocks after a closed one", () => {
+    const unclosed = "Context:\n<active_memory_plugin>\nstill open";
+    expect(stripInboundMetadata(`${ACTIVE_MEMORY_PREFIX_BLOCK}\n\n${unclosed}`)).toBe(unclosed);
+  });
+
+  it.each([
+    ["stripInboundMetadata", stripInboundMetadata],
+    ["stripLeadingInboundMetadata", stripLeadingInboundMetadata],
+  ])("%s scans many unclosed active-memory blocks in linear time", (_name, strip) => {
+    const input =
+      "Context:\n<active_memory_plugin>\n".repeat(15_000) +
+      "</active_memory_plugin>x\n".repeat(15_000) +
+      "end";
+    const startedAt = performance.now();
+    expect(strip(input)).toBe(input);
+    expect(performance.now() - startedAt).toBeLessThan(1000);
   });
 });
 

@@ -1,14 +1,14 @@
 # Coordinate release owners
 
 Use **release manager / orchestrator mode** when asked to manage several
-channels, formulate release kickoffs, route hotfixes, or arrange a passoff.
+channels, formulate release kickoffs, route backports, or arrange a passoff.
 For one release, use [release-owner mode](release-owner.md) directly. This is an
 agent coordination role, not a new executable publisher or replacement for
 `pnpm release:stable`.
 
 ## Keep one owner per release
 
-The manager owns scheduling, release briefs, cross-channel hotfix routing, and
+The manager owns scheduling, release briefs, cross-channel backport routing, and
 approval/status communication. Each release owner alone owns its branch,
 candidate admission, validation, publication, and closeout. The manager never
 cherry-picks into an active owner's branch, approves its workflow jobs, or
@@ -65,7 +65,7 @@ Preparation scope: <approved fixes/selection authority; excluded changes>.
 Intake: <open until checkpoint | frozen; conditional additions if any>.
 Publication: <beta management authority | held pending approval | exact prior approval>.
 Selected surfaces: <track defaults plus explicit selections/exclusions>.
-Manager: <session link or none>; report hotfix dispositions and blockers here.
+Manager: <session link or none>; report backport dispositions and blockers here.
 Continue through required validation, authorized publication, artifact
 verification, applicable main closeout, retrospective/issue ledger, and cleanup.
 Keep the current run and outstanding failures/fix PRs visible. Preserve completed
@@ -84,9 +84,9 @@ channel-specific copies of the runbook. Record later operator steering in the
 owner's effective goal; do not preserve superseded constraints merely because
 they appeared in the initial prompt.
 
-## Route hotfix opportunities once
+## Route backport opportunities once
 
-Follow the ledger's [manager opportunity intake](hotfix-ledger-management.md#manager-opportunity-intake):
+Follow the ledger's [manager opportunity intake](backport-ledger.md#manager-opportunity-intake):
 write one shared record per canonical main commit or complete dependent fix group,
 upsert an assessment for each plausibly affected active release where it is in
 the review set, then notify its mapped ongoing owner session. Link those records instead of maintaining a
@@ -97,7 +97,7 @@ mean the same patch applies unchanged or must ship in every frozen candidate. Wi
 leave the assessment as the durable handoff for the next owner.
 
 ```text
-Hotfix opportunity: <ledger hotfix ID and canonical merged main commit; optional PR>.
+Backport opportunity: <ledger hotfix ID and canonical merged main commit; optional PR>.
 Target: <release ID, branch, and exact assessed head>.
 Impact: <broken behavior, affected versions, urgency and evidence>.
 Fix group: <ordered commits/companions; upstream proof>.
@@ -114,7 +114,7 @@ owners to author the same fix. Once landed, route its canonical identity and
 companions. Owners retain line-specific compatibility and risk decisions;
 escalate disagreements with concrete evidence. Keep security details in their
 approved private workflow. Missing response means unconfirmed, not included.
-Persist first, then send; deduplicate delivery by hotfix, release, and assessed
+Persist first, then send; deduplicate delivery by hotfix ID, release, and assessed
 head in the compact manager session record. Do not store ephemeral session links
 or notification receipts in assessment notes.
 
@@ -136,7 +136,7 @@ brief plus current state. Require acknowledgement before routing more mutations.
 When the predecessor is unavailable, reconcile live state and explicitly retire
 its ownership before continuing. Do not redispatch uncertain operations.
 
-Require the [release-owner checkpoint](hotfix-ledger-management.md#enforced-release-owner-checkpoint)
+Require the [release-owner checkpoint](backport-ledger.md#enforced-release-owner-checkpoint)
 after every release-branch change and at handoff, using its local fallback when
 the service cannot be used. Apply that owner's synchronization and receipt rules;
 do not turn unavailable ledger access into a publication or handoff gate.
@@ -149,7 +149,7 @@ owner, not to alternate credentials that bypass a refusal. Independent work can
 continue. The manager's progress view names who must unblock the remaining step.
 
 At closeout, reconcile each owner's verified result, selected pending surfaces,
-retro/ledger PR, repair PR disposition, cleanup, and deferred-hotfix owner.
+retro/ledger PR, repair PR disposition, and cleanup.
 Deduplicate shared lessons and follow-ups; per-release retrospectives retain
 their own evidence. Do not report the campaign complete while a release is
 merely dispatched, waiting for approval, or awaiting an unacknowledged handoff.

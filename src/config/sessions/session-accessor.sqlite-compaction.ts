@@ -50,7 +50,6 @@ type CompactionWorkerContext = {
   admit(stage: "transaction" | "commit"): void;
 };
 
-/** The metadata worker borrows its canonical connection for the atomic boundary. */
 export function persistCompactionBoundaryWithSessionEntryInWorker(
   scope: CompactionScope,
   params: CompactionParams & { initialWriterRunId?: string },
@@ -127,14 +126,12 @@ export function persistCompactionBoundaryWithSessionEntryInWorker(
           },
         },
         undefined,
-        // Catching an inner failure and continuing requires a savepoint on PostgreSQL.
         database,
       );
       const committed = requireTranscriptEventAppendSnapshot(
         appended,
         `Session transcript entry was not persisted: ${event.id}`,
       );
-      // The append can publish degraded-summary and CLI-boundary metadata in this transaction.
       const fresh = readSessionEntryRow(database, resolved.sessionKey)?.entry;
       const entry = projectCanonicalSessionEntryShape({
         ...fresh!,

@@ -3,7 +3,6 @@ import { prepareConfigWriteTopology } from "./io.write-topology.js";
 import { createSnapshot } from "./mutate.test-support.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
-// Offline writes, Gateway config.patch writes and Doctor repair share this preparation.
 const prepare = (sourceConfig: OpenClawConfig, nextConfig: OpenClawConfig, paths: string[][]) =>
   prepareConfigWriteTopology({
     snapshot: { ...createSnapshot({ sourceConfig }), authoredConfig: sourceConfig },

@@ -61,7 +61,6 @@ function projectCapabilityProviderEntries<K extends CapabilityProviderRegistryKe
   if (!project) {
     return entries;
   }
-  // The projector preserves the selected capability family and every registration field.
   return entries.map((entry) => ({
     ...entry,
     provider: project(entry.provider, entry.pluginId),
@@ -120,7 +119,6 @@ function prepareCapabilityPluginResolution(params: {
           normalizedConfig:
             params.cfg?.plugins &&
             (normalizedConfig ??= normalizePluginsConfig(params.cfg.plugins)),
-          // Legacy TTS remains available when the operator disables plugins globally.
           allowRestrictiveAllowlistBypass:
             key === "speechProviders" && params.cfg?.plugins?.enabled === false,
           allowBundledProviderCompat: isBundledProviderCompatContract(key),
@@ -137,8 +135,6 @@ function prepareCapabilityPluginResolution(params: {
       }
       return true;
     });
-    // Runtime aliases may be absent from manifests. Partial coverage needs all
-    // eligible owners; zero coverage stays empty so cold catalogs remain unfiltered.
     if (providerIds && matchedProviderIds?.size && matchedProviderIds.size < providerIds.size) {
       return resolve(key, providerId);
     }
@@ -189,8 +185,6 @@ function resolveCapabilityLoadContext(
   if (!context?.metadataSnapshot || context.env !== process.env) {
     return undefined;
   }
-  // Validate the caller's original policy before speech compatibility derives an enabled config.
-  // A retained request must not borrow facts from a replaced or differently scoped generation.
   return getCurrentPluginMetadataSnapshot({
     config: cfg,
     workspaceDir: context.workspaceDir,
@@ -444,7 +438,6 @@ export function preparePluginCapabilityProviderLookup<K extends CapabilityProvid
     return { load: undefined, resolve: (_entries: PluginRegistry[K]) => undefined };
   }
 
-  // A targeted lookup retains only the canonical/alias winner, never competing providers.
   const projections = new WeakMap<object, () => CapabilityProviderFor<K>>();
   const selectRegistry: SelectedCapabilityRegistry<K> | undefined =
     onSelectedRegistry &&
@@ -481,9 +474,6 @@ export function preparePluginCapabilityProviderLookup<K extends CapabilityProvid
   });
   let pluginIds = resolvePluginIds(params.key, params.providerId);
   if (pluginIds.runtimePluginIds.length === 0) {
-    // Manifest contracts index canonical provider ids, while runtime providers
-    // may expose aliases. Fall back to the capability owners so a configured
-    // alias can still resolve when its provider is absent from the active registry.
     pluginIds = resolvePluginIds(params.key);
     if (pluginIds.runtimePluginIds.length === 0) {
       return { load: undefined, resolve: (_entries: PluginRegistry[K]) => undefined };
@@ -529,8 +519,6 @@ export function preparePluginCapabilityProviderResolution<K extends CapabilityPr
       includeVoiceModel: activeProviders.length > 0,
     }) ?? new Set<string>();
   const mergeManifestProviders = shouldMergeManifestProvidersWhenActive(params.key);
-  // Media/generation catalogs include every eligible owner; their execution owners
-  // select models later. Additional ids must not narrow an unscoped catalog.
   if (requested.size > 0 || (activeProviders.length > 0 && !mergeManifestProviders)) {
     for (const providerId of params.additionalProviderIds ?? []) {
       addStringValue(requested, providerId);

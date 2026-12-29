@@ -336,7 +336,6 @@ it("reuses the committed snapshot and rechecks an unterminated tail, truncation,
   await expect(resolveBinding()).resolves.toMatchObject({ startupContextTokens: 128_000 });
   const decode = vi.spyOn(Buffer.prototype, "toString");
 
-  // The same thread ID under another rollout path has its own checkpoint.
   const alternate = path.join(rolloutDir, "alternate-thread-existing.jsonl");
   await fs.writeFile(alternate, `${tokenRecord(10_000, 32_000)}\n`);
   await writeExistingBinding({ rolloutPath: alternate });

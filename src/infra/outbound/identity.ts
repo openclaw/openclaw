@@ -6,7 +6,6 @@ import type { OutboundIdentity } from "./identity-types.js";
 
 export type { OutboundIdentity } from "./identity-types.js";
 
-/** Resolves an agent's configured identity into channel-safe outbound metadata. */
 export function resolveAgentOutboundIdentity(
   cfg: OpenClawConfig,
   agentId: string,

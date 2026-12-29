@@ -27,6 +27,8 @@ import java.util.UUID
 internal class WearReplyNotifier(
   private val context: Context,
 ) {
+  private val store get() = (context.applicationContext as WearApplication).notificationReplies
+
   fun show(
     inbound: WearInboundEvent,
     activityVisible: Boolean = false,
@@ -35,15 +37,7 @@ internal class WearReplyNotifier(
     val sessionKey = event.sessionKey ?: return
     val runId = event.runId
     if (runId != null && isWearNotificationReplyTerminal(runId, event.state)) {
-      val app = context.applicationContext as WearApplication
-      synchronized(app.notificationReplies) {
-        app.notificationReplies.resolve(runId, inbound.sourceNodeId, sessionKey, event.gatewayRoute)?.let { pending ->
-          NotificationManagerCompat.from(context).cancel(pending.tag, NOTIFICATION_ID)
-          if (event.state == "error") {
-            showReplyFailure(sessionKey, runId, inbound.sourceNodeId, event.gatewayRoute, pending.text, errorCode = null)
-          }
-        }
-      }
+      resolveReply(runId, inbound.sourceNodeId, sessionKey, event.gatewayRoute, failed = event.state == "error")
     }
     if (activityVisible || event.state != "final") return
     val message = event.message ?: return
@@ -74,6 +68,30 @@ internal class WearReplyNotifier(
     }
   }
 
+  fun reconcileHistory(
+    transcript: WearTranscript,
+    gatewayRoute: String?,
+  ) {
+    for (runId in store.pendingRunIds(transcript.phoneNodeId, transcript.sessionKey)) {
+      val terminal = transcript.terminalFor(runId) ?: continue
+      resolveReply(runId, transcript.phoneNodeId, transcript.sessionKey, gatewayRoute, failed = terminal.outcome == WearReplyOutcome.Error)
+    }
+  }
+
+  private fun resolveReply(
+    runId: String,
+    phoneNodeId: String,
+    sessionKey: String,
+    gatewayRoute: String?,
+    failed: Boolean,
+  ) {
+    synchronized(store) {
+      val pending = store.resolve(runId, phoneNodeId, sessionKey, gatewayRoute) ?: return
+      NotificationManagerCompat.from(context).cancel(pending.tag, NOTIFICATION_ID)
+      if (failed) showReplyFailure(sessionKey, runId, phoneNodeId, gatewayRoute, pending.text, errorCode = null)
+    }
+  }
+
   fun showReplyFailure(
     sessionKey: String,
     notificationTag: String,
@@ -82,6 +100,7 @@ internal class WearReplyNotifier(
     reply: String,
     errorCode: String?,
     inputId: String? = null,
+    draftId: String? = null,
   ) {
     notify(notificationTag) {
       if (errorCode == "phone_changed") {
@@ -94,11 +113,24 @@ internal class WearReplyNotifier(
       replyNotification(
         context.getString(R.string.notification_reply_failed_title),
         context.getString(detail),
-        openSessionIntent(sessionKey, notificationTag, phoneNodeId, gatewayRoute),
-      ).apply { extras.putString(EXTRA_GATEWAY_ROUTE, gatewayRoute) }
+        openSessionIntent(sessionKey, notificationTag, phoneNodeId, gatewayRoute).apply {
+          draftId?.let { putExtra(EXTRA_INPUT_ID, it) }
+        },
+      ).setAutoCancel(draftId == null)
+        .apply { extras.putString(EXTRA_GATEWAY_ROUTE, gatewayRoute) }
         .addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute, reply, inputId))
         .addAction(createReplyAction(sessionKey, notificationTag, phoneNodeId, gatewayRoute, inputId = "wear-notification-${UUID.randomUUID()}"))
         .build()
+    }
+  }
+
+  fun dismissDraft(
+    inputId: String,
+    target: WearDraftTarget,
+  ) {
+    synchronized(store) {
+      val draft = store.resolveDraft(inputId, target.phoneNodeId, target.sessionKey, target.gatewayRoute) ?: return
+      NotificationManagerCompat.from(context).cancel(draft.tag, NOTIFICATION_ID)
     }
   }
 
@@ -277,14 +309,21 @@ class WearReplyReceiver : BroadcastReceiver() {
       var attempt = WearSendAttempt(sessionKey, reply, inputId, phoneNodeId, gatewayRoute)
       val store = app.notificationReplies
       // The terminal event can precede the send acknowledgment or arrive in a fresh watch process.
-      var remembered = store.remember(attempt, replyTag)
+      var retryingPending: Boolean
+      var remembered =
+        synchronized(store) {
+          val rejectedDraft = store.resolveDraft(inputId, phoneNodeId, sessionKey, gatewayRoute)
+          retryingPending = typedReply == null && savedId != null && rejectedDraft == null
+          store.remember(attempt, replyTag)
+        }
       try {
         withTimeout(REPLY_BROADCAST_TIMEOUT_MS) {
           val outcome =
             try {
               app.gatewayRepository.send(attempt)
             } catch (err: WearProxyException) {
-              if (!err.cancelledInput || (gatewayRoute != null && typedReply != null)) throw err
+              val retryFailedInput = err.failedInput && typedReply == null && gatewayRoute != null
+              if ((!err.cancelledInput && !retryFailedInput) || (gatewayRoute != null && typedReply != null)) throw err
               synchronized(store) {
                 store.resolve(inputId, phoneNodeId, sessionKey, gatewayRoute)
                 if (gatewayRoute == null) {
@@ -294,6 +333,7 @@ class WearReplyReceiver : BroadcastReceiver() {
                 NotificationManagerCompat.from(context).cancel(inputId, NOTIFICATION_ID)
               }
               attempt = attempt.copy(idempotencyKey = notificationReplyIdempotencyKey(sessionKey, inputId, reply))
+              retryingPending = false
               remembered = store.remember(attempt, replyTag)
               app.gatewayRepository.send(attempt)
             }
@@ -305,10 +345,11 @@ class WearReplyReceiver : BroadcastReceiver() {
         val message = if (err is TimeoutCancellationException) "Wear notification reply timed out" else "Wear notification reply failed"
         Log.w(LOG_TAG, message, err)
         val proxyError = err as? WearProxyException
-        val rejected = proxyError != null && (proxyError.definitelyRejectedSend || proxyError.cancelledInput)
+        val rejected = proxyError != null && (proxyError.cancelledInput || (!retryingPending && proxyError.definitelyRejectedSend))
         synchronized(store) {
           // A terminal event consumes the row and replaces any earlier timeout card.
           if (!remembered || store.resolve(attempt.idempotencyKey, phoneNodeId, sessionKey, gatewayRoute, remove = rejected) != null) {
+            val savedDraft = rejected && (proxyError.code == "gateway_changed" || proxyError.notSent) && gatewayRoute != null && store.rememberDraft(attempt, replyTag)
             WearReplyNotifier(context.applicationContext).showReplyFailure(
               sessionKey,
               replyTag,
@@ -317,6 +358,7 @@ class WearReplyReceiver : BroadcastReceiver() {
               reply,
               errorCode = proxyError?.code,
               inputId = attempt.idempotencyKey,
+              draftId = attempt.idempotencyKey.takeIf { savedDraft },
             )
           }
         }
@@ -327,7 +369,7 @@ class WearReplyReceiver : BroadcastReceiver() {
   }
 }
 
-private const val EXTRA_INPUT_ID = "openclaw_wear_input_id"
+internal const val EXTRA_INPUT_ID = "openclaw_wear_input_id"
 internal const val EXTRA_SESSION_KEY = "openclaw_wear_session_key"
 internal const val EXTRA_NOTIFICATION_TAG = "openclaw_wear_notification_tag"
 internal const val EXTRA_PHONE_NODE_ID = "openclaw_wear_phone_node_id"

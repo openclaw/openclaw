@@ -1,7 +1,7 @@
-// Benchmarks `pnpm test:changed` planning/runtime behavior across repeated runs.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { listChangedPathsFromGit } from "./changed-lanes.mts";
 import { parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { formatMs } from "./lib/vitest-report-cli-utils.mts";
 
@@ -95,12 +95,7 @@ function runGitList(args: string[], cwd: string) {
 
 function listChangedPaths(opts: BenchOptions) {
   if (opts.mode === "worktree") {
-    return [
-      ...new Set([
-        ...runGitList(["diff", "--name-only", "--relative", "HEAD", "--"], opts.cwd),
-        ...runGitList(["ls-files", "--others", "--exclude-standard"], opts.cwd),
-      ]),
-    ].toSorted((left, right) => left.localeCompare(right));
+    return listChangedPathsFromGit({ base: "HEAD", cwd: opts.cwd });
   }
   return runGitList(["diff", "--name-only", `${opts.ref}...HEAD`], opts.cwd);
 }
@@ -217,23 +212,29 @@ function main() {
 
   const routedCommand: [string, ...string[]] =
     opts.mode === "worktree"
-      ? [process.execPath, "--import", "tsx", "scripts/test-projects.mts", ...changedPaths]
+      ? [process.execPath, "--import", "tsx", "scripts/test-projects.mts", "--changed", "HEAD"]
       : [process.execPath, "--import", "tsx", "scripts/test-projects.mts", "--changed", opts.ref];
   const rootCommand: [string, ...string[]] = [
     process.execPath,
     "scripts/run-vitest.mjs",
-    "run",
+    ...(opts.mode === "worktree"
+      ? ["related", ...changedPaths, "--run"]
+      : ["run", "--changed", opts.ref]),
+    // Vitest's related command accepts empty selections by default; benchmarks need tests.
+    "--passWithNoTests=false",
     "--config",
     "vitest.config.ts",
-    ...changedPaths,
   ];
 
   const run = (label: string, command: BenchCommandParams["command"]) => {
     console.log(`[bench-test-changed] ${`${label}:`.padEnd(7)} ${command.map(quoteArg).join(" ")}`);
     const result = runBenchCommand({ ...opts, command, label });
-    if (result.status !== 0) {
-      process.stderr.write(result.output);
-      process.exit(result.status);
+    const empty = result.output.includes("[test] skipped 0 Vitest shards");
+    if (result.status !== 0 || empty) {
+      process.stderr.write(
+        `${result.output}${empty ? "[bench-test-changed] no tests selected\n" : ""}`,
+      );
+      process.exit(result.status || 1);
     }
     return result;
   };

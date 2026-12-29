@@ -1,5 +1,3 @@
-// Adapted from gbrain src/core/facts/relink.ts ("page" and "mention" tiers);
-// see THIRD_PARTY_NOTICES.md.
 import { createHash } from "node:crypto";
 import type { LoadedRecord } from "./model.js";
 import type { RelinkExample } from "./relink-contract.js";
@@ -15,14 +13,8 @@ export type RelinkPlan = {
   reason?: string;
 };
 
-/** knowledge_remember cites the retained conversation excerpt it uploads under its request ID. */
 const REMEMBERED_EXCERPT = /^artifacts\/[a-f0-9-]{36}\/excerpt\.txt$/;
 
-/**
- * Current unlinked claims in stable ID order. `remembered` selects claims
- * knowledge_remember saved without a subject (relink's targets); `all` selects
- * every claim reachable from no page: no linked page and no source page.
- */
 export function unlinkedClaims(
   active: readonly LoadedRecord[],
   include: "remembered" | "all" = "remembered",
@@ -41,12 +33,6 @@ export function unlinkedClaims(
     .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
-/**
- * Decide one claim's subject with zero model calls: its recorded source page
- * when that is an entity page, then the one entity page its saver's subject
- * hint names, then the one entity page its text names with no competing name.
- * Anything else stays unlinked; nothing is guessed.
- */
 export function planRelink(
   data: Snapshot,
   active: readonly LoadedRecord[],
@@ -79,8 +65,6 @@ export function planRelink(
   };
 }
 
-/** Stable request ID for linking one claim revision to one subject, so an
- * interrupted pass replays its publication instead of duplicating it. */
 export function relinkRequestId(
   record: Pick<LoadedRecord, "id" | "revision">,
   subjectId: string,

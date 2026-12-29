@@ -17,7 +17,6 @@ const ids: number[] = [];
 let failLaunch = true;
 let lookupResult: "missing" | "error" | undefined;
 
-// Return the frame retaining the last rejected lookup promise before checking GC.
 async function exerciseUnusedLookups(runtime: AcpxRuntime) {
   for (let index = 0; index < 8; index++) {
     lookupResult = index % 2 === 0 ? "missing" : "error";
@@ -52,7 +51,6 @@ await withProcessRuntime(
       await exerciseUnusedLookups(runtime);
     }
     const control = new WeakRef({ unowned: true });
-    // Cross task boundaries and allow GC convergence; the broken registry retains every owner.
     for (let pass = 0; pass < 32; pass++) {
       await setImmediate();
       gc();

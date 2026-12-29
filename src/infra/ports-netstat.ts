@@ -18,7 +18,6 @@ function parseTcpPort(raw: string | undefined): number | null {
 }
 
 export function parseTcpEndpoint(raw: string): { host: string; port: number } | null {
-  // Prefer brackets; the greedy bare host retains unbracketed IPv6 through the last colon.
   const match = /^(?:\[([^\]]+)\]|([\s\S]+)):(\d+)$/.exec(raw.trim());
   if (!match) {
     return null;
@@ -34,7 +33,6 @@ export function parseTcpEndpoint(raw: string): { host: string; port: number } | 
       };
 }
 
-/** Parses the address field emitted for a TCP listener by lsof or netstat. */
 export function parseTcpListenerEndpoint(raw: string | undefined) {
   const normalized = raw
     ?.trim()
@@ -52,8 +50,6 @@ function isWildcardEndpoint(raw: string | undefined): boolean {
   if (!parsed) {
     return false;
   }
-  // Windows localizes the TCP state text, so the wildcard peer is the stable
-  // listener signal. Be strict here because force paths can kill the returned PID.
   return parsed.port === 0 && ["0.0.0.0", "::", "*"].includes(parsed.host);
 }
 

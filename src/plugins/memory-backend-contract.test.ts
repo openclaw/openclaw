@@ -1,4 +1,3 @@
-/** Edge contracts of memory backends and provider store found by mutation testing. */
 import { describe, expect, it, vi } from "vitest";
 import { createPluginLoadLoopState } from "./loader-load-loop-state.js";
 import { createPluginRecord } from "./loader-records.js";

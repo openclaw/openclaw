@@ -27,7 +27,6 @@ function limitError(message: string): GatewayControlUiIngressError {
   return new GatewayControlUiIngressError("limit-exceeded", message);
 }
 
-/** Real Node HTTP and ws parsers over an in-memory socket pair; no listening socket. */
 export function createRemoteControlUiTransport({
   context,
   host,
@@ -77,7 +76,6 @@ export function createRemoteControlUiTransport({
       signal.throwIfAborted();
       context.assertCurrent();
     };
-    // Gateway WebSocket keepalive expects net.Socket's timeout API on upgrade sockets.
     Object.defineProperties(serverSocket, {
       timeout: { get: () => idleMs },
       setTimeout: {
@@ -114,7 +112,6 @@ export function createRemoteControlUiTransport({
   async function request(input: GatewayControlUiIngressRequestV1) {
     const op = openOperation(input.signal);
     let receivedResponse: IncomingMessage | undefined;
-    // An early HTTP rejection can close the connection before its upload ends.
     const uploadError = (error: unknown) => {
       if (!receivedResponse?.complete || error instanceof GatewayControlUiIngressError) {
         op.abort(error);
@@ -239,7 +236,6 @@ export function createRemoteControlUiTransport({
     const op = openOperation(input.signal);
     op.server.on("clientError", op.abort);
     op.server.on("upgrade", (req, socket, head) => {
-      // Accepted Gateway work retains grant authority when the browser disconnects.
       markGatewayIngressTransport(req, { kind: "remote-forwarded", context });
       void Promise.resolve()
         .then(() => {

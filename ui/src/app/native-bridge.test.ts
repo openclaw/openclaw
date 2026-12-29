@@ -64,6 +64,7 @@ it("removes the native listener and stops delivery on dispose", () => {
 
 it("applies native drafts through the real Chat draft owner", async () => {
   const state: ChatInputHistoryState = {
+    connected: true,
     sessionKey: "s1",
     chatLoading: false,
     chatMessage: "",

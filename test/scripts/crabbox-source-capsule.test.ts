@@ -43,8 +43,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// Git owns this fixture's eligibility. The existing wrapper integration suite
-// separately exercises Crabbox's privacy policy and receiver boundary.
 const selectSource = String.raw`
 const {execFileSync}=require("node:child_process");
 const files=[...new Set(execFileSync("git",["ls-files","--cached","--others","--exclude-standard","-z"],{encoding:"utf8"}).split("\0").filter(Boolean))];
@@ -387,7 +385,6 @@ describe.skipIf(process.platform === "win32")("persistent Crabbox source capsule
     );
     try {
       expectNoEmptyGitBatches();
-      // One pre-Git integrity check and one shared final seal per retained file.
       expect(
         vi.mocked(lstatSync).mock.calls.filter(([path]) => path === join(directory, "stable.txt")),
       ).toHaveLength(2);
@@ -440,7 +437,6 @@ describe.skipIf(process.platform === "win32")("persistent Crabbox source capsule
   it("stays warm after native sync writes the transport index tree", () => {
     const f = fixture();
     const first = f.prepare();
-    // Crabbox's SSH sync records the checkout's index tree before rsync.
     f.git(first.directory, "write-tree");
     first.cleanup();
     writeFileSync(join(f.repository, "change.txt"), "edited bytes\n");
@@ -637,8 +633,6 @@ describe.skipIf(process.platform === "win32")("persistent Crabbox source capsule
       writeFileSync(receiptPath, JSON.stringify(receipt));
     } else if (damage === "hardlink metadata") {
       const metadata = join(first.staging.root, "mirror.sqlite");
-      // Preserve the sealed database bytes so only the shared-inode guard can
-      // prevent SQLite from opening and updating the independent victim.
       victimBytes = readFileSync(metadata);
       writeFileSync(victim, victimBytes);
       rmSync(metadata);
@@ -749,8 +743,6 @@ describe.skipIf(process.platform === "win32")("persistent Crabbox source capsule
     } finally {
       warm.cleanup();
     }
-    // These controls prove Git dispatches each fixture callback when its
-    // ordinary configuration is used outside the mirror's protected boundary.
     f.git(f.repository, "update-ref", "refs/heads/hook-control", "HEAD");
     f.git(f.repository, "status", "--porcelain");
     f.git(f.repository, "-c", `core.fsmonitor=${globalMonitor}`, "status", "--porcelain");

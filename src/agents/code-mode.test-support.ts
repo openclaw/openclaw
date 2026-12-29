@@ -111,9 +111,6 @@ export function mcpTool(params: {
     pluginId: "bundle-mcp",
     optional: false,
     mcp: {
-      // Match buildBundleMcpToolsFromCatalog: carry the listed schema only when the
-      // caller supplies one. Tests that later reassign parameters are responsible for
-      // updating this symbol, just as the materializer owns it for real bundle tools.
       [MCP_LISTED_INPUT_SCHEMA]: params.parameters,
       serverName: params.serverName,
       safeServerName: params.safeServerName ?? params.serverName,
@@ -139,16 +136,22 @@ export function resultText(
     .join("\n");
 }
 
-/** Compare public summaries to independently constructed, normalized guest data. */
 export function expectOriginalCodeModeMarker(marker: unknown, original: unknown): void {
   expect(marker).toMatchObject({
     truncated: true,
     guidance: "Output truncated; rerun with narrower args.",
   });
-  const { prefix, omittedBytes } = marker as { prefix: string; omittedBytes: number };
+  const { prefix, omittedBytes, suffix } = marker as {
+    prefix: string;
+    omittedBytes: number;
+    suffix: string;
+  };
   const serialized = JSON.stringify(original);
   expect(serialized.startsWith(prefix), "summary must retain the original JSON prefix").toBe(true);
-  expect(omittedBytes).toBe(Buffer.byteLength(serialized) - Buffer.byteLength(prefix));
+  expect(serialized.endsWith(suffix), "summary must retain the original JSON suffix").toBe(true);
+  expect(omittedBytes).toBe(
+    Buffer.byteLength(serialized) - Buffer.byteLength(prefix) - Buffer.byteLength(suffix),
+  );
   expect(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(prefix))).toBe(prefix);
 }
 
@@ -262,7 +265,6 @@ export async function waitUntilCompleted(params: {
   details: Record<string, unknown>;
   waitTool: AnyAgentTool;
 }) {
-  // Resume the existing run through public waits; never replay its actions.
   let details = params.details;
   for (let index = 0; index < 8 && details.status === "waiting"; index += 1) {
     const runId = details.runId;

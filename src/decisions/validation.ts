@@ -10,7 +10,6 @@ import {
 
 export const MAX_DECISION_V1_QUESTIONS = 256;
 
-/** Returns false only for locally unsupported resource size, never silently truncates. */
 export function validateDecisionBatch(batch: unknown): batch is DecisionBatch {
   const shape = finiteJson(batch);
   if (shape === "invalid") {
@@ -22,7 +21,6 @@ export function validateDecisionBatch(batch: unknown): batch is DecisionBatch {
   return validateDecisionBatchShape(batch);
 }
 
-/** Internal V1 shape checks after finite JSON admission; callers retain their JSON policy. */
 export function validateDecisionBatchShape(batch: unknown): batch is DecisionBatch {
   if (
     !isPlainDecisionRecord(batch) ||
@@ -62,7 +60,6 @@ function probability(value: unknown): value is number {
 function distribution(values: unknown[]): values is number[] {
   return values.every(probability) && values.some((value) => value > 0);
 }
-/** Validate all answers before returning any; provider data never grants partial acceptance. */
 export function validateDecisionResult(
   batch: Pick<DecisionBatch, "questions">,
   value: unknown,

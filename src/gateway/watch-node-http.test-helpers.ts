@@ -57,7 +57,6 @@ export function registerWatchNodeFixtureCleanup(): void {
     if (errors.length > 1) {
       throw new AggregateError(errors, "Watch node fixture cleanup failed", { cause: errors[0] });
     }
-    // Handlers enqueue connection history; drain that writer before closing its database.
     await withDevicePairingLock(async () => {});
     for (const databasePath of databasePaths) {
       await closeOpenClawStateDatabaseByPathAsync(databasePath);

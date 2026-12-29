@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  classifyMockOpenAiRequest,
   countCurrentToolOutputs,
   extractAllToolOutputText,
   extractFollowthroughEvidenceText,
@@ -132,7 +133,6 @@ describe("terminal requester input", () => {
 
 describe("authored tool-output boundaries", () => {
   it.each([
-    // Canonical producer introductions and the formatSystemTurnPrompt wrapper.
     [
       "[System] Your previous turn was interrupted. Continue the user's request from the transcript and any newer message. Reconcile pending actions before retrying; do not repeat completed work. Finish and verify the remaining work, or explain the blocker.",
       true,
@@ -219,9 +219,42 @@ describe("authored tool-output boundaries", () => {
     ];
     expect(extractToolOutput(input)).toBe(continuation ? "earlier result" : "");
     expect(countCurrentToolOutputs(input)).toBe(continuation ? 1 : 0);
-    // A result actually produced by the fresh turn still belongs to that turn.
     input.push({ type: "function_call_output", call_id: "current-read", output: "current result" });
     expect(extractToolOutput(input)).toBe("current result");
     expect(countCurrentToolOutputs(input)).toBe(continuation ? 2 : 1);
   });
+});
+
+it("recognizes only the completed Telegram media read and its own final", () => {
+  const final = "MEDIA-A-DONE\n\nMEDIA:note.txt";
+  const fixture = {
+    text: `${final}\n\n[[reply_to_current]]`,
+    previewText: "MEDIA-A",
+    mediaPath: "note.txt",
+    blockCaption: "MEDIA-A-DOCUMENT",
+  };
+  const classify = (text: string, callId = "read-a", phase = "final_answer") =>
+    classifyMockOpenAiRequest(
+      [
+        { role: "user", content: `Telegram prepared delivery QA: ${JSON.stringify(fixture)}` },
+        {
+          type: "function_call",
+          name: "read",
+          call_id: "read-a",
+          arguments: JSON.stringify({ path: "QA_KICKOFF_TASK.md" }),
+        },
+        { type: "function_call_output", call_id: callId, output: "ok" },
+        { role: "assistant", phase, content: [{ type: "output_text", text }] },
+        {
+          role: "user",
+          content:
+            "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+        },
+      ],
+      {},
+    );
+  expect(classify(final)).toBe("fixture-completion-check");
+  expect(classify("MEDIA-B-DONE")).toBe("agent-initial");
+  expect(classify(final, "read-b")).toBe("agent-initial");
+  expect(classify(final, "read-a", "commentary")).toBe("agent-initial");
 });

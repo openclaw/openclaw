@@ -79,4 +79,59 @@ describe("local service diagnostic egress", () => {
     expect(getLocalServiceDiagnosticTail(lease)).not.toContain("synthetic-last-line");
     stderr.end();
   });
+
+  const healthUrl = "http://127.0.0.1:19362/health";
+  it.each([
+    {
+      name: "preserves the port argument matching the health URL",
+      url: healthUrl,
+      args: ["--port", "19362"],
+      output: "port: 19362\n",
+      expected: "port: 19362\n",
+    },
+    {
+      name: "redacts the port argument that differs from the health URL port",
+      url: healthUrl,
+      args: ["--port", "8080"],
+      output: "port: 8080\n",
+      expected: "port: [redacted]\n",
+    },
+    {
+      name: "redacts a matching port that also appears in another argument",
+      url: healthUrl,
+      args: ["--port", "19362", "--other", "19362"],
+      output: "port: 19362\nother: 19362\n",
+      expected: "port: [redacted]\nother: [redacted]\n",
+    },
+    {
+      name: "redacts the port argument when the health URL has no port",
+      url: "http://127.0.0.1/health",
+      args: ["--port", "19362"],
+      output: "port: 19362\n",
+      expected: "port: [redacted]\n",
+    },
+    {
+      name: "redacts other arguments when --port is last",
+      url: healthUrl,
+      args: ["19362", "--port"],
+      output: "other: 19362\noption: --port\n",
+      expected: "other: [redacted]\noption: [redacted]\n",
+    },
+    {
+      name: "redacts the entire equals-form argument and preserves a standalone port",
+      url: healthUrl,
+      args: ["--port=19362"],
+      output: "arg: --port=19362\nport: 19362\n",
+      expected: "arg: [redacted]\nport: 19362\n",
+    },
+  ])("$name", ({ url, args, output, expected }) => {
+    const diagnostics = { serverName: "local demo", healthUrl: url, stderrTail: "" };
+    const stderr = new PassThrough();
+    const service = { command: "/synthetic/server", args };
+    captureLocalServiceOutput({ stderr }, diagnostics, service, undefined);
+    const lease = createLocalServiceLease(() => {}, diagnostics);
+    stderr.end(output);
+
+    expect(getLocalServiceDiagnosticTail(lease)).toBe(`; stderr: ${expected}`);
+  });
 });

@@ -85,7 +85,6 @@ describe("write-unified-entry-dts", () => {
           'export { typedRuntime } from "./typed-runtime.js";',
         ].join("\n"),
       );
-      // Preserve external type compatibility when another entry changes.
       fs.appendFileSync(
         path.join(root, "extensions/fixture-b/index.ts"),
         [
@@ -128,7 +127,6 @@ describe("write-unified-entry-dts", () => {
           files: ["consumer.ts"],
         }),
       );
-      // Declaration reuse needs the shared runtime graph, not unrelated standalone workers.
       const runtimeConfig = "tsdown.fixture-runtime.config.ts";
       write(
         runtimeConfig,
@@ -181,7 +179,6 @@ export default configs.filter(config => Object.hasOwn(config.entry ?? {}, "index
       expect(hashDist()).toEqual(before);
       expect(treeHashes(cache)).toEqual(cached);
       const pluginInput = "extensions/fixture-a/index.ts";
-      // A prior literal allocation must not reorder the unchanged function's public type.
       write(
         pluginInput,
         read(pluginInput).replace(

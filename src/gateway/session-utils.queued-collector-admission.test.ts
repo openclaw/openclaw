@@ -1,11 +1,12 @@
 import "../agents/subagents/spawn/subagent-spawn-model.mocks.shared.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { useQueuedCollectorFixture } from "./session-utils.queued-collector.test-support.js";
 import { once } from "node:events";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as preparedModelRuntime from "../agents/prepared-model-runtime.js";
 import * as registryMemory from "../agents/subagents/registry/subagent-registry-memory.js";
 import { isSubagentRunQueued } from "../agents/subagents/registry/subagent-registry-read.js";
@@ -39,7 +40,7 @@ it.each([
   "joins real preaccept cleanup independently of display preparation (exact=%s, publicationFailure=%s)",
   async (exact, publicationFailure) => {
     const context = requestContext();
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const dispatched = createDeferred();
     const killWriteEntered = createDeferred();
     const releaseKillWrite = createDeferred();
@@ -126,11 +127,7 @@ it.each([
     try {
       const spawned = await spawnCollector("Pending native collector");
       expect(spawned.status).toBe("accepted");
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        dispatched.promise,
-        "Native admission ended before runtime gate",
-      );
+      await entered.waitBefore(dispatched.promise, "Native admission ended before runtime gate");
       const entry = expectDefined(registryMemory.subagentRuns.get(spawned.runId!), "collector");
       const admission = expectDefined(rpcSourceTesting.get(entry.runId), "controller");
       expect(admission.adapter.kind).toBe("agent");
@@ -161,7 +158,6 @@ it.each([
       releaseKillWrite.resolve();
       await stopping;
       await dispatched.promise;
-      // This unadopted launch still owns its provisional session; join its real cleanup.
       await closeSwarmScheduler();
       const stopped = expectDefined(
         registryMemory.getCurrentSubagentRunOwner(registryMemory.subagentRuns, entry),

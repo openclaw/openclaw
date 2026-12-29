@@ -23,7 +23,6 @@ export function collapseDuplicateParagraphs(
   if (regions.length === 0) {
     return collapsed;
   }
-  // The marker is absent from source, so each indexed token is collision-free.
   let marker = "\0";
   while (text.includes(marker)) {
     marker += "\0";
@@ -42,7 +41,6 @@ export function collapseDuplicateParagraphs(
     cursor = region.end;
     return source;
   });
-  // Only our indexed tokens contain the marker; a callback preserves literal dollar sequences.
   return collapsePlainDuplicateParagraphs(masked + text.slice(cursor)).replace(
     new RegExp(`${marker}(\\d+)${marker}`, "g"),
     (_token, index: string) => expectDefined(protectedText[Number(index)], "protected code text"),
@@ -87,7 +85,6 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
     if (!separator) {
       const probe = activationTail + appended;
       const boundary = /\r?\n\r?\n/.exec(probe);
-      // Retain a CRLF paragraph boundary split across appends.
       activationTail = probe.slice(-3);
       if (!boundary) {
         text = input.text;
@@ -104,7 +101,6 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
     for (const part of appended.matchAll(/\n+|[^\n]+/g)) {
       if (part[0].startsWith("\n")) {
         if (newlines < 2 && newlines + part[0].length >= 2) {
-          // One append can leave and re-enter duplicate state across this boundary.
           completedParagraph = true;
           const normalized = protectCode
             ? normalizeDuplicateParagraph(paragraph)
@@ -129,7 +125,6 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
         newlines += part[0].length;
         continue;
       }
-      // A CR between LF tokens can begin a split CRLF boundary.
       if (part[0] !== "\r") {
         newlines = 0;
       }
@@ -166,12 +161,9 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
     }
     let refreshOwnership = false;
     if (protectCode) {
-      // Inline code is compared byte-for-byte; block and nonlocal Markdown
-      // ownership still use the canonical whole-source correction path.
       const probe = codeProbeTail === undefined ? input.text : codeProbeTail + appended;
       nonlocalMarkersSeen ||= probe.includes("[") || probe.includes("]");
       backticksSeen ||= probe.includes("`");
-      // A resolved link does not make every later continuation ownership-changing.
       if (
         nonlocalMarkersSeen &&
         backticksSeen &&
@@ -179,7 +171,6 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
       ) {
         ownership = findCodeOwnership(input.text);
         refreshOwnership = true;
-        // A link title closing can reclassify earlier code in this paragraph.
         const normalized = normalizeDuplicateParagraph(paragraph);
         equal = lastNormalized?.startsWith(normalized) === true;
         normalizedLength = normalized.length;
@@ -203,7 +194,6 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
         input.delta !== null && projected.startsWith(text) ? projected.slice(text.length) : null;
       text = projected;
     } else if (collapsed) {
-      // Code can expose pending whitespace; the plain suffix cannot safely append across it.
       delta =
         input.delta === null ||
         !wasCollapsed ||
@@ -221,7 +211,6 @@ export function createDuplicateParagraphProjector(protectCode = true): TextProje
           : text + delta;
     } else {
       text = input.text;
-      // A provisional duplicate can diverge, restoring every original separator, not just its own.
       if (wasCollapsed) {
         delta = null;
       }

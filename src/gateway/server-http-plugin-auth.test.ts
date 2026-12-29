@@ -1,4 +1,3 @@
-// Covers plugin gateway auth bypass caching across metadata lifecycle resets.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -26,8 +25,6 @@ describe("getCachedPluginGatewayAuthBypassPaths", () => {
       new Set(["/telegram/old-bypass"]),
     );
 
-    // Same config object, replaced plugin contract: the reset must invalidate,
-    // or the predecessor's unauthenticated paths keep bypassing gateway auth.
     clearPluginMetadataLifecycleCaches();
     resolveBypassPaths.mockResolvedValueOnce(["/telegram/new-bypass"]);
 
@@ -64,8 +61,6 @@ describe("getCachedPluginGatewayAuthBypassPaths", () => {
     rejectStale(new Error("stale plugin generation failed"));
     await expect(stale).rejects.toThrow("stale plugin generation failed");
 
-    // The stale rejection evicts from its own generation only; the fresh entry
-    // must stay cached instead of being re-resolved.
     await getCachedPluginGatewayAuthBypassPaths(config);
     expect(resolveBypassPaths).toHaveBeenCalledTimes(2);
   });

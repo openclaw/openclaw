@@ -1,4 +1,3 @@
-// Real message action, receipt capture, queued dedupe, and Discord transport; loopback HTTP only.
 import { createServer } from "node:http";
 import path from "node:path";
 import { text as readText } from "node:stream/consumers";
@@ -140,7 +139,6 @@ it.each(["unchanged", "deleted", "edited", "unadopted"] as const)(
           };
           setRuntimeConfigSnapshot(cfg);
           stubMessageSecrets();
-          // Keep the shipped action adapter; only the Gateway RPC hop is in-process for this test.
           setActivePluginRegistry(
             createTestRegistry([
               {
@@ -282,18 +280,6 @@ it.each(["unchanged", "deleted", "edited", "unadopted"] as const)(
             const answerChannelId = scenario === "unadopted" ? parentId : threadId;
             const copies = posts.filter(
               (post) => !post.deleted && post.channelId === answerChannelId && post.text === answer,
-            );
-            console.log(
-              "THREAD_CREATE_QUEUE_PROOF " +
-                JSON.stringify({
-                  scenario,
-                  answerChannelId,
-                  initialDelivery: result.details,
-                  sentTexts: ctx.state.messagingToolSentTexts,
-                  sentTargets: ctx.state.messagingToolSentTargets,
-                  queuedFinalCount: finals.length,
-                  acceptedThreadCopies: copies,
-                }),
             );
             expect(copies).toHaveLength(1);
           } finally {

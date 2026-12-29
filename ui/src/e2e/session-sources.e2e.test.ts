@@ -84,7 +84,6 @@ suite.define(() => {
       const item = page.getByRole("link", { name: "Session sources", exact: true });
       await trigger.click();
       const originalUrl = page.url();
-      // Native tab gestures do not retain an opener.
       const [popup] = await Promise.all([
         context.waitForEvent("page"),
         item.click({ modifiers: ["ControlOrMeta"] }),
@@ -198,9 +197,11 @@ suite.define(() => {
 
   it("shows read-only source settings as Gateway-managed, not as default switches", async () => {
     await suite.withPage({}, async ({ page }) => {
-      // A read-scope config.get carries no plugin config, so source switches would show defaults.
       const { gateway, section } = await openSources(page, { operatorScopes: ["operator.read"] });
-      await expectText(section, "These settings are managed by Gateway operators.");
+      await expectText(
+        section,
+        "These settings require Gateway admin access. Ask an admin for help.",
+      );
       await expectCount(section.getByRole("switch"), 0);
       expect(await gateway.getRequests("config.set")).toHaveLength(0);
     });

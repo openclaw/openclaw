@@ -125,10 +125,12 @@ it("keeps credentials secret-backed and state writable under the read-only gatew
   expect(named(pod.get("volumes"), "config").getIn(["configMap", "name"])).toBe(
     config.getIn(["metadata", "name"]),
   );
-  expect(JSON.parse(String(config.getIn(["data", "openclaw.json"])))).toMatchObject({
+  const seed = JSON.parse(String(config.getIn(["data", "openclaw.json"])));
+  expect(seed).toMatchObject({
     gateway: { mode: "local", port: 18789, auth: { mode: "token" } },
     agents: { defaults: { workspace: "~/.openclaw/workspace" } },
   });
+  expect(seed.agents, "The pinned image rejects agents.entries").not.toHaveProperty("entries");
 });
 
 it.skipIf(process.platform === "win32")(
@@ -141,7 +143,6 @@ it.skipIf(process.platform === "win32")(
     mkdirSync(path.join(home, "workspace"), { recursive: true });
     writeFileSync(path.join(home, "openclaw.json"), "{}");
     writeFileSync(path.join(home, "workspace", "AGENTS.md"), "fixture");
-    // A disk-backed emptyDir with fsGroup is writable but lacks sticky protection.
     chmodSync(volume, 0o2777);
     mkdirSync(path.join(volume, "openclaw"), { mode: 0o700 });
     expect(() =>
@@ -164,7 +165,6 @@ it.skipIf(process.platform === "win32")(
     ]);
     const tmp = named(gateway.get("volumeMounts"), "tmp-volume");
     expect(tmp.get("mountPath")).toBe("/tmp");
-    // Moving the subPath mirrors a bind mount: the unsafe volume root is no longer an ancestor.
     const mounted = path.join(root, "tmp");
     const subPath = tmp.get("subPath");
     renameSync(path.join(volume, typeof subPath === "string" ? subPath : ""), mounted);

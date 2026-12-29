@@ -48,8 +48,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-// External I/O only is synthetic. The bundled plugin, credential-scoped discovery,
-// registry, startup/refresh catalog assembly, utility selector and chat guard are real.
 it("prepares granted Luna chat and Decisions without leaking grants across credentials or routes", async () => {
   await withOpenClawTestState(
     {
@@ -171,9 +169,6 @@ it("prepares granted Luna chat and Decisions without leaking grants across crede
           agentDir: state.agentDir(),
           preparedModelRuntime: runtime,
         });
-      // v2026.10.7 (157d8c2bc3ea) persisted this generated-catalog shape without
-      // inference. Keep its rows/settings readable, but do not invent a chat grant
-      // until the normal credential-scoped discovery refresh supplies one.
       const retainedAuth = AuthStorage.inMemory({});
       const retainedRegistry = ModelRegistry.create(retainedAuth, "captured:retained-clawrouter", {
         config: cfg,
@@ -341,7 +336,6 @@ it("prepares granted Luna chat and Decisions without leaking grants across crede
           } else {
             await expect(preparing).rejects.toMatchObject(unsupported);
           }
-          // A plain chat grant survives a configured route change; only typed rows are vetoed.
           if (key === "synthetic-granted") {
             expect(await prepare(snapshot, config, chatModelId)).not.toHaveProperty("error");
           }

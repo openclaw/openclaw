@@ -11,7 +11,6 @@ export {
 
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-/** Let sequential renderers consume graphemes without retaining a full-run array. */
 export function* iterateGraphemes(input: string): Generator<string, void> {
   for (const { segment } of graphemeSegmenter.segment(input)) {
     yield segment;
@@ -23,8 +22,6 @@ export function splitGraphemes(input: string): string[] {
 }
 
 function textWidth(text: string): number {
-  // POSIX renders these default-ignorable Hangul fillers as wide/halfwidth cells;
-  // same-shaping representatives and well-formed surrogates preserve terminal output.
   const printable = /[\u115F\u3164\uFFA0\uD800-\uDFFF]/u.test(text)
     ? text
         .replace(/[\uD800-\uDFFF]/gu, "\uFFFD")
@@ -32,9 +29,7 @@ function textWidth(text: string): number {
         .replaceAll("\u3164", "\u3131")
         .replaceAll("\uFFA0", "\uFF8A")
     : text;
-  // OpenClaw owns ANSI parsing; upstream must not reinterpret malformed sequences.
   let width = stringWidth(printable, { countAnsiEscapeCodes: true });
-  // Tabs execute inside CSI too; string-width intentionally treats them as zero-width.
   for (let index = text.indexOf("\t"); index !== -1; index = text.indexOf("\t", index + 1)) {
     width += 1;
   }
@@ -45,13 +40,6 @@ export function visibleWidth(input: string): number {
   return textWidth(stripAnsi(input));
 }
 
-/**
- * Truncate to at most `maxWidth` visible columns, dropping whole grapheme
- * clusters that would overflow while preserving zero-width ANSI sequences
- * verbatim. Independently executed controls inside CSI count toward the budget
- * while the containing sequence stays atomic. A single wide grapheme that
- * cannot fit is dropped whole, so `visibleWidth(result) <= maxWidth`.
- */
 export function truncateToVisibleWidth(input: string, maxWidth: number): string {
   if (maxWidth <= 0) {
     return "";
@@ -63,9 +51,6 @@ export function truncateToVisibleWidth(input: string, maxWidth: number): string 
   }
   let out = "";
   let used = 0;
-  // Once the visible budget is spent we stop emitting graphemes but keep
-  // copying zero-width ANSI sequences, so trailing resets/link-closes still
-  // land without letting embedded executable controls exceed the budget.
   let budgetSpent = false;
   const appendVisible = (segment: string): void => {
     if (budgetSpent) {
@@ -91,8 +76,6 @@ export function truncateToVisibleWidth(input: string, maxWidth: number): string 
       if (position === segment.length) {
         return false;
       }
-      // containing() keeps UTF-16 probes on whole graphemes without indexing the
-      // entire line. Reuse its result while probing one oversized cluster.
       if (
         !current ||
         position < current.index ||
@@ -118,8 +101,6 @@ export function truncateToVisibleWidth(input: string, maxWidth: number): string 
     let fitting = fits(probe);
     const initiallyFits = fitting;
     let stride = 1;
-    // Bracket the estimate before bisecting so small cuts measure short prefixes
-    // or suffixes even when the line contains many variable-width graphemes.
     while (low < high) {
       if (fitting) {
         low = probe;
@@ -149,7 +130,6 @@ export function truncateToVisibleWidth(input: string, maxWidth: number): string 
   };
   for (const segment of iterateAnsiSegments(input)) {
     if (segment.kind === "ansi") {
-      // CSI retains only C0/DEL controls; TAB is the sole visible-width member.
       const widthControls = segment.controls.filter((control) => control === "\t");
       const controlWidth = widthControls.length;
       if (!budgetSpent && used + controlWidth <= maxWidth) {

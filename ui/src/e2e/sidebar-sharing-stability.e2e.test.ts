@@ -222,8 +222,6 @@ suite.define(() => {
           ),
         ).toHaveLength(1);
 
-        // Title changes update the held pin; activity may reorder Other but must
-        // not override the personal pin order.
         await page.keyboard.press("Escape");
         const keys = () =>
           pinnedRows.evaluateAll((nodes) =>
@@ -261,8 +259,6 @@ suite.define(() => {
         expect(await keys()).toEqual(initial.order);
         expect(await sidebarLists()).toHaveLength(beforeLive);
 
-        // Share back through the same real control. A bystander then receives
-        // only the redacted packet when an off-page pin becomes inaccessible.
         await trigger.click();
         await panel.locator('[data-value="access"]').click();
         await gateway.deferNext("session.visibility.set");
@@ -333,7 +329,6 @@ suite.define(() => {
           .getByRole("button", { name: "Unpin session", exact: true })
           .click();
         await expect.poll(keys).toEqual([target.key]);
-        // An on-page chat can be pinned explicitly without changing the saved order of other pins.
         const newest = otherLinks.filter({ hasText: "Project chat 3" });
         await newest.hover();
         await newest.getByRole("button", { name: "Pin session", exact: true }).click();

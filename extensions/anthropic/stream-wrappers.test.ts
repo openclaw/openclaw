@@ -2,6 +2,7 @@ import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { calculateUsageCost } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { useProviderCatalogMetadata } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-model-shared";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -46,14 +47,19 @@ function captureStream({
   model = {},
   options = {},
   extraParams = {},
+  policy = {},
   payload = {},
 }: {
   wrap?: WrapperFactory;
   model?: Partial<Parameters<StreamFn>[0]>;
   options?: Parameters<StreamFn>[2];
   extraParams?: Record<string, unknown>;
+  policy?: Pick<
+    ProviderWrapStreamFnContext,
+    "config" | "nativeWebSearchAllowedByToolPolicy" | "sourceApi"
+  >;
   payload?: Record<string, unknown>;
-} = {}) {
+}) {
   const captured: Captured = {};
   const base: StreamFn = (target, _context, opts) => {
     Object.assign(captured, { headers: opts?.headers, model: target, payload });
@@ -67,20 +73,19 @@ function captureStream({
         streamFn: base,
         modelId: target.id,
         extraParams,
+        ...policy,
       } as never);
   void wrapper?.(target, {} as never, options);
   return captured;
 }
 
-function runNativeFastModeWrapper(
-  params: {
-    apiKey?: string;
-    baseUrl?: string;
-    enabled?: boolean;
-    headers?: Record<string, string>;
-    cost?: Parameters<StreamFn>[0]["cost"];
-  } = {},
-) {
+function runNativeFastModeWrapper(params: {
+  apiKey?: string;
+  baseUrl?: string;
+  enabled?: boolean;
+  headers?: Record<string, string>;
+  cost?: Parameters<StreamFn>[0]["cost"];
+}) {
   return captureStream({
     wrap: (base) => createAnthropicFastModeWrapper(base, params.enabled ?? true),
     model: {
@@ -93,12 +98,57 @@ function runNativeFastModeWrapper(
 }
 
 describe("anthropic stream wrappers", () => {
+  const managed = { name: "web_search", input_schema: { type: "object" } };
+  const fetch = { name: "web_fetch", input_schema: { type: "object" } };
+  const hosted = { name: "web_search", type: "web_search_20250305" };
+
+  it("puts one versioned server tool on the Messages request and preserves local fetch", () => {
+    expect(
+      captureStream({
+        policy: { nativeWebSearchAllowedByToolPolicy: true },
+        payload: { tools: [fetch, managed] },
+      }).payload?.tools,
+    ).toEqual([fetch, hosted]);
+  });
+
+  it("does not add or admit search on a tool-free Messages model", () => {
+    const allowed = new Set<string>();
+    const options = { apiKey: "fixture", openclawCodeModeAllowedHostedToolTypes: allowed };
+    const { payload } = captureStream({
+      model: { compat: { supportsTools: false } },
+      policy: { nativeWebSearchAllowedByToolPolicy: true },
+      options,
+    });
+    expect(payload).not.toHaveProperty("tools");
+    expect(allowed.size).toBe(0);
+  });
+
+  it("does not admit hosted search for a utility request without a chat search grant", () => {
+    const allowed = new Set<string>();
+    const options = { apiKey: "fixture", openclawCodeModeAllowedHostedToolTypes: allowed };
+    expect(captureStream({ options }).payload).not.toHaveProperty("tools");
+    expect(allowed.size).toBe(0);
+  });
+
+  it.each([
+    { nativeWebSearchAllowedByToolPolicy: false },
+    { config: { tools: { web: { search: { provider: "brave" } } } } },
+    { config: { tools: { web: { search: { enabled: false } } } } },
+  ])("does not add the hosted tool when policy opts out (%j)", (policy) => {
+    expect(
+      captureStream({
+        policy: { nativeWebSearchAllowedByToolPolicy: true, ...policy },
+        payload: { tools: [fetch] },
+      }).payload?.tools,
+    ).toEqual([fetch]);
+  });
+
   it("composes the anthropic provider stream chain from extra params", () => {
     const captured = captureStream({
       extraParams: { context1m: true, serviceTier: "auto" },
       options: { apiKey: "sk-ant-api-123" },
     });
-    expect(captured.headers?.["anthropic-beta"]).not.toContain(CONTEXT_1M_BETA);
+    expect(captured.headers?.["anthropic-beta"] ?? "").not.toContain(CONTEXT_1M_BETA);
     expect(captured.payload).toMatchObject({ service_tier: "auto" });
   });
 

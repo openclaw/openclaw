@@ -71,7 +71,6 @@ function requireAuthorizer(db: DatabaseSync): void {
   }
 }
 
-/** The caller holds exclusive Doctor custody until capture; reuse these catalog facts. */
 export function inspectScopedMigrationTables(
   sourcePath: string,
   tables: readonly string[],
@@ -186,7 +185,6 @@ function* readRows(
   query: string,
   columns: string[],
 ): Generator<SQLInputValue[]> {
-  // Keep TEXT bytes out of JavaScript string decoding on both capture and restore.
   const projection = columns.flatMap((column, index) => [
     `typeof(${quote(column)}) = 'text' AS ${quote(`t${index}`)}`,
     `CASE WHEN typeof(${quote(column)}) = 'text' THEN CAST(${quote(column)} AS BLOB) ELSE ${quote(column)} END AS ${quote(`v${index}`)}`,
@@ -216,7 +214,6 @@ function writeRows(
   }
 }
 
-/** A retry's full image must still contain every row the current transaction will retire. */
 export function scopedMigrationTablesMatchFullBackup(
   source: DatabaseSync,
   sourcePath: string,
@@ -276,7 +273,6 @@ function writeScopedArchive(
   inspection: ScopedMigrationInspection,
   verify: boolean,
 ): string {
-  // CAST(BLOB AS TEXT) interprets bytes in the database's encoding.
   const encoding = String(source.prepare("PRAGMA encoding").get()!.encoding);
   archive.exec(
     `PRAGMA encoding = ${quote(encoding)}; PRAGMA application_id = ${SCOPED_MIGRATION_APPLICATION_ID}; PRAGMA trusted_schema = OFF;`,
@@ -342,7 +338,6 @@ function writeScopedArchive(
   return generation;
 }
 
-/** Capture the caller's live transaction without opening another source descriptor. */
 export function createScopedMigrationSnapshotSync(
   source: DatabaseSync,
   params: {
@@ -479,7 +474,6 @@ export function inspectScopedMigrationSnapshot(backupPath: string): ScopedMigrat
   }
 }
 
-/** Only the named DDL may execute; archive SQL cannot attach files or mutate other tables. */
 function restoreDdl(
   db: DatabaseSync,
   sql: string,
@@ -533,7 +527,6 @@ function restoreDdl(
   }
 }
 
-/** Caller owns stopped-state custody. An error rolls back the entire selected scope. */
 export function restoreScopedMigrationSnapshot(params: {
   sourcePath: string;
   backupPath: string;
@@ -547,7 +540,6 @@ export function restoreScopedMigrationSnapshot(params: {
     if (inspection.sourcePath !== fs.realpathSync(params.sourcePath)) {
       throw new Error("Scoped migration backup belongs to another database path");
     }
-    // Restored rows come from the backup image; the live file's verification no longer covers them.
     revokeSqliteDatabaseAdmissionsForPath(params.sourcePath);
     const target = openNodeSqliteDatabase(resolveExistingSqliteFileUri(params.sourcePath));
     try {
@@ -588,8 +580,6 @@ export function restoreScopedMigrationSnapshot(params: {
               throw new Error(`Cannot restore scoped backup over nonordinary table: ${table.name}`);
             }
           }
-          // DROP TABLE removes planner rows even when the migration does not own statistics.
-          // Buffer current rows, including later ANALYZE results, through the archive's byte codec.
           const preservedStatistics = undeclaredStatistics.map((name) => {
             const tableColumns = target
               .prepare(`PRAGMA main.table_info(${quote(name)})`)
@@ -620,7 +610,6 @@ export function restoreScopedMigrationSnapshot(params: {
             restoreDdl(target, table.sql, "table", table.name, table.name);
             restoreRows(archive, target, table, index);
           }
-          // No archived trigger runs while restoring rows, including cross-table triggers.
           for (const table of inspection.tables) {
             for (const object of table.objects) {
               restoreDdl(target, object.sql, object.type, object.name, table.name);
@@ -632,7 +621,6 @@ export function restoreScopedMigrationSnapshot(params: {
               (table) => table.sql && !kinds.some((entry) => entry.name === table.name),
             )
           ) {
-            // SQLite alone creates its reserved statistics tables; this does not analyze user rows.
             target.exec("ANALYZE sqlite_schema");
           }
           for (const [index, table] of inspection.tables.entries()) {
@@ -643,7 +631,6 @@ export function restoreScopedMigrationSnapshot(params: {
               target.exec(`DROP TABLE IF EXISTS ${quote(table.name)}`);
               continue;
             }
-            // Table/index DDL edits statistics, so restore the declared stats after all such DDL.
             target.exec(`DELETE FROM ${quote(table.name)}`);
             restoreRows(archive, target, table, index);
           }

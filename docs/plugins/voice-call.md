@@ -8,19 +8,14 @@ title: "Voice call plugin"
 sidebarTitle: "Voice call"
 ---
 
-Voice calls for OpenClaw via a plugin: outbound notifications, multi-turn
-conversations, full-duplex realtime voice, streaming transcription, and
+The Voice Call plugin gives OpenClaw a phone line. It supports outbound notifications,
+multi-turn conversations, full-duplex realtime voice, streaming transcription, and
 inbound calls with allowlist policies.
 
-**Providers:** `mock` (dev, no network), `plivo` (Voice API + XML transfer +
-GetInput speech), `telnyx` (Call Control v2), `twilio` (Programmable Voice +
-Media Streams).
+**Providers:** `twilio`, `telnyx`, `plivo`, and `mock` (local development, no network).
 
 <Note>
-The Voice Call plugin runs **inside the Gateway process**. If you use a
-remote Gateway, install and configure the plugin on the machine running the
-Gateway. Installation applies to a running Gateway automatically; if it is
-offline, start it after configuration.
+With a remote Gateway, install and configure the plugin on the machine that runs the Gateway.
 </Note>
 
 ## Quick start
@@ -42,9 +37,7 @@ offline, start it after configuration.
       </Tab>
     </Tabs>
 
-    Use the bare package to follow the current release tag. Pin an exact
-    version only when you need a reproducible install. Check the installation's
-    application result; see [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+    Check the result with [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
   </Step>
   <Step title="Configure provider and webhook">
@@ -92,80 +85,78 @@ resolves to loopback or private network space, setup fails instead of
 starting a provider that cannot receive carrier webhooks.
 </Warning>
 
-## Where each section moved
+<a id="where-each-section-moved" />
 
-Every section of the single-page version now lives on this page or on one of
-the five child pages below. The anchors from the single-page version still
-resolve here.
+## Guides
+
+<a id="configuration" />
+<a id="choose-the-call-owner" />
+<a id="config-reference" />
+<a id="provider-exposure-and-security-notes" />
+<a id="streaming-connection-caps" />
+<a id="legacy-config-migrations" />
+<a id="session-scope" />
 
 ### Voice call configuration
 
-[Voice call configuration](/plugins/voice-call/configuration) — plugin config keys, the call owner, the full config reference table, and session scope.
+[Configuration](/plugins/voice-call/configuration): config keys, the call owner, recording, voicemail detection, and session scope.
 
-- <a id="configuration"></a>[Configuration](/plugins/voice-call/configuration#configuration)
-- <a id="choose-the-call-owner"></a>[Choose the call owner](/plugins/voice-call/configuration#choose-the-call-owner)
-- <a id="config-reference"></a>[Config reference](/plugins/voice-call/configuration#config-reference)
-- <a id="provider-exposure-and-security-notes"></a>[Provider exposure and security notes](/plugins/voice-call/configuration#provider-exposure-and-security-notes)
-- <a id="streaming-connection-caps"></a>[Streaming connection caps](/plugins/voice-call/configuration#streaming-connection-caps)
-- <a id="legacy-config-migrations"></a>[Legacy config migrations](/plugins/voice-call/configuration#legacy-config-migrations)
-- <a id="session-scope"></a>[Session scope](/plugins/voice-call/configuration#session-scope)
+<a id="realtime-voice-conversations" />
+<a id="hangup-detection" />
+<a id="tool-policy" />
+<a id="agent-voice-context" />
+<a id="realtime-provider-examples" />
+<a id="google-gemini-live" />
+<a id="openai" />
+<a id="streaming-transcription" />
+<a id="streaming-provider-examples" />
+<a id="openai-2" />
+<a id="xai" />
 
 ### Voice call realtime and streaming
 
-[Voice call realtime and streaming](/plugins/voice-call/realtime-and-streaming) — full-duplex realtime voice, hangup detection, tool and consult policy, agent voice context, and Twilio Media Streams transcription.
+[Realtime and streaming](/plugins/voice-call/realtime-and-streaming): realtime voice models, call briefs, hangup detection, tool policy, and streaming transcription.
 
-- <a id="realtime-voice-conversations"></a>[Realtime voice conversations](/plugins/voice-call/realtime-and-streaming#realtime-voice-conversations)
-- <a id="hangup-detection"></a>[Hangup detection](/plugins/voice-call/realtime-and-streaming#hangup-detection)
-- <a id="tool-policy"></a>[Tool policy](/plugins/voice-call/realtime-and-streaming#tool-policy)
-- <a id="agent-voice-context"></a>[Agent voice context](/plugins/voice-call/realtime-and-streaming#agent-voice-context)
-- <a id="realtime-provider-examples"></a>[Realtime provider examples](/plugins/voice-call/realtime-and-streaming#realtime-provider-examples)
-- <a id="google-gemini-live"></a>[Google Gemini Live](/plugins/voice-call/realtime-and-streaming#google-gemini-live)
-- <a id="openai"></a>[OpenAI realtime example](/plugins/voice-call/realtime-and-streaming#openai)
-- <a id="streaming-transcription"></a>[Streaming transcription](/plugins/voice-call/realtime-and-streaming#streaming-transcription)
-- <a id="streaming-provider-examples"></a>[Streaming provider examples](/plugins/voice-call/realtime-and-streaming#streaming-provider-examples)
-- <a id="openai-2"></a>[OpenAI streaming example](/plugins/voice-call/realtime-and-streaming#openai-2)
-- <a id="xai"></a>[xAI](/plugins/voice-call/realtime-and-streaming#xai)
+<a id="tts-for-calls" />
+<a id="tts-examples" />
+<a id="core-tts-only" />
+<a id="override-to-elevenlabs-calls-only" />
+<a id="openai-model-override-deep-merge" />
+<a id="inbound-calls" />
+<a id="per-number-routing" />
+<a id="spoken-output-contract" />
+<a id="conversation-startup-behavior" />
+<a id="twilio-stream-disconnect-grace" />
+<a id="stale-call-reaper" />
 
 ### Voice call TTS and inbound calls
 
-[Voice call TTS and inbound calls](/plugins/voice-call/tts-and-inbound-calls) — telephony text-to-speech, inbound policy and per-number routing, the spoken output contract, conversation startup, and the stale call reaper.
+[TTS and inbound calls](/plugins/voice-call/tts-and-inbound-calls): call voices, inbound policy, per-number routing, and the stale call reaper.
 
-- <a id="tts-for-calls"></a>[TTS for calls](/plugins/voice-call/tts-and-inbound-calls#tts-for-calls)
-- <a id="tts-examples"></a>[TTS examples](/plugins/voice-call/tts-and-inbound-calls#tts-examples)
-- <a id="core-tts-only"></a>[Core TTS only](/plugins/voice-call/tts-and-inbound-calls#core-tts-only)
-- <a id="override-to-elevenlabs-calls-only"></a>[Override to ElevenLabs (calls only)](/plugins/voice-call/tts-and-inbound-calls#override-to-elevenlabs-calls-only)
-- <a id="openai-model-override-deep-merge"></a>[OpenAI model override (deep-merge)](/plugins/voice-call/tts-and-inbound-calls#openai-model-override-deep-merge)
-- <a id="inbound-calls"></a>[Inbound calls](/plugins/voice-call/tts-and-inbound-calls#inbound-calls)
-- <a id="per-number-routing"></a>[Per-number routing](/plugins/voice-call/tts-and-inbound-calls#per-number-routing)
-- <a id="spoken-output-contract"></a>[Spoken output contract](/plugins/voice-call/tts-and-inbound-calls#spoken-output-contract)
-- <a id="conversation-startup-behavior"></a>[Conversation startup behavior](/plugins/voice-call/tts-and-inbound-calls#conversation-startup-behavior)
-- <a id="twilio-stream-disconnect-grace"></a>[Twilio stream disconnect grace](/plugins/voice-call/tts-and-inbound-calls#twilio-stream-disconnect-grace)
-- <a id="stale-call-reaper"></a>[Stale call reaper](/plugins/voice-call/tts-and-inbound-calls#stale-call-reaper)
+<a id="webhook-security" />
+<a id="param-webhook-security-allowed-hosts" />
+<a id="param-webhook-security-trust-forwarding-headers" />
+<a id="param-webhook-security-trusted-proxy-ips" />
+<a id="cli" />
+<a id="agent-tool" />
+<a id="gateway-rpc" />
 
 ### Voice call security and interfaces
 
-[Voice call security and interfaces](/plugins/voice-call/security-and-interfaces) — webhook signature and forwarding-header security, plus the CLI, agent tool, and Gateway RPC surfaces.
+[Security and interfaces](/plugins/voice-call/security-and-interfaces): webhook security, the CLI, the agent tool, and Gateway RPC.
 
-- <a id="webhook-security"></a>[Webhook security](/plugins/voice-call/security-and-interfaces#webhook-security)
-- <a id="param-webhook-security-allowed-hosts"></a>[webhookSecurity.allowedHosts](/plugins/voice-call/security-and-interfaces#param-webhook-security-allowed-hosts)
-- <a id="param-webhook-security-trust-forwarding-headers"></a>[webhookSecurity.trustForwardingHeaders](/plugins/voice-call/security-and-interfaces#param-webhook-security-trust-forwarding-headers)
-- <a id="param-webhook-security-trusted-proxy-ips"></a>[webhookSecurity.trustedProxyIPs](/plugins/voice-call/security-and-interfaces#param-webhook-security-trusted-proxy-ips)
-- <a id="cli"></a>[CLI](/plugins/voice-call/security-and-interfaces#cli)
-- <a id="agent-tool"></a>[Agent tool](/plugins/voice-call/security-and-interfaces#agent-tool)
-- <a id="gateway-rpc"></a>[Gateway RPC](/plugins/voice-call/security-and-interfaces#gateway-rpc)
+<a id="troubleshooting" />
+<a id="call-placement-fails-to-save-its-initial-record" />
+<a id="setup-fails-webhook-exposure" />
+<a id="provider-credentials-fail" />
+<a id="calls-start-but-provider-webhooks-do-not-arrive" />
+<a id="signature-verification-fails" />
+<a id="google-meet-twilio-joins-fail" />
+<a id="realtime-call-has-no-speech" />
 
 ### Voice call troubleshooting
 
-[Voice call troubleshooting](/plugins/voice-call/troubleshooting) — fixes for setup, webhook exposure, credentials, signature verification, Google Meet dial-in, and silent realtime calls.
-
-- <a id="troubleshooting"></a>[Troubleshooting](/plugins/voice-call/troubleshooting#troubleshooting)
-- <a id="call-placement-fails-to-save-its-initial-record"></a>[Call placement fails to save its initial record](/plugins/voice-call/troubleshooting#call-placement-fails-to-save-its-initial-record)
-- <a id="setup-fails-webhook-exposure"></a>[Setup fails webhook exposure](/plugins/voice-call/troubleshooting#setup-fails-webhook-exposure)
-- <a id="provider-credentials-fail"></a>[Provider credentials fail](/plugins/voice-call/troubleshooting#provider-credentials-fail)
-- <a id="calls-start-but-provider-webhooks-do-not-arrive"></a>[Calls start but provider webhooks do not arrive](/plugins/voice-call/troubleshooting#calls-start-but-provider-webhooks-do-not-arrive)
-- <a id="signature-verification-fails"></a>[Signature verification fails](/plugins/voice-call/troubleshooting#signature-verification-fails)
-- <a id="google-meet-twilio-joins-fail"></a>[Google Meet Twilio joins fail](/plugins/voice-call/troubleshooting#google-meet-twilio-joins-fail)
-- <a id="realtime-call-has-no-speech"></a>[Realtime call has no speech](/plugins/voice-call/troubleshooting#realtime-call-has-no-speech)
+[Troubleshooting](/plugins/voice-call/troubleshooting): setup, webhook, credential, signature, Google Meet, and silent-call fixes.
 
 ## Related
 

@@ -104,7 +104,6 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
     let committed: LockedTranscriptCommitted | undefined;
     let collector = createSqliteWorkerTransferCollector("patch", (value) => {
       assert(isRecord(value) && value.kind === "session-transcript-locked");
-      // The real transfer owner decoded this worker operation's private receipt.
       committed = value as LockedTranscriptCommitted;
     });
     const backend = runWithSqliteWorkerStateContext(
@@ -162,7 +161,6 @@ it("refreshes a locked append snapshot without rereading its unchanged prefix", 
           input,
         }),
       );
-      // One full conflict check and one tail row.
       expect(sql.rowCounts.payload).toBe(before.length + 1);
       expect(committed?.snapshot).toEqual({
         kind: "current",

@@ -3,10 +3,7 @@ import type { DecisionBatch, DecisionBatchResult } from "openclaw/plugin-sdk/dec
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import manifest from "../openclaw.plugin.json" with { type: "json" };
 
-// The model id is the operator's Decision selection; catalog rows advertise ids. Retired ids
-// never reach the vendor, which silently reroutes them to another model.
 const RETIRED = new Set(manifest.modelCatalog.suppressions.map((rule) => rule.model));
-// Decisions API wire bounds (docs.subq.ai/endpoints/decisions-api, 2026-11-12).
 const MAX_QUESTIONS = 128;
 const MAX_CHOICE_OPTIONS = 255;
 const MAX_SCORE_LEVELS = 10;
@@ -49,7 +46,6 @@ function probability(value: unknown): number {
   return value;
 }
 
-/** Translate the documented wire contract; the host also validates the resulting Decision batch. */
 export function decodeSubQDecisionResult(
   payload: unknown,
   batch: DecisionBatch,

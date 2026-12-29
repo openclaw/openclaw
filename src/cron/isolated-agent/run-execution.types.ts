@@ -1,7 +1,7 @@
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import type { RunEntryThinkingInput } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
+import type { NormalizedUsage } from "../../agents/usage.js";
 import type { AgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
-import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
 import type { CronAgentExecutionPhaseUpdate } from "../types.js";
 import type { RunCronAgentTurnParams } from "./run-prepare-runtime.js";
@@ -9,7 +9,6 @@ import type { PreparedCronRunContext } from "./run-prepare.js";
 import type { CronRunContinuationSession } from "./run-session-state.js";
 import type { CronCompletedPromptRun, CronRunnerStartedInfo } from "./run.types.js";
 
-/** Inputs owned by one isolated cron execution. */
 export type CronRunExecutionParams = Pick<
   PreparedCronRunContext,
   | "cfgWithAgentDefaults"
@@ -38,6 +37,7 @@ export type CronRunExecutionParams = Pick<
   | "liveSelection"
   | "cronSession"
   | "commandBody"
+  | "workspaceNotice"
   | "inputProvenance"
   | "persistSessionEntry"
   | "preRunSessionPersisted"
@@ -57,13 +57,7 @@ export type CronRunExecutionParams = Pick<
     runId: string;
     operatorAuthority?: AdmittedRunOperatorAuthority;
     agentVerboseDefault: AgentDefaultsConfig["verboseDefault"];
-    immutableThinkLevel: ThinkLevel | undefined;
-    thinkingCatalog?: ModelCatalogEntry[];
-    loadThinkingCatalog: (
-      provider: string,
-      model: string,
-      agentRuntime: string,
-    ) => Promise<ModelCatalogEntry[]>;
+    thinking: RunEntryThinkingInput;
     persistRunContinuationSession?: CronRunContinuationSession["sync"];
     recordScheduledMemoryParent?: CronRunContinuationSession["recordScheduledMemoryParent"];
     abortSignal?: AbortSignal;
@@ -76,6 +70,9 @@ export type CronRunExecutionParams = Pick<
       info: Pick<CronAgentExecutionPhaseUpdate, "phase"> &
         Partial<Omit<CronAgentExecutionPhaseUpdate, "jobId" | "phase">>,
     ) => void;
+    onPromptFailure?: (denial: CronCompletedPromptRun["carriedExecDenial"]) => void;
     onPromptCompleted?: (runs: readonly CronCompletedPromptRun[]) => void;
+    beforeCandidate?: () => void;
+    onFailedCandidateUsage?: (usage: NormalizedUsage | undefined) => void;
     runStartedAt?: number;
   };

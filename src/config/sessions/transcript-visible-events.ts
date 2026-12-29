@@ -5,12 +5,10 @@ import {
 
 type VisibleTranscriptEventEntry<T> = {
   event: T;
-  /** Parent id after active-branch normalization; null when no visible parent exists. */
   parentId: string | null;
   seq: number;
 };
 
-/** Selects the active visible branch while preserving original transcript sequence numbers. */
 export function selectVisibleTranscriptEventEntries<T>(
   events: readonly T[],
 ): VisibleTranscriptEventEntry<T>[] {
@@ -28,7 +26,6 @@ export function selectVisibleTranscriptEventEntries<T>(
     : events.map((event, index) => ({ event, parentId: null, seq: index + 1 }));
 }
 
-/** Selects only events on the active visible transcript branch. */
 export function selectVisibleTranscriptEvents<T>(events: readonly T[]): T[] {
   return selectVisibleTranscriptEventEntries(events).map((entry) => entry.event);
 }

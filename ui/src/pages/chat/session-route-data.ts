@@ -13,7 +13,6 @@ export type ChatRouteData =
   | {
       kind: "session";
       sessionKey: string;
-      /** Ephemeral query handoff, not persisted in the route or session identity. */
       catalogProfileRelation?: SessionCatalogProfileRelation;
       creation?: Readonly<{ admitted: boolean }>;
       agentId?: string;

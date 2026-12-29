@@ -46,8 +46,6 @@ function hydrateAttemptCatalogTool(
 ) {
   const { attempt, clientTools } = input;
   const toolAbortSignal = clientTools.getToolAbortSignal?.() ?? input.runAbortSignal;
-  // Catalog entries own hooks; the adapter must carry the captured
-  // generation into them so approvals cannot outlive a permission change.
   const definition = toToolDefinitions(
     [tool],
     clientTools.catalogToolHookContext,

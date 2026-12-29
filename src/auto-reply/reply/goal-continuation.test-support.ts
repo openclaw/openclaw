@@ -1,21 +1,11 @@
 import { vi } from "vitest";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
-import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { reserveSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
-import {
-  bindGoalContinuationExecution,
-  finishGoalContinuationSettlement,
-  prepareGoalContinuationContext,
-  promoteGoalContinuationYield,
-  readGoalContinuationContext,
-  recordGoalContinuationSettlement,
-  withGoalContinuationSettlement,
-} from "./goal-continuation-return.js";
-import { createGoalContinuationReturn, type enqueueTurnSuccessor } from "./goal-continuation.js";
+import type { enqueueTurnSuccessor } from "./goal-continuation.js";
 import type { FollowupRun } from "./queue/types.js";
 
 export const identity = {
@@ -46,13 +36,21 @@ export function entry(): SessionEntry {
     },
   };
 }
-export function fixture() {
+export function fixture(storePath?: string) {
   const controller = new AbortController();
   const operation = createReplyOperation({
     sessionKey: "agent:main:goal",
     sessionId: identity.sessionId,
     resetTriggered: false,
     upstreamAbortSignal: controller.signal,
+    target: storePath
+      ? captureSessionTarget({
+          storeScope: storePath,
+          sessionKey: "agent:main:goal",
+          agentId: "main",
+          incarnation: identity.sessionId,
+        })
+      : undefined,
   });
   operations.add(operation);
   const base: FollowupRun = {
@@ -77,10 +75,9 @@ export function fixture() {
     base,
     goalActive: true,
     result: normal,
-    initialGoalId: identity.goalId,
     expectedSession: identity,
     sessionKey: "agent:main:goal",
-    storePath: "/fixture/sessions.json",
+    storePath: storePath ?? "/fixture/sessions.json",
     queueKey: "agent:main:goal",
     settings: { mode: "followup", debounceMs: 0 },
     sourceRunId: "run-1",
@@ -98,74 +95,4 @@ export function fixture() {
       }),
     });
   return { params, controller, operation, reserveInput };
-}
-export function retainedGoal(existingChild?: SubagentRunRecord) {
-  const f = fixture();
-  const child: SubagentRunRecord = existingChild ?? {
-    runId: "goal-child",
-    childSessionKey: "agent:main:subagent:goal-child",
-    childAgentId: "main",
-    requesterSessionKey: f.params.sessionKey,
-    requesterAgentId: "main",
-    requesterDisplayKey: f.params.sessionKey,
-    task: "Verify the first item",
-    cleanup: "keep",
-    createdAt: 1000,
-    execution: { status: "terminal", endedAt: 1100, outcome: { status: "ok" } },
-    completionRequesterSessionId: identity.sessionId,
-    completionRequesterLifecycleRevision: identity.lifecycleRevision,
-    requesterSettleWake: {
-      status: "dispatching",
-      attemptCount: 1,
-      requesterYieldBatch: true,
-      rearmGeneration: 1,
-      batchRunIds: ["goal-child"],
-    },
-  };
-  const publish = (
-    verifiedSettlement = true,
-    runId = "settle-run",
-    result = normal,
-    succeeded = true,
-    entries: SubagentRunRecord[] = [child],
-  ) =>
-    withGoalContinuationSettlement(
-      entries,
-      "settle-run",
-      () => true,
-      () => {
-        if (verifiedSettlement) {
-          prepareGoalContinuationContext({
-            runId,
-            sessionKey: f.params.sessionKey,
-            sessionEntry: entry(),
-          });
-        }
-        const context = readGoalContinuationContext({ runId, sessionKey: f.params.sessionKey });
-        recordGoalContinuationSettlement({
-          runId,
-          sessionKey: f.params.sessionKey,
-          result,
-          succeeded,
-        });
-        return context;
-      },
-    );
-  const retain = (beforeYield?: () => void) =>
-    createGoalContinuationReturn(f.params)(() => {
-      bindGoalContinuationExecution(f.params.sourceRunId, f.params.sessionKey);
-      beforeYield?.();
-      promoteGoalContinuationYield({
-        requesterTurnRunId: f.params.sourceRunId,
-        entries: [child],
-        rearmGeneration: child.requesterSettleWake?.rearmGeneration,
-      });
-    });
-  return {
-    ...f,
-    child,
-    retain,
-    publish,
-    finish: (delivered = true) => finishGoalContinuationSettlement([child], delivered),
-  };
 }

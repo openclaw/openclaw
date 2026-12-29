@@ -46,7 +46,7 @@ const skills = [
 ];
 
 suite.define(() => {
-  it("names skills with missing files on the shelf, rows, skill page and filter", () =>
+  it("shows missing-file warnings on rows, the skill page and filter, but not the shelf", () =>
     suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
         featureMethods: [...defaultControlUiFeatureMethods, "skills.update", "skills.install"],
@@ -77,7 +77,8 @@ suite.define(() => {
       await page.goto(suite.server.baseUrl + "skills");
       const shelf = page.locator(".skill-installed-shelf");
       await shelf.waitFor();
-      expect(await shelf.textContent()).toContain("2 with missing files");
+      expect(await shelf.locator("strong").textContent()).toMatch(/Installed skills \(5\)/i);
+      expect(await shelf.textContent()).not.toMatch(/missing files/i);
 
       await shelf.click();
       const row = page.locator("article.plugin-catalog-row", { hasText: "Diagram maker" });

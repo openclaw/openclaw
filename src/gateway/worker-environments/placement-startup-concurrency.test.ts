@@ -211,7 +211,6 @@ it.each(["ready", "caller revoked", "profile changed"] as const)(
           patch: { environmentId },
         });
         onTransition?.(placement);
-        // Hold the real inventory's admitted postimage until the setup owner commits it.
         inventory.fence(
           createWorkerEnvironmentCommitAdmission({
             ids: [environmentId],

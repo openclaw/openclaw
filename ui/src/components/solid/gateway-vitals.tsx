@@ -30,7 +30,6 @@ function formatMemory(bytes: number): string {
 }
 
 function formatDelay(value: number): string {
-  // A sub-millisecond reading is a real measurement, not a missing one.
   return formatDurationCompact(value) ?? "0ms";
 }
 
@@ -75,7 +74,6 @@ export function GatewayCpuVital(props: GatewayVitalsProps) {
         secondary: t("debug.overlay.hostShort", {
           value: formatCpuReading(breakdown?.hostUtilization),
         }),
-        // Missing attribution is not zero work. Keep the total outline but leave a gap in the stack.
         stack: parts.every((part): part is number => typeof part === "number") ? parts : undefined,
       };
     }),

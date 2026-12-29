@@ -13,8 +13,7 @@ export function getHeader(req: IncomingMessage, name: string): string | undefine
   return firstHeaderValue(req.headers[normalizeLowercaseStringOrEmpty(name)]);
 }
 
-export function getBearerToken(req: IncomingMessage): string | undefined {
-  // Callers pass the extracted token into the shared auth verifier for constant-time comparison.
+function getBearerToken(req: IncomingMessage): string | undefined {
   const raw = normalizeOptionalString(getHeader(req, "authorization")) ?? "";
   if (!normalizeLowercaseStringOrEmpty(raw).startsWith("bearer ")) {
     return undefined;
@@ -22,7 +21,6 @@ export function getBearerToken(req: IncomingMessage): string | undefined {
   return normalizeOptionalString(raw.slice(7));
 }
 
-/** Gateway-owned HTTP routes only; plugin/OAuth credentials keep their own parsers. */
 export function selectGatewayHttpAuthorization(req: IncomingMessage):
   | { ok: true; token: string | undefined; dedicated: boolean }
   | {
@@ -34,8 +32,6 @@ export function selectGatewayHttpAuthorization(req: IncomingMessage):
   if (raw === undefined) {
     return { ok: true, token: ordinary, dedicated: false };
   }
-  // A Gateway password is opaque and may contain spaces or commas. Reject
-  // repeated header fields rather than narrowing the existing credential syntax.
   let fields = 0;
   for (let index = 0; index < (req.rawHeaders?.length ?? 0); index += 2) {
     if (req.rawHeaders[index]?.toLowerCase() === GATEWAY_HTTP_AUTHORIZATION_HEADER.toLowerCase()) {
@@ -55,7 +51,6 @@ export function selectGatewayHttpAuthorization(req: IncomingMessage):
   return { ok: true, token, dedicated: true };
 }
 
-/** Split only outside quotes; entity-tags keep backslashes literal instead of escaping quotes. */
 export function splitHttpHeaderValue(
   value: string,
   delimiter: string,

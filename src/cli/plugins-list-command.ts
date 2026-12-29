@@ -1,6 +1,6 @@
-// `openclaw plugins list`: builds registry reports and defers terminal-only formatting modules.
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { isConfiguredPluginPathDiagnosticCode } from "../plugins/discovery-availability.js";
 import { defaultRuntime, writeRuntimeJson, type RuntimeEnv } from "../runtime.js";
 import { quietPluginJsonLogger } from "./plugins-json-logger.js";
 
@@ -15,13 +15,30 @@ export async function runPluginsListCommand(
   runtime: RuntimeEnv = defaultRuntime,
 ): Promise<void> {
   const { buildPluginRegistrySnapshotReport } = await import("../plugins/status-snapshot.js");
-  // The inventory projector owns plugin metadata validation from the installed index.
   const cfg = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
   const report = buildPluginRegistrySnapshotReport({
     config: cfg,
     ...(opts.json ? { logger: quietPluginJsonLogger } : {}),
   });
-  const list = opts.enabled ? report.plugins.filter((p) => p.enabled) : report.plugins;
+  const inventoryDiagnostics = [...report.diagnostics];
+  for (const [index, item] of inventoryDiagnostics.entries()) {
+    if (!isConfiguredPluginPathDiagnosticCode(item.code)) {
+      continue;
+    }
+    const { formatRecoveryCommand } = await import("./command-format.js");
+    const scopeHint = (text: string) =>
+      text.replace(/openclaw doctor --fix(?=`\.$)/, (command) => formatRecoveryCommand(command));
+    inventoryDiagnostics[index] = {
+      ...item,
+      message:
+        item.fixHint && !item.message.endsWith(item.fixHint)
+          ? item.message
+          : scopeHint(item.message),
+      ...(item.fixHint ? { fixHint: scopeHint(item.fixHint) } : {}),
+    };
+  }
+  const installed = report.plugins;
+  const list = opts.enabled ? installed.filter((p) => p.enabled) : installed;
 
   if (opts.json) {
     const payload = {
@@ -32,12 +49,10 @@ export async function runPluginsListCommand(
         diagnostics: report.registryDiagnostics,
       },
       plugins: list.map((plugin) => {
-        // Snapshot listing never imports plugin runtimes, so it cannot observe harness registrations.
-        // Omit the field instead of serializing the registry-compatible empty placeholder.
         const { agentHarnessIds: _agentHarnessIds, ...record } = plugin;
         return record;
       }),
-      diagnostics: report.diagnostics,
+      diagnostics: inventoryDiagnostics,
     };
     writeRuntimeJson(runtime, payload);
     return;
@@ -57,7 +72,7 @@ export async function runPluginsListCommand(
     import("./plugins-list-format.js"),
   ]);
 
-  const diagnostics = [...report.diagnostics, ...report.registryDiagnostics].filter(
+  const diagnostics = [...inventoryDiagnostics, ...report.registryDiagnostics].filter(
     (diagnostic) =>
       diagnostic.level !== "info" &&
       (diagnostic.level !== "error" ||
@@ -84,8 +99,10 @@ export async function runPluginsListCommand(
     return;
   }
 
-  const enabled = list.reduce((count, plugin) => count + (plugin.enabled ? 1 : 0), 0);
-  runtime.log(`${theme.heading("Plugins")} ${theme.muted(`(${enabled}/${list.length} enabled)`)}`);
+  const enabled = installed.reduce((count, plugin) => count + (plugin.enabled ? 1 : 0), 0);
+  runtime.log(
+    `${theme.heading("Plugins")} ${theme.muted(`(${enabled}/${installed.length} enabled)`)}`,
+  );
   runtime.log(theme.muted("Trust is provenance, not a code-safety guarantee."));
 
   if (!opts.verbose) {

@@ -22,8 +22,6 @@ import { ANCHOR_PREFIX, withDependencyCacheLock } from "../../scripts/pr-lib/cac
 import { copyTreeCloseOnExec } from "../helpers/close-on-exec-copy.js";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 
-// A policy launcher deliberately discovers its backend with bare Git. Bound
-// depth makes an adapter cycle a deterministic failure, never a process storm.
 export function delegatingGitFixture<TEnv extends NodeJS.ProcessEnv>(
   root: string,
   parentEnv: TEnv,
@@ -58,7 +56,6 @@ export function createIndependentPrFixtureEnv(
   parentEnv: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
   const env = { ...parentEnv };
-  // Independent fixtures own wrapper routing, Git selection, and supervisor bindings.
   for (const key of Object.keys(env)) {
     if (key === "GIT_EXEC" || key.startsWith("OPENCLAW_PR_")) {
       delete env[key];
@@ -68,8 +65,6 @@ export function createIndependentPrFixtureEnv(
 }
 
 export function copyPrWrapperSources(destination: string): string[] {
-  // Keep fixture sources and commits on the production inventory. Extracted
-  // execution tests catch missing dependencies without a second source list.
   const components = [
     "scripts/pr",
     "scripts/pr-lib",
@@ -88,8 +83,6 @@ export function copyPrWrapperSources(destination: string): string[] {
 }
 
 export function copyPrRoutingWrapperSources(destination: string): string[] {
-  // Routing, review artifacts, and supervision use tooling; app-import fixtures keep the full inventory.
-  // Keep the local-check component for the unanchored fixture's trust-drift assertions.
   const components = [
     "package.json",
     "scripts/lib/plain-gh.sh",
@@ -116,11 +109,8 @@ export function copyPrRoutingWrapperSources(destination: string): string[] {
 }
 
 export function linkPrWrapperDependencies(destination: string): void {
-  // Fixture initialization may repeat; stale-base squash merges have reintroduced
-  // duplicate initialization twice.
   const modulesDir = join(destination, "node_modules");
   mkdirSync(modulesDir, { recursive: true });
-  // Use installed third-party packages only, never workspace source or loader mocks.
   for (const dependency of [
     "@openclaw/fs-safe",
     "@openclaw/proc-safe",
@@ -189,7 +179,6 @@ export function anchoredStdio(
   return [stdin, "pipe", "pipe", ...Array<"ignore">(6).fill("ignore"), fd];
 }
 
-// Preserve the creator's directory descriptor through real child-process owner calls.
 export function runWithPrAnchor(
   anchor: string,
   args: string[],
@@ -208,8 +197,6 @@ export function runWithPrAnchor(
   }
 }
 
-// Fixture readiness and settlement come from the real producer/creator owners,
-// never handcrafted ledger rows. The child receives only its own directory FD.
 export function createSettledPrCacheEntry(
   cache: string,
   key: string,

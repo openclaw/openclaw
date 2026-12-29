@@ -17,7 +17,6 @@ const REALTIME_CONTROL_MAX_PENDING = 8;
 export type TalkRunCancelContext = Parameters<typeof createChatAbortOps>[0] &
   Pick<GatewayRequestContext, "getRuntimeConfig">;
 
-/** Cancels one exact Talk-owned run through the Gateway `client-run` Stop helper. */
 export function createTalkRunCancel(params: {
   context: TalkRunCancelContext;
   sessionTarget: PreparedTalkSessionTarget;
@@ -37,7 +36,6 @@ export function createTalkRunCancel(params: {
     if (!active) {
       return false;
     }
-    // Subagent cancellation stays off the Talk module graph until a cancel needs it.
     const { stopExactClientRun } = await import("../server-methods/chat-abort-exact-run.js");
     const stopped = await stopExactClientRun({
       ops: createChatAbortOps(params.context),
@@ -75,7 +73,6 @@ export function createTalkRealtimeRunControlOwner(params: {
       onError?: (error: unknown) => void | Promise<void>;
     } = {},
   ): boolean => {
-    // Capture the owner (including absence) before any FIFO/readiness wait.
     let execute: () => Promise<RealtimeVoiceAgentControlResult>;
     try {
       execute = params.prepare(args);
@@ -97,7 +94,6 @@ export function createTalkRealtimeRunControlOwner(params: {
           await options.onError(error);
           return;
         }
-        // Reply failures are transport failures, not another execution failure to answer twice.
         await options.onResult?.(result);
       },
       { sealOnOverflow: false },

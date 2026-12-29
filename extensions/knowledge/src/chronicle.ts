@@ -38,7 +38,6 @@ export type ChronicleSource = {
 };
 type Row = { row: ChronicleOutput["items"][number]; source?: LoadedRecord };
 
-/** Render a compact source-addressable temporal result without exposing raw frontmatter. */
 function item(
   record: LoadedRecord,
   field: TimeField,
@@ -60,7 +59,6 @@ function item(
   };
 }
 
-/** Lifecycle and replacement identities are filtered through the same authorized result set. */
 function reference(record: LoadedRecord, visible: Set<string>) {
   const { id, title, path, kind, type, revision, hash, lifecycle } = record;
   const replacement = record.metadata.superseded_by;
@@ -78,10 +76,8 @@ function reference(record: LoadedRecord, visible: Set<string>) {
   };
 }
 
-/** Validate a day/week query and compare timestamp calendar days in the requested zone. */
 function dayPredicate(input: DayInput): (value: string) => boolean {
   dateInterval(input.date);
-  // Construct even for an empty result, so invalid zones never masquerade as no matches.
   calendarDay(input.date, input.timezone);
   const weekday = new Date(input.date).getUTCDay();
   const first = input.week ? shiftDay(input.date, -(weekday + 6) % 7) : input.date;
@@ -92,7 +88,6 @@ function dayPredicate(input: DayInput): (value: string) => boolean {
   };
 }
 
-/** Query one authoritative scoped snapshot through its rebuildable SQLite date index. */
 function readChronicle(
   requested: TimelineInput,
   source?: ChronicleSource,
@@ -102,7 +97,6 @@ function readChronicle(
   assertSourceGrouping(requested);
   const predicate = onDay ? dayPredicate(onDay) : undefined;
   if (!source) {
-    // Preserve the unprovisioned cursor without opening or creating storage.
     timeBounds(requested);
     const snapshot = digest(
       JSON.stringify([
@@ -115,7 +109,6 @@ function readChronicle(
   }
   const { db, data, binding, withdrawn } = source;
   const records = eligible(data, withdrawn, requested.eligibility === "include_inactive");
-  // An entity filter naming a merged page asks about the page it was merged into.
   const merged = mergeRedirects(data.records).get(requested.entity ?? "");
   const input = {
     ...requested,
@@ -135,7 +128,6 @@ function readChronicle(
     }),
     { operationLabel: "knowledge.chronicle" },
   );
-  // A cursor belongs to both a source snapshot and a particular query.
   snapshot = digest(
     JSON.stringify([
       snapshot,
@@ -161,7 +153,6 @@ function readChronicle(
   const offset = result.offset,
     limit = input.limit ?? 20;
   result.total = matched.length;
-  // Admit each row together with its source summary and final continuation metadata.
   for (const build of matched.slice(offset, offset + limit)) {
     const { row, source: sourceRecord } = build();
     const sources = result.sources ? [...result.sources] : undefined;
@@ -190,7 +181,6 @@ function readChronicle(
   return result;
 }
 
-/** Dated records in index order; rows are built only for the requested window. */
 function recordRows(
   input: TimelineInput,
   field: TimeField,
@@ -199,8 +189,6 @@ function recordRows(
   visible: Set<string>,
   predicate?: (value: string) => boolean,
 ): Array<() => Row> {
-  // Group only explicit representations of the same source event with an identical date.
-  // Dated claims about other events remain separate even when sourced from that meeting.
   const candidates = ids
     .map((id) => byId.get(id)!)
     .filter((r) => r && (!input.kind || r.type === input.kind));
@@ -236,7 +224,6 @@ function recordRows(
     });
 }
 
-/** One row per dated source of the entity, filtered and ordered by the row's date. */
 function groupedRows(
   input: TimelineInput,
   ids: string[],
@@ -262,7 +249,6 @@ function groupedRows(
         sign * (a.row.record.id < b.row.record.id ? -1 : a.row.record.id > b.row.record.id ? 1 : 0),
     )
     .map(({ row }) => () => {
-      // A standalone claim keeps its source reference, as an ungrouped row does.
       const base = item(row.record, "occurred_at", visible, row.date, row.summary);
       const source =
         row.record.kind === "page"
@@ -270,7 +256,6 @@ function groupedRows(
           : base.sourcePage
             ? byId.get(base.sourcePage)
             : undefined;
-      // Resolve links in the record the summary came from, as a record read does.
       const links = row.author
         ? resolveLinks(row.author, targets.candidates, targets.canonical)
             .flatMap((link) =>
@@ -292,7 +277,6 @@ function groupedRows(
     });
 }
 
-/** Fence the query cursor and initialize the page, including for an unprovisioned store. */
 function chroniclePage(input: TimelineInput, snapshot: string, data?: Snapshot): ChronicleOutput {
   if (input.snapshot && input.snapshot !== snapshot) {
     throw new Error("Knowledge changed; restart temporal pagination without offset or snapshot.");

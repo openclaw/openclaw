@@ -26,6 +26,7 @@ object WearProtocol {
   // MessageClient has a 100 KiB ceiling. Keep headroom for transport metadata and
   // force transcript pagination instead of depending on an edge-sized message.
   const val MAX_MESSAGE_BYTES = 64 * 1024
+  const val MAX_MESSAGE_CHARS = 4_000
   const val MAX_REALTIME_AUDIO_FRAME_BYTES = 8 * 1024
   const val REALTIME_AUDIO_SAMPLE_RATE_HZ = 24_000
   const val REALTIME_AUDIO_FRAME_MILLIS = 20
@@ -64,6 +65,7 @@ enum class WearProxyCapability(
   val wireValue: String,
 ) {
   ReplyText(wireValue = "reply-text"),
+  ChatHistoryInputReceipt(wireValue = "chat-history-input-receipt"),
   AgentControls(wireValue = "agent-controls"),
   GatewayControls(wireValue = "gateway-controls"),
   ModelControls(wireValue = "model-controls"),
@@ -71,6 +73,7 @@ enum class WearProxyCapability(
   SessionScopedModelCatalog(wireValue = "session-scoped-model-catalog"),
   SessionSelectionLookup(wireValue = "session-selection-lookup"),
   ScopedSessionSelectionLookup(wireValue = "scoped-session-selection-lookup"),
+  NotificationSessionSelectionLookup(wireValue = "notification-session-selection-lookup"),
   SessionSearchPagination(wireValue = "session-search-pagination"),
   AgentPulse(wireValue = "agent-pulse"),
   AttemptScopedRealtimeAudio(wireValue = "attempt-scoped-realtime-audio"),

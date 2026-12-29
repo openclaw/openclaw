@@ -27,8 +27,6 @@ import {
   teardownPluginsE2e,
 } from "../../plugins/plugins.e2e.test-support.ts";
 
-// Exercise the application store, subscription and mounted transcript together.
-// The Gateway publishes the same event for every plugin install entry point.
 describeControlUiE2e("Chat plugin installation status", () => {
   beforeAll(setupPluginsE2e);
   afterAll(teardownPluginsE2e);
@@ -94,7 +92,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
       }
       expect(await cards.getByRole("button", { name: "Dismiss", exact: true }).count()).toBe(0);
       expect(await cards.getByRole("button", { name: "Install", exact: true }).count()).toBe(2);
-      // The official card installs where it is; the chat stays open.
       await gateway.deferNext("plugins.install");
       await cards.first().getByRole("button", { name: "Install", exact: true }).click();
       const install = await gateway.waitForRequest("plugins.install");
@@ -120,7 +117,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
       await gateway.emitGatewayEvent("plugins.changed", { generation: 1 });
       await expect.poll(() => cards.locator(".chat-clawhub-card__installed").count()).toBe(2);
       expect(await cards.locator(".chat-clawhub-card__install").count()).toBe(0);
-      expect(await cards.locator(".chat-clawhub-card__dismiss").count()).toBe(0);
       expect(await mounted!.evaluate((element) => element.isConnected)).toBe(true);
       expect(await gateway.getRequests("connect")).toHaveLength(connects);
       expect(await gateway.getRequests("gateway.restart.request")).toHaveLength(0);
@@ -241,7 +237,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
           expect(metrics.actionCenterOffset, `Action at ${width}px`).toBeLessThan(2);
           expect(metrics.padding).toBeLessThanOrEqual(16);
           expect(metrics.buttonPadding).toBeLessThanOrEqual(12);
-          // Browser geometry can round CSS dimensions a few millionths below their size.
           const buttonHeightRoundingTolerancePx = 0.01;
           expect(metrics.buttonHeight).toBeGreaterThanOrEqual(32 - buttonHeightRoundingTolerancePx);
           expect(metrics.buttonHeight).toBeLessThanOrEqual(34 + buttonHeightRoundingTolerancePx);
@@ -251,8 +246,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
           expect(metrics.overflow).toBe(false);
         }
       }
-      // A translated primary action can exceed the remaining room in a narrow chat.
-      // Keyboard users must still be able to reach the whole action without scrolling the page.
       const narrowCard = cards.first();
       const primary = narrowCard.getByRole("button", { name: "Install", exact: true });
       await primary.evaluate((button) => {
@@ -297,7 +290,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
         action: "Sign in",
       },
       {
-        // Saved, possibly abandoned authorization: nothing is waiting until Sign in starts it.
         id: "pending-sign-in",
         installed: true,
         auth: "pending-authorization",
@@ -323,7 +315,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
         id: "unavailable",
         installed: false,
         unavailable: true,
-        status: "Unavailable",
+        status: "Not available to install",
         action: "Details",
       },
       {
@@ -401,7 +393,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
           await writeFile(artifactDir + "/" + state.id + "-card.png", frame.elements[0]!.png);
         }
         if (state.id === "available") {
-          // A held status refresh is a real read, not a fabricated installation state.
           await gateway.setMethodDelay("plugins.catalog.get", "forever");
           await gateway.setMethodResponse("plugins.uiDescriptors", {
             ...enabledWorkboardCapabilities(),
@@ -463,7 +454,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
             await writeFile(artifactDir + "/mobile.png", frame.png);
           }
         }
-        // Details and the title both retain the canonical plugin-page navigation.
         await surface.getByRole("button", { name: "Details", exact: true }).click();
         await page.waitForURL("**/plugins/ch_calendar");
         expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
@@ -490,7 +480,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
       scopes?: string[];
       hold?: string;
     }[] = [
-      // The lazy card body is still downloading: only the recommendation itself is known.
       { id: "loading", hold: "chunk", status: "Loading…", actions: [] },
       {
         id: "checking",
@@ -499,7 +488,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
         actions: ["Details"],
       },
       { id: "ready", status: "Ready to install", actions: ["Details", "Install"] },
-      // Installs run one at a time, so each card is measured while its own request is open.
       { id: "failed", status: "Installation failed", actions: ["Details", "Retry"] },
       { id: "installed", installed: true, status: "Installed", actions: ["Details", "Manage"] },
       {
@@ -640,7 +628,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
           for (const index of indexes) {
             const plugin = plugins[index]!;
             const metrics = await cards.nth(index).evaluate((element) => {
-              // Wrapped text reports one rectangle per line.
               const lines = (target: Element) => {
                 const tops = new Set<number>();
                 const range = document.createRange();
@@ -714,12 +701,10 @@ describeControlUiE2e("Chat plugin installation status", () => {
               }
               check(line.lines === 1, `${label} spans ${line.lines} lines`);
               check(line.ellipsis, `${label} would not end in an ellipsis`);
-              // On a desktop only a name longer than the references gives way.
               if (width >= 1280 && (label !== "name" || plugin.name !== overlong)) {
                 check(!line.truncated, `${label} is truncated`);
               }
             }
-            // Assistive technology and hover keep the whole name of a clipped line.
             check(metrics.name.text === plugin.name, `name reads "${metrics.name.text}"`);
             check(metrics.name.title === plugin.name, `name title is "${metrics.name.title}"`);
             check(
@@ -737,7 +722,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
               check(action.lines <= 1, `${action.label} spans ${action.lines} lines`);
               check(!action.clipped, `${action.label} is clipped`);
             }
-            // The narrowest chats scroll the row to reach the widest pair of actions.
             if (width >= mobileViewport.width) {
               check(!metrics.overflow, "card scrolls sideways");
               check(
@@ -745,8 +729,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
                 "an action leaves the card",
               );
             }
-            // Moving between states never resizes the card. Below desktop width, the two
-            // authorization actions take a row of their own.
             const first = sizes.get(width) ?? metrics;
             sizes.set(width, first);
             check(metrics.width === first.width, `card is ${metrics.width}px wide`);
@@ -764,7 +746,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
                 [cards.first().locator(".chat-clawhub-card__status")],
                 { animations: "disabled", elements: await cards.all(), scrollTo: cards.nth(1) },
               );
-              // One card installs at a time, so that state has a frame per card.
               const stage = indexes.length === 1 ? `${id}-${plugins[indexes[0]!]!.slug}` : id;
               const name = `${artifacts}/${stage}-${width}-${colorScheme}`;
               await writeFile(name + ".png", frame.png);
@@ -893,6 +874,8 @@ describeControlUiE2e("Chat plugin installation status", () => {
           stage: "download",
           status: "started",
         });
+        const status = surface.locator(".chat-clawhub-card__status");
+        await expect.poll(() => status.textContent()).toBe("Downloading plugin…");
         if (!attempt) {
           await capture("installing");
           await gateway.rejectDeferred("plugins.install", {
@@ -909,6 +892,20 @@ describeControlUiE2e("Chat plugin installation status", () => {
           );
           await capture("install-failed");
         } else {
+          await gateway.emitGatewayEvent("plugins.install.progress", {
+            requestId: request.id,
+            activityId: "download",
+            stage: "download",
+            status: "completed",
+          });
+          await expect.poll(() => status.textContent()).toBe("Plugin downloaded");
+          await gateway.emitGatewayEvent("plugins.install.progress", {
+            requestId: request.id,
+            activityId: "runtime",
+            stage: "runtime",
+            status: "started",
+          });
+          await expect.poll(() => status.textContent()).toBe("Applying plugin…");
           const installed = { ...calendarPlugin, catalogId: card.id };
           await gateway.setMethodResponse("plugins.list", inventory([installed]));
           await gateway.setMethodResponse("plugins.catalog.get", {
@@ -932,6 +929,13 @@ describeControlUiE2e("Chat plugin installation status", () => {
           await surface.getByRole("button", { name: "Manage", exact: true }).waitFor();
           expect(await surface.locator(".chat-clawhub-card__status").textContent()).toBe(
             "Installed",
+          );
+          const textColor = await status
+            .locator(".text-ellipsis")
+            .evaluate((el) => getComputedStyle(el).color);
+          expect(textColor).toBe(await status.evaluate((el) => getComputedStyle(el).color));
+          expect(await status.locator("svg").evaluate((el) => getComputedStyle(el).color)).not.toBe(
+            textColor,
           );
           await capture("install-recovered");
         }
@@ -1008,7 +1012,6 @@ describeControlUiE2e("Chat plugin installation status", () => {
               },
             },
           },
-          // The saved state a Gateway reports once it has contacted the server but nobody signed in.
           "plugins.inspect": inspection("pending-authorization"),
           "wizard.cancel": { status: "cancelled" },
           "wizard.status": { status: "cancelled" },
@@ -1124,7 +1127,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
           await surface.getByRole("button", { name: "Retry", exact: true }).waitFor();
           await expect
             .poll(() => surface.locator(".chat-clawhub-card__status").textContent())
-            .toBe("Connection expired");
+            .toBe("Sign-in session ended");
           await capture("connection-expired");
         } else {
           await page.evaluate(

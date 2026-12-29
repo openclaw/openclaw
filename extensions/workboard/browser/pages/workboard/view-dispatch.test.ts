@@ -9,7 +9,7 @@ import { waitForFast } from "../../test/wait-for.ts";
 import { dispatchSummaryMessage } from "./view-helpers.tsx";
 import { createWorkboardView, requireButton } from "./view.test-support.ts";
 
-it("reports readiness updates and pending planning, preserves failure counts, and redacts the first cause", async () => {
+it("reports mixed dispatch counts and redacts the first card problem", async () => {
   const card = createWorkboardCard({ status: "triage", title: "Plan release rollout" });
   const first = createWorkboardCard({
     id: "first",
@@ -22,7 +22,16 @@ it("reports readiness updates and pending planning, preserves failure counts, an
   const client = createWorkboardTestClient((method) => {
     if (method === "workboard.cards.dispatch") {
       return {
-        started: [],
+        started: recovered
+          ? []
+          : [
+              {
+                cardId: "started",
+                title: "Prepare checklist",
+                runId: "fixture-run",
+                sessionKey: "agent:demo:subagent:fixture",
+              },
+            ],
         promoted: recovered ? [] : [first],
         blocked: [],
         reclaimed: [],
@@ -57,9 +66,10 @@ it("reports readiness updates and pending planning, preserves failure counts, an
   requireButton(container, "Start agents").click();
   await waitForFast(() => expect(dispatchSummaryMessage(state)).toContain("Failed to start: 2."));
   const text = dispatchSummaryMessage(state);
+  expect.soft(text).toContain("Started 1.");
   expect.soft(text).toContain("Readiness updated: 1");
   expect.soft(text).toContain("marked for planning: 1");
-  expect.soft(text).toContain("First start failure: Review release: Refused [redacted]");
+  expect.soft(text).toContain("First problem starting a card: Review release: Refused [redacted]");
   expect(text).not.toContain("fixture-secret");
   expect(text).not.toContain("Second failure");
   recovered = true;

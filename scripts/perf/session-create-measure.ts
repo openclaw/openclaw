@@ -1,14 +1,3 @@
-// Focused sessions.create RPC/phase measurement against an already-built, isolated Gateway.
-// node --import ./scripts/tsx.mjs scripts/perf/session-create-measure.ts \
-//   --output .local/create-base --revision <sha> --samples 25
-// Repeat with a fresh output directory after building the candidate. Both arms use
-// 10,800 synthetic sessions and 40 enabled bundled plugins. --allocations is a
-// separate diagnostic pass: do not use its timing/GC numbers as performance gates.
-// Reports p50/p95 with counts; p95 below 200 samples is context, not a tail gate.
-// --state-dir can consume a fresh offline team-shape fixture prepared during a build.
-// CPU distinguishes main OS-thread from whole-process usage across create/readback
-// cycles (and completed initial turns). Git launch counts cover each create interval,
-// including any unrelated background work; they are not causal attribution.
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -21,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import { createOpenAiResponsesTextEvents } from "../../test/helpers/openai-responses-sse.js";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
 import { readBody, writeSse } from "../e2e/lib/mock-openai-http.mjs";
 import { stopChild } from "../lib/gateway-bench-child.ts";
@@ -37,6 +27,7 @@ import {
   summarizeNumbers,
 } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import {
   generateTeamShapeStressFixture,
@@ -81,10 +72,7 @@ const invocationId = randomUUID();
 async function freePort(excluded?: number) {
   for (let attempt = 0; attempt < 100; attempt++) {
     const probe = createPortProbe();
-    await new Promise<void>((resolve, reject) => {
-      probe.once("error", reject);
-      probe.listen(0, "127.0.0.1", resolve);
-    });
+    await listenOnLoopback(probe);
     const address = probe.address();
     await new Promise<void>((resolve) => {
       probe.close(() => resolve());
@@ -118,44 +106,15 @@ const mock = createServer((req, res) => {
     mockRequests++;
     await delay(150);
     const text = "Synthetic session-create measurement complete.";
-    const item = {
-      type: "message",
-      id: `msg_${mockRequests}`,
-      role: "assistant",
-      status: "completed",
-      content: [{ type: "output_text", text, annotations: [] }],
-    };
-    writeSse(res, [
-      {
-        type: "response.output_item.added",
-        output_index: 0,
-        item: { ...item, status: "in_progress", content: [] },
-      },
-      {
-        type: "response.output_text.delta",
-        item_id: item.id,
-        output_index: 0,
-        content_index: 0,
-        delta: text,
-      },
-      {
-        type: "response.output_text.done",
-        item_id: item.id,
-        output_index: 0,
-        content_index: 0,
+    writeSse(
+      res,
+      createOpenAiResponsesTextEvents({
         text,
-      },
-      { type: "response.output_item.done", output_index: 0, item },
-      {
-        type: "response.completed",
-        response: {
-          id: `resp_${mockRequests}`,
-          status: "completed",
-          output: [item],
-          usage: { input_tokens: 11, output_tokens: 8, total_tokens: 19 },
-        },
-      },
-    ]);
+        messageId: `msg_${mockRequests}`,
+        responseId: `resp_${mockRequests}`,
+        usage: { input_tokens: 11, output_tokens: 8, total_tokens: 19 },
+      }),
+    );
   })().catch((error: unknown) => {
     res.writeHead(500);
     res.end(String(error));

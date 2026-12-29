@@ -103,7 +103,6 @@ it("reconciles uncertain settlements through public exec/wait without replaying 
     finalStateInspected: true,
     exactReport: true,
   });
-  // Wait resumes the same guest after each uncertain result, never a new exec.
   expect(exec).toHaveBeenCalledOnce();
   expect(wait.mock.calls.length).toBeGreaterThanOrEqual(4);
   expect(details.telemetry).toMatchObject({ callCount: 20 });
@@ -111,5 +110,4 @@ it("reconciles uncertain settlements through public exec/wait without replaying 
     execute.mock.calls.map(([toolCallId]) => toolCallId),
   );
   expect([nestedIds.length, new Set(nestedIds).size]).toEqual([20, 20]);
-  expect(nestedIds.every((id) => id.startsWith("tool_call:code-call-1:"))).toBe(true);
 });

@@ -74,7 +74,6 @@ it("retires each launch context after its last directory and retries a failed cl
   sessions[0]!.close.mockRejectedValueOnce(failure);
   await expect(sibling.retire()).rejects.toBe(failure);
   await sibling.retire();
-  // A close retry must not replay native directory retirement.
   expect(sessions[0]!.run).toHaveBeenCalledTimes(4);
   expect(sessions[0]!.close).toHaveBeenCalledTimes(2);
   await runtime.close();

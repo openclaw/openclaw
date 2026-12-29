@@ -51,7 +51,6 @@ function coordinatorEndedHeartbeat(result: SpawnResult, leaseId: string): boolea
       response !== null &&
       "error" in response &&
       typeof response.error === "string" &&
-      // Cleanup has already claimed the lease; heartbeat cannot cancel it.
       ["lease_ended", "lease_expired", "cleanup_in_progress"].includes(response.error)
     );
   } catch {
@@ -94,7 +93,6 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
     }
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
-      // Join physical command cleanup before retrying, without giving the next timer a closed scope.
       entry.pending = withCommandProcessScope(() => heartbeat(entry)).then((retry) => {
         if (retry === "ended") {
           if (isCurrent(entry)) {
@@ -133,7 +131,6 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
           entry.provider,
           "--id",
           entry.id,
-          // Sandbox heartbeat refreshes activity without replacing provider-owned idle policy.
           ...(entry.provider === "azure-sandbox" ? [] : ["--idle-timeout", entry.idleTimeout]),
           "--json",
         ],
@@ -206,8 +203,6 @@ export function createCrabboxHeartbeatManager(dependencies: { warn: (message: st
     }
     entry.controller.abort();
     clearTimeout(entry.timer);
-    // Keep the closed owner visible until its child settles: later stop/dispose
-    // must join it, and same-lease inspection must not start another heartbeat.
     try {
       await entry.pending;
     } finally {

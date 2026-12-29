@@ -14,13 +14,10 @@ import {
 } from "./manager-index.test-support.js";
 import { memoryPublicationFaultEntrypoint } from "./manager-publication-fault-entrypoint.test-support.js";
 
-const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./index.js");
+const memoryIndex = await import("./index.js");
 
 describe("memory rebuild cache reuse", () => {
-  const fixture = createManagerIndexFixture({
-    getMemorySearchManager,
-    closeAllMemorySearchManagers,
-  });
+  const fixture = createManagerIndexFixture(memoryIndex);
   afterEach(() => vi.restoreAllMocks());
 
   it.each([
@@ -48,7 +45,6 @@ describe("memory rebuild cache reuse", () => {
           .all();
       const before = read();
       expect(before.length).toBeGreaterThan(5);
-      // Model a cache miss without deleting the canonical published vectors.
       writer.exec("DELETE FROM memory_embedding_cache");
       fixture.provider.embeddedBatchTexts.length = 0;
       await fs.writeFile(file, "Beta newly inserted header.\n" + original);
@@ -68,7 +64,6 @@ describe("memory rebuild cache reuse", () => {
           writer.exec("DROP TRIGGER fail_edit_publication");
         }
       }
-      // Retry keeps the failed run's new vector; only the initial cache miss embeds it.
       await manager.sync({ reason: "watch" });
       const after = read();
       const unchanged = after.filter((row) => before.some((old) => old.hash === row.hash));
@@ -123,7 +118,6 @@ describe("memory rebuild cache reuse", () => {
       }
       await manager.sync({ reason: "cli", force: true });
       const writer = memoryIndexFixtureWriter(manager);
-      // The rebuild retired its own published duplicates; restore rows an older build kept.
       writer.exec(`INSERT INTO memory_embedding_cache
           (provider, model, provider_key, hash, embedding, dims, updated_at)
         SELECT json_extract(meta.value, '$.provider'), chunk.model,
@@ -163,7 +157,6 @@ describe("memory rebuild cache reuse", () => {
       expect(writer.prepare("SELECT count(*) AS n FROM memory_index_chunks").get()).toEqual({
         n: 12,
       });
-      // A published rebuild retires the rows it now serves; only superseded rows remain.
       expect(writer.prepare("SELECT count(*) AS n FROM memory_embedding_cache").get()).toEqual({
         n: failPublication ? 12 : 4,
       });
@@ -191,7 +184,6 @@ describe("memory rebuild cache reuse", () => {
     const databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
     const open = sqliteRuntime.openOpenClawAgentSqliteWorkerStoreV2;
     const interceptedPaths: Array<string | undefined> = [];
-    // Install before manager startup can retain its canonical publication client.
     vi.spyOn(sqliteRuntime, "openOpenClawAgentSqliteWorkerStoreV2").mockImplementation(
       async (...args) => {
         const [options, source, worker] = args;
@@ -230,11 +222,8 @@ describe("memory rebuild cache reuse", () => {
     for (let i = 0; i < files; i += 1) {
       await fs.writeFile(path.join(fixture.paths.memory, `${i}.md`), `unique cache content ${i}`);
     }
-    // Full rebuilds may use twice the cap; every commit must stay within its
-    // budget, and completion restores the normal cap.
     harness.dirty = true;
     if (mode === "full") {
-      // Keep this rebuild's rows so the cap, not duplicate retirement, settles them.
       vi.spyOn(MemoryIndexDatabase.prototype, "retireEmbeddingCache").mockResolvedValue(null);
     }
     await memoryManager.sync({ reason: "cli", force: mode === "full" });

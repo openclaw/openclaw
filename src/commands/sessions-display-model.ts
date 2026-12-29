@@ -12,14 +12,13 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
-/** Resolves provider/model display metadata for a session row. */
 export function resolveSessionDisplayModelRef(
   cfg: OpenClawConfig,
   row: Pick<SessionEntry, "model" | "modelProvider" | "modelOverride" | "providerOverride"> & {
     key: string;
   },
-  classifyCliProvider: CliProviderClassifier = (provider) => isCliProvider(provider, cfg),
-  ownerAgentId?: string,
+  classifier: CliProviderClassifier | undefined,
+  ownerAgentId: string | undefined,
 ): ModelRef | undefined {
   const agentId =
     ownerAgentId ?? (row.key.startsWith("agent:") ? row.key.split(":")[1] : undefined);
@@ -48,6 +47,7 @@ export function resolveSessionDisplayModelRef(
   if (normalizedOverride.modelOverride) {
     return persistedRef;
   }
+  const classifyCliProvider = classifier ?? ((provider: string) => isCliProvider(provider, cfg));
   if (!classifyCliProvider(persistedRef.provider)) {
     return persistedRef;
   }
@@ -56,8 +56,6 @@ export function resolveSessionDisplayModelRef(
     allowPluginNormalization: false,
   });
   if (persistedRef.model.includes("/") && parsed) {
-    // CLI runtimes can store the real provider/model inside the model field;
-    // prefer that embedded provider when it is not another CLI runtime alias.
     if (!classifyCliProvider(parsed.provider)) {
       return parsed;
     }
@@ -70,8 +68,6 @@ export function resolveSessionDisplayModelRef(
   if (inferredProvider && !classifyCliProvider(inferredProvider)) {
     return { provider: inferredProvider, model: persistedRef.model };
   }
-  // If the CLI runtime model cannot be mapped to a concrete provider, fall
-  // back to the configured default provider so rows stay comparable.
   if (parsed && !classifyCliProvider(parsed.provider)) {
     return parsed;
   }

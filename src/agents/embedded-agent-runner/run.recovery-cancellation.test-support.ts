@@ -66,7 +66,6 @@ function mockAccountingAttempt(
     try {
       for (const event of events) {
         if (event === "compaction") {
-          // Private accounting commits; the public event only projects completion.
           attempt.onContextAccountingEvent?.({
             kind: "compaction",
             tokensAfter: options.tokensAfter,
@@ -95,7 +94,6 @@ function mockAccountingAttempt(
         compactionCount: harness.subscription.getCompactionCount(),
         compactionTokensAfter: options.tokensAfter,
       };
-      // Chronology cases deliberately retain the pre-compaction terminal assistant.
       return makeAttemptResult({
         sessionIdUsed: attempt.sessionId,
         ...(chronology ? { lastAssistant: assistant, ...compaction } : {}),
@@ -369,8 +367,6 @@ describe("recovery cancellation through the public run owner", () => {
         contextUsage: { state: "available", promptTokens: 13_357, totalTokens: 13_375 },
       };
       mockedBuildEmbeddedRunPayloads.mockReturnValue([{ text: "Done." }]);
-      // Native attempts return usage without the built-in subscription's private events.
-      // Keep admission, writer claim, settlement, and final persistence real.
       mockedRunEmbeddedAttempt.mockResolvedValueOnce(
         makeAttemptResult({
           sessionIdUsed: sessionId,

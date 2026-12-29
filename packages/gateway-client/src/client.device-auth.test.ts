@@ -136,7 +136,6 @@ afterEach(async () => {
   for (const client of clients.splice(0)) {
     await client.stopAndWait();
   }
-  // Restore timer spies before uninstalling the fake clock.
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -366,6 +365,42 @@ describe("GatewayClient host token storage", () => {
     expect(onHelloOk).not.toHaveBeenCalled();
   });
 
+  it("updates a persistence-only token without signing in with it", async () => {
+    const { cache, gate, host } = tokenStorage({ ...storedToken, persistenceOnly: true });
+    gate.resolve();
+    const { socket, onHelloOk } = connect(host, { token: "synthetic-shared-token" });
+    const sent = socket.send.mock.calls[0];
+    assert(sent);
+    expect(JSON.parse(sent[0]).params.auth).toEqual({ token: "synthetic-shared-token" });
+    socket.respond({
+      ...hello,
+      auth: {
+        method: "token",
+        deviceToken: storedToken.token,
+        role: "operator",
+        scopes: ["operator.admin"],
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cache.value).toEqual({
+      token: storedToken.token,
+      scopes: ["operator.read", "operator.admin"],
+    });
+    expect(onHelloOk).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a token the host replaced in place before hello", async () => {
+    const record: DeviceAuthTokenRecord = { ...storedToken, persistenceOnly: true };
+    const { cache, gate, host } = tokenStorage(record);
+    gate.resolve();
+    const { socket } = connect(host, { token: "synthetic-shared-token" });
+    record.token = "synthetic-newer-token";
+    socket.respond({ ...hello, auth: { ...hello.auth, deviceToken: storedToken.token } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.storeDeviceAuthToken).toHaveBeenCalledOnce();
+    expect(cache.value?.token).toBe("synthetic-newer-token");
+  });
+
   it("keeps a newer token after observing an empty cache", async () => {
     const { cache, host } = tokenStorage(null);
     const newer = { token: "synthetic-newer-token", scopes: ["operator.read"] };
@@ -465,6 +500,23 @@ describe("GatewayClient host token storage", () => {
           expect(onConnectError).toHaveBeenCalledExactlyOnceWith(failure);
         }
       }
+    },
+  );
+
+  it.each(["AUTH_DEVICE_TOKEN_STALE", "AUTH_DEVICE_TOKEN_LEGACY"])(
+    "clears the rejected stored token and pauses reconnect for %s",
+    async (code) => {
+      const { cache, host } = tokenStorage();
+      const { socket, onReconnectPaused } = connect(host);
+      socket.respond(undefined, {
+        code: "INVALID_REQUEST",
+        message: "Pair this browser again.",
+        details: { code },
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(cache.value).toBeNull();
+      expect(onReconnectPaused).toHaveBeenCalledWith(expect.objectContaining({ detailCode: code }));
+      expect(MockWebSocket.instances).toHaveLength(1);
     },
   );
 

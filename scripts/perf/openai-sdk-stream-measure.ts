@@ -1,23 +1,3 @@
-/**
- * Real OpenAI transport + SDK against synthetic loopback SSE (300 deltas/turn).
- * node --import ./scripts/tsx.mjs scripts/perf/openai-sdk-stream-measure.ts
- *   --api completions --turns 20 --mode allocation --output .local/openai-stream.json
- * Run timing and allocation separately, alternating already-prepared base/candidate
- * checkouts. --owner accepts an alternate completions transport module in the same
- * source tree. Allocation profiles retain dependency frames; no provider credentials.
- * Requests and events are hashed outside measurement (only timestamps normalized).
- * Add --api responses --text-only for 200 reasoning/text deltas without a tool call.
- * Use --chunks 1200 --first-event-timeout-ms 30000 --diagnostics for an observed
- * Responses stream with thousands of deltas and the first-event deadline enabled.
- * For network-free replay, pass --api responses --fixture <recorded.sse>.
- * Each run records its synthetic wire fixture at <output>.sse for later replay.
- * The recording must match this script's fixture and the selected --text-only mode;
- * replay splits its bytes into 1 KiB chunks before starting measurement.
- * For outbound counters, compare --managed --stall-monitor --concurrency 12
- * with and without --outbound-http-metrics, using --sse-padding-bytes 850.
- * Use --history-turns 100 for long prompts and --native-fixture with --fixture
- * to measure the native Responses route against an in-process mock fetch.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -238,7 +218,6 @@ const server = createServer((req, res) => {
     void (async () => {
       for (const [i, frame] of frames.entries()) {
         res.write(frame);
-        // Keep wire chunks realistic instead of handing the SDK one prebuilt body.
         if ((i + 1) % wireBatchSize === 0) {
           await setImmediate();
         }
@@ -284,7 +263,6 @@ if (values.managed) {
   const { configureAiTransportBaseHost } = await import("../../src/llm/ai-transport-host.js");
   configureAiTransportBaseHost();
 }
-// Explicit loopback port range; fixture replay never opens a socket.
 if (!replay) {
   for (let port = 41000; ; port++) {
     try {

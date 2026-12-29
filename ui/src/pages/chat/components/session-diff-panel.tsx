@@ -10,7 +10,6 @@ import {
 } from "solid-js";
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { nativeGatewaysCapability } from "../../../app/native-gateways.runtime.ts";
-import { Icon } from "../../../components/solid/icon.tsx";
 import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import "../../../styles/chat/session-diff-mobile.css";
 import "../../../styles/session-panel-rail.css";
@@ -70,7 +69,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
       equals: (before, after) => before.desktop === after.desktop && before.active === after.active,
     },
   );
-  // Desktop entry resets disclosure; native activity and data refreshes retain local choices.
   const [collapsedFiles, setCollapsedFiles] = createStore<Record<string, true>>(
     (draft: Record<string, true>) => {
       const entry = collapseEntry();
@@ -82,17 +80,14 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     },
     Object.create(null),
   );
-  // Prefix Git paths because Solid reserves prototype-related object keys.
   const isCollapsed = (path: string) => collapsedFiles[`file:${path}`] === true;
   const [menu, setMenu] = createSignal<SessionDiffMenuData | null>(null);
-  // Local scope choices survive until a new request from this owner arrives.
   const [scope, setScope] = createSignal<SessionDiffScope>((previous) => {
     const request = props.scopeRequest;
     return request?.owner === props.owner ? request.scope : (previous ?? { scope: "all" });
   });
   const [split, setSplit] = createSignal(preferences.split);
   const [wrap, setWrap] = createSignal(preferences.wrap);
-  // The approved mobile cards start wrapped; desktop keeps its saved preference.
   const [mobileWrap, setMobileWrap] = createSignal(true);
   const [mode, setMode] = createSignal<SessionDiffMode>(preferences.mode ?? "auto");
   const [wordDiffs, setWordDiffs] = createSignal(preferences.wordDiffs !== false);
@@ -109,7 +104,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   const effectiveSplit = () =>
     desktop() ? mode() === "split" || (mode() === "auto" && wide()) : split();
   function savePreferences(next: Partial<typeof preferences>) {
-    // Solid batches signal writes; persist the computed change before getters update.
     saveSessionDiffPreferences({
       split: split(),
       wrap: wrap(),
@@ -201,7 +195,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   let disposed = false;
   const nativeGateways = nativeGatewaysCapability();
   onSettled(() => {
-    // Dismiss the menu at native-owner replacement before another menu action can run.
     const unsubscribe = nativeGateways?.subscribe(() => setMenu(null));
     return () => {
       disposed = true;
@@ -236,7 +229,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
       return;
     }
     if (initialRequest.deferred) {
-      // Activation needs a fresh receipt so its result and errors remain observable.
       setReload({ target });
       return;
     }
@@ -260,7 +252,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
           : [];
       const views = result.files.map((file) => ({
         file,
-        // Retain source/presentation identity, never an old metadata snapshot.
         source: reusable.find(
           (view) =>
             view.file.path === file.path &&
@@ -308,8 +299,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
     setCollapsedFiles((paths) => {
       delete paths[`file:${path}`];
     });
-    // Scrolling needs the expanded file's committed height, and menu return-focus
-    // must settle before focus moves to the selected file.
     onSettled(() => {
       fileElements.get(path)?.scrollIntoView({ block: "start" });
       fileToggles.get(path)?.()?.focus({ preventScroll: true });
@@ -505,8 +494,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
         return;
       }
       const freshFile = freshResult.files.find((file) => file.path === view.file.path);
-      // Revalidate the patch: gap-interior edits cannot be detected from visible rows.
-      // The remaining diff-to-file fetch race is accepted without shared snapshot identity.
       if (!freshFile || freshFile.patch !== view.file.patch) {
         fileTextCache.delete(view.source);
         setReload({ target: requestTarget(), result: freshResult });
@@ -528,8 +515,6 @@ export function SessionDiffPanel(props: SessionDiffProps) {
           const index = parsed.lines.indexOf(line);
           view.source.expandedGaps ??= new Map();
           view.source.expandedGaps.set(line, inserted);
-          // Keep the disclosure marker and original line identities; code folds
-          // and other expanded gaps retain their owners when this region closes.
           parsed.lines = [...expanded.slice(0, index), line, ...expanded.slice(index)];
         } else {
           parsed.lines = expanded;
@@ -642,8 +627,14 @@ export function SessionDiffPanel(props: SessionDiffProps) {
   const raiseReadFailure = (error: unknown): never => {
     throw error;
   };
+  let panel!: HTMLElement;
   return (
-    <openclaw-session-diff>
+    <openclaw-session-diff
+      ref={(element) => (panel = element)}
+      role="region"
+      aria-label={t("chat.sessionDiff.title")}
+      tabindex={-1}
+    >
       <Show when={!desktop()}>
         <SessionDiffNativeGaps
           value={value}
@@ -655,22 +646,24 @@ export function SessionDiffPanel(props: SessionDiffProps) {
           {(failed) => (
             <Errored
               fallback={(error, reset) => (
-                <InlineAlert tone="danger">
-                  {formatUiError(error())}
-                  <Show when={mobile()}>
+                <InlineAlert
+                  tone="danger"
+                  action={
                     <button
-                      class="btn btn--ghost"
+                      class="btn btn--sm"
                       type="button"
                       disabled={!props.loader}
                       onClick={() => {
+                        panel.focus({ preventScroll: true });
                         loadDiff();
                         reset();
                       }}
                     >
-                      <Icon name="refresh" />
                       {t("common.retry")}
                     </button>
-                  </Show>
+                  }
+                >
+                  {formatUiError(error())}
                 </InlineAlert>
               )}
             >

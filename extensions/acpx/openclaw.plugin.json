@@ -25,6 +25,7 @@
   },
   "activation": {
     "onStartup": true,
+    "agentHarnessesUseProviderId": true,
     "onAgentHarnesses": [
       "acp-opencode",
       "acp-qwen",
@@ -33,7 +34,8 @@
       "acp-copilot",
       "acp-grok-build",
       "acp-qoder",
-      "acp-antigravity"
+      "acp-antigravity",
+      "acp-vibe"
     ]
   },
   "enabledByDefault": true,
@@ -163,7 +165,8 @@
           "copilot": { "type": "boolean" },
           "grok-build": { "type": "boolean" },
           "qoder": { "type": "boolean" },
-          "antigravity": { "type": "boolean" }
+          "antigravity": { "type": "boolean" },
+          "vibe": { "type": "boolean" }
         }
       },
       "agents": {
@@ -244,7 +247,7 @@
     },
     "nativeAgents": {
       "label": "Native agents",
-      "help": "Choose which installed agents can be used for new chat turns. Missing flags are enabled. Running turns and classic ACP sessions are unchanged."
+      "help": "Choose which installed agents can be used for new chat turns. Installed agents are enabled by default. Running turns and classic ACP sessions are unchanged."
     },
     "agents": {
       "label": "Agent Commands",
@@ -253,6 +256,7 @@
     }
   },
   "configContracts": {
+    "argvPaths": ["mcpServers.*.args", "agents.*.args"],
     "dangerousFlags": [
       {
         "path": "permissionMode",

@@ -1,4 +1,3 @@
-// Decides when config recovery should use snapshots, backups, or defaults.
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ConfigFileSnapshot, ConfigValidationIssue } from "./types.openclaw.js";
 
@@ -12,7 +11,6 @@ function isPluginsPath(path: string): boolean {
   return path === "plugins" || path.startsWith("plugins.");
 }
 
-/** Return true for plugin validation issues caused by missing compiled runtime output. */
 function isPluginPackagingRuntimeOutputIssue(issue: ConfigValidationIssue): boolean {
   const path = issue.path.trim();
   const message = issue.message.trim().toLowerCase();
@@ -29,10 +27,6 @@ function extractPluginNotFoundIssuePluginId(issue: ConfigValidationIssue): strin
     : null;
 }
 
-/**
- * Return true when an invalid config snapshot is blocked only by plugin packaging fallout.
- * This lets callers show plugin repair hints instead of treating user config as corrupted.
- */
 export function isPluginPackagingRuntimeOutputInvalidConfigSnapshot(
   snapshot: Pick<ConfigFileSnapshot, "valid" | "issues" | "legacyIssues"> &
     Partial<Pick<ConfigFileSnapshot, "warnings">>,
@@ -56,17 +50,12 @@ export function isPluginPackagingRuntimeOutputInvalidConfigSnapshot(
       if (isPluginPackagingRuntimeOutputIssue(issue)) {
         return true;
       }
-      // Missing-plugin fallout must belong to the same plugin that emitted the packaging error.
       const pluginId = extractPluginNotFoundIssuePluginId(issue);
       return pluginId !== null && packagingPluginIds.has(pluginId);
     })
   );
 }
 
-/**
- * Return true when an invalid config snapshot is scoped entirely to stale plugin refs.
- * Whole-file recovery is skipped for these snapshots so plugin cleanup can preserve user config.
- */
 export function isPluginLocalInvalidConfigSnapshot(
   snapshot: Pick<ConfigFileSnapshot, "valid" | "issues" | "legacyIssues">,
 ): boolean {
@@ -83,10 +72,6 @@ export function isPluginLocalInvalidConfigSnapshot(
   });
 }
 
-/**
- * Decide whether whole-file last-known-good recovery is appropriate for an invalid snapshot.
- * Plugin-local failures stay on the current file so targeted plugin cleanup can run.
- */
 export function shouldAttemptLastKnownGoodRecovery(
   snapshot: Pick<ConfigFileSnapshot, "valid" | "issues" | "legacyIssues">,
 ): boolean {

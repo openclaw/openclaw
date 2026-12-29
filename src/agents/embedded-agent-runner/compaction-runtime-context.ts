@@ -2,8 +2,9 @@ import {
   asFiniteNumber,
   floorPositiveFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
-import type { ThinkLevel, ThinkingCatalogEntry } from "../../auto-reply/thinking.js";
+import type { ThinkLevel } from "../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { Model } from "../../llm/types.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { isDefaultAgentRuntimeId, normalizeOptionalAgentRuntimeId } from "../agent-runtime-id.js";
 import {
@@ -13,10 +14,12 @@ import {
 import { resolveContextWindowInfo } from "../context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { readModelServingContextWindow } from "../model-serving-context.js";
+import { projectRuntimeThinkingEntry } from "../model-thinking-compat.js";
 import { agentRuntimeAuthPlanMatchesTarget } from "../runtime-plan/prepare-auth.js";
 import type { AgentRuntimePlan } from "../runtime-plan/types.js";
-import { resolveCandidateThinkingLevel } from "../thinking-runtime.js";
+import { prepareCandidateThinkingPolicy } from "../thinking-runtime.js";
 import type { CompactEmbeddedAgentSessionParams } from "./compact.types.js";
+import { prepareEmbeddedThinking } from "./utils.js";
 
 type NullableCompactionContextKey =
   | "sessionKey"
@@ -50,28 +53,31 @@ type EmbeddedCompactionRuntimeContextParams = Omit<
   activeProcessSessions?: ActiveProcessSessionReference[];
 };
 
-/** Resolve the provider's compaction thinking default against the concrete model candidate. */
-export function resolveEmbeddedCompactionThinkingLevel(params: {
+export function prepareEmbeddedCompactionThinking(params: {
   config?: OpenClawConfig;
-  provider: string;
-  modelId: string;
-  compactionThinkingDefault?: ProviderRuntimeModel["compactionThinkingDefault"];
-  catalog?: ThinkingCatalogEntry[];
+  model: Model & { compactionThinkingDefault?: ThinkLevel };
   agentId?: string;
   sessionKey?: string;
   agentRuntime?: string | null;
-}): ThinkLevel {
-  // A fallback candidate can change the supported level set; revalidate per candidate.
-  return (
-    resolveCandidateThinkingLevel({
-      ...params,
-      cfg: params.config,
-      level: params.compactionThinkingDefault ?? "low",
-    }) ?? "off"
-  );
+}) {
+  const { model } = params;
+  const policy = prepareCandidateThinkingPolicy({
+    cfg: params.config,
+    provider: model.provider,
+    modelId: model.id,
+    catalog: [projectRuntimeThinkingEntry(model)],
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    agentRuntime: params.agentRuntime,
+  });
+  const selection = policy.select(model.compactionThinkingDefault ?? "low");
+  return {
+    policy,
+    selection,
+    initial: prepareEmbeddedThinking(selection.level, policy.providerLevel),
+  };
 }
 
-/** Compaction runs on the session's own provider/model, falling back to the caller's defaults. */
 export function resolveEmbeddedCompactionTarget(params: {
   provider?: string | null;
   modelId?: string | null;
@@ -94,7 +100,6 @@ export function resolveEmbeddedCompactionTarget(params: {
   };
 }
 
-/** Binds harness ownership without repeating model or alias selection. */
 export function resolveCompactionTargetRuntime(
   provider: string | undefined,
   harnessRuntime?: string | null,
@@ -103,13 +108,11 @@ export function resolveCompactionTargetRuntime(
     return {};
   }
   const selectedHarnessRuntime = normalizeOptionalAgentRuntimeId(harnessRuntime);
-  // Provider defaults choose new runs; they cannot move an existing transcript.
   const useNativeHarnessRuntime =
     selectedHarnessRuntime !== "openclaw" && !isDefaultAgentRuntimeId(selectedHarnessRuntime);
   return useNativeHarnessRuntime ? { nativeHarnessCompaction: true } : {};
 }
 
-/** Resolves the concrete harness already bound to this exact compaction target. */
 export function resolveCompactionHarnessRuntime(params: {
   boundHarnessRuntime?: string | null;
   preparedRuntimePlan?: AgentRuntimePlan;
@@ -147,7 +150,6 @@ export function resolveCompactionContextTokenBudget(params: {
   requestedTokenBudget?: number;
   fallbackTokenBudget?: number;
 }) {
-  // Caller budgets stay bounded by the selected model ceiling.
   const resolvedBudget =
     floorPositiveFiniteNumber(
       resolveContextWindowInfo({
@@ -174,7 +176,6 @@ export function buildEmbeddedCompactionRuntimeContext(
   params: EmbeddedCompactionRuntimeContextParams,
   profile: "full" | "after-turn" | "recovery" = "full",
 ) {
-  // After-turn maintenance and overflow recovery forward narrower run context.
   const afterTurn = profile === "after-turn";
   const resolved = resolveEmbeddedCompactionTarget(params);
   const agentHarnessId = params.harnessRuntime?.trim() || undefined;
@@ -222,9 +223,15 @@ export function buildEmbeddedCompactionRuntimeContext(
     agentDir: params.agentDir,
     config: params.config,
     toolOverrides: afterTurn ? undefined : params.toolOverrides,
+    // Recovery and after-turn builds must reapply the originating tool policy.
+    // Scheduled work can have a different creator and delivery account.
     toolsAllow: params.toolsAllow,
+    disableTools: params.disableTools,
+    conversationToolPolicy: params.conversationToolPolicy,
+    runtimePluginToolGrant: params.runtimePluginToolGrant,
+    scheduledToolPolicy: params.scheduledToolPolicy,
+    senderIsOwner: params.senderIsOwner,
     skillsSnapshot: params.skillsSnapshot,
-    senderIsOwner: profile === "full" ? params.senderIsOwner : undefined,
     senderId: params.senderId ?? undefined,
     provider: resolved.provider,
     model: resolved.model,

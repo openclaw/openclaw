@@ -1,10 +1,14 @@
+import type { LookupAddress, LookupAllOptions } from "node:dns";
+import dns from "node:dns/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
 import { afterEach, expect, it, vi } from "vitest";
 import { runSearxngSearch } from "./searxng-client.js";
 
 installPinnedHostnameTestHooks();
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
@@ -158,3 +162,63 @@ it.each([
   }
   expect(fetch).toHaveBeenCalledTimes(allowed ? 2 : 1);
 });
+
+it.each([
+  { protocol: "http", mode: "cancel" },
+  { protocol: "https", mode: "cancel" },
+  { protocol: "http", mode: "timeout" },
+  { protocol: "https", mode: "timeout" },
+] as const)(
+  "stops waiting on stalled $protocol preflight DNS on $mode without starting HTTP",
+  async ({ protocol, mode }) => {
+    vi.restoreAllMocks();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const privateAddresses: LookupAddress[] = [{ address: "10.20.30.40", family: 4 }];
+    const pendingLookup = createDeferred<LookupAddress[]>();
+    const lookupEntered = createDeferred<void>();
+    const lookupModule: {
+      lookup: (hostname: string, options: LookupAllOptions) => Promise<LookupAddress[]>;
+    } = dns;
+    const lookupSpy = vi.spyOn(lookupModule, "lookup");
+    lookupSpy.mockImplementationOnce(async () => {
+      lookupEntered.resolve();
+      return await pendingLookup.promise;
+    });
+
+    const fetch = mockFetch([row("after-dns")]);
+    const config: OpenClawConfig = {
+      ...searchConfig(`${protocol}://search.example.test`),
+      tools: { web: { search: { cacheTtlMinutes: 0, timeoutSeconds: 1 } } },
+    };
+    const controller = new AbortController();
+    const abortReason = new Error("caller canceled during preflight DNS");
+    const pending = runSearxngSearch({
+      config,
+      query: `preflight-${protocol}-${mode}`,
+      signal: controller.signal,
+    });
+    const settled = pending.then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      (error: unknown) => ({ status: "rejected" as const, error }),
+    );
+
+    await lookupEntered.promise;
+    if (mode === "cancel") {
+      controller.abort(abortReason);
+    } else {
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+
+    const outcome = await settled;
+    expect(outcome).toEqual({
+      status: "rejected",
+      error: mode === "timeout" ? expect.objectContaining({ name: "TimeoutError" }) : abortReason,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    pendingLookup.resolve(privateAddresses);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);

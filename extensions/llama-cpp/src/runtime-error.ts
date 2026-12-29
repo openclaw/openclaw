@@ -1,5 +1,3 @@
-// A failed stream preparation reaches the agent as message text, without Error metadata.
-// Recognize only our complete cache diagnostic, never an arbitrary server response body.
 export function isLlamaCppModelCacheError(errorMessage: string): boolean {
   return /^Model (?:is not cached|file is damaged or incomplete) at [^\r\n]+\. Run openclaw models auth login --provider llama-cpp --method (?:local to download and verify the model|local-media to download and verify the missing or invalid artifact)\.$/u.test(
     errorMessage,

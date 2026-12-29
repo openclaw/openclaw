@@ -1,4 +1,3 @@
-// Shared mocked transports and output capture for the registered logs CLI tests.
 import { afterEach, beforeEach, vi } from "vitest";
 import { GatewayTransportError } from "../gateway/call.js";
 import type { RuntimeExitOptions } from "../runtime.js";

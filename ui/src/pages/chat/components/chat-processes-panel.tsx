@@ -6,7 +6,6 @@ import {
   createMemo,
   createSignal,
   createStore,
-  isPending,
   latest,
   onSettled,
 } from "solid-js";
@@ -16,25 +15,26 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import { ProcessesPanelData } from "../processes-panel-data.ts";
 import type { ChatProcessShowRequest } from "./chat-details-types.ts";
 import { createProcessesPresentation } from "./chat-processes-presentation.ts";
+import "../../../styles/session-panel-rail.css";
+import "./chat-session-panels.css";
+import "./chat-processes-panel.css";
 import {
   syncSessionPanelInputs,
   useSessionPanel,
   type SessionPanelProps,
 } from "./chat-session-panel.tsx";
-import "../../../styles/session-panel-rail.css";
-import "./chat-session-panels.css";
-import "./chat-processes-panel.css";
 
-export type ChatProcessesPanelProps = SessionPanelProps & {
+type ChatProcessesPanelProps = SessionPanelProps & {
   mobile: boolean;
   showRequest?: () => ChatProcessShowRequest | undefined;
-  onBackToDetails?: () => void;
+  onBackToDetails?: (instanceId: string, source: HTMLButtonElement) => void;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
 };
 export type ChatProcessesPanel = SolidBridgeElement<ChatProcessesPanelProps>;
@@ -76,11 +76,9 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
     );
     const presentation = createProcessesPresentation(panel);
     const data = () => panel().snapshot;
-    // Full Processes keeps its failed-read empty/loading states; compact Details retains rows.
     const rows = () => (data().readError ? [] : data().rows);
     const visibleError = (loading: boolean) =>
       data().readError ? (loading ? null : data().readError) : data().error;
-    // Only local return targets/offsets reset on denied access; output remains with the data owner.
     const emptyNavigation = (): {
       listTop: number;
       selected: string | null;
@@ -102,7 +100,6 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
         Object.assign(draft, emptyNavigation());
       }
     }, emptyNavigation());
-    // Rendered selection observes denial transitions even while the detail is closed.
     const selected = () => navigation.selected;
     const open = (row: SessionProcessSummary) => {
       setNavigation((draft) => {
@@ -152,15 +149,47 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
         </Show>
       );
     };
-    const error = (loading: boolean, retry: () => void) =>
-      visibleError(loading) && (
+    const restoreRetryFocus = (target: HTMLElement) => {
+      if (host.presented && host.ownerDocument.activeElement === host) {
+        target.focus({ preventScroll: true });
+      }
+    };
+    const RetryNotice = (noticeProps: {
+      message: string;
+      retry: (button: HTMLButtonElement) => void;
+      restoreFocus: boolean;
+    }) => {
+      let button!: HTMLButtonElement;
+      onSettled(() => {
+        if (noticeProps.restoreFocus) {
+          restoreRetryFocus(button);
+        }
+      });
+      return (
         <div class="chat-processes__error" role="alert">
-          {visibleError(loading)}
-          <button class="btn btn--sm" type="button" onClick={() => retry()}>
+          {noticeProps.message}
+          <button
+            class="btn btn--sm"
+            type="button"
+            ref={(element) => {
+              button = element;
+            }}
+            onClick={(event) => noticeProps.retry(event.currentTarget)}
+          >
             {t("common.retry")}
           </button>
         </div>
       );
+    };
+    const error = (
+      loading: boolean,
+      retry: (button: HTMLButtonElement) => void,
+      restoreFocus = false,
+    ) => (
+      <Show when={visibleError(loading)}>
+        {(message) => <RetryNotice message={message()} retry={retry} restoreFocus={restoreFocus} />}
+      </Show>
+    );
     const RowName = (nameProps: { name: string }) => {
       const nameScrollState = useScrollState(true, false);
       return (
@@ -211,6 +240,10 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
                         {data().stopping.has(row().instanceId)
                           ? status(row())
                           : t("chat.processesPanel.runningFor")}
+                        <ShimmerLight
+                          active={!data().stopping.has(row().instanceId)}
+                          text={t("chat.processesPanel.runningFor")}
+                        />
                       </span>{" "}
                       {elapsed(row())}
                     </span>
@@ -392,15 +425,16 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
                           : "chat.processesPanel.back",
                       )
                 }
-                onClick={() => {
+                onClick={(event) => {
                   savePosition();
+                  const instanceId = selected();
                   const fromDetails = navigation.fromDetails;
                   setNavigation((draft) => {
                     draft.selected = null;
                     draft.fromDetails = false;
                   });
-                  if (fromDetails) {
-                    props.onBackToDetails?.();
+                  if (fromDetails && instanceId) {
+                    props.onBackToDetails?.(instanceId, event.currentTarget);
                     return;
                   }
                   onSettled(() => {
@@ -483,20 +517,27 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
         </div>
       );
     };
+    const bindList = () => {
+      onSettled(() => {
+        if (!list.hidden) {
+          restoreRetryFocus(list);
+        }
+      });
+      return (element: HTMLDivElement) => {
+        list = element;
+        listScrollState(element);
+      };
+    };
     const Content = (contentProps: { loading: boolean; retry: () => void }) => (
       <div class="chat-processes__panel" data-mobile={props.mobile ? "true" : "false"}>
         <div
           class="chat-processes__list"
           hidden={Boolean(selected())}
           tabindex={-1}
+          role="group"
+          aria-label={t("chat.processesPanel.title")}
           aria-busy={contentProps.loading ? "true" : "false"}
-          ref={[
-            (element) => {
-              list = element;
-              listScrollState(element);
-            },
-            elementRef(props.onScrollPortRef),
-          ]}
+          ref={[bindList(), elementRef(props.onScrollPortRef)]}
         >
           {error(contentProps.loading, contentProps.retry)}
           <Show
@@ -572,11 +613,13 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
       </div>
     );
     const retry = () => void panel().refresh();
-    // Read fallbacks must not replace the retained content's navigation refs.
-    const ReadFallback = (fallbackProps: { loading: boolean; retry: () => void }) => (
+    const ReadFallback = (fallbackProps: {
+      loading: boolean;
+      retry: (button: HTMLButtonElement) => void;
+    }) => (
       <div class="chat-processes__panel" data-mobile={props.mobile ? "true" : "false"}>
         <div class="chat-processes__list" aria-busy={fallbackProps.loading ? "true" : "false"}>
-          {error(fallbackProps.loading, fallbackProps.retry)}
+          {error(fallbackProps.loading, fallbackProps.retry, true)}
           <Show when={fallbackProps.loading}>
             <PanelLoadingSkeleton variant="file-list" label={t("common.loading")} />
           </Show>
@@ -587,8 +630,12 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
       <Errored
         fallback={(_error, reset) => (
           <ReadFallback
-            loading={isPending(presentation.read)}
-            retry={() => {
+            loading={data().loading}
+            retry={(button) => {
+              if (button.ownerDocument.activeElement === button) {
+                host.tabIndex = -1;
+                host.focus({ preventScroll: true });
+              }
               retry();
               reset();
             }}
@@ -597,7 +644,7 @@ export const ChatProcessesPanel = defineSolidBridge<ChatProcessesPanelProps>(
       >
         <Loading on={presentation.scope()} fallback={<ReadFallback loading retry={retry} />}>
           {(latest(presentation.read), null)}
-          <Content loading={isPending(presentation.read)} retry={retry} />
+          <Content loading={data().loading} retry={retry} />
         </Loading>
       </Errored>
     );

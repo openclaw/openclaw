@@ -113,7 +113,6 @@ describe("CLI config producer lifetime", () => {
           if (kind.includes("provider")) {
             expect(read.config.agents?.defaults?.contextPruning?.ttl).toBe("7m");
           }
-          // Enable the fixture only after proving missing/empty defaults.
           const enabledConfig = { ...read.config, plugins: { enabled: true, allow: [plugin.id] } };
           writeJson(configPath, { plugins: enabledConfig.plugins });
           const params = { cfg: enabledConfig, session, primaryCommand: "prepared" };

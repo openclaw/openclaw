@@ -167,8 +167,6 @@ describe("config CLI explicit reference values", () => {
             "--json",
           ),
         );
-        // This harness excludes the backend from its catalog. The model must reach
-        // that resolver and be refused, not remain unchecked due to missing read-time env.
         expect(JSON.parse(logs.join("\n"))).toMatchObject({
           ok: false,
           refsChecked: 1,
@@ -361,7 +359,6 @@ describe("config cli SecretRef builder schema validation", () => {
 });
 
 describe("config CLI file imports", () => {
-  // Windows normalizes trailing spaces, so these require distinct POSIX filenames.
   it.skipIf(process.platform === "win32").each([
     { command: "patch", flag: "--file", siblingLevel: "error" },
     { command: "set", flag: "--batch-file", siblingLevel: "warn" },
@@ -394,6 +391,27 @@ describe("config CLI file imports", () => {
 });
 
 describe("config CLI rejections", () => {
+  it.each(["ask", "allowlist"])(
+    "keeps the requested exec mode=%s in legacy-policy refusal guidance",
+    async (mode) => {
+      const raw = '{"tools":{"exec":{"security":"full","ask":"off"}}}\n';
+      await withConfig(raw, async ({ configPath }) => {
+        await reject(set("tools.exec.mode", mode));
+        const output = errors.join("\n");
+        expect(output).toContain("Config change declined. No settings were saved.");
+        expect(output).toContain(`Remove security/ask and keep mode="${mode}"`);
+        expect(output).not.toContain('mode="full"');
+        expect(read(configPath)).toBe(raw);
+        expect(fs.existsSync(`${configPath}.bak`)).toBe(false);
+
+        errors.length = 0;
+        await set("tools.exec", JSON.stringify({ mode }), "--strict-json");
+        expect(errors).toEqual([]);
+        expect(readJson(configPath).tools.exec).toEqual({ mode });
+      });
+    },
+  );
+
   it("explains rejected settings without saving and accepts their correction", async () => {
     const setting = "channels.discord.guilds.123456789012345678.requireMention";
     const raw =

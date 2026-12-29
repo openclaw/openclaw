@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Read migrated conversations through the installed CLI and the live Gateway.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -52,7 +51,6 @@ async function gatewayCall(method, params) {
     );
     return JSON.parse(result.stdout);
   } catch (error) {
-    // execFile's default error includes argv and its auth token.
     // eslint-disable-next-line preserve-caught-error -- Never retain credential-bearing argv as the cause.
     throw new Error(
       `${method} volume probe failed: ${error.stderr || error.code || "invalid JSON"}`,

@@ -1,15 +1,13 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { formatBrowserWebSocketConstructorError } from "../api/gateway-browser-socket.ts";
 import { createNativeGatewayConnectAuth } from "../app/native-gateway-auth.ts";
 import { subscribeToWebPush } from "../app/web-push.runtime.ts";
 import { i18n } from "../i18n/lib/translate.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { formatMissingOperatorReadScopeMessage } from "./gateway-errors.ts";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 it("localizes permission copy and its feature label", async () => {
   const translate = vi
@@ -55,13 +53,26 @@ it("localizes native authentication failures", async () => {
 });
 
 it.for([
-  ["denied", "notificationErrors.permissionDenied", undefined],
-  ["default", "notificationErrors.permission", { permission: "default" }],
-] as const)("localizes notification permission failure %s", async ([permission, key, values]) => {
-  const translate = vi.spyOn(i18n, "t").mockReturnValue("localized notification failure");
-  vi.stubGlobal("Notification", { requestPermission: vi.fn().mockResolvedValue(permission) });
-  await expect(subscribeToWebPush({ request: vi.fn() }, () => {})).rejects.toThrow(
-    "localized notification failure",
-  );
-  expect(translate).toHaveBeenCalledWith(key, values);
-});
+  [
+    "denied",
+    "notificationErrors.permissionDenied",
+    undefined,
+    "Notifications are blocked. Allow notifications in this site’s browser permissions.",
+  ],
+  [
+    "default",
+    "notificationErrors.permission",
+    { permission: "default" },
+    "Notification permission not granted (default). Try again and allow notifications if prompted.",
+  ],
+] as const)(
+  "explains notification permission outcome %s without starting subscription",
+  async ([permission, key, values, message]) => {
+    const translate = vi.spyOn(i18n, "t");
+    vi.stubGlobal("Notification", { requestPermission: vi.fn().mockResolvedValue(permission) });
+    const request = vi.fn();
+    await expect(subscribeToWebPush({ request }, () => {})).rejects.toMatchObject({ message });
+    expect(translate).toHaveBeenCalledWith(key, values);
+    expect(request).not.toHaveBeenCalled();
+  },
+);

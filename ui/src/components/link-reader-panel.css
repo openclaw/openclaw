@@ -35,7 +35,8 @@
   height: 15px;
 }
 .bp-icon:disabled,
-.lr-retry:disabled {
+.lr-retry:disabled,
+.lr-retry[aria-disabled="true"] {
   opacity: 0.4;
   cursor: default;
 }
@@ -136,8 +137,9 @@
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
-.lr-content:focus {
-  outline: none;
+.lr-content:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 a {
   color: var(--link);

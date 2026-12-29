@@ -43,7 +43,6 @@ const ref = {
   sessionKey: "agent:main:main",
   runId: "plugin-approval-run",
 };
-// The Gateway adds this grace to the approval timeout (resolvePluginToolApprovalGatewayTimeoutMs).
 const GATEWAY_GRACE_MS = 10_000;
 const abort = vi.fn();
 let handle: EmbeddedAgentQueueHandle;
@@ -95,7 +94,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** Parks the tool call on a two-phase Gateway approval whose decision the test controls. */
 function requestApproval(timeoutMs: number, signal?: AbortSignal) {
   const decision = createDeferred<{ id: string; decision: unknown }>();
   mockCallGatewayTool.mockImplementation(async (method, _options, _params, extra) => {
@@ -103,7 +101,6 @@ function requestApproval(timeoutMs: number, signal?: AbortSignal) {
       return { id: "approval-1", status: "accepted", expiresAtMs: Date.now() + timeoutMs };
     }
     if (method === "plugin.approval.waitDecision") {
-      // Like the real client, the wait rejects as soon as the run's signal aborts.
       const waitSignal = (extra as { signal?: AbortSignal } | undefined)?.signal;
       return await racePromiseWithAbortSignal(decision.promise, waitSignal, ({ reason }) =>
         reason instanceof Error ? reason : new Error(String(reason)),
@@ -161,7 +158,6 @@ it.each([0, 600_000])("protects approval across %i ms clock step", async (jumpMs
     const { decision, outcome } = requestApproval(480_000);
     await vi.advanceTimersByTimeAsync(0);
 
-    // Seven minutes in: past the default five-minute stalled-run abort.
     await vi.advanceTimersByTimeAsync(420_000);
     vi.setSystemTime(Date.now() + jumpMs);
     await expect(recover()).resolves.toMatchObject({
@@ -175,7 +171,6 @@ it.each([0, 600_000])("protects approval across %i ms clock step", async (jumpMs
     await expect(outcome).resolves.toMatchObject({ blocked: false });
     expect(operation.watchdog.decide().reason).not.toBe(waitReason);
 
-    // The decision ends the wait: a run that then stays hung is recovered again.
     vi.setSystemTime(Math.max(Date.now(), operation.watchdog.snapshot().semanticDeadlineAtMs));
     await recover();
     await operation.ownerSettlement;
@@ -190,7 +185,6 @@ it("stops protecting the run once the approval window has passed", async () => {
     await expect(recover()).resolves.toMatchObject({ reason: "active_reply_work" });
     expect(operation.watchdog.decide()).toMatchObject({ action: "observe", reason: "approval" });
 
-    // A Gateway that never answers cannot hold the run past timeout + grace.
     await vi.advanceTimersByTimeAsync(120_000 + GATEWAY_GRACE_MS + 1);
     expect(operation.watchdog.decide().reason).not.toBe("approval");
     vi.setSystemTime(Math.max(Date.now(), operation.watchdog.snapshot().semanticDeadlineAtMs));

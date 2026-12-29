@@ -38,7 +38,6 @@ export function QueueMessageText(props: {
     const result: (string | HumanMention | ComposerSkillReference)[] = [];
     let cursor = raw.length - raw.trimStart().length;
     for (const range of ranges) {
-      // A selected name can contain a dollar token; its recipient identity wins.
       if (range.start < cursor) {
         continue;
       }
@@ -63,7 +62,7 @@ export function QueueMessageText(props: {
             </span>
           ) : (
             <span class="chat-composer-skill">
-              <Icon name="pencilSparkles" />
+              <Icon name="sparkles" />
               {part.label}
             </span>
           )

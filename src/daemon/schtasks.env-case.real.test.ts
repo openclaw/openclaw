@@ -189,8 +189,6 @@ server.listen(port, "127.0.0.1", () => {
       if (normalized) {
         expect(installed?.programArguments).toEqual(programArguments);
       } else {
-        // Ambiguous quoting and filename delimiters must not manufacture a
-        // shortened installed command that could authorize another process.
         expect(installed?.programArguments).toEqual([
           ...programArguments,
           "<",
@@ -206,8 +204,6 @@ server.listen(port, "127.0.0.1", () => {
       }
       expect(await fs.readFile(scriptPath)).toEqual(originalBytes);
       if (normalized) {
-        // This live listener has the shortened argv that an unresolved target
-        // must never authorize. Restore the real launcher before owned recovery.
         await fs.writeFile(
           scriptPath,
           encodeCmd(
@@ -273,8 +269,6 @@ it.for([
           child.kill();
         }
       }
-      // Join the owned instances even after an assertion fails. An uncertain
-      // close retains their inputs instead of treating PID disappearance as cleanup.
       await Promise.all(children.map(({ closed }) => closed));
       await fs.rm(dir, { recursive: true });
     });
@@ -312,7 +306,6 @@ fs.renameSync(file + ".tmp", file);
       if (options?.cwd !== dir && options?.env?.OPENCLAW_TASK_SCRIPT !== scriptPath) {
         return;
       }
-      // Observe close at spawn, before Startup discards its child handle.
       observeChild(child, children);
     };
     await withEnvAsync({ OPENCLAW_TEST_FALLBACK_CASE: "inherited" }, async () => {

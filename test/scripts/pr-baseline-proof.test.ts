@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -18,6 +19,7 @@ import {
   failRestore,
 } from "./pr-baseline-native.test-support.js";
 import { validReview } from "./pr-review-artifact-fixture.js";
+import { advanceSuccessorMain, bindingRef } from "./pr-workflow-successor.test-support.js";
 
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 const flags = (values: Record<string, string>) => Object.entries(values).flat();
@@ -119,8 +121,6 @@ const fixture = reuseBaselineFixture((root) => {
     "test: independently signed canonical main",
   );
   const baseline = f.git(f.repo, "rev-parse", "HEAD");
-  // The explicit producer is a current-official-main operation, not an edit of
-  // the older retained workflow binding or an unlanded wrapper opt-in.
   workflow = baseline;
   f.git(
     f.repo,
@@ -162,8 +162,6 @@ const fixture = reuseBaselineFixture((root) => {
       fix: "Obtain the proof",
     },
   ];
-  // External incoming-review artifacts are fresh; native preparation and its
-  // real publication receipt deliberately remain bound to the original A.
   f.writeLocal("review.json", JSON.stringify(fresh));
   f.writeLocal("pr-meta.json", JSON.stringify({ ...f.meta, headRefOid: published }));
   f.writeLocal(
@@ -316,53 +314,6 @@ const boundFixture = reuseBaselineFixture((root) => {
   };
 });
 
-function advanceQualification(
-  f: ReturnType<typeof boundFixture>,
-  advanced: string,
-  advanceTracking = false,
-) {
-  const workflow = f.sourceReview.correction.proofPublication.workflowSource;
-  const marker = f.local("qualification-advanced");
-  const selectionMarker = f.local("selection-advanced");
-  if (advanceTracking) {
-    // Advance shared tracking at the descriptor handoff; locked qualification
-    // below independently fetches the remote main and authenticates its closure.
-    writeFileSync(
-      join(f.root, "bin/node"),
-      `#!/bin/sh
-set -e
-case " $* " in
-  *' workflow-context-read '*)
-    if [ ! -f '${selectionMarker}' ]; then
-      git -C '${f.repo}' update-ref refs/remotes/origin/main '${advanced}' '${workflow}'
-      printf '%s' '${advanced}' > '${selectionMarker}'
-    fi ;;
-esac
-exec '${process.execPath}' "$@"
-`,
-      { mode: 0o700 },
-    );
-  }
-  const proxy = f.local("advance-main-git.cjs");
-  writeFileSync(
-    proxy,
-    `#!/usr/bin/env node
-const fs = require('node:fs'), cp = require('node:child_process');
-const args = process.argv.slice(2);
-if (args.includes('fetch') && args.some(arg => arg.includes(':refs/openclaw/pr-workflow-qualification/42/')) && !fs.existsSync(${JSON.stringify(marker)})) {
-  cp.execFileSync('git', ['-C', ${JSON.stringify(f.repo)}, 'update-ref', 'refs/heads/main', ${JSON.stringify(advanced)}, ${JSON.stringify(workflow)}]);
-  fs.writeFileSync(${JSON.stringify(marker)}, ${JSON.stringify(advanced)});
-}
-const result = cp.spawnSync(${JSON.stringify(f.extra.OPENCLAW_PR_GIT)}, args, {stdio:'inherit'});
-if (result.error) throw result.error;
-if (result.signal) process.kill(process.pid, result.signal);
-else process.exit(result.status ?? 1);
-`,
-    { mode: 0o755 },
-  );
-  return { marker, selectionMarker, extra: { OPENCLAW_PR_GIT: proxy } };
-}
-
 function workflowAdmission(
   f: ReturnType<typeof boundFixture>,
   phase: string,
@@ -424,8 +375,6 @@ describePosix("proof workflow selection across main advancement", () => {
       );
       f.git(f.repo, "reset", "--hard", f.baseline);
       const result = workflowAdmission(f, phase, main);
-      // Reads authenticate the held selection; the fresh locked checkpoint
-      // owns closure comparison. Shared tracking can advance between them.
       const rejectsDrift = changed && phase !== "read";
       expect(result.status, result.stdout + result.stderr).toBe(rejectsDrift ? 1 : 0);
       if (rejectsDrift) {
@@ -504,55 +453,65 @@ describePosix("proof workflow selection across main advancement", () => {
 });
 
 describePosix("proof baseline with retained predecessor authority", () => {
-  it("retains the reviewed workflow when main advances during handoff and qualification", () => {
-    const f = boundFixture();
-    const workflow = f.sourceReview.correction.proofPublication.workflowSource;
-    const advanced = f.advanceMain("unrelated qualification update");
-    f.git(f.repo, "reset", "--hard", workflow);
-    const { marker, selectionMarker, extra } = advanceQualification(f, advanced, true);
+  function qualify(f: ReturnType<typeof boundFixture>, advanced: string, moveTracking: boolean) {
+    const current = f.sourceReview.correction.proofPublication.workflowSource;
+    f.git(f.repo, "reset", "--hard", current);
+    const { fetched, handoff, extra } = advanceSuccessorMain(
+      { ...f, current, env: { ...f.env, ...f.extra } },
+      advanced,
+      moveTracking ? "tracking-then-qualification" : "qualification",
+    );
+    expect(
+      f.git(f.repo, "rev-parse", "refs/heads/main", "refs/remotes/origin/main").split("\n"),
+    ).toEqual([current, current]);
     const before = nativeState(f);
     const result = f.run(command, f.args, extra);
+    if (moveTracking) {
+      expect(readFileSync(handoff, "utf8").trim().split("\n")).toEqual([current, advanced]);
+    }
+    expect(readFileSync(fetched, "utf8").trim()).toBe(advanced);
+    f.expectSnapshot(f.original);
+    return { before, result };
+  }
+
+  it("retains the reviewed workflow when main advances during handoff and qualification", () => {
+    const f = boundFixture();
+    const advanced = f.advanceMain("unrelated qualification update");
+    const { before, result } = qualify(f, advanced, true);
     nativeTrace(f, "allowed-equivalent-new-main", before, result, 0);
-    expect(readFileSync(selectionMarker, "utf8")).toBe(advanced);
-    expect(existsSync(marker), result.stdout + result.stderr).toBe(true);
-    expect(readFileSync(marker, "utf8")).toBe(advanced);
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    const record = JSON.parse(f.readLocal("prepare-baseline.json").toString());
-    expect(record).toMatchObject({
+    expect(JSON.parse(f.readLocal("prepare-baseline.json").toString())).toMatchObject({
       capturedMain: advanced,
       baselineHead: f.baseline,
-      proofSource: { workflowSource: workflow, workflowBinding: f.binding },
+      proofSource: {
+        workflowSource: f.sourceReview.correction.proofPublication.workflowSource,
+        workflowBinding: f.binding,
+      },
     });
-    expect(f.git(f.repo, "rev-parse", "refs/openclaw/pr-workflow-bindings/42")).toBe(f.binding);
-    f.expectSnapshot(f.original);
+    expect(f.git(f.repo, "rev-parse", bindingRef)).toBe(f.binding);
     expect(JSON.parse(f.readLocal("correction-review.json").toString()).recommendation).toBe(
       "NEEDS WORK",
     );
   });
 
-  it.each(["content", "mode", "removal", "inventory", "nonancestor"])(
+  it.each(["content", "mode", "removal", "inventory", "nonancestor"] as const)(
     "refuses %s drift at qualification without replacing source authority",
     (fault) => {
       const f = boundFixture();
-      const workflow = f.sourceReview.correction.proofPublication.workflowSource;
-      // This eager wrapper component lives outside scripts/pr-lib, so an
-      // intersection or wrapper-directory-only comparison would miss its drift.
       const component = "scripts/lib/record-shared.mjs";
+      const inventory = "scripts/pr-lib/wrapper-components.txt";
       if (fault === "content") {
-        writeFileSync(
-          join(f.repo, component),
-          readFileSync(join(f.repo, component), "utf8") + "\n",
-        );
+        appendFileSync(join(f.repo, component), "\n");
+        f.git(f.repo, "add", component);
+      } else if (fault === "mode") {
+        f.git(f.repo, "update-index", "--chmod=+x", component);
       } else if (fault === "removal") {
         f.git(f.repo, "rm", component);
       } else if (fault === "inventory") {
-        writeFileSync(join(f.repo, "docs/new-component.md"), "new wrapper input\n");
-        const path = join(f.repo, "scripts/pr-lib/wrapper-components.txt");
-        writeFileSync(path, readFileSync(path, "utf8") + "docs/new-component.md\n");
-      }
-      f.git(f.repo, "add", "--all");
-      if (fault === "mode") {
-        f.git(f.repo, "update-index", "--chmod=+x", component);
+        const added = "docs/new-component.md";
+        writeFileSync(join(f.repo, added), "new wrapper input\n");
+        appendFileSync(join(f.repo, inventory), added + "\n");
+        f.git(f.repo, "add", inventory, added);
       }
       const advanced = f.git(
         f.repo,
@@ -560,24 +519,12 @@ describePosix("proof baseline with retained predecessor authority", () => {
         "-S",
         f.git(f.repo, "write-tree"),
         "-p",
-        fault === "nonancestor" ? f.meta.baseRefOid : workflow,
+        fault === "nonancestor" ? f.meta.baseRefOid : f.baseline,
         "-m",
-        "test: qualification drift",
+        "test: qualification drift " + fault,
       );
-      f.git(f.repo, "reset", "--hard", workflow);
-      const { marker, selectionMarker, extra } = advanceQualification(
-        f,
-        advanced,
-        fault === "content",
-      );
-      const before = nativeState(f);
-      const result = f.run(command, f.args, extra);
-      if (fault === "content") {
-        expect(readFileSync(selectionMarker, "utf8")).toBe(advanced);
-      }
-      expect(existsSync(marker), result.stdout + result.stderr).toBe(true);
-      expect(readFileSync(marker, "utf8")).toBe(advanced);
-      expect(result.status, result.stdout + result.stderr).not.toBe(0);
+      const { before, result } = qualify(f, advanced, fault === "content");
+      expect(result.status, result.stdout + result.stderr).toBeGreaterThan(0);
       expect(result.stderr).toContain(
         fault === "nonancestor"
           ? "Git read failed"
@@ -586,7 +533,6 @@ describePosix("proof baseline with retained predecessor authority", () => {
             : "Current main workflow changed",
       );
       expect(nativeState(f)).toEqual(before);
-      f.expectSnapshot(f.original);
     },
   );
 
@@ -637,6 +583,7 @@ describePosix("proof baseline with retained predecessor authority", () => {
     expect(f.git(f.repo, "rev-parse", "topic")).toBe(f.published);
     const nextReview = structuredClone(f.sourceReview);
     nextReview.pr.headSha = candidate;
+    nextReview.simplification = validReview(candidate).simplification;
     nextReview.correction.proofPublication.headSha = candidate;
     nextReview.correction.proofPublication.treeOid = f.prepGit("rev-parse", "HEAD^{tree}");
     f.writeLocal("correction-review.json", JSON.stringify(nextReview));
@@ -774,8 +721,6 @@ describePosix("proof baseline with retained predecessor authority", () => {
     writeFileSync(archive, original);
     const marker = f.local("bound-custody-replaced");
     replaceCustodyAfterObservation(f, marker);
-    // The interrupted install already owns candidate authority; refusal must
-    // preserve that exact state, not reconstruct the pristine predecessor.
     const beforeRecoveryLoss = nativeState(f);
     const lost = f.run(command, f.args, f.extra);
     nativeTrace(f, "refused-bound-custody-recovery", beforeRecoveryLoss, lost, 0, marker);
@@ -785,7 +730,6 @@ describePosix("proof baseline with retained predecessor authority", () => {
     expect(f.git(f.repo, "rev-parse", "refs/openclaw/pr-operation-locks/42")).toBe(f.source);
     expect(nativeState(f)).toEqual(beforeRecoveryLoss);
     expect(f.readLocal("review-transition.json")).toEqual(journal);
-    // Remove only the injected foreign owner in this settled private fixture.
     f.git(f.repo, "update-ref", "-d", "refs/openclaw/pr-operation-locks/42", f.source);
     const beforeRecovery = nativeState(f);
     const recovered = f.run(command, f.args, f.extra);
@@ -977,7 +921,6 @@ function nativeTrace(
 describePosix("proof baseline from the retained publication lifecycle", () => {
   describe("acceptance lifetime", () => {
     beforeAll(() => {
-      // Both cases restore the same pristine, already-published source.
       fixture();
     });
 
@@ -990,8 +933,6 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
           const refresh = f.run(command, f.args, f.extra);
           expect(refresh.status, refresh.stdout + refresh.stderr).toBe(0);
         } else {
-          // This continuation needs only a signed descendant of the published
-          // head, not the fixture's separate merge with foreign-signed main.
           f.prepGit("reset", "--hard", f.published);
           writeFileSync(join(f.worktree, f.product[0]!), "subsequent signed correction\n");
           f.prepGit("commit", "-qam", "fix: follow up after the published candidate");
@@ -1089,7 +1030,6 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
     const initialized = JSON.parse(f.readLocal("correction-review.json").toString());
     expect(initialized.pr.headSha).toBe(candidate);
     expect(initialized.correction.proofPublication).toBeUndefined();
-    // An M review cannot approve C; forged gate success cannot change that.
     f.writeLocal("correction-review.json", f.readLocal("source-review.json"));
     expect(f.run("prepare-publish-for-proof", [], f.extra).status).not.toBe(0);
 
@@ -1131,8 +1071,6 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
       '"recommendation":"NEEDS WORK"',
     );
     expect(existsSync(f.local("prep.env"))).toBe(false);
-    // A later native continuation reads historical source admission from its
-    // archive, never from the newly active incoming metadata or review.
     writeFileSync(join(f.worktree, f.product[0]!), "later correction\n");
     f.prepGit("commit", "-qam", "fix: later independently reviewed correction");
     const descendant = f.prepGit("rev-parse", "HEAD");
@@ -1285,7 +1223,7 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
       ...f.extra,
       NODE_OPTIONS: "--import=" + hook,
     });
-    expect(merge.status).not.toBe(0); // External CI/policy observations are deliberately unavailable.
+    expect(merge.status).not.toBe(0);
     const validations = readFileSync(phases, "utf8")
       .trim()
       .split("\n")
@@ -1314,7 +1252,6 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
       ...f.extra,
       NODE_OPTIONS: "--import=" + hook,
     });
-    // External CI observation is unavailable, but real source review must finish.
     expect(resumed.status).not.toBe(0);
     const resumedReviews = readFileSync(phases, "utf8")
       .trim()
@@ -1341,6 +1278,7 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
 
   it.each([
     "blocker",
+    "unfinished-simplification",
     "missing-proof",
     "wrong-version",
     "wrong-purpose",
@@ -1362,6 +1300,8 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
     const review = structuredClone(f.review);
     if (fault === "blocker") {
       review.findings[0]!.severity = "BLOCKER";
+    } else if (fault === "unfinished-simplification") {
+      review.simplification.performed = false;
     } else if (fault === "wrong-review") {
       f.writeLocal("source-review.json", JSON.stringify(review) + "\n");
     } else if (fault === "missing-proof") {
@@ -1433,19 +1373,21 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
     expect(result.status, result.stdout + result.stderr).not.toBe(0);
     const error = result.stdout + result.stderr;
     const expected =
-      fault === "blocker"
-        ? /BLOCKER findings remain blocking/u
-        : fault === "wrong-review"
-          ? /Selected proof source review changed/u
-          : fault === "wrong-proof-lease"
-            ? /Proof source hosted lease changed/u
-            : fault === "private-baseline"
-              ? /merge-base --is-ancestor/u
-              : fault.startsWith("unsigned")
-                ? /verify-commit/u
-                : fault === "stale-lease"
-                  ? /PR head changed|PR identity changed/u
-                  : /Proof publication requires|workflow continuation changed|does not exist/u;
+      fault === "unfinished-simplification"
+        ? /Incomplete simplification/u
+        : fault === "blocker"
+          ? /BLOCKER findings remain blocking/u
+          : fault === "wrong-review"
+            ? /Selected proof source review changed/u
+            : fault === "wrong-proof-lease"
+              ? /Proof source hosted lease changed/u
+              : fault === "private-baseline"
+                ? /merge-base --is-ancestor/u
+                : fault.startsWith("unsigned")
+                  ? /verify-commit/u
+                  : fault === "stale-lease"
+                    ? /PR head changed|PR identity changed/u
+                    : /Proof publication requires|workflow continuation changed|does not exist/u;
     expect(error).toMatch(expected);
     f.expectSnapshot(f.before);
     expect(existsSync(f.local("prepare-baseline.json"))).toBe(false);
@@ -1524,7 +1466,6 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
 
   it("recovers only the original signed transition after an interrupted restore", () => {
     const f = fixture();
-    // Force a non-identical materialization so the real restore owner is reached.
     writeFileSync(join(f.repo, "docs/upstream.md"), "canonical upstream\n");
     f.git(f.repo, "add", "docs/upstream.md");
     f.git(f.repo, "commit", "-qm", "test: newer canonical main");
@@ -1580,7 +1521,6 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
     expect(f.git(f.repo, "rev-parse", "refs/openclaw/pr-operation-locks/42")).toBe(f.source);
     expect(nativeState(f)).toEqual(beforeRecoveryLoss);
     expect(f.readLocal("review-transition.json")).toEqual(journal);
-    // The injected foreign ref belongs only to this settled private fixture.
     f.git(f.repo, "update-ref", "-d", "refs/openclaw/pr-operation-locks/42", f.source);
     const beforeRecovery = nativeState(f);
     const recovered = f.run(command, args, f.extra);

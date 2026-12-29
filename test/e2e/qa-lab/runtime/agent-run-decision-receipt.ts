@@ -1,4 +1,3 @@
-// QA Lab producer proves a denied approval receipt through a real Gateway and audit CLI.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";

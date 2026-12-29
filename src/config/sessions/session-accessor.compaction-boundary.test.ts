@@ -175,7 +175,6 @@ it.each([false, true])(
     expect(receipt.entry.transcriptByteCompactionLatch).toBeUndefined();
     expect(loadSessionEntry(scope)).toEqual(receipt.entry);
 
-    // A recap without a final estimate must invalidate the provisional tokens without recounting.
     const corrected = await applySessionEntryOperation(
       scope,
       { kind: "compaction-accounting", accounting: { amount: 0, tokensAfter: null } },
@@ -308,7 +307,6 @@ it("retains a committed receipt when accounting retargets the manager before pub
   let committed: Awaited<ReturnType<typeof persist>> | undefined;
   const pending = compact(async (prepared) => {
     committed = await persist(prepared);
-    // The independent retarget must not inherit the compaction's physical writer admission.
     await runInDetachedAsyncContext(() => manager.setSessionTargetAsync(replacement));
     return committed;
   });
@@ -370,7 +368,6 @@ it.each(["ambient", "explicit"] as const)(
               transcriptByteCompactionLatch: byteLatch(scope),
             });
       const rejected = expect(pending).rejects.toThrow("session writer claim changed");
-      // A direct writer can commit while the process-local asynchronous lane waits.
       replaceSessionEntrySync(scope, { ...original, activeWriterRunId: "replacement-writer" });
       expectedOwner.activeWriterRunId = "replacement-writer";
       release.resolve();

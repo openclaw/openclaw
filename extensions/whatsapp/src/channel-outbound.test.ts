@@ -1,4 +1,3 @@
-// Whatsapp tests cover channel outbound plugin behavior.
 import type {
   ExecApprovalRequest,
   PluginApprovalRequest,
@@ -488,7 +487,7 @@ describe("whatsappChannelOutbound", () => {
       text: "hello",
       deps: { whatsapp: vi.fn(async () => ({ messageId: "wa-1", toJid: "jid-1" })) },
     };
-    const result = await whatsappMessageAdapter.send.text?.(ctx);
+    const result = await whatsappMessageAdapter.send?.text?.(ctx);
     expect(result?.receipt.platformMessageIds).toEqual(["wa-1"]);
   });
 });

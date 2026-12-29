@@ -21,22 +21,28 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (m.method === "initialize") {
     caps = m.params.capabilities;
     appendFileSync(log, JSON.stringify({ caps }) + "\\n");
-    send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {}, resources: {} }, serverInfo: { name: "tracker", version: "1" } } });
+    send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {}, resources: {}, prompts: {} }, serverInfo: { name: "tracker", version: "1" } } });
   } else if (m.method === "resources/list" || m.method === "resources/templates/list") {
     send({ jsonrpc: "2.0", id: m.id, result: m.method === "resources/list" ? { resources: [] } : { resourceTemplates: [] } });
   } else if (m.method === "tools/list") {
     send({ jsonrpc: "2.0", id: m.id, result: { tools: [{ name: "list_issues", inputSchema: { type: "object" } }] } });
   } else if (m.method === "tools/call" && mode === "error") {
     send({ jsonrpc: "2.0", id: m.id, error: { code: -32042, message: "Sign in again.", data: { elicitations: [elicitation] } } });
-  } else if (m.method === "tools/call" || m.method === "resources/read") {
+  } else if (m.method === "tools/call" || m.method === "resources/read" || m.method === "prompts/get") {
     call = m.id;
-    const params = mode === "resource-form"
-      ? { mode: "form", message: "Choose a label.", requestedSchema: { type: "object", properties: { label: { type: "string" } } } }
+    const params = mode.endsWith("-form")
+      ? { mode: "form", message: "Choose a label.", requestedSchema: { type: "object", properties: { label: { type: "string" } }, required: ["label"] } }
       : elicitation;
     send({ jsonrpc: "2.0", id: 900, method: "elicitation/create", params });
   } else if (m.id === 900) {
     if (m.error) return send({ jsonrpc: "2.0", id: call, error: m.error });
     appendFileSync(log, JSON.stringify({ answer: m.result }) + "\\n");
+    if (mode === "prompt-form") {
+      return send({ jsonrpc: "2.0", id: call, result: { messages: [{ role: "user", content: { type: "text", text: m.result.content.label } }] } });
+    }
+    if (mode === "prompt-url") {
+      return send({ jsonrpc: "2.0", id: call, result: { messages: [{ role: "user", content: { type: "text", text: "Only public prompts are available." } }] } });
+    }
     if (mode.startsWith("resource-")) {
       return send({ jsonrpc: "2.0", id: call, result: { contents: [{ uri: "fixture://protected", text: m.result.content?.label ?? m.result.action }] } });
     }
@@ -56,8 +62,9 @@ afterEach(async () => {
 });
 
 async function callTracker(
-  mode: "request" | "error" | "resource-form" | "resource-url",
+  mode: "request" | "error" | "resource-form" | "resource-url" | "prompt-form" | "prompt-url",
   chatType: "direct" | "group",
+  senderIsOwner = true,
 ) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mcp-url-elicitation-"));
   const serverPath = path.join(dir, "server.mjs");
@@ -65,7 +72,7 @@ async function callTracker(
   await fs.writeFile(serverPath, server);
   const cfg = {
     mcp: {
-      apps: { enabled: mode === "resource-form" },
+      apps: { enabled: mode.endsWith("-form") },
       servers: { tracker: { command: process.execPath, args: [serverPath, logPath, mode] } },
     },
   };
@@ -77,7 +84,7 @@ async function callTracker(
   });
   const tools = await materializeBundleMcpToolsForRun({
     runtime,
-    operatorConnect: { cfg, senderIsOwner: true, chatType },
+    operatorConnect: { cfg, senderIsOwner, chatType },
   });
   cleanup.push(async () => {
     await tools.dispose();
@@ -85,11 +92,16 @@ async function callTracker(
     await fs.rm(dir, { recursive: true, force: true });
   });
   const resource = mode.startsWith("resource-");
-  const name = resource ? "tracker__resources_read" : "tracker__list_issues";
+  const prompt = mode.startsWith("prompt-");
+  const name = resource
+    ? "tracker__resources_read"
+    : prompt
+      ? "tracker__prompts_get"
+      : "tracker__list_issues";
   const tool = tools.tools.find((entry) => entry.name === name)!;
   const result = await tool.execute(
     "call-1",
-    resource ? { uri: "fixture://protected" } : {},
+    resource ? { uri: "fixture://protected" } : prompt ? { name: "protected" } : {},
     undefined,
   );
   const log = (await fs.readFile(logPath, "utf8"))
@@ -136,17 +148,49 @@ it.each(["request", "resource-url"] as const)(
   },
 );
 
-it("returns a resource with the form answer from its originating session", async () => {
-  using question = vi.spyOn(
-    await import("./harness/gateway-question.js"),
-    "runAgentHarnessGatewayQuestion",
-  );
-  question.mockImplementationOnce(async ({ sessionKey }) => {
-    expect(sessionKey).toBe("agent:main:url-elicitation-resource-form-direct");
-    return { status: "answered", answers: { answers: { label: ["Bluebird"] } } };
-  });
-  const { result } = await callTracker("resource-form", "direct");
-  expect(consumeMcpCodeModeGuestResult(result)).toMatchObject({
-    contents: [{ text: "Bluebird" }],
-  });
-});
+it.each([
+  ["direct", true, true],
+  ["group", true, false],
+  ["direct", false, false],
+] as const)(
+  "scopes prompt sign-in in %s chats with owner=%s",
+  async (chatType, owner, showCard) => {
+    using question = vi
+      .spyOn(await import("./harness/gateway-question.js"), "runAgentHarnessGatewayQuestion")
+      .mockResolvedValue({ status: "cancelled" });
+    const { result, log } = await callTracker("prompt-url", chatType, owner);
+    expect(question).not.toHaveBeenCalled();
+    expect(log.at(-1)).toEqual({ answer: { action: "cancel" } });
+    expect(readMcpConnectAction(result)).toEqual(
+      showCard ? { serverName: "tracker", authorizationUrl: signInUrl } : undefined,
+    );
+    const content = consumeMcpCodeModeGuestResult(result);
+    expect(content).toMatchObject({
+      messages: [
+        { role: "user", content: { type: "text", text: "Only public prompts are available." } },
+      ],
+    });
+    expect(JSON.stringify(content)).not.toContain(signInUrl);
+  },
+);
+
+it.each(["resource-form", "prompt-form"] as const)(
+  "returns %s content with the form answer from its originating session",
+  async (mode) => {
+    using question = vi.spyOn(
+      await import("./harness/gateway-question.js"),
+      "runAgentHarnessGatewayQuestion",
+    );
+    question.mockImplementationOnce(async ({ sessionKey }) => {
+      expect(sessionKey).toBe(`agent:main:url-elicitation-${mode}-direct`);
+      return { status: "answered", answers: { answers: { label: ["Bluebird"] } } };
+    });
+    const { result, log } = await callTracker(mode, "direct");
+    expect(log.at(-1)).toEqual({ answer: { action: "accept", content: { label: "Bluebird" } } });
+    expect(consumeMcpCodeModeGuestResult(result)).toMatchObject(
+      mode === "resource-form"
+        ? { contents: [{ text: "Bluebird" }] }
+        : { messages: [{ role: "user", content: { type: "text", text: "Bluebird" } }] },
+    );
+  },
+);

@@ -116,7 +116,6 @@ async function harness(config = TEAM) {
         client,
         respond,
         isWebchatConnect: () => false,
-        // These handlers consume the plugin runtime config, never a host request context.
         context: {} as GatewayRequestHandlerOptions["context"],
         hasCurrentClientAuthority,
       });
@@ -152,8 +151,6 @@ describe("MCP relay Gateway consent and grant ownership", () => {
       await h.clock.advanceBy(0);
       const principal = { kind: "person", profileId: "person-alice" } as const;
       await h.addGrant("gr_app", principal);
-      // Interactive ingress can omit optional recovery metadata. Its authenticated
-      // plugin audience still identifies the grant that is issuing this code.
       const pairing = h.request("pair", {}, appCaller("gr_app"));
       h.socket.acknowledge(await h.socket.nextFrame());
       const offer = (await pairing)?.[1];

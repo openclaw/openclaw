@@ -38,7 +38,6 @@ export function agentWorkAdmissionIdentity(
   const known = openClawStateDatabaseCache.getKnownOpenClawStateDatabaseIdentity(pathname);
   return {
     agentId: normalizeAgentId(target.agentId),
-    // Canonical warm owners already published this name; cold paths and aliases still qualify.
     statePath:
       known?.canonicalPath === pathname
         ? known.canonicalPath
@@ -46,7 +45,6 @@ export function agentWorkAdmissionIdentity(
   };
 }
 
-/** Journal publication, not an individual attempt, owns the pending-deletion fence. */
 export function publishAgentDeletionWorkAdmission(
   target: AgentWorkAdmissionTarget,
   operationId: string,
@@ -81,7 +79,6 @@ export function publishAgentDeletionWorkAdmission(
   }
 }
 
-/** The deletion fence retains terminal outcomes independently of the run's drain. */
 export function retainAgentDeletionTerminalWrite(
   target: AgentWorkAdmissionTarget,
   write: AgentDeletionTerminalWrite,
@@ -98,7 +95,6 @@ export function retainAgentDeletionTerminalWrite(
   return true;
 }
 
-/** Replay before rollback removes the journal fence; failures leave custody intact. */
 export async function replayAgentDeletionTerminalWrites(
   target: AgentWorkAdmissionTarget,
   replay: (write: AgentDeletionTerminalWrite) => Promise<void>,
@@ -115,7 +111,6 @@ export async function replayAgentDeletionTerminalWrites(
   }
 }
 
-/** Deletion's existing ingress fence also owns admission of new session writes. */
 export function assertAgentSessionWriteAdmission(
   options: OpenClawAgentDatabaseOptions,
   logicalAgentId = options.agentId,

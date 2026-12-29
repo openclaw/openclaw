@@ -53,7 +53,6 @@ export function resolveGatewayConfigPath(snapshot?: Pick<ConfigWriteSnapshot, "p
   return snapshot?.path ?? createConfigIO().configPath;
 }
 
-/** Compares the effective shared Gateway auth surface that active clients use. */
 export function didSharedGatewayAuthChange(prev: OpenClawConfig, next: OpenClawConfig): boolean {
   const prevResolvedAuth = resolveGatewayAuth({
     authConfig: prev.gateway?.auth,
@@ -67,15 +66,12 @@ export function didSharedGatewayAuthChange(prev: OpenClawConfig, next: OpenClawC
   });
   return (
     prevResolvedAuth.mode !== nextResolvedAuth.mode ||
-    // Proxy policy writes reconcile each principal instead of rotating a shared credential.
     (prevResolvedAuth.mode !== "trusted-proxy" &&
       resolveSharedGatewaySessionGeneration(prevResolvedAuth, prev.gateway?.trustedProxies) !==
         resolveSharedGatewaySessionGeneration(nextResolvedAuth, next.gateway?.trustedProxies))
   );
 }
 
-// Active secrets snapshots own authored leaves, while runtime config can add fixed siblings.
-// Project only matching authored values so stale snapshots cannot drive disconnect decisions.
 function projectAuthoredValuesOntoRuntimeOverlay(params: {
   source: unknown;
   activeSource: unknown;
@@ -108,7 +104,6 @@ function projectAuthoredValuesOntoRuntimeOverlay(params: {
   ]);
 }
 
-/** Compares against the active secrets-expanded config when one is available. */
 export function didActiveSharedGatewayAuthChange(params: {
   fallbackPrev: OpenClawConfig;
   fallbackSource?: OpenClawConfig;
@@ -137,7 +132,6 @@ export function didActiveSharedGatewayAuthChange(params: {
     ...params.fallbackPrev,
     gateway: {
       ...fallbackGateway,
-      // Secrets snapshots only own authored leaves; retain runtime-only auth siblings.
       auth: selectOwnedGatewayValue("auth"),
       tailscale: selectOwnedGatewayValue("tailscale"),
       trustedProxies: selectOwnedGatewayValue("trustedProxies"),
@@ -150,7 +144,6 @@ function resolveConfigRestartRequirement(params: {
   changedPaths: string[];
   previousConfig: OpenClawConfig;
   nextConfig: OpenClawConfig;
-  /** Offline-write semantics: under reload off, persist and leave the restart to the operator. */
   deferRestartWhenReloadOff?: boolean;
 }): { requiresRestart: boolean; scheduleDirectRestart: boolean } {
   const reloadSettings = resolveGatewayReloadSettings(params.nextConfig);
@@ -167,11 +160,6 @@ function resolveConfigRestartRequirement(params: {
   };
 }
 
-/**
- * `openclaw config set/patch/unset` route here while a Gateway owns the state and keep the
- * offline write's outcomes. Stable Gateways close the request schema, so the connection
- * identity carries this rather than a request field.
- */
 function isCliRoutedConfigPatch(
   mode: string,
   client: Parameters<typeof resolveControlPlaneActor>[0],
@@ -184,21 +172,25 @@ function isCliRoutedConfigPatch(
   );
 }
 
-/**
- * Responds when an awaited runtime application did not fully apply, and reports whether it
- * did. A CLI-routed write keeps the offline outcome: persisted and restarting is success.
- */
 export function respondConfigWriteApplicationOutcome(params: {
   outcome: RuntimeConfigWriteApplicationStatus;
   mode: "config.set" | "config.patch" | "config.apply";
   client: Parameters<typeof resolveControlPlaneActor>[0];
   respond: RespondFn;
   success: Record<string, unknown>;
-  persistedConfig: Record<string, unknown>;
+  persistedConfig: Record<string, unknown> | undefined;
 }): boolean {
   const { outcome, mode } = params;
   if (outcome === "applied") {
     return false;
+  }
+  if (!params.persistedConfig) {
+    const message =
+      outcome === "applied-restart-required"
+        ? "The saved SSH sign-in is active, but the Gateway needs a recovery restart. No settings were changed."
+        : "The saved SSH sign-in was not activated. No settings were changed. Complete any pending plugin or Gateway update separately, then retry the sign-in.";
+    params.respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, message));
+    return true;
   }
   if (outcome === "restart-pending" && isCliRoutedConfigPatch(mode, params.client)) {
     params.respond(true, { ...params.success, restartPending: true }, undefined);
@@ -216,7 +208,7 @@ export function respondConfigWriteApplicationOutcome(params: {
   const message = deferred
     ? `${mode} saved but deferred: ${deferred.reason} ${deferred.appliesWhen}`
     : outcome === "applied-restart-required"
-      ? `${mode} persisted and updated the active Gateway, but a recovery restart is required; wait for the Gateway to restart, then run config.get to confirm the active revision`
+      ? `${mode} persisted and updated the active Gateway, but a recovery restart is required. Check the Gateway logs and restart the Gateway manually if no restart is scheduled. After restart, run config.get to confirm the active revision`
       : outcome === "restart-pending"
         ? `${mode} persisted and was accepted for restart; wait for the Gateway to restart, then run config.get to confirm the active revision`
         : `${mode} persisted but was not applied to the active Gateway (${status}); run config.get, then use config.apply to reapply the saved config or restart the Gateway`;
@@ -233,14 +225,11 @@ export function respondConfigWriteApplicationOutcome(params: {
   return true;
 }
 
-/** Returns whether a managed config write can settle without restarting the Gateway. */
 export function shouldAwaitGatewayConfigApplication(params: {
   changedPaths?: string[];
   previousConfig: OpenClawConfig;
   nextConfig: OpenClawConfig;
 }): boolean {
-  // With reload off the reloader persists non-plugin changes unapplied, so an awaited
-  // application could only report failure; the write applies at the next restart.
   return (
     resolveGatewayReloadSettings(params.nextConfig).mode !== "off" &&
     !resolveConfigRestartRequirement({
@@ -256,26 +245,28 @@ export function shouldAwaitGatewayConfigApplication(params: {
   );
 }
 
-/** Persists a gateway config write and returns follow-up work that must run after response. */
 export async function commitGatewayConfigWrite(params: {
   snapshot: ConfigWriteSnapshot;
   writeOptions: ConfigWriteOptions;
   nextConfig: OpenClawConfig;
   context?: GatewayRequestContext;
-  disconnectSharedAuthClients?: boolean;
+  disconnectSharedAuthClients?: boolean | (() => boolean);
   awaitRuntimeApplication?: boolean;
+  reapplySaved?: ConfigWriteSnapshot;
   respond?: RespondFn;
 }) {
   const previousRuntimeConfig =
     params.context?.getCommittedRuntimeConfig?.() ?? params.snapshot.config;
   const application = params.awaitRuntimeApplication
-    ? createRuntimeConfigWriteApplication(captureGatewayRootWorkAdmissionContinuationScope()?.run)
+    ? createRuntimeConfigWriteApplication(captureGatewayRootWorkAdmissionContinuationScope()?.run, {
+        requireImmediateApplication:
+          params.writeOptions.runtimeRefresh?.requireImmediateApplication,
+      })
     : undefined;
   holdGatewayPolicyResponse(params.respond);
   const result = await replaceConfigFile({
+    ...(params.reapplySaved ? { reapplySaved: params.reapplySaved } : {}),
     sourceConfig: params.nextConfig,
-    // The early RPC hash check is only advisory until this lock-time CAS. Without
-    // it, concurrent writers can both succeed and overwrite each other's config.
     baseHash: resolveConfigSnapshotHash(params.snapshot) ?? undefined,
     writeOptions: attachRuntimeConfigWriteApplication<ConfigWriteOptions>(
       {
@@ -296,7 +287,6 @@ export async function commitGatewayConfigWrite(params: {
     config: result.nextConfig,
     ...(billingRouteWarnings.length > 0 ? { billingRouteWarnings } : {}),
     reply: replyWithBillingRouteWarnings(params.respond, billingRouteWarnings),
-    // Acknowledge this commit; a later config.get can observe an external edit.
     hash: result.persistedHash,
     ...(application
       ? {
@@ -306,15 +296,17 @@ export async function commitGatewayConfigWrite(params: {
         }
       : {}),
     queueFollowUp: () => {
-      // A claimed receipt owns publication and rollback. Unmanaged writes still
-      // reconcile after responding, including receipts no runtime owner claimed.
       if (!application?.claimed) {
         queueMicrotask(() => {
           params.context?.enforceSharedGatewayAuthGenerationForConfigWrite?.(
             result.nextConfig,
             previousRuntimeConfig,
           );
-          if (params.disconnectSharedAuthClients) {
+          if (
+            typeof params.disconnectSharedAuthClients === "function"
+              ? params.disconnectSharedAuthClients()
+              : params.disconnectSharedAuthClients
+          ) {
             params.context?.disconnectClientsUsingSharedGatewayAuth?.();
           }
         });
@@ -323,7 +315,6 @@ export async function commitGatewayConfigWrite(params: {
   };
 }
 
-/** Complete a saved configuration write only after its runtime owner reports the outcome. */
 export async function finishGatewayConfigWrite(params: {
   write: Awaited<ReturnType<typeof commitGatewayConfigWrite>>;
   context: GatewayRequestContext;
@@ -377,13 +368,10 @@ export async function resolveGatewayConfigRestartWriteResult(params: {
   const { sessionKey, note, restartDelayMs, deliveryContext, threadId } = parseRestartRequestParams(
     params.requestParams,
   );
-  // Restart delivery uses generic :thread: parsing plus plugin-owned session grammars.
   const sessionDelivery = await extractDeliveryInfo(sessionKey);
   const actor = resolveControlPlaneActor(params.client);
   const restartRequirement = resolveConfigRestartRequirement({
     ...params,
-    // The offline write's reload-off contract: persist, and the CLI prints a restart hint.
-    // Control UI and RPC patches still restart.
     deferRestartWhenReloadOff: isCliRoutedConfigPatch(params.mode, params.client),
   });
   const payload: RestartSentinelPayload = {

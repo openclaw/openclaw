@@ -40,7 +40,6 @@ async function withHeldMutation<T>(
       return execute(params);
     });
   const result = mutate();
-  // Attach rejection observation before the gate opens; the check owns the assertion.
   void result.catch(() => {});
   try {
     await entered.promise;

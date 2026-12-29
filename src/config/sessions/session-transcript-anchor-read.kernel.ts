@@ -28,12 +28,17 @@ import {
 } from "./session-accessor.sqlite-transcript-anchor.js";
 import {
   hasSessionTranscriptMessageInDatabase,
+  readTranscriptAppendIdentities,
+  readTranscriptEventAtSeqInTransaction,
   readTranscriptHeaderFromDatabase,
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
+import { readTranscriptNavigationEvents } from "./session-accessor.sqlite-transcript-parent.js";
 import { readSessionTranscriptWatermarkInDatabase } from "./session-accessor.sqlite-transcript-watermark.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
+import { readSessionColdForkPrefix } from "./session-cold-storage-payload-read.js";
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import type {
+  InheritedTranscriptMessage,
   SessionTranscriptAnchorEntry,
   SessionTranscriptAnchorFacts,
 } from "./session-transcript-anchor-read.types.js";
@@ -42,16 +47,18 @@ import {
   resolveSqliteSessionTranscriptReadFence,
   runWithSessionTranscriptReadFence,
 } from "./session-transcript-read-fence.js";
+import { transcriptWriteScopeIsCurrent } from "./session-transcript-write-scope-match.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import { readInheritedTranscriptEntrySource } from "./transcript-header.js";
 import { transcriptEventFieldsSql } from "./transcript-payload.js";
 import type { InternalSessionEntry } from "./types.js";
 
 export type SessionTranscriptAnchorSelection = {
   entryIds: readonly string[];
+  inheritedMessage?: InheritedTranscriptMessage;
   activePathEntryId?: string | null;
   afterSeq?: number;
-  /** Payload selection stays in the history lane and shares the anchor snapshot. */
   includeMessagesForRunId?: string;
   includeSession?: boolean;
   includeHeader?: boolean;
@@ -62,7 +69,7 @@ export type SessionTranscriptAnchorSelection = {
   contextAuthority?: true | { permissionMode: InternalSessionEntry["permissionMode"] };
   replayValidation?: Pick<
     SessionTranscriptWriteScope,
-    "expectedLifecycleRevision" | "expectedWriterRunId"
+    "expectedLifecycleRevision" | "expectedWriterRunId" | "expectedOwner"
   > & { allowInitial: boolean; admission?: UserTurnTranscriptAdmissionReceipt };
 };
 
@@ -112,7 +119,6 @@ export function readSessionEntryTranscriptFacts(
   };
 }
 
-/** Load display policy before entering the synchronous anchor snapshot. */
 export async function prepareSessionTranscriptAnchorMessageReader(
   selection: SessionTranscriptAnchorSelection,
 ): Promise<AnchorMessageReader | undefined> {
@@ -130,7 +136,6 @@ export async function prepareSessionTranscriptAnchorMessageReader(
     )?.message;
 }
 
-/** The cohort's entry and optional reply-tail facts belong to the same snapshot. */
 export function readSessionTranscriptAnchorFactsInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   resolved: ResolvedTranscriptScope,
@@ -179,7 +184,6 @@ export function readSessionTranscriptAnchorFactsInDatabase(
           watermark: readWatermark(),
         }
       : undefined;
-    // Session replacement and permission refusal precede transcript-anchor refusal.
     if (
       selection.contextAuthority &&
       (!contextEntry ||
@@ -199,14 +203,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         readTranscriptHeaderFromDatabase(database, resolved.sessionId) === undefined
       ) {
         replayValidated = "initial";
-      } else if (
-        !entry ||
-        entry.sessionId !== resolved.sessionId ||
-        (replay.expectedLifecycleRevision !== undefined &&
-          entry.lifecycleRevision !== replay.expectedLifecycleRevision) ||
-        (replay.expectedWriterRunId !== undefined &&
-          entry.activeWriterRunId !== replay.expectedWriterRunId)
-      ) {
+      } else if (!transcriptWriteScopeIsCurrent(entry, resolved.sessionId, replay)) {
         throw new SessionTranscriptWriterClaimReboundError();
       } else {
         replayValidated = "current";
@@ -219,7 +216,6 @@ export function readSessionTranscriptAnchorFactsInDatabase(
       : undefined;
     const context = selection.contextValidation;
     if (context) {
-      // Appends can supersede or complete a prepared replay; only snapshots retain a prefix.
       validateSessionTranscriptContextInDatabase(
         database,
         resolved,
@@ -233,7 +229,6 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         : {}),
       ...(selection.includeMessagePresence
         ? {
-            // A selected message proves presence; a bounded window cannot prove absence.
             messagePresence:
               messagePresence ??
               hasSessionTranscriptMessageInDatabase(database, resolved.sessionId),
@@ -255,9 +250,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
     if (selection.includeHeader) {
       try {
         header.header = readTranscriptHeaderFromDatabase(database, resolved.sessionId);
-      } catch {
-        // Lifecycle header metadata is best effort; reader admission and owner checks still fail closed.
-      }
+      } catch {}
     }
     const readAnchors = (currentProjection?: CurrentTranscriptProjection) => {
       const watermark = selection.includeWatermark
@@ -277,6 +270,45 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         anchors.set(entryId, value);
         return value;
       };
+      const { inheritedMessage } = selection;
+      let archived: ReturnType<typeof readSessionColdForkPrefix>;
+      const inherited =
+        inheritedMessage &&
+        readInheritedTranscriptEntrySource(
+          readExactSessionEntryRow(database, resolved.sessionKey, "full", "canonical")?.entry,
+          inheritedMessage,
+          () => {
+            const retained = readTranscriptEventAtSeqInTransaction(database, resolved.sessionId, 0);
+            if (retained) {
+              return retained.event;
+            }
+            archived = readSessionColdForkPrefix(database, inheritedMessage);
+            return archived?.header;
+          },
+          (id) => (archived ? undefined : readAnchor(id)),
+          (tips) => {
+            if (archived) {
+              return archived.navigation;
+            }
+            const identities = readTranscriptAppendIdentities(
+              database,
+              resolved.sessionId,
+              tips,
+              [],
+            );
+            const end = identities.reduce((last, row) => Math.max(last, row.seq), -1);
+            return readTranscriptNavigationEvents(database, resolved.sessionId, end);
+          },
+          () =>
+            archived
+              ? archived.idempotencyKey
+              : readTranscriptAppendIdentities(
+                  database,
+                  resolved.sessionId,
+                  [inheritedMessage.messageId],
+                  [],
+                )[0]?.message_idempotency_key,
+        );
       const selected = selection.entryIds.flatMap((entryId) => readAnchor(entryId) ?? []);
       const activePath =
         selection.activePathEntryId !== undefined && currentProjection
@@ -290,6 +322,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
       if (selection.afterSeq === undefined) {
         return {
           anchors: selected,
+          ...(inherited && { inheritedMessageSource: inherited }),
           ...activePath,
           ...validated,
           ...watermark,
@@ -413,6 +446,7 @@ export function readSessionTranscriptAnchorFactsInDatabase(
         ...watermark,
         ...sessionFacts,
         ...header,
+        ...(inherited && { inheritedMessageSource: inherited }),
         tail: { lastSeq, entries },
       };
     };
@@ -424,9 +458,9 @@ export function readSessionTranscriptAnchorFactsInDatabase(
       (selection.replayValidation && selection.entryIds.length > 0) ||
       selection.includeMessagesForRunId !== undefined
     ) {
-      // Complete cold navigation can validate a displayed leaf without restoring bodies.
       const allowCold =
         selection.activePathEntryId !== undefined &&
+        selection.inheritedMessage === undefined &&
         selection.entryIds.length === 0 &&
         selection.afterSeq === undefined &&
         selection.includeMessagesForRunId === undefined &&

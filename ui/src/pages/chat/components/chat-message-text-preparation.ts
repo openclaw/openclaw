@@ -21,11 +21,9 @@ export type AssistantMessageDisclosure = {
   expanded: boolean;
   markdown?: string;
   message?: unknown;
-  /** Set when automatic full-message retries exhausted; invoking re-enters the loader. */
   onRetryFullMessage?: () => void;
 };
 
-/** The rendered source and policy also govern lazy inline-image discovery. */
 export function resolveMessageMarkdownRender(
   markdown: string,
   opts: Pick<MessageTextOptions, "role" | "assistantMessageDisclosure">,
@@ -72,7 +70,6 @@ export function prepareMessageMarkdown(
     }
     return parts;
   };
-  // Settled content must be prepared before the row's first measurement.
   const deferFormatting = streaming && !recovered && source.length <= MARKDOWN_PARSE_LIMIT;
   const eagerParts = deferFormatting ? undefined : prepare();
   return {

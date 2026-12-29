@@ -1,4 +1,3 @@
-// Xai tests cover model id plugin behavior.
 import { describe, expect, it } from "vitest";
 import { normalizeXaiModelId } from "./model-id.js";
 

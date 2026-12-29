@@ -53,7 +53,6 @@ it("checks Incognito sends against the process-local active path; Stop needs no 
   expectLeafChanged(await send({ ...fixture.params, expectedLeafEntryId: "obsolete-leaf" }));
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
 
-  // A sender behind the newest reply is still on the active path, with or without a session id.
   const accepted = await send({
     ...fixture.params,
     sessionId: undefined,

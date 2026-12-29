@@ -6,6 +6,7 @@ import {
   formatAudioTranscriptForAgent,
 } from "openclaw/plugin-sdk/media-understanding-runtime";
 import type { SlackFile, SlackMessageEvent } from "../../types.js";
+import type { SlackChatType } from "../channel-type.js";
 import { MAX_SLACK_MEDIA_FILES, type SlackMediaResult } from "../media-types.js";
 
 function isSlackAudioFile(file: SlackFile): boolean {
@@ -45,6 +46,7 @@ export function formatSlackAudioTranscriptForAgent(params: {
 export async function resolveSlackPreflightAudioTranscript(params: {
   media: readonly SlackMediaResult[];
   cfg: OpenClawConfig;
+  chatType: SlackChatType;
   accountId: string;
   originatingTo: string;
   sessionKey: string;
@@ -66,7 +68,7 @@ export async function resolveSlackPreflightAudioTranscript(params: {
         OriginatingTo: params.originatingTo,
         AccountId: params.accountId,
         MessageThreadId: params.messageThreadId,
-        ChatType: "channel",
+        ChatType: params.chatType,
         SessionKey: params.sessionKey,
       },
       cfg: params.cfg,

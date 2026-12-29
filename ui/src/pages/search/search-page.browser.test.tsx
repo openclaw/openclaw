@@ -13,6 +13,7 @@ import type { JsonSchema } from "../../lib/config-form-utils.ts";
 import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
 import { createInitialConfigState } from "../../lib/config/config-state-model.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
+import { invalidateModelCatalogCache } from "../../lib/model-catalog-cache.ts";
 import "../../lib/toast-host.tsx";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -54,6 +55,7 @@ describe("Search settings", () => {
       scopes?: string[];
       config?: Record<string, unknown>;
       modelsResponse?: Promise<ModelCatalogResult>;
+      getModelsResponse?: () => Promise<ModelCatalogResult>;
       waitReady?: boolean;
     } = {},
   ) {
@@ -77,7 +79,9 @@ describe("Search settings", () => {
           : method === "webSearch.test"
             ? testResponse
             : method === "models.list"
-              ? (options.modelsResponse ?? Promise.resolve({ models: [] }))
+              ? (options.getModelsResponse?.() ??
+                options.modelsResponse ??
+                Promise.resolve({ models: [] }))
               : method === "plugins.credentials.inspect"
                 ? Promise.resolve({ baseHash: "one", credential: { kind: "missing" } })
                 : Promise.resolve({});
@@ -273,7 +277,6 @@ describe("Search settings", () => {
         page.gateway.publish(page.snapshot);
       }
       if (request === "test") {
-        // The new agent's route has nothing to test, so the test leaves with the old one.
         await waitForSolid(() =>
           change === "agent"
             ? expect(page.input("Search query")).toBeNull()
@@ -362,6 +365,78 @@ describe("Search settings", () => {
       page.expectText("Configured");
     },
   );
+
+  it("updates the model picker when cold catalog discovery completes", async () => {
+    let catalog: ModelCatalogResult = {
+      models: [],
+      pendingProviders: ["example"],
+    };
+    const page = await mount({ getModelsResponse: async () => catalog });
+    const pickerLabel = () =>
+      page.element.querySelector(".model-picker .picker-select__trigger")?.textContent;
+    expect(pickerLabel()).toContain("Agent default · example/local");
+    expect(page.calls("models.list")).toHaveLength(1);
+    expect(page.calls("models.list")[0]?.[1]).toEqual({ agentId: "main", view: "configured" });
+
+    catalog = { models: [{ id: "local", name: "Discovered model", provider: "example" }] };
+    invalidateModelCatalogCache(page.snapshot.client!, { agentId: "main" });
+    page.gateway.publishEvent({
+      type: "event",
+      event: "chat.metadata.changed",
+      payload: { agentId: "main", modelCatalogChanged: true },
+    });
+    await waitForSolid(() => expect(pickerLabel()).toContain("Agent default · Discovered model"));
+    expect(page.calls("models.list")).toHaveLength(2);
+    expect(page.calls("webSearch.status")).toHaveLength(1);
+  });
+
+  it.each([499, 500])("keeps large model catalogs searchable at %i models", async (length) => {
+    if (length === 500) {
+      await import("../../components/select-picker-window.tsx");
+    }
+    const models = Array.from({ length }, (_, index) => ({
+      id: `model-${index}`,
+      name: `Model ${index}`,
+      provider: "example",
+    }));
+    const page = await mount({ modelsResponse: Promise.resolve({ models }) });
+    const picker = page.element.querySelector(".model-picker")!;
+    const trigger = picker.querySelector<HTMLButtonElement>(".picker-select__trigger")!;
+    const options = () => picker.querySelectorAll<HTMLElement>('[role="option"]');
+    trigger.click();
+    await expect.poll(() => options().length).toBeGreaterThan(0);
+    if (length === 499) {
+      expect(options()).toHaveLength(500);
+      return;
+    }
+    expect(options().length).toBeLessThan(50);
+    expect(options()[0]?.getAttribute("aria-setsize")).toBe("501");
+
+    const search = picker.querySelector<HTMLInputElement>(".picker-select__search")!;
+    editInput(search, "Model 499", false);
+    await expect
+      .poll(() =>
+        document
+          .getElementById(search.getAttribute("aria-activedescendant")!)
+          ?.getAttribute("data-value"),
+      )
+      .toBe("example/model-499");
+    expect(options()).toHaveLength(1);
+    await userEvent.keyboard("{Enter}");
+    await page.settle();
+    expect(page.calls("webSearch.status").at(-1)?.[1]).toEqual({
+      agentId: "main",
+      modelProvider: "example",
+      modelId: "model-499",
+    });
+
+    trigger.click();
+    await expect.poll(() => options()[1]?.getAttribute("data-value")).toBe("");
+    options()[1]!.click();
+    await page.settle();
+    expect(page.calls("webSearch.status").at(-1)?.[1]).toEqual({ agentId: "main" });
+    expect(page.calls("models.list")).toHaveLength(1);
+  });
 
   it("offers no test when the route has nothing to test", async () => {
     const page = await mount({
@@ -562,7 +637,6 @@ describe("Search settings", () => {
       expect(query.disabled).toBe(false);
       expect(page.calls("webSearch.test")[0]?.[1]).toMatchObject({ query: "Query A" });
       if (outcome === "success") {
-        // The result proves the route; its pages and answer stay out of Settings.
         page.expectText("SearXNG · 1 ms");
         page.expectNoText("Previous answer", "Docs");
         expect(page.element.querySelector("a[href], img")).toBeNull();
@@ -680,7 +754,6 @@ describe("Search settings", () => {
     flush();
     expect(page.calls("webSearch.test")).toHaveLength(1);
 
-    // WebKit can deliver the committing Enter just after compositionend with both flags cleared.
     editInput(query, "大阪", false);
     query.dispatchEvent(new CompositionEvent("compositionend", { data: "大阪", bubbles: true }));
     query.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -859,6 +932,7 @@ describe("Search configuration lifecycle", () => {
 
   it("explains failed reference Save and Cancel without duplicating Search Settings feedback", async () => {
     const page = await mount();
+    const feedback = page.mountSettingsFeedback();
     page.click("Use a secret reference: Example API key");
     const modal = await waitForSolid(() => {
       const dialog = page.element.querySelector("dialog[open]");
@@ -874,6 +948,7 @@ describe("Search configuration lifecycle", () => {
     const alert = () => modal.querySelector('.callout[role="alert"]')?.textContent;
     await waitForSolid(() => {
       expect(alert()).toContain("The Gateway rejected the save");
+      expect(feedback.getByRole("status").textContent).toContain("Synthetic save rejected");
       page.expectNoText("Synthetic save rejected");
     });
     page.setConfigReadError(
@@ -883,6 +958,8 @@ describe("Search configuration lifecycle", () => {
     await waitForSolid(() => {
       expect(alert()).toContain("OpenClaw couldn’t reload the configuration");
       page.expectNoText("Synthetic read failed");
+      page.expectText("Search settings unavailable");
+      expect(page.button("Retry").disabled).toBe(false);
     });
     expect(identifier.value).toBe("SYNTHETIC_SEARCH_REFERENCE");
     expect(page.calls("config.set")).toHaveLength(1);
@@ -944,6 +1021,7 @@ describe("Search configuration lifecycle", () => {
     document.body.append(toastHost);
     onTestFinished(() => toastHost.remove());
     const page = await mount();
+    const feedback = phase === "rejected" ? page.mountSettingsFeedback() : null;
     const field = page.edit(label, "synthetic-replacement");
     const committed = page.runtime.flushFormChanges();
     await page.writeStarted.promise;
@@ -958,19 +1036,26 @@ describe("Search configuration lifecycle", () => {
       page.rejectSave();
       await committed;
     }
-    flush();
     try {
-      expect(page.runtime.state.configFormDirty).toBe(phase !== "pending reverted");
-      expect(page.testButton().disabled).toBe(true);
+      await waitForSolid(() => {
+        expect(page.runtime.state.configFormDirty).toBe(phase !== "pending reverted");
+        expect(page.testButton().disabled).toBe(true);
+      });
       page.testButton().click();
       expect(page.calls("webSearch.test")).toHaveLength(0);
-      if (phase === "rejected") {
+      if (feedback) {
         await waitForSolid(() => {
           expect(field).toMatchObject({ isConnected: true, disabled: false });
           expect(page.input(label)).toBe(field);
+          expect(feedback.getByRole("status").textContent).toContain("Synthetic save rejected");
         });
         expect(page.element.querySelector('.callout[role="alert"]')).toBeNull();
-        expect(page.runtime.state.lastError).toContain("Synthetic save rejected");
+        page.expectNoText("Synthetic save rejected");
+        const retry = feedback.getByRole("button", { name: "Retry" });
+        expect(retry).toMatchObject({ disabled: false });
+        retry.click();
+        await waitForSolid(() => expect(page.calls("config.set")).toHaveLength(2));
+        expect(page.calls("config.set")[1]?.[1]).toEqual(page.calls("config.set")[0]?.[1]);
         expect(toastHost.toasts).toHaveLength(0);
       }
     } finally {

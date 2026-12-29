@@ -38,6 +38,8 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
     const search = menu().state.search;
     return search?.kind === "error" ? search.reason : null;
   };
+  const wrapNotice = () =>
+    !limited() && (error() === "accessDenied" || error() === "profileUnavailable");
   const message = () =>
     limited()
       ? t("chat.mentions.limit")
@@ -50,7 +52,7 @@ export function HumanMentionMenuView(props: { args: [HumanMentionMenu, HumanMent
     <Show when={menu().open}>
       <ComposerMenu
         id={paneDomId(host().paneId, "mention-menu-listbox")}
-        class="mention-menu"
+        class={wrapNotice() ? "mention-menu mention-menu--wrap" : "mention-menu"}
         label={t("chat.mentions.menu")}
         trackScroll={false}
         activeId={menu().activeId(host().paneId)}

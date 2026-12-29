@@ -5,7 +5,6 @@ import {
   readNestedToolActivity,
 } from "../../../src/sessions/nested-tool-activity.js";
 
-/** Prepare only scenarios that model the Gateway's history projection boundary. */
 export function prepareChatHistoryFixture(messages: Record<string, unknown>[]) {
   const entries = messages.map((message, index) => {
     const metadata = asOptionalRecord(message["__openclaw"]);
@@ -24,7 +23,6 @@ export function prepareChatHistoryFixture(messages: Record<string, unknown>[]) {
       if (!nested) {
         return message;
       }
-      // Prepare activity from the canonical row before publishing its display blocks.
       const [call, result] = nestedToolActivityContent(nested);
       return { ...message, content: [call, { ...result, role: "toolResult" }] };
     }),

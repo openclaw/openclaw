@@ -71,8 +71,6 @@ type Phase =
   | "mcp.closed";
 type RecordEntry = { phase: string; [key: string]: string | number | boolean };
 
-// Stage-one fixture observation only: no extension rewrite, new CDP client/domain,
-// event replay, or action waits. Stop retaining data at the cap, including during cleanup.
 export function createBootstrapDiagnostic() {
   const started = performance.now();
   const records: RecordEntry[] = [];
@@ -107,7 +105,6 @@ export function createBootstrapDiagnostic() {
     if (!active) {
       return;
     }
-    // Reserve the final records for action outcome and teardown, even on event floods.
     if (remaining <= 32 || raw.length > 64 * 1024) {
       dropped = Math.min(dropped + 1, 1_000_000);
       return;
@@ -153,9 +150,7 @@ export function createBootstrapDiagnostic() {
         domContentLoaded: data?.name === "DOMContentLoaded",
         error: msg.error !== undefined || Boolean(msg.result?.errorText),
       });
-    } catch {
-      // Observation must not replace a transport result/error, including malformed input.
-    }
+    } catch {}
   };
   const mark = (phase: Phase, value: boolean | number) => append({ phase, value });
   return {
@@ -210,9 +205,7 @@ export function createBootstrapDiagnostic() {
         process.stderr.write(
           `[browser-bootstrap-diagnostic] ${JSON.stringify({ stage: 1, instrumentedFixture: true, extensionCopyModified: false, dropped, records })}\n`,
         );
-      } catch {
-        /* A diagnostic sink cannot replace the original test failure. */
-      }
+      } catch {}
       records.length = 0;
     },
     dispose() {

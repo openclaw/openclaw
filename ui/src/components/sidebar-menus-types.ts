@@ -75,6 +75,8 @@ export interface SidebarMenusOwner extends SidebarRouteView {
   setCatalogProjectGrouping(grouping: CatalogProjectGrouping): void;
   readonly ownerDocument: Document;
   readonly sessionsEmptyGroupsMode: SidebarEmptyGroupsMode;
+  readonly sessionsNestProjectGroups: boolean;
+  setSessionsNestProjectGroups(enabled: boolean): void;
   setSessionsEmptyGroupsMode(mode: SidebarEmptyGroupsMode): void;
   effectiveSessionSortMode(): SidebarSessionSortMode;
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
@@ -92,10 +94,16 @@ export interface SidebarMenusOwner extends SidebarRouteView {
     identities: ReadonlyMap<string, AgentIdentityResult>;
   };
   agentUnreadCount(agentId: string): number;
-  ensureAgentIdentities(agentIds: readonly string[]): void;
+  selectableAgents(): readonly GatewayAgentRow[];
+  ensureAgentMenuIdentities(): void;
   findSidebarMenuSessionByKey(sessionKey: string): SidebarRecentSession | undefined;
   getSessionNavigationState(): { selectedAgentId: string };
-  selectedVisibleSessions(): SidebarRecentSession[];
+  visibleSessionRowsInOrder(): SidebarRecentSession[];
+  catalogSessionRows(): ReadonlyMap<string, SidebarRecentSession>;
+  readonly sessionProjection: Pick<
+    import("./app-sidebar-session-projection.ts").SidebarSessionProjection,
+    "mountedCatalogRows"
+  >;
   switchChipAgent(
     agentId: string,
     resolveKey: typeof import("./sidebar-agent-menu-session-key.ts").resolveAgentMenuSessionKey,

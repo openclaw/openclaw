@@ -19,10 +19,8 @@ import {
 } from "./test-support.js";
 
 const tempDirs = useTestTempDirs();
-// The open envelope schema does not model the body_change record that body edits add.
 type BodyChanged = Envelope & { body_change: { reason: string } };
 
-/** Fresh complete fences for one synthetic same-size edit; the large fixtures are over the page budget. */
 async function input(f: any, overrides = {}) {
   const current = await f.record(),
     data = await f.scan();
@@ -44,7 +42,6 @@ async function input(f: any, overrides = {}) {
 it("bounded edits of a large page preserve metadata/evidence and replay exactly", async () => {
   const f = await capacityFixture(tempDirs),
     before = await f.record();
-  // Unknown YAML/comments and existing evidence remain intact through the normal writer.
   await writeFile(
     f.file,
     before!.raw.replace("revision:", "# authored comment\ncustom: preserve-me\nrevision:"),

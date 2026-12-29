@@ -60,8 +60,6 @@ export async function applyResetModelOverride(params: {
     return;
   }
 
-  // Only the leading one or two words can name a model; keep the prompt's own
-  // line breaks and indentation intact after them.
   const leading = /^(\S+)(?:\s+(\S+))?/.exec(rawBody);
   const [, first, second] = leading ?? [];
   if (!first) {
@@ -121,8 +119,6 @@ export async function applyResetModelOverride(params: {
       cfg: params.cfg,
       agentId: params.agentId,
     }).selection;
-    // Bare text needs a finite hint match; explicit refs and configured aliases
-    // use policy independently of inventory. Neither can invent a provider.
     return resolved &&
       (exact || allowedModelKeys.has(modelKey(resolved.provider, resolved.model))) &&
       isKnownModelSelectionProvider({ cfg: params.cfg, catalog, provider: resolved.provider })
@@ -133,8 +129,6 @@ export async function applyResetModelOverride(params: {
   let selection: ModelDirectiveSelection | undefined;
   let consumed = 1;
 
-  // `/new default` mirrors `/model default`: clear a pinned session model so
-  // the fresh session resolves the configured default.
   if (/^default$/i.test(first) && params.defaultModel) {
     selection = {
       provider: params.defaultProvider,
@@ -145,8 +139,6 @@ export async function applyResetModelOverride(params: {
   }
 
   if (!selection && providers.has(normalizeProviderId(first)) && second) {
-    // Inventory disambiguates `provider model prompt` from `provider prompt`.
-    // Uncataloged model ids remain explicit through provider/model syntax.
     const composite = `${normalizeProviderId(first)}/${second}`;
     selection = resolveSelection(composite);
     if (selection) {

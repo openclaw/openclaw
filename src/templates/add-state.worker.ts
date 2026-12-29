@@ -13,7 +13,6 @@ import { assertOpenClawStateLeasesWorkerOwnedInTransaction } from "../state/open
 import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
 import type { TemplateAddStateCommand } from "./add-state-worker-contract.js";
 
-/** One finite Template Add state change runs entirely on the shared SQLite actor. */
 export function executeTemplateAddStateCommand(
   command: TemplateAddStateCommand,
   { write, writeAdmitted }: WorkerWriteOperationContext,

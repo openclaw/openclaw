@@ -109,7 +109,6 @@ it.each(["runtime", "runtime-discovery", "maintenance", "legacy"] as const)(
         expect(reads.textBytes.journal).toBeLessThan(4096);
         expect(reads.counts.journal).toBe(1);
         if (scenario === "legacy") {
-          // A bare bind in the SELECT list has no inferable parameter type on PostgreSQL.
           expect(journalSelects[0]).toContain('null as "phase"');
         }
         writeState((writer) => completeJournal(writer, "retained", "delete-retained"), options);

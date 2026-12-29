@@ -20,11 +20,10 @@ import type {
   MemoryEntryOriginBinding,
   MemoryEntryOriginOperations,
 } from "./memory-entry-origins-task.js";
+import { extractPromotionKeys } from "./memory-file-write.js";
 import { markMemoryForgotten, purgeForgottenMemory } from "./memory-forget-kernel.js";
 import { ensureMemorySessionTombstones } from "./memory-session-tombstones.js";
-import { extractPromotionKeys } from "./short-term-promotion-memory-write.js";
 
-/** The existing agent executor owns this connection and its native lifetime. */
 export function bindSqliteWorkerBackend(
   input: MemoryEntryOriginBinding,
   context: { database: EngineConnection; admit(stage: "transaction" | "commit"): void },
@@ -69,7 +68,6 @@ export function bindSqliteWorkerBackend(
     !isPostgresSqlConnection(db) &&
     !tableExists(db, "memory_entry_origins")
   ) {
-    // A rejected origin batch must not undo the original additive schema preparation.
     withSqlitePostCommitPublications(db, () => transact(() => ensureMemoryEntryOriginsSchema(db)));
   }
   return bindSqliteWorkerDatabase<MemoryEntryOriginOperations>(db, {

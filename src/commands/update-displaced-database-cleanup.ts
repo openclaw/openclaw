@@ -1,4 +1,3 @@
-/** `<db>.migrated-<runId>` files a database rollback moved aside, released by later run outcomes. */
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -27,10 +26,6 @@ export type DisplacedDatabaseRetirement = Map<
   { receiptPath: string; receipt: DisplacedDatabaseReceipt }
 >;
 
-/**
- * Where a rollback writes: the shared state directory, each default agent directory, and
- * configured agent directories. Callers keep only those inside the state directory.
- */
 function databaseDirectories(
   stateDir: string,
   scan: RecoveryInventoryScan | undefined,
@@ -52,7 +47,6 @@ function databaseDirectories(
   return [...new Set(directories)];
 }
 
-/** Discovery only: names suggest a family; only a matching receipt proves the updater made it. */
 export function scanDisplacedDatabases(
   stateDir: string,
   scan?: RecoveryInventoryScan,
@@ -82,13 +76,11 @@ export function scanDisplacedDatabases(
         ...(scan?.directory(directory) ?? fs.readdirSync(directory, { withFileTypes: true })),
       ];
     } catch {
-      // An unreadable directory proves nothing; the rest of the inventory still runs.
       continue;
     }
     const unmatched: string[] = [];
     for (const entry of entries) {
       const parsed = parseDisplacedDatabaseName(entry.name);
-      // Rollbacks move SQLite families only; other `.migrated-*` names belong to other owners.
       if (!parsed || !/\.(?:sqlite3?|db)$/u.test(parsed.databaseName)) {
         continue;
       }
@@ -97,19 +89,16 @@ export function scanDisplacedDatabases(
         continue;
       }
       const receiptPath = path.join(directory, entry.name);
-      // Status and read-only Doctor share one metadata budget; an unread receipt proves nothing.
       if (scan && !scan.metadata(receiptPath)) {
         continue;
       }
       const receipt = readDisplacedDatabaseReceipt(receiptPath);
       const expectedPath = path.join(directory, parsed.databaseName);
-      // The receipt must sit at the one name its own contents imply.
       if (
         !receipt ||
         receipt.databasePath !== expectedPath ||
         displacedDatabaseReceiptPath(receipt.databasePath, receipt.runId) !== receiptPath
       ) {
-        // An unreadable or foreign receipt proves nothing; its family stays unproven.
         continue;
       }
       const item = family(displacedDatabasePath(expectedPath, receipt.runId), receipt.runId);
@@ -133,7 +122,6 @@ export function scanDisplacedDatabases(
         continue;
       }
       const parsed = parseDisplacedDatabaseName(name)!;
-      // Files beside a receipt it does not list join that family, which then cannot be proven.
       family(
         displacedDatabasePath(path.join(directory, parsed.databaseName), parsed.runId),
         parsed.runId,
@@ -159,10 +147,6 @@ function matchesReceipt(
   );
 }
 
-/**
- * A reboot can renumber a volume (APFS): the device changes while inode, size and mtime stay.
- * Accept that only for a file still on the same volume as the directory that holds it.
- */
 function remountedBesideDirectory(stat: fs.BigIntStats, file: string | undefined): boolean {
   if (!file) {
     return false;
@@ -233,7 +217,6 @@ export function classifyDisplacedDatabases(
   return { artifacts, retirement };
 }
 
-/** Caller holds cleanup authority; every file is re-proven against its receipt before unlink. */
 export async function retireDisplacedDatabases(params: {
   selected: RecoveryCleanupArtifact[];
   retirement: DisplacedDatabaseRetirement;
@@ -250,7 +233,6 @@ export async function retireDisplacedDatabases(params: {
       ) {
         throw new Error("displaced database receipt changed after selection");
       }
-      // As for Doctor backups: never remove a copy while its live database is missing.
       const live = fs.lstatSync(owned.receipt.databasePath, {
         bigint: true,
         throwIfNoEntry: false,
@@ -272,7 +254,6 @@ export async function retireDisplacedDatabases(params: {
         await fs.promises.unlink(file.path);
         removedBytes += Number(stat.size);
       }
-      // The receipt goes last: an interrupted removal stays attributed, so a rerun finishes it.
       params.assertCurrent();
       await fs.promises.unlink(owned.receiptPath);
       item.outcome = "removed";

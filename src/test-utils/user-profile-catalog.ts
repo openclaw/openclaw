@@ -3,7 +3,6 @@ import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureUserProfilesSchema } from "../state/user-profiles-schema.js";
 
-/** Mirror Gateway boot admission before a fixture calls synchronous profile policy. */
 export async function prepareUserProfileCatalogForTest(options: OpenClawStateDatabaseOptions = {}) {
   ensureUserProfilesSchema(options);
   return await prepareUserProfileCatalog(options);

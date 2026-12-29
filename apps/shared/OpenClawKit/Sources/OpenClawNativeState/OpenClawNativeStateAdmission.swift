@@ -6,7 +6,6 @@ import SQLite3
 import Security
 #endif
 
-/// Observes the process owner; native connections never create coordination files.
 struct OpenClawNativeStateAdmission {
     struct DatabaseIdentity: Equatable {
         let device: dev_t
@@ -42,7 +41,6 @@ struct OpenClawNativeStateAdmission {
             databaseURL: databaseURL,
             uid: getuid())
         #else
-        // Sandboxed native profiles cannot share state with a Node maintenance process.
         self.ownerURL = nil
         #endif
         try self.assertAvailable()
@@ -80,7 +78,7 @@ struct OpenClawNativeStateAdmission {
               let owner = try? JSONDecoder().decode(ProcessOwner.self, from: data), owner.pid > 0
         else {
             throw OpenClawNativeStateError(
-                "OpenClaw state ownership is being acquired; retry after maintenance", code: .busy)
+                stateOwnerBusy: "OpenClaw state ownership is being acquired; retry after maintenance")
         }
         if kill(owner.pid, 0) != 0, errno == ESRCH { return }
         #if os(macOS)
@@ -96,7 +94,7 @@ struct OpenClawNativeStateAdmission {
         #endif
         guard owner.role == nil || owner.role == .gateway || owner.role == .agentEmbedded else {
             throw OpenClawNativeStateError(
-                "OpenClaw state is undergoing offline maintenance; retry when it finishes", code: .busy)
+                stateOwnerBusy: "OpenClaw state is undergoing offline maintenance; retry when it finishes")
         }
     }
 
@@ -125,7 +123,6 @@ struct OpenClawNativeStateAdmission {
             missing.append(current.lastPathComponent)
             current = parent
         }
-        // Preserve /private on macOS so this key matches Node's realpath result.
         guard let resolved = realpath(current.path, nil) else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }

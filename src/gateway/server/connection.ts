@@ -1,4 +1,3 @@
-// Shared Gateway connection owner: admission, registration, dispatch, and tracked cleanup.
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -13,6 +12,13 @@ import { commitPresence, upsertPresence } from "../../infra/system-presence.js";
 import { logRejectedLargePayload } from "../../logging/diagnostic-payload.js";
 import { removeRemoteNodeInfo } from "../../skills/runtime/remote.js";
 import { isWebchatClient } from "../../utils/message-channel.js";
+import {
+  acceptsSessionReplyParts,
+  CONTROL_UI_HANDSHAKE_TIMEOUT_MS,
+  SESSION_REPLY_PARTS,
+  SESSION_REPLY_PART_BYTES,
+  MAX_SESSION_REPLY_BYTES,
+} from "../control-ui-bootstrap-contract.js";
 import { getHeader } from "../http-header-value.js";
 import {
   getRemoteControlUiIngressContext,
@@ -60,7 +66,6 @@ export type GatewayConnectionOptions = Pick<
   | "bootId"
   | "clients"
   | "connectionWork"
-  // Read per connection so reloads cannot leave a stale auth snapshot.
   | "getResolvedAuth"
   | "gatewayExposure"
   | "getRequiredSharedGatewaySessionGeneration"
@@ -215,7 +220,11 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
   let cleanupTransport: (() => void) | void;
   let retainClientUntilNodeDrain = false;
   const handshakeTimeoutMs = resolvePreauthHandshakeTimeoutMs({
-    configuredTimeoutMs: params.preauthHandshakeTimeoutMs,
+    configuredTimeoutMs:
+      params.preauthHandshakeTimeoutMs ??
+      (connectionKind === "gateway" && requestOrigin?.trim()
+        ? CONTROL_UI_HANDSHAKE_TIMEOUT_MS
+        : undefined),
   });
   const handshakeTimer = setTimeout(() => {
     if (!client) {
@@ -275,17 +284,13 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     closeWithGrace(1012, connectionKind === "worker" ? "gateway-shutdown" : "service restart");
   });
 
-  const send = (obj: unknown, observeWrite?: GatewayFrameWriteObserver) => {
-    if (!hasCurrentRemoteControlUiIngress(remoteIngress)) {
-      closeRemoteIngress();
-      return { kind: "unavailable" } as const;
-    }
+  const transportWritable = () => {
     if (closed) {
-      return { kind: "unavailable" } as const;
+      return false;
     }
     if (socket.readyState !== WEBSOCKET_OPEN_READY_STATE) {
       close();
-      return { kind: "unavailable" } as const;
+      return false;
     }
     if (socket.bufferedAmount > MAX_BUFFERED_BYTES) {
       logRejectedLargePayload({
@@ -299,6 +304,17 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
         limitBytes: MAX_BUFFERED_BYTES,
       });
       closeWithGrace(1008, connectionKind === "worker" ? "slow-consumer" : "slow consumer");
+      return false;
+    }
+    return true;
+  };
+
+  const send = (obj: unknown, observeWrite?: GatewayFrameWriteObserver, method?: string) => {
+    if (!hasCurrentRemoteControlUiIngress(remoteIngress)) {
+      closeRemoteIngress();
+      return { kind: "unavailable" } as const;
+    }
+    if (!transportWritable()) {
       return { kind: "unavailable" } as const;
     }
     let encoded: Buffer | SerializedGatewayFrame;
@@ -310,10 +326,43 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     }
     let onWritten: ReturnType<GatewayFrameWriteObserver> | undefined;
     try {
-      onWritten = observeWrite?.(encoded.byteLength);
-      const wireBytes = socket.send(encoded, { binary: false }, onWritten);
       const bytes = encoded.byteLength;
       const frame = asOptionalRecord(obj);
+      if (
+        method === "sessions.messages.subscribe" &&
+        !observeWrite &&
+        bytes > SESSION_REPLY_PART_BYTES &&
+        bytes <= MAX_SESSION_REPLY_BYTES &&
+        frame?.type === "res" &&
+        frame.ok === true &&
+        typeof frame.id === "string" &&
+        frame.id.length <= 128 &&
+        connectionKind === "gateway" &&
+        client &&
+        acceptsSessionReplyParts(client.connect)
+      ) {
+        const data = Buffer.isBuffer(encoded) ? encoded : encoded.toBuffer();
+        let written = 0;
+        for (let start = 0; start < bytes;) {
+          let end = Math.min(start + SESSION_REPLY_PART_BYTES, bytes);
+          while (end < bytes && (data[end]! & 0xc0) === 0x80) {
+            end--;
+          }
+          if (!transportWritable()) {
+            return { kind: "unavailable" } as const;
+          }
+          const text = data.toString("utf8", start, end);
+          const part = Buffer.from(
+            JSON.stringify([SESSION_REPLY_PARTS, frame.id, start, bytes, text]),
+          );
+          socket.send(part, { binary: false });
+          written += part.length;
+          start = end;
+        }
+        return { kind: "sent", bytes: written } as const;
+      }
+      onWritten = observeWrite?.(bytes);
+      const wireBytes = socket.send(encoded, { binary: false }, onWritten);
       if (frame?.type === "event" && typeof frame.event === "string") {
         socket.recordEventSent?.(frame.event, encoded, undefined, undefined, wireBytes);
       }
@@ -334,7 +383,12 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       payload: {
         nonce: connectNonce,
         ts: Date.now(),
-        capabilities: [GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT],
+        capabilities: [
+          GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS,
+          GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
+          GATEWAY_SERVER_CAPS.CHAT_CURSOR_SUBSCRIBE_PIPELINE,
+          GATEWAY_SERVER_CAPS.MODEL_CATALOG_REVISION,
+        ],
       },
     });
   }
@@ -355,7 +409,6 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
 
   const handleSocketClose = async (code: number, reason: Buffer) => {
     const durationMs = Date.now() - openedAt;
-    // Only the typed heartbeat snapshot is safe for default connected-close logs.
     const disconnectContext = { cause: closeCause, durationMs, ...heartbeatDiagnostics };
     const logForwardedFor = sanitizeWsLogValue(forwardedFor);
     const logOrigin = sanitizeWsLogValue(requestOrigin);
@@ -433,13 +486,11 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       const context = buildRequestContext();
       cleanupTalkConnection(connId, logGateway);
       context.unsubscribeAllSessionEvents(connId);
-      // Detach or kill owned PTY shells; detached sessions remain reattachable until reaped.
       context.terminalSessions?.handleDisconnect(connId);
       let currentDisconnectedNodeId: string | null = null;
       let disconnectedNodeHistory: Parameters<typeof recordPairedNodeDisconnection>[0] | undefined;
       if (client?.connect?.role === "node") {
         const nodeId = client.connect.device?.id ?? client.connect.client.id;
-        // Retire I/O now, but retain revocation until admitted lifecycle work drains.
         retainClientUntilNodeDrain = true;
         retireTransport();
         try {
@@ -469,8 +520,6 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
           retainClientUntilNodeDrain = false;
         }
       }
-      // Retire node-owned projections before history persistence yields; a reconnect
-      // may own this node id by the time the write finishes.
       if (
         client?.presenceKey &&
         (client.connect.role !== "node" || currentDisconnectedNodeId !== null)
@@ -512,10 +561,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     retireConnection();
   };
   socket.once("close", (code, reason) => {
-    // Delivery subscriptions end before asynchronous node drain or history cleanup.
     connectionController.abort();
-    // ws removes its client synchronously; the Gateway retains this connection
-    // until asynchronous node history and other close cleanup have settled.
     void connectionWork
       .trackCleanup(() => handleSocketClose(code, reason))
       .catch((error: unknown) => {
@@ -526,7 +572,6 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
   });
 
   const setClient = (next: GatewayWsClient) => {
-    // Keep one socket owner when concurrent connect frames finish out of order.
     if (closed || client || !hasCurrentRemoteControlUiIngress(remoteIngress)) {
       return false;
     }
@@ -558,7 +603,6 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
     client = next;
     clients.add(next);
     if (next.internal?.openclawIdPeerKey) {
-      // Run custody outlives the socket: a removed member's runs are found by this record.
       recordOpenClawIdTunnelConnection(
         next.connId,
         next.internal.openclawIdPeerKey,
@@ -574,7 +618,6 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
       refreshClientPresence(clients, next);
     }
     stopKeepalive = params.onAuthenticated?.(next, (diagnostics) => {
-      // A half-open control connection must release its node and worker owners.
       heartbeatDiagnostics = diagnostics;
       setCloseCause("heartbeat-timeout");
       try {

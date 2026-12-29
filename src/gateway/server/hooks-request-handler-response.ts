@@ -2,8 +2,6 @@ import type { ServerResponse } from "node:http";
 import type { HookAgentCompletion, HookAgentDispatchResult } from "../hooks.types.js";
 import { sendJson } from "../http-common.js";
 
-// gog's hook HTTP client aborts after 10 seconds and treats the abort as a
-// delivery failure. Keep the response deadline below that producer timeout.
 const HOOK_FAN_OUT_RESPONSE_DEADLINE_MS = 8_000;
 
 export type WakeResult = { eventOutcome: "queued" | "coalesced" };
@@ -16,8 +14,6 @@ type FanOutSettled = HookAgentDispatchResult | typeof FAN_OUT_PENDING;
 export async function settleFanOutDispatches(
   dispatches: Array<Promise<HookAgentDispatchResult>>,
 ): Promise<FanOutSettled[]> {
-  // Rejections must settle to failures even when the race already resolved
-  // pending, or the detached dispatch promise rejects unhandled later.
   const guarded = dispatches.map((dispatch) =>
     dispatch.catch((err: unknown): HookAgentDispatchResult => ({
       ok: false,
@@ -63,7 +59,6 @@ export function sendAgentResult(
 export function sendFanOutResult(res: ServerResponse, settled: FanOutSettled[], wake?: WakeResult) {
   const first = settled[0];
   if (settled.length === 1 && first !== undefined && first !== FAN_OUT_PENDING) {
-    // Single-item batches keep the exact single-dispatch response shape.
     void sendAgentResult(res, first, wake);
     return;
   }
@@ -84,8 +79,6 @@ export function sendFanOutResult(res: ServerResponse, settled: FanOutSettled[], 
     sendJson(res, 200, { ...result, ...wake });
     return;
   }
-  // A non-2xx makes the producer redeliver the batch; already-dispatched items
-  // then replay from the cache instead of running twice.
   const failure = failures[0];
   sendJson(res, failure ? failure.statusCode : 503, {
     ok: false,

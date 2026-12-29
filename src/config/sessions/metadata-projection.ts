@@ -26,7 +26,6 @@ type SessionMetaSource = Pick<
 >;
 
 export type PreparedSessionMetaPatch = {
-  /** Undefined for internal turns; an empty declaration clears the previous client. */
   clientCapabilities?: string[];
   group: {
     resolution: GroupKeyResolution;
@@ -41,6 +40,25 @@ export type PreparedSessionMetaPatch = {
   clearAvatar: boolean;
   privateTelegramTopicName?: string;
 };
+
+export function isRouteIdentityOriginLabel(
+  label: string | undefined,
+  from: string | undefined,
+): boolean {
+  const normalizedLabel = normalizeOptionalString(label);
+  const normalizedFrom = normalizeOptionalString(from);
+  if (!normalizedLabel || !normalizedFrom) {
+    return false;
+  }
+  const routeIdentityTail = normalizedFrom.split(":").at(-1);
+  const routeIdentityTailIsOpaque =
+    routeIdentityTail != null &&
+    (routeIdentityTail.includes("@") || /^[+]?[\d\s().-]+$/.test(routeIdentityTail));
+  return (
+    normalizedLabel === normalizedFrom ||
+    (routeIdentityTailIsOpaque && normalizedLabel === routeIdentityTail)
+  );
+}
 
 function hasExternalOriginChange(
   existing: SessionOrigin | undefined,
@@ -68,10 +86,6 @@ export const mergeSessionOrigin = (
     return undefined;
   }
   const merged: SessionOrigin = existing ? { ...existing } : {};
-  // A provider/surface/account change is a fresh channel identity (e.g. a dmScope:"main" session
-  // moving Slack -> Telegram, or between Slack accounts). Channel-keyed fields belong to the prior
-  // channel; drop them so an inbound that omits them does not keep reactions, native threading, and
-  // status reads pointed at the previous channel.
   if (existing != null && hasExternalOriginChange(existing, next)) {
     delete merged.nativeChannelId;
     delete merged.nativeDirectUserId;
@@ -79,7 +93,6 @@ export const mergeSessionOrigin = (
     delete merged.accountId;
     delete merged.threadId;
   }
-  // Native portraits cannot follow another peer into a shared main session.
   if (
     existing &&
     next &&
@@ -91,6 +104,22 @@ export const mergeSessionOrigin = (
   ) {
     delete merged.avatar;
   }
+  const preservesDirectHumanLabel =
+    existing != null &&
+    next != null &&
+    !hasExternalOriginChange(existing, next) &&
+    existing.chatType === "direct" &&
+    next.chatType === "direct" &&
+    existing.from != null &&
+    next.from != null &&
+    existing.from === next.from &&
+    (existing.nativeDirectUserId == null ||
+      next.nativeDirectUserId == null ||
+      existing.nativeDirectUserId === next.nativeDirectUserId) &&
+    String(existing.threadId ?? "") === String(next.threadId ?? "") &&
+    normalizeOptionalString(existing.label) !== undefined &&
+    !isRouteIdentityOriginLabel(existing.label, existing.from) &&
+    isRouteIdentityOriginLabel(next.label, next.from);
   const mergeField = <K extends keyof SessionOrigin>(field: K, value: SessionOrigin[K]) => {
     if (value) {
       merged[field] = value;
@@ -108,6 +137,9 @@ export const mergeSessionOrigin = (
     "avatar",
     "accountId",
   ] as const) {
+    if (field === "label" && preservesDirectHumanLabel) {
+      continue;
+    }
     mergeField(field, next?.[field]);
   }
   if (next?.threadId != null && next.threadId !== "") {
@@ -131,8 +163,6 @@ function projectGroupSessionPatch(
   };
   if (nextSubject) {
     patch.subject = nextSubject;
-    // These fields are alternate presentations of the same chat. Clear the stale channel title
-    // when ingress now owns a human subject, or an old opaque route id will keep winning in UI.
     patch.groupChannel = undefined;
   }
   if (nextGroupChannel) {
@@ -147,12 +177,9 @@ function projectGroupSessionPatch(
   }
 
   if (resolution.channel === "x") {
-    // The root is the thread subject. Only an opening request initializes its separate name.
     if (!existing?.label && !existing?.displayName && group.openingTitle) {
       patch.displayName = group.openingTitle;
     }
-    // A previously missing root can arrive later. Refresh only the exact old compact token;
-    // otherwise replacing its source subject would make it look like a saved name.
     if (
       !existing?.subject ||
       !nextSubject ||
@@ -220,8 +247,6 @@ export function projectSessionMetaPatch(params: {
       },
       existingContext,
     );
-    // Internal callers describe their own direct turn, not the bound channel conversation.
-    // Preserve that identity unless the caller supplies a different external delivery route.
     if (
       !nextOwnsExternalRoute ||
       (existingContext && deliveryContextKey(nextContext) === deliveryContextKey(existingContext))
@@ -235,7 +260,6 @@ export function projectSessionMetaPatch(params: {
     ...clientPatch,
   };
   if (params.prepared.privateTelegramTopicName) {
-    // Use the same canonical topicName consumed by native group-topic display.
     patch.topicName = params.prepared.privateTelegramTopicName;
   }
   const existingTelegramTopicName = normalizeOptionalString(params.existing?.topicName);
@@ -350,7 +374,6 @@ export function projectLastRoutePatch(params: {
     ? withoutThread(deliveryContextFromSession(existing))
     : deliveryContextFromSession(existing);
   const existingOrigin = sessionDeliveryOrigin(existing);
-  // Explicit thread absence owns both fallbacks, so origin cannot restore a stale thread.
   const fallbackOrigin = clearThreadFromFallback ? withoutThread(existingOrigin) : existingOrigin;
   const delivery = normalizeSessionDeliveryState({
     route: params.route,

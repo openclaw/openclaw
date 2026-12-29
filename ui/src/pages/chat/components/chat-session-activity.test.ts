@@ -1,9 +1,16 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  sourcePreviewFixture,
+  sourcePreviewHistory,
+} from "../../../e2e/chat-source-previews.test-support.ts";
 import { buildChatItems } from "../chat-thread-build.ts";
 import { resetChatThreadState } from "../chat-thread.ts";
-import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
+import {
+  createMessageGroupHarness,
+  mountTranscriptItems,
+} from "./chat-message-native.test-support.tsx";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 import { latestTranscriptAnnouncement } from "./chat-transcript-announcement.ts";
 import {
@@ -33,7 +40,7 @@ function update(id: string, source = sourceKey) {
     __openclaw: { id, runId: "run-" + id, turnBoundary: true },
   };
 }
-function chain(messages: unknown[], searchActive = false) {
+function chain(messages: unknown[], searchActive = false, showToolCalls = true) {
   return projectTranscriptChain(
     buildChatItems({
       paneId: "activity-test",
@@ -43,9 +50,9 @@ function chain(messages: unknown[], searchActive = false) {
       streamSegments: [],
       stream: null,
       streamStartedAt: null,
-      showToolCalls: true,
+      showToolCalls,
     }),
-    { ...options, searchActive },
+    { ...options, searchActive, showToolCalls },
   );
 }
 afterEach(() => {
@@ -67,6 +74,24 @@ function automation(id: string, jobId = "daily", source = sessionKey) {
   };
 }
 
+function drawActivity(group: Parameters<typeof view.render>[0], assistantName?: string) {
+  const expanded = new Map<string, boolean>();
+  const draw = () =>
+    view.render(group, {
+      showReasoning: false,
+      showToolCalls: false,
+      agentId: "main",
+      assistantName,
+      isToolMessageExpanded: (id) => expanded.get(id),
+      onToggleToolMessageExpanded: (id, previous) => {
+        expanded.set(id, !previous);
+        draw();
+      },
+    });
+  draw();
+  return { expanded, draw };
+}
+
 describe("session activity", () => {
   it("collapses recorded automation inputs and reveals their exact run from the shared disclosure", () => {
     const input = automation("execution");
@@ -75,19 +100,7 @@ describe("session activity", () => {
     if (group?.kind !== "group") {
       throw new Error("expected automation activity group");
     }
-    const expanded = new Map<string, boolean>();
-    const draw = () =>
-      view.render(group, {
-        showReasoning: false,
-        showToolCalls: false,
-        agentId: "main",
-        isToolMessageExpanded: (id) => expanded.get(id),
-        onToggleToolMessageExpanded: (id, previous) => {
-          expanded.set(id, !previous);
-          draw();
-        },
-      });
-    draw();
+    const { expanded, draw } = drawActivity(group);
     const disclosure = container.querySelector<HTMLDetailsElement>(".chat-session-activity");
     expect(disclosure).not.toBeNull();
     expect(disclosure?.open).toBe(false);
@@ -127,7 +140,6 @@ describe("session activity", () => {
     const first = automation("execution");
     const last = automation("next");
     last.provenance = { ...last.provenance, ...identity };
-    // Old envelopes can lack the projection marker and share a session-incarnation run ID.
     const messages = [first, last].map((message) =>
       Object.assign({}, message, { __openclaw: { id: message["__openclaw"].id } }),
     );
@@ -221,20 +233,7 @@ describe("session activity", () => {
     if (group?.kind !== "group") {
       throw new Error("expected activity group");
     }
-    const expanded = new Map<string, boolean>();
-    const draw = () =>
-      view.render(group, {
-        showReasoning: false,
-        showToolCalls: false,
-        agentId: "main",
-        assistantName: "OpenClaw",
-        isToolMessageExpanded: (id) => expanded.get(id),
-        onToggleToolMessageExpanded: (id, previous) => {
-          expanded.set(id, !previous);
-          draw();
-        },
-      });
-    draw();
+    drawActivity(group, "OpenClaw");
     const disclosures = container.querySelectorAll(".chat-message-disclosure--description");
     expect(disclosures).toHaveLength(2);
     const first = disclosures[0]!;
@@ -396,5 +395,109 @@ describe("session activity", () => {
     ).toHaveLength(1);
     expect(collapsed.get("session-activity:" + group.key)).toBe(false);
     expect(container.querySelector(".chat-message-disclosure__toggle")).toBeNull();
+  });
+
+  describe("replies sent to a requesting session", () => {
+    const requesterKey = "agent:main:dashboard:release-review";
+    const replyRecipient = { agentId: "main", sessionKey: requesterKey };
+    const { runId } = sourcePreviewFixture;
+    const request = {
+      ...update("request", requesterKey),
+      idempotencyKey: `${runId}:user`,
+      __openclaw: { id: "request", idempotencyKey: `${runId}:user` },
+    };
+    const reply = (metadata: object) => ({
+      role: "assistant",
+      stopReason: "stop",
+      content: "The release notes are ready. ".repeat(90) + "END reply",
+      timestamp: 1200,
+      __openclaw: { id: "reply", runId, ...metadata },
+    });
+    const draw = (messages: unknown[], text: string) => {
+      const group = chain(messages)
+        .transcriptItems.flatMap((item) => (item.kind === "agent-run-frame" ? item.parts : [item]))
+        .find((item) => item.kind === "group" && JSON.stringify(item.messages).includes(text));
+      if (group?.kind !== "group") {
+        throw new Error("expected group with " + text);
+      }
+      view.render(group, {
+        showReasoning: false,
+        agentId: "main",
+        assistantName: "Home",
+        isUserMessageExpanded: () => false,
+        onToggleUserMessageExpanded: vi.fn(),
+      });
+      const row = container.querySelector<HTMLElement>(".chat-group")!;
+      return {
+        classes: row.className,
+        color: row.getAttribute("style"),
+        avatars: row.querySelectorAll(":scope > .chat-avatar, :scope > .chat-avatar-slot").length,
+        bubble: row.querySelector(".chat-bubble")?.className,
+        disclosure: Boolean(row.querySelector(".chat-message-disclosure__toggle")),
+      };
+    };
+
+    it("shows a reply like the message it answers, even when that message is not loaded", () => {
+      const received = draw([request], "END request");
+      expect(received).toMatchObject({ avatars: 1, disclosure: true });
+      for (const earlier of [[request], []]) {
+        expect(draw([...earlier, reply({ replyRecipient })], "END reply")).toEqual(received);
+        const attribution = container.querySelector(".chat-reply-attribution");
+        expect(attribution?.textContent).toContain("Reply to");
+        expect(attribution?.querySelector(`[data-session-key="${requesterKey}"]`)).not.toBeNull();
+      }
+    });
+
+    it("keeps a reply without a recorded recipient ordinary", () => {
+      draw([request, reply({})], "END reply");
+      expect(container.querySelector(".chat-group--inter-session")).toBeNull();
+      expect(container.textContent).not.toContain("Reply to");
+    });
+
+    it.each([
+      ["cited sources", true],
+      ["no tool details when tools are hidden", false],
+    ])("keeps Sign in with the reply and %s", async (_label, showToolCalls) => {
+      const authorizationUrl = "https://accounts.fieldnotes.example/sign-in";
+      const history = sourcePreviewHistory(`${location.origin}/chat/trip-planning`);
+      const answer = history.at(-1)!;
+      const messages = [
+        request,
+        ...history.slice(1, -1),
+        {
+          role: "toolResult",
+          toolName: "fieldnotes__list_items",
+          toolCallId: "checklist",
+          isError: true,
+          content: "Sign-in required.",
+          details: { mcpConnect: { serverName: "Fieldnotes", authorizationUrl } },
+          timestamp: answer.timestamp - 1,
+          __openclaw: { id: "tool", runId },
+        },
+        { ...answer, __openclaw: { ...answer["__openclaw"], replyRecipient } },
+      ];
+      const root = mountTranscriptItems(
+        container,
+        chain(messages, false, showToolCalls).transcriptItems,
+        {
+          showReasoning: false,
+          showToolCalls,
+          agentId: "main",
+        },
+      );
+      expect(container.querySelectorAll(`a[href="${authorizationUrl}"]`)).toHaveLength(1);
+      const row = container.querySelector(`a[href="${authorizationUrl}"]`)!.closest(".chat-group");
+      expect(row?.textContent).toContain("Reply to");
+      await vi.waitFor(() =>
+        expect(
+          [...row!.querySelectorAll(".chat-source-card__title")].map((title) => title.textContent),
+        ).toEqual(
+          showToolCalls
+            ? [sourcePreviewFixture.checklistTitle, sourcePreviewFixture.forecastTitle]
+            : [],
+        ),
+      );
+      root.unmount();
+    });
   });
 });

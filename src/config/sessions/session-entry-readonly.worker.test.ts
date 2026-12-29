@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import fs, {
   mkdirSync,
   realpathSync,
@@ -12,10 +13,17 @@ import { dirname, join } from "node:path";
 import { backup, type DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  createWorkerNativeSectionState,
+  createWorkerTaskControl,
+} from "@openclaw/worker-runtime/worker";
 import { expect, it, vi } from "vitest";
 import * as nodeSqlite from "../../infra/node-sqlite.js";
+import { SQLITE_BYTE_PAGE_ROWS } from "../../infra/sqlite-byte-page.js";
 import * as admissionReceipts from "../../infra/sqlite-database-admission.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
+import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
+import { getWorkerMessageMetrics } from "../../infra/worker-message-metrics.js";
 import { NativeWorker } from "../../infra/worker-native-handle.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../../state/openclaw-agent-db-readonly-scope.js";
@@ -23,6 +31,7 @@ import {
   invalidateRegisteredAgentDatabasesMemo,
   prepareOpenClawAgentDatabaseRegistrySnapshotRead,
 } from "../../state/openclaw-agent-db-registry-listing.js";
+import { invalidateOpenClawAgentCanonicalValidation } from "../../state/openclaw-agent-db-validation-cache.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   openOpenClawAgentDatabase,
@@ -43,7 +52,7 @@ import { captureCanonicalSessionReaderContinuation } from "./session-canonical-k
 import { assertSessionEntryCurrentAdmission } from "./session-entry-current-admission.js";
 import { captureSessionEntryCurrentRead } from "./session-entry-current-runtime.js";
 import type { SessionEntryCurrentCheck } from "./session-entry-current.types.js";
-import { readSessionEntryList } from "./session-entry-list.worker.js";
+import { readSessionEntryList, readSessionStoreProjection } from "./session-entry-list.worker.js";
 import {
   readSessionEntryReadOnlyInWorker,
   readSessionEntrySummariesInWorker,
@@ -136,6 +145,83 @@ it("pages by metadata bytes and returns every session in a complete listing", ()
     expect(entries[0]?.entry.pluginExtensions?.fixture?.payload).toBe(payload);
   }));
 
+it("delivers the resident store projection through bounded worker pages", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const { database, scope } = createEntryFixture(env);
+    const keys = Array.from(
+      { length: 128 },
+      (_, index) => `agent:main:projection-${String(index).padStart(3, "0")}`,
+    );
+    runSqliteImmediateTransactionSync(database.db, () => {
+      for (const sessionKey of keys) {
+        writeSessionEntry(database, sessionKey, sessionEntry(sessionKey));
+      }
+    });
+    const pagesReceived = () =>
+      getWorkerMessageMetrics().find(
+        ({ kind, direction }) => kind === "task_request" && direction === "from_worker",
+      )?.messages ?? 0;
+    const path = database.path;
+    const expectedIdentity = readDatabasePathIdentitySync(path);
+    const before = pagesReceived();
+    const projection = await historyWorker.withSessionHistoryWorkerDatabase(
+      { ...databaseTarget(database), env },
+      (owner) => owner.readStoreProjection({ env, expectedIdentity }),
+      sessionStoreLane,
+    );
+    expect(projection.entries.map(({ sessionKey }) => sessionKey)).toEqual([
+      ...keys,
+      scope.sessionKey,
+    ]);
+    expect(pagesReceived() - before).toBe(2);
+  }));
+
+it("validates the whole roster once while reading multiple pages of one snapshot", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const { database, scope } = createEntryFixture(env);
+    const keys = Array.from(
+      { length: SQLITE_BYTE_PAGE_ROWS },
+      (_, index) => `agent:main:projection-${String(index).padStart(3, "0")}`,
+    );
+    runSqliteImmediateTransactionSync(database.db, () => {
+      for (const key of keys) {
+        writeSessionEntry(database, key, sessionEntry(key));
+      }
+    });
+    invalidateOpenClawAgentCanonicalValidation(database);
+    const statements = channel("openclaw.database.statement");
+    let fullScans = 0;
+    const countValidation = (event: unknown) => {
+      if (
+        isRecord(event) &&
+        typeof event.sql === "string" &&
+        event.sql.includes('as "retained_window"')
+      ) {
+        fullScans++;
+      }
+    };
+    const pages: string[][] = [];
+    statements.subscribe(countValidation);
+    try {
+      await readSessionStoreProjection(
+        {
+          kind: "session-store-projection",
+          database: databaseTarget(database),
+          env,
+          expectedIdentity: readDatabasePathIdentitySync(database.path),
+        },
+        async (entries) => {
+          pages.push(entries.map(({ sessionKey }) => sessionKey));
+        },
+        createWorkerTaskControl(createWorkerNativeSectionState(), () => true),
+      );
+    } finally {
+      statements.unsubscribe(countValidation);
+    }
+    expect(pages).toEqual([keys, [scope.sessionKey]]);
+    expect(fullScans).toBe(1);
+  }));
+
 it("reuses listing revisions and invalidates sibling edits and reopened readers", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
     const database = openOpenClawAgentDatabase({ agentId: "main", env });
@@ -180,7 +266,6 @@ it("reuses listing revisions and invalidates sibling edits and reopened readers"
               "UPDATE session_nodes SET entry_json = json_set(entry_json, '$.category', 'Private') WHERE session_key = ?",
             )
             .run(sessionKey);
-          // This category-only edit preserves the writer-validated identity and lineage.
           peer
             .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
             .run(sessionKey);
@@ -193,7 +278,6 @@ it("reuses listing revisions and invalidates sibling edits and reopened readers"
       });
       retained.close();
       retained.run(target, () => {
-        // A new connection can reuse the original SQLite counters, but never its revision.
         const reopened = read(originalRevision);
         expect(reopened.revision).not.toBe(originalRevision);
         expect(reopened.unchanged).toBeUndefined();
@@ -707,5 +791,10 @@ it.each(["single", "batch"] as const)(
       await patchSessionEntryCore(cold, () => ({ label: "worker-committed" }));
       expect(await read()).toMatchObject({ label: "worker-committed" });
       expect(tokenLookups).toBe(0);
+      expect(
+        filesystem
+          .stacks()
+          .filter(({ stack }) => stack.includes("hasSqliteDatabaseSchemaAdmissionForPath")),
+      ).toEqual([]);
     }),
 );

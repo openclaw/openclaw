@@ -8,7 +8,6 @@ import {
 import { setPathExistingStrict } from "../../../secrets/path-utils.js";
 import { discoverConfigSecretTargets } from "../../../secrets/target-registry.js";
 
-/** Normalize only registered credential paths before config validation and backup/write. */
 export function migrateLegacySecretInputs(config: OpenClawConfig): {
   config: OpenClawConfig;
   changes: string[];

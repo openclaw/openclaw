@@ -68,7 +68,7 @@ const apply = (
 const replayResult = (
   ref: string,
   expectedBaseManifestRef: string,
-  options: { journal?: ReturnType<typeof emptyJournal>; alreadyAccepted?: boolean } = {},
+  options: { journal?: ReturnType<typeof emptyJournal>; alreadyAccepted?: boolean },
 ) =>
   applyStagedWorkerWorkspaceResult({
     root: local,
@@ -405,7 +405,6 @@ it.each([false, true])(
     );
     const { base, current, ref } = fixture;
     const fifoPath = path.join(local, "result.pipe");
-    // Deletion is prepared before the local FIFO; an addition sees the FIFO at admission.
     let prepared = unchangedBase ? undefined : await prepareWorkspaceResult(fixture);
     await fs.rm(fifoPath, { force: true });
     const mkfifo = await runCommandWithTimeout(["mkfifo", fifoPath], { timeoutMs: 10_000 });
@@ -556,7 +555,6 @@ it("preserves raw bytes when workspace attributes declare an encoding", async ()
 
 it("applies the three-way matrix while keeping local conflicts", async () => {
   await gitInit(local);
-  // path, dispatch base, worker result, later local state, accepted state
   const files = [
     ["apply.txt", "base", "worker", "base", "worker"],
     ["noop.txt", "base", "worker", "worker", "worker"],

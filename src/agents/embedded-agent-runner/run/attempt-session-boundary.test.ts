@@ -436,7 +436,6 @@ describe("live steering at the attempt boundary", () => {
           model: testModel,
           sessionManager: manager,
         });
-        // Recovery compaction prepares a new attempt while the correction is still live custody.
         await prepareLiveInputBoundary(activeSession, target, "original request");
         const entered = createDeferred();
         const held = holdAssistantResponse("working on the original request");
@@ -447,7 +446,6 @@ describe("live steering at the attempt boundary", () => {
         replyWith("correction applied");
         const run = activeSession.prompt("original request", { expandPromptTemplates: false });
         await entered.promise;
-        // This run's steering queue accepts the correction after the boundary sampled it.
         await activeSession.steer("correction steered into the run", undefined, recorder);
         held.release();
         await run;
@@ -455,7 +453,6 @@ describe("live steering at the attempt boundary", () => {
         expect(streamMocks.streamSimple).toHaveBeenCalledTimes(2);
         const corrected = JSON.stringify(streamMocks.streamSimple.mock.calls[1]?.[1].messages);
         expect(corrected).toContain("correction steered into the run");
-        // Adoption is per input: another turn's live input stays out of this run.
         expect(corrected).not.toContain("queued user request");
         activeSession.dispose();
       } finally {
@@ -494,8 +491,6 @@ describe("live steering at the attempt boundary", () => {
       });
       try {
         await prepareLiveInputBoundary(activeSession, target, "original request");
-        // Preparation samples the separate pending source before native steering
-        // admission joins that input to this runtime before its first call.
         expect(
           JSON.stringify(
             await activeSession.agent.convertToLlm(manager.buildSessionContext().messages),
@@ -528,7 +523,6 @@ describe("live steering at the attempt boundary", () => {
 describe("turn media and replay policy boundaries", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   const MP4_HEADER = Buffer.from("0000001c6674797069736f6d0000000069736f6d0000000000000000", "hex");
-  // Projects with a copy of the state, leaving the original's pruning state unchanged.
   const replayToolResultPromptProjections = (
     messages: AgentMessage[],
     state: ToolResultPromptProjectionState,
@@ -569,7 +563,6 @@ describe("turn media and replay policy boundaries", () => {
     const current = attachRuntimePromptMediaFacts(userMessage("Current video", 2), [
       { path: currentPath, contentType: "video/mp4", kind: "video" },
     ]);
-    // Prompt/sender projection must preserve media held only by the runtime carrier.
     const currentTranscript: PersistedUserTurnMessage = {
       role: "user",
       content: "Current video",

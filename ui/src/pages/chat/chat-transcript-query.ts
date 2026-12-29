@@ -1,3 +1,4 @@
+import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { escapeRegExp } from "../../../../src/shared/regexp.ts";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
@@ -19,6 +20,7 @@ import {
   createSearchHighlightMatcher,
   type SearchHighlightMatcher,
 } from "./components/chat-search-highlight-matcher.ts";
+import { recoveredCommandOutputMarkdown } from "./recovered-command-output.ts";
 
 const mathSymbols = Object.values(
   import.meta.glob<{ math: Record<string, { replace: string | null | undefined }> }>(
@@ -68,12 +70,26 @@ export function compileTranscriptSearch(
     literal.flags,
   );
   const phraseMatches = (text: string) => text.search(phrase) >= 0;
-  const visibleMatches = ({ texts, sessionLinks }: ReturnType<typeof markdownVisibleTexts>) =>
-    texts.some(phraseMatches) ||
-    sessionLinks.some(({ key, href }) => {
-      const title = readSessionTitle?.(key, href);
-      return title !== undefined && phraseMatches(title.normalize("NFC"));
-    });
+  const titleContext = /\P{ASCII}/u.test(normalizedQuery)
+    ? Infinity
+    : normalizedQuery.replace(/\s+/gu, " ").length - 1;
+  const visibleMatches = ({
+    texts,
+    readSessionProjections,
+  }: ReturnType<typeof markdownVisibleTexts>) => {
+    if (texts.some(phraseMatches)) {
+      return true;
+    }
+    if (!readSessionTitle || !readSessionProjections) {
+      return false;
+    }
+    for (const { text, start, end } of readSessionProjections(readSessionTitle)) {
+      if (phraseMatches(text.slice(Math.max(0, start - titleContext), end + titleContext))) {
+        return true;
+      }
+    }
+    return false;
+  };
   const sourceMatches = (markdown: string | null) =>
     normalizeLowercaseStringOrEmpty(markdown).normalize("NFC").includes(normalizedQuery);
   const matches: NonNullable<TranscriptSearchQuery["matches"]> = (
@@ -98,8 +114,6 @@ export function compileTranscriptSearch(
             recovery.messages.get(messageRecoveryKey(recovery.agentId, id)),
         })?.state
       : undefined;
-    // Keep source syntax and link destinations searchable, then compare the same
-    // display preparation used by message rendering.
     if (expansion?.status === "loaded") {
       const markdown =
         role === "assistant" ? stripThinkingTags(expansion.markdown) : expansion.markdown;
@@ -115,7 +129,15 @@ export function compileTranscriptSearch(
         )
       );
     }
-    if (sourceMatches(extractTextCached(message))) {
+    const text = extractTextCached(message);
+    const recoveredOutput = recoveredCommandOutputMarkdown(
+      asRecord(message)?.customType,
+      text?.trim() ?? "",
+    );
+    if (recoveredOutput !== undefined) {
+      return visibleMatches(markdownVisibleTexts(message, recoveredOutput));
+    }
+    if (sourceMatches(text)) {
       return true;
     }
     const prepared = prepareChatMessageRender(message);

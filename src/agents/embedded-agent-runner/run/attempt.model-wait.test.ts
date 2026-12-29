@@ -87,7 +87,6 @@ it("signals argument preparation once per call without publishing any argument",
   stream.push({ type: "toolcall_delta", contentIndex: 0, delta: "private value", partial });
   stream.end(partial);
   for await (const _ of observed) {
-    /* drain the provider stream */
   }
   expect(h.statuses).toEqual([{ phase: "preparing_tool" }]);
   expect(h.delivered).toEqual(h.statuses);

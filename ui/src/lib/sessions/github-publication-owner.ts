@@ -2,7 +2,7 @@ import { readGitHubPublicationSelectionRejectedError } from "@openclaw/gateway-p
 import type { Static } from "typebox";
 import type {
   GitHubPublicationPublisher,
-  GitHubPublicationSelection,
+  GitHubPublicationSelection as PublicationRequestSelection,
   SessionGitHubOptionsParamsSchema,
   SessionGitHubOptionsResultSchema,
   SessionGitHubPublicationResult,
@@ -14,7 +14,10 @@ import { formatUiError } from "../format-error.ts";
 import { generateUUID } from "../uuid.ts";
 
 export type GitHubPublicationOptions = Static<typeof SessionGitHubOptionsResultSchema>;
+// A human-facing selector chooses an account; requester resolution belongs only to agent calls.
+type GitHubPublicationSelection = Exclude<PublicationRequestSelection, { source: "requester" }>;
 type GitHubPublicationPresentation = {
+  branch?: string;
   canPublishShared: boolean;
   canPublishPersonal: boolean;
   personalReady: boolean;
@@ -39,12 +42,14 @@ export type GitHubPublicationPresentationBinding = {
   sync: (scope: GitHubPublicationPresentation | null) => void;
   view: (worktreeWithoutPr?: boolean) => GitHubPublicationView | undefined;
   reset: () => void;
+  settleTask: (parentRunEnded: boolean) => void;
   detach: () => void;
   readonly result: SessionGitHubPublicationResult | null;
 };
 type GitHubPublicationActivity = "read" | "publish" | "confirm";
 
 export type GitHubPublicationView = {
+  branch?: string;
   readiness: { read: Promise<void> | null; retired: Promise<void> };
   activity: GitHubPublicationActivity | null;
   canPublishShared: boolean;
@@ -56,7 +61,6 @@ export type GitHubPublicationView = {
   result: SessionGitHubPublicationResult | null;
   confirmation: SessionGitHubStatusResult["confirmation"];
   error: string | null;
-  /** Account discovery failed with nothing published or pending; `error` holds the reason. */
   optionsUnavailable: boolean;
   personalReady: boolean;
   onSelect?: (source: "shared" | "personal") => void;
@@ -87,7 +91,6 @@ export function personalGitHubPublicationSelection(
     : null;
 }
 
-/** Owns one session's explicit publication; connection/access changes retire every response. */
 export class GitHubPublicationOwner {
   private readonly presentations = new Set<Presentation>();
   private version = 0;
@@ -147,8 +150,7 @@ export class GitHubPublicationOwner {
   invalidate(): void {
     if (
       this.attempt?.selection.source === "personal" ||
-      this.result?.publisher?.source === "personal" ||
-      (!this.locked && this.selection?.source === "personal")
+      this.result?.publisher?.source === "personal"
     ) {
       return;
     }
@@ -161,7 +163,6 @@ export class GitHubPublicationOwner {
       return;
     }
     const presented = [...this.presentations].find((candidate) => this.presented(candidate));
-    // A retained request may settle while its pane is absent; idle hidden panes wait.
     if (presented || this.locked) {
       void this.refresh(presented ?? null);
     }
@@ -233,6 +234,17 @@ export class GitHubPublicationOwner {
           this.changed();
         }
       },
+      settleTask: (parentRunEnded) => {
+        if (this.result?.status === "published" && !this.busy && this.presented(presentation)) {
+          const options = this.options;
+          this.resetPresentation();
+          this.options = options;
+          this.changed();
+        }
+        if (parentRunEnded && this.options?.personal?.state === "connected") {
+          this.invalidate();
+        }
+      },
       detach: () => {
         presentation.lifetime?.resolve();
         presentation.lifetime = null;
@@ -299,7 +311,6 @@ export class GitHubPublicationOwner {
     this.errorActivity = null;
     try {
       const completion = action(this.owner, current);
-      // Publish the admitted attempt together with its activity to every pane.
       this.changed();
       await completion;
     } catch (error) {
@@ -378,8 +389,6 @@ export class GitHubPublicationOwner {
         this.result.publisher?.source !== "personal" &&
         options.latestShared === null
       ) {
-        // The authoritative discovery owner can retire a failure after its work
-        // is published elsewhere. Do not keep the stale browser copy as recovery.
         this.result = null;
         this.selection = null;
         this.owner.release();
@@ -432,16 +441,12 @@ export class GitHubPublicationOwner {
           };
         }
       }
-      // Connecting My GitHub never changes the shared default. An in-flight
-      // attempt retains the exact account/generation even if fresh options differ.
       if (!this.locked && !this.selection && options.shared) {
         this.selection = { source: "shared", expected: options.shared };
       }
     });
   }
   private async publish(presentation: Presentation): Promise<void> {
-    // With no shared account, the labeled Publish as button is the explicit
-    // personal choice. Discovery itself still never selects personal credentials.
     if (!this.selection && this.options && !this.options.shared) {
       this.choose(presentation, "personal");
     }
@@ -466,7 +471,6 @@ export class GitHubPublicationOwner {
           ...attempt,
         })
         .catch((error: unknown) => {
-          // A rejected retry says nothing about an earlier same-key call still preparing.
           if (
             firstInvocation &&
             current() &&
@@ -536,10 +540,7 @@ export class GitHubPublicationOwner {
       presentation,
       selection?.source ?? (this.options?.shared ? "shared" : "personal"),
     );
-    // A dismissed rejection can still offer another publisher while its receipt is current.
     const latest = this.options?.latestShared?.result;
-    // Each callback belongs to the displayed operation state, not whichever
-    // publication or confirmation happens to occupy this session later.
     const invoke = <T>(action: () => T): T | undefined => {
       if (version === this.version && this.presented(presentation)) {
         return action();
@@ -547,6 +548,7 @@ export class GitHubPublicationOwner {
       return undefined;
     };
     return {
+      branch: scope.branch,
       readiness: {
         read: this.readCompletion?.promise ?? null,
         retired: presentation.lifetime.promise,
@@ -582,7 +584,6 @@ export class GitHubPublicationOwner {
           ? () => invoke(() => this.confirm(presentation))
           : undefined,
       onRefresh: () => invoke(() => this.refresh(presentation)),
-      // Acknowledgement releases local custody; publication and confirmation remain write-gated.
       onNewAction: terminal(this.result)
         ? () =>
             invoke(() => {

@@ -1,4 +1,3 @@
-/** Historical discovery belongs to offline Doctor, never runtime path resolution. */
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -76,7 +75,6 @@ export type HistoricalArchiveSources = Map<
   }
 >;
 
-/** Retained manifests bind archive files to their original agent, path, and bytes. */
 export function collectHistoricalArchiveSources(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -135,7 +133,6 @@ export function collectHistoricalArchiveSources(params: {
     if (refs.some((ref) => ref.move.artifact?.disposal.state !== "retained")) {
       continue;
     }
-    // An acknowledged import stays acknowledged after explicit user deletion. Never resurrect it.
     if (
       refs.some(({ target, move }) => {
         if (move.artifact?.reason !== HISTORICAL_IMPORT_REASON) {
@@ -169,7 +166,6 @@ export function collectHistoricalArchiveSources(params: {
   };
 }
 
-/** Archived registries supply lineage only; never replay their entries over live SQLite state. */
 function readArchivedSessionOwnership(
   target: SessionStoreTarget,
   stores: readonly SessionSqliteMigrationMove[],
@@ -258,7 +254,6 @@ async function discoverLegacyHistoricalTranscripts(params: {
     ),
   );
   for (const move of params.archiveSources ?? []) {
-    // Registered aliases belong to the original importer/recovery path, not orphan discovery.
     if (archivedReferences.has(canonicalMigrationFilePath(move.sourcePath))) {
       continue;
     }
@@ -290,7 +285,6 @@ async function discoverLegacyHistoricalTranscripts(params: {
   const discovered: LegacySessionRecord[] = [];
   const candidates = new Map<string, LegacySessionRecord[]>();
   for (const source of sources.values()) {
-    // Files are streamed individually and import runs outside the Gateway under its maintenance lock.
     await setImmediate();
     try {
       const identity = readMigrationArtifactIdentity(source.path);
@@ -414,8 +408,6 @@ export function gatherLegacyArchiveCoverage(
       target,
     ]),
   );
-  // Only configured/discovered indexes in selected directories can contribute references.
-  // An unreadable index never proves that the directory's remaining files are unreferenced.
   for (const [storePath, target] of knownStores) {
     if (
       storePath.endsWith(".sqlite") ||
@@ -428,7 +420,6 @@ export function gatherLegacyArchiveCoverage(
     const issues: DoctorSessionSqliteIssue[] = [];
     let records: LegacySessionRecord[];
     try {
-      // Aliased or unreadable known indexes cannot establish complete reference coverage.
       assertSafeSessionSqliteMigrationDirectory(path.dirname(storePath));
       indexIdentities.set(storePath, readMigrationArtifactIdentity(storePath));
       records = readLegacySessionRecords(target, issues);
@@ -519,7 +510,6 @@ export function readLegacySessionRecords(
         options.verifiedSourcePaths,
       );
       return {
-        // Import repairs file-era fields before canonical SQLite readers can see them.
         entry: migrateLegacySessionCreator(normalizeSessionEntryDelivery(entry)),
         sessionKey,
         transcriptPath,
@@ -548,7 +538,6 @@ export function listUnreferencedJsonlFiles(
     .toSorted((a, b) => a.localeCompare(b));
 }
 
-/** Complete indexless discovery before import, keeping current ownership authoritative. */
 export async function appendLegacyHistoricalTranscripts(params: {
   target: SessionStoreTarget;
   allRecords: LegacySessionRecord[];
@@ -593,7 +582,6 @@ export async function appendLegacyHistoricalTranscripts(params: {
           (!record.transcriptPath || !fs.existsSync(record.transcriptPath)),
       );
       if (registered) {
-        // Resolve a missing legacy filename here, never in runtime session path resolution.
         registered.transcriptPath = historical.transcriptPath;
         registered.transcriptDependencies.push(...historical.transcriptDependencies);
         registered.historical = historical.historical;

@@ -191,8 +191,6 @@ export const modelsAuthOrderHandlers: GatewayRequestHandlers = {
           profileIds,
           ...(billingRouteWarnings.length > 0 ? { billingRouteWarnings } : {}),
         };
-        // The store already started auth publication. Await that owner so immediate status
-        // is current, but do not report a committed write as failed if publication rejects.
         try {
           await refreshModelAuthStateAfterMutation(context.getRuntimeConfig, scope.agentId);
         } catch (err) {

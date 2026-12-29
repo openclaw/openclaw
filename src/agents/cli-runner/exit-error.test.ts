@@ -9,9 +9,6 @@ const context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane"> 
   lane: "run",
 };
 
-// Production wiring: the Anthropic backend's resumeAtArg is the option name
-// (--resume-session-at), while the checkpoint uuid travels as the value the run
-// actually sent. Claude Code names that uuid when the transcript lost it.
 const RESUME_AT_ARG = "--resume-session-at";
 const CHECKPOINT_UUID = "11111111-2222-3333-4444-555555555555";
 

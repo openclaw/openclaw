@@ -56,7 +56,6 @@ export const agentAvatarGenerateHandler = defineValidatedGatewayMethod(
       operator.release();
     }
   },
-  // Provider output and account details must not be reflected to the browser.
   (error) => {
     if (error instanceof BlobsterGenerationAuthorityChangedError) {
       return errorShape(ErrorCodes.UNAVAILABLE, error.message);

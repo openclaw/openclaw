@@ -6,6 +6,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import type { GatewayScheduler } from "./gateway-scheduler.js";
 import type { UpdateCampaignController } from "./update-campaign.js";
+import type { UpdateChannel } from "./update-channels.js";
 import type { StartupInstallStatus } from "./update-install-status.types.js";
 
 type UpdateCheckNotifications = {
@@ -18,12 +19,13 @@ export type UpdateCheckLifecycle = UpdateCheckNotifications & {
   signal: AbortSignal;
   campaign?: UpdateCampaignController;
   installStatus?: StartupInstallStatus;
-  /** Background owner policy admits the first campaign from an interactive result. */
   announceDevGitUpdate?: (
     target: Extract<NonNullable<UpdateScheduleState["target"]>, { kind: "git" }>,
     installStatus: StartupInstallStatus,
   ) => Promise<void>;
   isCurrent: () => boolean;
+  packageRefreshRevision: number;
+  manualPackageChannel?: UpdateChannel;
   refreshes: WeakMap<OpenClawConfig, Promise<void>>;
   run: <T>(work: (signal: AbortSignal) => Promise<T>) => Promise<T>;
   initialize: () => Promise<StartupInstallStatus>;
@@ -61,7 +63,6 @@ export function createGatewayUpdateLifecycle(
         signal.throwIfAborted();
         const result = await resolveStartupInstallStatus(false, signal);
         signal.throwIfAborted();
-        // A fresh interactive probe may have already adopted the installation.
         if (!lifecycle.installStatus || lifecycle.installStatus.status.error) {
           lifecycle.installStatus = result;
         }
@@ -104,6 +105,7 @@ export function createGatewayUpdateLifecycle(
     ...notifications,
     signal,
     isCurrent: () => updateCheckLifecycle === lifecycle,
+    packageRefreshRevision: 0,
     refreshes: new WeakMap(),
     run,
     initialize,
@@ -112,8 +114,6 @@ export function createGatewayUpdateLifecycle(
       scope.beginClose();
       scheduled.beginClose();
       lifecycle.campaign?.clear();
-      // Replacement owns the predecessor's drain too. Aborting alone does not
-      // join a Git transport or maintenance process that is still shutting down.
       return (stopping ??= Promise.allSettled([predecessor, scope.drain(), scheduled.stop()]).then(
         () => undefined,
       ));

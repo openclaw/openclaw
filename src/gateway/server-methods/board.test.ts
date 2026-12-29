@@ -26,6 +26,7 @@ import { setOpenClawIdClawOriginResolver } from "../openclaw-id/claw-origin.js";
 import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
 import { makeClient } from "../server-broadcast.test-helpers.js";
 import * as sessionObserverModel from "../session-observer-model.js";
+import { prepareTailscalePublishedOrigin } from "../tailscale-published-origin.js";
 import {
   createBoardHarness as createHarness,
   createMcpAppDependencies,
@@ -271,6 +272,34 @@ describe("board gateway methods", () => {
         pathname: "/mcp-app-sandbox",
       });
     }
+  });
+
+  it("keeps a recoverable frame ticket while the managed Serve sandbox is unavailable", async () => {
+    const { client } = makeClient("board-viewer", "operator", ["operator.read", "operator.write"]);
+    client.browserOrigin = { managedTailscaleServe: true };
+    const { put, get } = widgetHarness(
+      undefined,
+      undefined,
+      undefined,
+      { getMcpAppSandboxPort: () => 18790 },
+      client,
+    );
+    await put("plain", html("plain"));
+    const unavailable = findWidget(await get(), "plain");
+    expect(unavailable).toMatchObject({ viewTicket: expect.stringMatching(/^v1\./u) });
+    for (const key of ["sandboxUrl", "sandboxPort", "sandboxOrigin"]) {
+      expect(unavailable).not.toHaveProperty(key);
+    }
+    const unpublish = prepareTailscalePublishedOrigin({
+      origin: "https://fixture.tailnet.ts.net",
+      mode: "serve",
+      getSandboxOrigin: () => "https://fixture.tailnet.ts.net:18790",
+    });
+    onTestFinished(unpublish);
+    expect(findWidget(await get(), "plain")).toMatchObject({
+      sandboxOrigin: "https://fixture.tailnet.ts.net:18790",
+      sandboxPort: 18790,
+    });
   });
 
   it("never upgrades a restart-reconstructed read-only source", async () => {

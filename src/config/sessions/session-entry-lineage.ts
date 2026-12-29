@@ -1,21 +1,44 @@
 import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
-import type { InternalSessionEntryCore, SessionEntry } from "./types.js";
+import { resolveForkConversationScope } from "../../sessions/session-conversation-scope.js";
+import type {
+  InternalSessionEntry,
+  InternalSessionEntryCore,
+  InternalSessionForkSource,
+  SessionEntry,
+} from "./types.js";
 
-/** Host-only lineage for the user entry copied when a tool call forks its requester. */
 export type SessionEntryWithForkRequesterInput = InternalSessionEntryCore & {
   forkRequesterUserEntryId?: string;
 };
 
-/** True when this entry's transcript began as a copy of a parent (actual forkSource ancestry or the legacy/thread-settled marker). */
 export function sessionEntryForkedFromParent(
   entry: Pick<SessionEntry, "forkedFromParent" | "forkSource"> | undefined,
 ): boolean {
   return entry?.forkSource !== undefined || entry?.forkedFromParent === true;
 }
 
-/** Direct operator forks and the channel /fork command; automatic thread inheritance is not a chat fork. */
+/**
+ * The one builder for a new fork's source. It records the room the fork belongs to: the room the
+ * parent key names, else the parent's own recorded room.
+ */
+export function buildSessionForkSource(
+  parent: { sessionKey: string; entry: Pick<InternalSessionEntry, "sessionId" | "forkSource"> },
+  entryId?: string,
+): InternalSessionForkSource {
+  const conversationScope = resolveForkConversationScope(
+    parent.sessionKey,
+    parent.entry.forkSource?.conversationScope,
+  );
+  return {
+    sessionKey: parent.sessionKey,
+    sessionId: parent.entry.sessionId,
+    ...(entryId ? { entryId } : {}),
+    ...(conversationScope ? { conversationScope } : {}),
+  };
+}
+
 export function isExplicitChatFork(
   key: string,
   via: SessionEntry["createdVia"],
@@ -45,13 +68,13 @@ type InheritedSessionToolPolicy = Pick<
   | "inheritedTelegramPostingRestrictions"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
+  | "inheritedToolPolicyScope"
   | "delegatedOperatorSource"
   | "inheritedToolAllow"
   | "inheritedToolDeny"
   | "delegatedToolPolicy"
 >;
 
-/** Each inherited constraint still applies when a scheduled occurrence adds its own. */
 export function inheritTelegramPostingLimits(
   parent: Pick<SessionEntry, "inheritedTelegramPostingRestrictions"> | undefined,
   occurrence?: { telegramPostingRestrictions?: readonly TelegramPostingRestriction[] },
@@ -67,7 +90,6 @@ export function inheritTelegramPostingLimits(
   ];
 }
 
-/** Keep the frozen requester policy and its provenance together across session generations. */
 export function preserveSessionInheritedToolPolicy(
   entry: InheritedSessionToolPolicy | undefined,
 ): InheritedSessionToolPolicy {
@@ -81,6 +103,9 @@ export function preserveSessionInheritedToolPolicy(
     ...(entry?.inheritedToolPolicySource
       ? { inheritedToolPolicySource: entry.inheritedToolPolicySource }
       : {}),
+    ...(entry?.inheritedToolPolicyScope
+      ? { inheritedToolPolicyScope: entry.inheritedToolPolicyScope }
+      : {}),
     ...(entry?.delegatedOperatorSource
       ? { delegatedOperatorSource: structuredClone(entry.delegatedOperatorSource) }
       : {}),
@@ -92,7 +117,6 @@ export function preserveSessionInheritedToolPolicy(
   };
 }
 
-/** A logical child retains its original constraints through reset and stale full-row writes. */
 export function preserveSessionDelegationConstraints<T extends SessionEntry>(
   next: T,
   previous: SessionEntry | undefined,
@@ -111,11 +135,6 @@ export function preserveSessionDelegationConstraints<T extends SessionEntry>(
   };
 }
 
-/**
- * Builds a spawned child's authority receipt: the exact parent incarnation and the trusted
- * owner bit of the spawning invocation. A rowless parent records no incarnation and never
- * an owner grant. Explicit undefined values clear a reused child key's previous receipt.
- */
 export function buildSpawnAuthorityReceipt(
   parent: Pick<SessionEntry, "sessionId" | "lifecycleRevision"> | undefined,
   requesterSenderIsOwner: boolean | undefined,
@@ -127,7 +146,6 @@ export function buildSpawnAuthorityReceipt(
   };
 }
 
-/** Builds the stored parent link and spawn-time parent authority receipt for a new session. */
 export function buildSessionParentLink(params: {
   parentSessionKey?: string;
   parent?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
@@ -147,7 +165,6 @@ export function buildSessionParentLink(params: {
   };
 }
 
-/** Selects parent and spawn lineage that survives an in-place session reset. */
 export function preserveSessionLineage(
   entry: SessionEntry | undefined,
 ): Partial<

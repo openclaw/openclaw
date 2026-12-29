@@ -43,11 +43,6 @@ export function buildNpmResolutionFields(resolution?: NpmSpecResolution): NpmRes
 
 const DIST_TAG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-/**
- * Parsed registry-only npm spec accepted by plugin install flows.
- * Selectors are limited to exact versions and dist-tags; URL/git/file specs
- * are rejected before they can execute on the gateway host.
- */
 export type ParsedRegistryNpmSpec = {
   name: string;
   raw: string;
@@ -66,8 +61,6 @@ export function parseRegistryNpmSpecResult(
   if (/\s/.test(spec)) {
     return { ok: false, error: "unsupported npm spec: whitespace is not allowed" };
   }
-  // Registry-only: no URLs, git, file, or alias protocols.
-  // Keep strict: this runs on the gateway host.
   if (spec.includes("://")) {
     return { ok: false, error: "unsupported npm spec: URLs are not allowed" };
   }
@@ -83,8 +76,6 @@ export function parseRegistryNpmSpecResult(
   const name = hasSelector ? spec.slice(0, at) : spec;
   const selector = hasSelector ? spec.slice(at + 1) : "";
 
-  // Accept only registry package names; file paths, aliases, and URL/git specs are intentionally
-  // rejected before this point because plugin installs run on the gateway host.
   const unscopedName = /^[a-z0-9][a-z0-9-._~]*$/;
   const scopedName = /^@[a-z0-9][a-z0-9-._~]*\/[a-z0-9][a-z0-9-._~]*$/;
   const isValidName = name.startsWith("@") ? scopedName.test(name) : unscopedName.test(name);
@@ -125,36 +116,29 @@ export function parseRegistryNpmSpecResult(
   };
 }
 
-/** Parses a registry-only npm package spec into package name and optional selector metadata. */
 export function parseRegistryNpmSpec(rawSpec: string): ParsedRegistryNpmSpec | null {
   const parsed = parseRegistryNpmSpecResult(rawSpec);
   return parsed.ok ? parsed.parsed : null;
 }
 
-/** Validates a registry-only npm spec and returns a user-facing error when rejected. */
 export function validateRegistryNpmSpec(rawSpec: string): string | null {
   const parsed = parseRegistryNpmSpecResult(rawSpec);
   return parsed.ok ? null : parsed.error;
 }
 
-/** Returns whether a value is an exact semver selector, with optional leading `v`. */
 export function isExactSemverVersion(value: string): boolean {
   return validSemver(value.trim()) !== null;
 }
 
-/** Returns whether npm reads `<name>@<value>` as an exact registry version. */
 export function isExactRegistryVersion(value: string): boolean {
-  // npm-package-arg recognizes archives before semver, including after a package name.
   return isExactSemverVersion(value) && !/\.(?:tgz|tar\.gz|tar)$/iu.test(value.trim());
 }
 
-/** Returns whether a version is an OpenClaw monthly patch stable correction release. */
 function isOpenClawStableCorrectionVersion(value: string): boolean {
   const parsed = parseOpenClawReleaseVersion(value);
   return parsed !== null && isOpenClawCorrectionSemver(parsed);
 }
 
-/** Resolves stable correction releases to their shared base release cohort. */
 export function resolveOpenClawReleaseCohortVersion(value: string): string {
   const trimmed = value.trim();
   const parsed = parseOpenClawReleaseVersion(trimmed);
@@ -163,7 +147,6 @@ export function resolveOpenClawReleaseCohortVersion(value: string): string {
     : trimmed;
 }
 
-/** Compares update versions, preserving monthly corrections and legacy dot-beta tags. */
 export function compareSemverStrings(a: string | null, b: string | null): number | null {
   if (a && b) {
     const openClawReleaseCmp = compareOpenClawReleaseVersions(a, b);
@@ -176,17 +159,11 @@ export function compareSemverStrings(a: string | null, b: string | null): number
   return normalizedA && normalizedB ? compareValidSemver(normalizedA, normalizedB) : null;
 }
 
-/** Returns whether an exact semver value is a prerelease, excluding stable correction releases. */
 export function isPrereleaseSemverVersion(value: string): boolean {
   const trimmed = value.trim();
   return parseSemverPrerelease(trimmed) !== null && !isOpenClawStableCorrectionVersion(trimmed);
 }
 
-/**
- * Enforces explicit opt-in before an npm spec may resolve to a prerelease.
- * Bare specs and `latest` stay on stable releases unless the resolved version
- * is an OpenClaw stable correction.
- */
 export function isPrereleaseResolutionAllowed(params: {
   spec: ParsedRegistryNpmSpec;
   resolvedVersion?: string;
@@ -194,8 +171,6 @@ export function isPrereleaseResolutionAllowed(params: {
   if (!params.resolvedVersion || !isPrereleaseSemverVersion(params.resolvedVersion)) {
     return true;
   }
-  // Bare specs and `latest` should not drift into beta/rc builds; prereleases require a tag or
-  // exact prerelease selector so automation remains stable.
   if (params.spec.selectorKind === "none") {
     return false;
   }
@@ -205,7 +180,6 @@ export function isPrereleaseResolutionAllowed(params: {
   return normalizeLowercaseStringOrEmpty(params.spec.selector) !== "latest";
 }
 
-/** Formats the install error shown when a registry spec resolves to a disallowed prerelease. */
 export function formatPrereleaseResolutionError(params: {
   spec: ParsedRegistryNpmSpec;
   resolvedVersion: string;

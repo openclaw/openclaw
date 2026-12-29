@@ -43,7 +43,7 @@ async function withStreamingProvider(
     beforeSend: ReturnType<typeof vi.fn<(frame: StreamFrame) => void>>;
     synthesize: ReturnType<typeof vi.fn<TelephonyTtsRuntime["textToSpeechTelephony"]>>;
     result: Awaited<ReturnType<TelephonyTtsRuntime["textToSpeechTelephony"]>>;
-    play: (text: string) => Promise<void>;
+    play: (text: string) => ReturnType<TwilioProvider["playTts"]>;
     marks: () => Array<Extract<StreamFrame, { event: "mark" }>>;
     speech: () => Buffer[];
     acknowledge: (index: number) => void;
@@ -52,7 +52,7 @@ async function withStreamingProvider(
   const provider = createProvider();
   const connected = createDeferred<void>();
   const messages: StreamFrame[] = [];
-  const playbacks: Promise<void>[] = [];
+  const playbacks: ReturnType<TwilioProvider["playTts"]>[] = [];
   const beforeSend = vi.fn<(frame: StreamFrame) => void>();
   const result = {
     success: true,
@@ -224,29 +224,61 @@ describe("TwilioProvider", () => {
     }
   });
 
-  it("synthesizes stream playback with the call's TTS config", async () => {
-    const provider = createProvider();
-    provider.registerCallStream("CA-route", "MZ-route");
-    provider.setMediaStreamHandler({
-      queueTts: async (_streamSid: string, playFn: (signal: AbortSignal) => Promise<void>) =>
-        await playFn(new AbortController().signal),
-      sendAudio: () => true,
-      sendMarkAndWait: async () => {},
-      clearAudio: vi.fn(),
-    } as never);
-    const synthesizeForTelephony = vi.fn(async () => Buffer.alloc(160, 0xff));
-    provider.setTTSProvider({ synthesisTimeoutMs: 5000, synthesizeForTelephony });
-    const tts = { provider: "openai", providers: { openai: { voice: "alloy" } } };
-
-    await provider.playTts({
-      callId: "call-route",
-      providerCallId: "CA-route",
-      text: "Routed line",
-      tts,
-    });
-
-    expect(synthesizeForTelephony).toHaveBeenCalledWith("Routed line", tts);
-  });
+  it.each([
+    { providerTimeoutMs: 1000, callTimeoutMs: 4000, synthesisMs: 1500, succeeds: true },
+    { providerTimeoutMs: 4000, callTimeoutMs: 1000, synthesisMs: 500, succeeds: true },
+    { providerTimeoutMs: 1000, callTimeoutMs: undefined, synthesisMs: 1500, succeeds: false },
+    { providerTimeoutMs: 8000, callTimeoutMs: 4000, synthesisMs: 6000, succeeds: true },
+  ])(
+    "uses the call's synthesis deadline (%j)",
+    async ({ providerTimeoutMs, callTimeoutMs, synthesisMs, succeeds }) => {
+      vi.useFakeTimers();
+      try {
+        const provider = createProvider();
+        provider.registerCallStream("CA-route", "MZ-route");
+        provider.setMediaStreamHandler({
+          queueTts: async (_streamSid: string, playFn: (signal: AbortSignal) => Promise<void>) =>
+            await playFn(new AbortController().signal),
+          sendAudio: () => true,
+          sendMarkAndWait: async () => {},
+          clearAudio: vi.fn(),
+        } as never);
+        const synthesizeForTelephony = vi.fn(
+          async () =>
+            await new Promise<Buffer>((resolve) => {
+              setTimeout(() => resolve(Buffer.alloc(160, 0x80)), synthesisMs);
+            }),
+        );
+        provider.setTTSProvider({ synthesisTimeoutMs: providerTimeoutMs, synthesizeForTelephony });
+        const tts = {
+          provider: "openai",
+          timeoutMs: callTimeoutMs,
+          providers: { openai: { voice: "alloy" } },
+        };
+        const playback = provider.playTts({
+          callId: "call-route",
+          providerCallId: "CA-route",
+          text: "Routed line",
+          tts,
+        });
+        const failures: unknown[] = [];
+        const settled = playback.catch((error: unknown) => {
+          failures.push(error);
+        });
+        await vi.advanceTimersByTimeAsync(synthesisMs + 100);
+        await settled;
+        expect(failures).toHaveLength(succeeds ? 0 : 1);
+        if (!succeeds) {
+          expect(failures[0]).toMatchObject({
+            message: `Telephony TTS synthesis timed out after ${Math.max(callTimeoutMs ?? providerTimeoutMs, providerTimeoutMs)}ms`,
+          });
+        }
+        expect(synthesizeForTelephony).toHaveBeenCalledWith("Routed line", tts);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("stops and clears real stream playback on the first failed audio chunk", async () => {
     await withStreamingProvider(async (f) => {
@@ -300,7 +332,6 @@ describe("TwilioProvider", () => {
       const sendMarkAndWait = vi.fn(async () => {});
       const controller = new AbortController();
       const sendAudio = vi.fn<MediaStreamHandler["sendAudio"]>(() => {
-        // The first send is the synthesis keepalive; the second is the first real audio chunk.
         if (sendAudio.mock.calls.length === 2) {
           controller.abort();
         }
@@ -334,7 +365,7 @@ describe("TwilioProvider", () => {
           voice: "default",
           locale: "en-US",
         }),
-      ).resolves.toBeUndefined();
+      ).resolves.toEqual({ interrupted: true });
 
       expect(Date.now()).toBe(startedAt);
       expect(sendAudio).toHaveBeenCalledTimes(2);
@@ -436,7 +467,10 @@ describe("TwilioProvider", () => {
       try {
         await vi.waitFor(() => expect(f.synthesize).toHaveBeenCalledTimes(1));
         f.provider.clearTtsQueue("CA-stream", "barge-in");
-        await Promise.all([cancelled, queued]);
+        expect(await Promise.all([cancelled, queued])).toEqual([
+          { interrupted: true },
+          { interrupted: true },
+        ]);
         expect(f.speech()).toEqual([]);
         expect(f.marks()).toEqual([]);
         const next = f.play("play next");

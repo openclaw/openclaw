@@ -132,8 +132,6 @@ it.each([
         }`,
         );
       }
-      // Target plugin work is already complete. Parent convergence, capability
-      // inspection, both Doctor transports and native executor ownership are real.
       vi.spyOn(postCore, "continuePostCoreUpdateInFreshProcess").mockResolvedValue({
         resumed: true,
         pluginUpdate: { ...pluginUpdate, changed: !retirement },

@@ -8,7 +8,6 @@ import { recordWorkerMessage } from "../infra/worker-message-metrics.js";
 import { getAgentDeletionDatabaseCleanup } from "./agent-deletion-cleanup.js";
 import type { OpenClawAgentDatabaseOptions } from "./openclaw-agent-db-contract.js";
 
-/** Bind the request's cleanup owner, including accepted native work, before transferring a grant. */
 export function captureAgentDeletionCleanupAdmission(
   options: OpenClawAgentDatabaseOptions,
   operation: RetainedWorkerTransactionAdmission,

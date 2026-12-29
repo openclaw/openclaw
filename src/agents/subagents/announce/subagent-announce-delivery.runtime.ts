@@ -13,6 +13,7 @@ import {
   withSessionEntryReadOnlyInWorker,
   withSessionEntriesFromStoreInWorker,
 } from "../../../config/sessions/session-entry-read-runtime.js";
+import type { CapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.types.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
@@ -34,6 +35,7 @@ type RequesterSessionEntryResult = {
   agentId?: string;
   storePath?: string;
   physicalStorePath?: string;
+  source?: CapturedSessionEntryReadSource;
 };
 
 export function hasUsableSessionEntry(entry: unknown): entry is Record<string, unknown> {
@@ -81,14 +83,14 @@ function resolveRequesterSessionEntryScope(
 ): Omit<RequesterSessionEntryResult, "entry"> & { storageKey: string } {
   const cfg = getRuntimeConfig();
   const rawStorageKey = requesterSessionKey.trim();
+  const agentId = tryResolveSubagentRequesterAgentId(cfg, rawStorageKey, explicitAgentId);
+  if (!agentId) {
+    return { cfg, canonicalKey: rawStorageKey, storageKey: rawStorageKey };
+  }
   const canonicalKey = resolveRequesterStoreKey(cfg, requesterSessionKey, explicitAgentId);
   const configuredMainKey = normalizeMainKey(cfg.session?.mainKey);
   const storageKey =
     rawStorageKey === "main" || rawStorageKey === configuredMainKey ? canonicalKey : rawStorageKey;
-  const agentId = tryResolveSubagentRequesterAgentId(cfg, rawStorageKey, explicitAgentId);
-  if (!agentId) {
-    return { cfg, canonicalKey, storageKey };
-  }
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
   return { cfg, canonicalKey, agentId, storePath, storageKey };
 }
@@ -133,6 +135,7 @@ export async function loadRequesterSessionEntry(
             ...resolved,
             storePath,
             physicalStorePath: owner.scope?.storePath,
+            source: owner.source,
             entry: read.value,
           };
         },
@@ -141,7 +144,6 @@ export async function loadRequesterSessionEntry(
   );
 }
 
-/** Retain requester identity; run metadata writes do not replace its lifecycle. */
 export async function captureRequesterSessionEntryCurrent(
   requesterSessionKey: string,
   explicitAgentId?: string,
@@ -199,7 +201,6 @@ export async function captureRequesterSessionEntryCurrent(
   );
 }
 
-/** Selected requesters retain their actor through all consumers and accepted settlement. */
 export function withSubagentRequesterSource<T>(
   requesterSessionKey: string,
   explicitAgentId: string | undefined,
@@ -242,7 +243,6 @@ export function withSubagentRequesterSource<T>(
   );
 }
 
-/** Compose requester authority with the caller's guards without replacing either owner. */
 export function withSubagentRequesterDelivery<
   T extends {
     requesterAgentId?: string;

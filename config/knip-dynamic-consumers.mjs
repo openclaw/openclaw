@@ -16,14 +16,8 @@ function importedNames(source, specifier) {
       importedFrom === specifier
         ? bindings
             .split(",")
-            .map(
-              (binding) =>
-                binding
-                  .trim()
-                  .replace(/^type\s+/u, "")
-                  .split(/\s+as\s+/u)[0],
-            )
-            .filter(Boolean)
+            .map((binding) => binding.trim().split(/\s+as\s+/u)[0])
+            .filter((binding) => binding && !/^type\s+/u.test(binding))
         : [],
   );
 }
@@ -210,31 +204,24 @@ function computedCheckoutNamespaceMemberEdges(source) {
 }
 
 function emittedNamedImportEdges(source) {
-  const transforms = new Map(
-    [
-      ...source.matchAll(/^def\s+([A-Za-z_]\w*)\(s\):\n([\s\S]*?)(?=^def\s+|^edit\(|^for\s+)/gmu),
-    ].map((match) => [match[1], match[2]]),
-  );
   const edges = new Map();
-  for (const match of source.matchAll(
-    /^edit\(\s*["']([^"'\r\n]+)["']\s*,\s*([A-Za-z_]\w*)\s*\)/gmu,
-  )) {
-    const body = transforms.get(match[2]);
-    if (!body) {
+  for (const statement of parse(source, { sourceType: "module" }).program.body) {
+    const call = statement.expression;
+    if (call?.type !== "CallExpression" || call.callee.name !== "edit") {
       continue;
     }
-    for (const imported of body.matchAll(
-      /\bimport\s*\{([^}]+)\}\s*from\s*["']([^"'\r\n]+)["']/gu,
-    )) {
-      const targetFile = path.resolve(path.dirname(match[1]), imported[2]);
-      const names = edges.get(targetFile) ?? new Set();
-      for (const binding of imported[1].split(",")) {
-        const name = binding.trim().split(/\s+as\s+/u)[0];
-        if (name) {
-          names.add(name);
-        }
+    const [destination, probeImport] = call.arguments;
+    if (destination?.type !== "StringLiteral" || probeImport?.type !== "StringLiteral") {
+      continue;
+    }
+    const specifier = probeImport.value.match(/\bfrom\s+["']([^"'\r\n]+)["']/u)?.[1];
+    if (specifier) {
+      const target = path.resolve(path.dirname(destination.value), specifier);
+      const names = edges.get(target) ?? new Set();
+      for (const name of importedNames(probeImport.value, specifier)) {
+        names.add(name);
       }
-      edges.set(targetFile, names);
+      edges.set(target, names);
     }
   }
   return edges;
@@ -287,6 +274,42 @@ function emittedSelfNamedImportNames(source) {
       .map((binding) => binding.trim().split(/\s+as\s+/u)[0])
       .filter(Boolean),
   );
+}
+
+function cachedPreloadMemberEdges(source) {
+  const edges = new Map();
+  const ast = parse(source, { sourceType: "module" });
+  traverse(ast, {
+    CallExpression(call) {
+      const member = source
+        .slice(call.node.start, call.node.end)
+        .match(
+          /^createRequire\(\s*import\.meta\.url\s*\)\.cache\[\s*([A-Za-z_$][\w$]*)\s*\]\.exports\.([A-Za-z_$][\w$]*)\(\s*path\s*\)$/u,
+        );
+      if (!member) {
+        return;
+      }
+      const binding = call.scope.getBinding(member[1]);
+      if (!binding?.constant || !binding.path.isVariableDeclarator()) {
+        return;
+      }
+      const initializer = binding.path.node.init;
+      const target =
+        initializer &&
+        source
+          .slice(initializer.start, initializer.end)
+          .match(
+            /^join\(\s*dirname\(\s*path\s*\)\s*,\s*["'](scripts\/pr-lib\/[^"'\r\n]+\.cjs)["']\s*\)$/u,
+          )?.[1];
+      if (target) {
+        const targetFile = path.resolve(target);
+        const names = edges.get(targetFile) ?? new Set();
+        names.add(member[2]);
+        edges.set(targetFile, names);
+      }
+    },
+  });
+  return edges;
 }
 
 function prToolingNamedImportEdges(source) {
@@ -362,8 +385,108 @@ function optionalImportMemberEdges(source, consumerFile) {
       edges.set(targetFile, names);
     }
   };
+  const resolvePromiseImport = (expression, scope) => {
+    if (expression.type === "ImportExpression") {
+      return expression.source.type === "StringLiteral" && expression.source.value.startsWith(".")
+        ? expression.source.value
+        : undefined;
+    }
+    if (
+      expression.type !== "CallExpression" ||
+      expression.callee.type !== "MemberExpression" ||
+      expression.callee.computed ||
+      expression.callee.property.type !== "Identifier" ||
+      expression.callee.property.name !== "load" ||
+      expression.callee.object.type !== "Identifier"
+    ) {
+      return undefined;
+    }
+    const loader = scope.getBinding(expression.callee.object.name);
+    if (
+      !loader?.constant ||
+      !loader.path.isVariableDeclarator() ||
+      !loader.path.parentPath.isVariableDeclaration({ kind: "const" })
+    ) {
+      return undefined;
+    }
+    const init = loader.path.node.init;
+    if (init?.type !== "CallExpression" || init.callee.type !== "Identifier") {
+      return undefined;
+    }
+    const factory = loader.path.scope.getBinding(init.callee.name);
+    if (
+      !factory?.path.isImportSpecifier() ||
+      factory.path.node.importKind === "type" ||
+      factory.path.node.imported.type !== "Identifier" ||
+      factory.path.node.imported.name !== "createLazyImportLoader" ||
+      !factory.path.parentPath.isImportDeclaration() ||
+      factory.path.parentPath.node.importKind === "type" ||
+      path.resolve(path.dirname(consumerFile), factory.path.parentPath.node.source.value) !==
+        path.resolve("src/shared/lazy-promise.js")
+    ) {
+      return undefined;
+    }
+    const load = init.arguments[0];
+    return load?.type === "ArrowFunctionExpression" && load.body.type === "ImportExpression"
+      ? resolvePromiseImport(load.body, loader.path.scope)
+      : undefined;
+  };
   // Syntax and binding identity exclude types, text and shadowed namespaces.
   traverse(ast, {
+    CallExpression(call) {
+      const { callee } = call.node;
+      if (
+        callee.type !== "MemberExpression" ||
+        callee.computed ||
+        callee.property.type !== "Identifier" ||
+        callee.property.name !== "then"
+      ) {
+        return;
+      }
+      const specifier = resolvePromiseImport(callee.object, call.scope);
+      const callback = call.get("arguments.0");
+      if (
+        !specifier ||
+        !callback ||
+        (!callback.isArrowFunctionExpression() && !callback.isFunctionExpression())
+      ) {
+        return;
+      }
+      const parameter = callback.node.params[0];
+      if (parameter?.type === "Identifier") {
+        const binding = callback.scope.getBinding(parameter.name);
+        if (binding?.constant) {
+          addBindingMembers(binding, specifier, true);
+        }
+      } else if (parameter?.type === "ObjectPattern") {
+        const targetFile = path.resolve(path.dirname(consumerFile), specifier);
+        const names = edges.get(targetFile) ?? new Set();
+        for (const property of parameter.properties) {
+          if (
+            property.type !== "ObjectProperty" ||
+            property.computed ||
+            property.key.type !== "Identifier" ||
+            property.value.type !== "Identifier"
+          ) {
+            continue;
+          }
+          const binding = callback.scope.getBinding(property.value.name);
+          if (
+            binding?.constant &&
+            binding.referencePaths.some(
+              (reference) =>
+                reference.parentPath.isCallExpression() &&
+                reference.parentPath.node.callee === reference.node,
+            )
+          ) {
+            names.add(property.key.name);
+          }
+        }
+        if (names.size > 0) {
+          edges.set(targetFile, names);
+        }
+      }
+    },
     VariableDeclarator(declaration) {
       const { id, init } = declaration.node;
       const call = init?.type === "AwaitExpression" ? init.argument : undefined;
@@ -550,7 +673,7 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
   }
 
   const rowChurnInstrumenter = fs.readFileSync(
-    "scripts/perf/session-row-churn-instrument.py",
+    "scripts/perf/session-row-churn-instrument.mjs",
     "utf8",
   );
   for (const [targetFile, names] of emittedNamedImportEdges(rowChurnInstrumenter)) {
@@ -678,6 +801,29 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     );
   }
 
+  const directTestSeams = [
+    [
+      "src/agents/embedded-agent-runner/run/request-boundary-compaction.test.ts",
+      "./request-boundary-compaction.js",
+      "createEngineRequestedCompactionBoundary",
+    ],
+    [
+      "src/gateway/session-row-projection.list-page.test.ts",
+      "./session-projection-work.js",
+      "yieldSessionListBackgroundWork",
+    ],
+    [
+      "src/gateway/session-row-transcript-backfill.test.ts",
+      "./session-row-transcript-backfill.js",
+      "backfillSessionRowTranscriptFields",
+    ],
+  ];
+  for (const [testFile, specifier, symbol] of directTestSeams) {
+    if (importedNames(fs.readFileSync(testFile, "utf8"), specifier).includes(symbol)) {
+      addNamedImport([symbol], path.resolve(path.dirname(testFile), specifier));
+    }
+  }
+
   const publishedUpgradeScenarioPath =
     ".agents/skills/telegram-e2e-userbot/scripts/published-upgrade-scenario.mjs";
   const publishedUpgradeScenario = fs.readFileSync(publishedUpgradeScenarioPath, "utf8");
@@ -687,6 +833,7 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     imports.push(namedImport([...names], targetFile, filePath, imports.length));
   }
 
+  /** @type {Array<[string, string, string[]?]>} */
   const lazyRuntimeConsumers = [
     ["extensions/codex/src/native-plugin-tool.ts", "./app-server/binding-connection.js"],
     ["extensions/codex/src/native-thread-tool.ts", "./app-server/binding-connection.js"],
@@ -697,10 +844,17 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     ["extensions/codex/src/session-catalog-control.ts", "./app-server/shared-client.js"],
     ["src/plugins/runtime/index.ts", "../../tts/tts.js"],
     ["src/plugins/runtime/index.ts", "../../tts/tts-request.js"],
+    [
+      "src/infra/outbound/message-gateway-options.ts",
+      "./message.gateway.runtime.js",
+      ["src/infra/outbound/message-action-execution.ts", "src/infra/outbound/message.ts"],
+    ],
   ];
   const lazyRuntimeEdges = new Map();
-  for (const [consumerPath, targetSpecifier] of lazyRuntimeConsumers) {
-    const consumerSource = fs.readFileSync(consumerPath, "utf8");
+  for (const [consumerPath, targetSpecifier, additionalConsumers = []] of lazyRuntimeConsumers) {
+    const consumerSource = [consumerPath, ...additionalConsumers]
+      .map((consumer) => fs.readFileSync(consumer, "utf8"))
+      .join("\n");
     for (const [targetFile, memberNames] of lazyRuntimeModuleMemberEdges(
       consumerSource,
       consumerPath,
@@ -750,6 +904,12 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
     }
   }
 
+  for (const [targetFile, names] of cachedPreloadMemberEdges(
+    fs.readFileSync("scripts/pr-lib/cache-lifetime.mjs", "utf8"),
+  )) {
+    addNamedImport([...names], targetFile);
+  }
+
   for (const [targetFile, names] of prToolingNamedImportEdges(
     fs.readFileSync("scripts/pr", "utf8"),
   )) {
@@ -757,6 +917,7 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
   }
 
   for (const consumerPath of [
+    "src/gateway/server-methods/chat-send-user-turn.ts",
     "src/process/supervisor/service-child-group-anchor.ts",
     "scripts/lib/live-gateway-dist-fence.mts",
   ]) {
