@@ -556,7 +556,8 @@ def main():
             path.mkdir(mode=0o700, parents=True)
             env[variable] = str(path)
         command = [
-            sys.executable, str(Path(__file__).resolve()), str(binary), "--driver",
+            sys.executable, "-B", "-X", f"pycache_prefix={root}/pycache",
+            str(Path(__file__).resolve()), str(binary), "--driver",
             "--source", args.source, "--credential", args.credential,
             "--label", args.label, "--artifacts-dir", str(artifacts),
         ]
