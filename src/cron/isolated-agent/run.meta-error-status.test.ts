@@ -11,6 +11,7 @@ import {
 } from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
 import { FailoverError } from "../../agents/failover/error.js";
 import { learningProgress } from "../../agents/knowledge-scribe-scope.js";
+import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import { createOperationalRunInstanceRef } from "../../agents/operational-run-instance.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { persistRegistryFixture } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
@@ -36,12 +37,12 @@ const runTurn = ({
   runCronIsolatedAgentTurn(
     makeIsolatedAgentParamsFixture({ ...overrides, job: makeIsolatedAgentJobFixture(job) }),
   );
-function mockAgentRun(result: Record<string, unknown> = {}) {
+function mockAgentRun(result: Record<string, unknown> = {}, attempts: FallbackAttempt[] = []) {
   harness.runWithModelFallbackMock.mockResolvedValueOnce({
     result: { result: { payloads: [], meta: {}, ...result } },
     provider: "anthropic",
     model: "claude-opus-4-8",
-    attempts: [],
+    attempts,
   });
 }
 function mockChildRun(payloads: unknown[] = [], collector = true, meta = {}) {
@@ -467,6 +468,24 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       throw error;
     };
 
+  it("keeps a CLI host capacity refusal free of invented effects", async () => {
+    harness.mockRunCronFallbackPassthrough();
+    harness.isCliProviderMock.mockReturnValue(true);
+    harness.runCliAgentMock.mockImplementationOnce(
+      failAfterStart(
+        new FailoverError("Cannot start a live session", {
+          reason: "overloaded",
+          code: "cli_live_session_host_memory",
+        }),
+      ),
+    );
+    const progress = {};
+    const res = await learningProgress.run(progress, () => runTurn({ job: learningJob }));
+    settleLearningReport(res, progress);
+    expect(res.errorClassification).toMatchObject({ kind: "reason", reason: "overloaded" });
+    expect(res.hadPotentialSideEffects).not.toBe(true);
+  });
+
   it("does not trust a thrown CLI throttle after unobserved native tools", async () => {
     harness.mockRunCronFallbackPassthrough();
     harness.isCliProviderMock.mockReturnValue(true);
@@ -483,15 +502,49 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     expect(res.learningEffectsVerified).toBe(false);
   });
 
+  const primary = {
+    provider: "synthetic",
+    model: "primary",
+    errorIsProviderDiagnostic: true,
+  } as const;
   it.each([
     { kind: "codex-prompt", hadPotentialSideEffects: true },
     { kind: "codex-prompt", hadPotentialSideEffects: false },
     { kind: "assistant-payload", hadPotentialSideEffects: true },
-    { kind: "learning-tpm", hadPotentialSideEffects: false },
-    { kind: "wrapped-tpm", hadPotentialSideEffects: false },
-  ])(
+    { kind: "learning-tpm", hadPotentialSideEffects: false, wait: 118 },
+    { kind: "wrapped-tpm", hadPotentialSideEffects: false, wait: 118 },
+    {
+      kind: "billing-tpm",
+      hadPotentialSideEffects: true,
+      attempts: [{ ...primary, reason: "billing", error: "Payment required" }],
+    },
+    {
+      kind: "longer-tpm",
+      hadPotentialSideEffects: true,
+      attempts: [
+        {
+          ...primary,
+          reason: "rate_limit",
+          code: "embedded_error_payload",
+          error: tpmMessage.replace("118ms", "10 minutes"),
+        },
+      ],
+      wait: 600_000,
+    },
+    {
+      kind: "compound-tpm",
+      hadPotentialSideEffects: true,
+      message: tpmMessage.replace("118ms", "1 minute 30 seconds"),
+    },
+  ] satisfies {
+    kind: string;
+    hadPotentialSideEffects: boolean;
+    attempts?: FallbackAttempt[];
+    message?: string;
+    wait?: number;
+  }[])(
     "preserves $kind rate limit and replay evidence (effects: $hadPotentialSideEffects)",
-    async ({ kind, hadPotentialSideEffects }) => {
+    async ({ kind, hadPotentialSideEffects, attempts, message, wait }) => {
       const learning = kind.endsWith("-tpm");
       await useRealOutcome();
       const ctx = { provider: "openai", model: "gpt-5.4" };
@@ -505,7 +558,11 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       const assistant = emptyAssistant({
         ...ctx,
         stopReason: "error",
-        errorMessage: learning ? tpmMessage : codexErr ? codexErr.message : "429 Too Many Requests",
+        errorMessage: learning
+          ? (message ?? tpmMessage)
+          : codexErr
+            ? codexErr.message
+            : "429 Too Many Requests",
         ...(kind === "assistant-payload" && { retryAfterMs: 300_000 }),
       });
       const payloads = codexErr
@@ -529,7 +586,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         },
       });
       expectComplete(resolved);
-      expect(resolved.result.meta.error?.fallbackSafe).toBe(learning);
+      expect(resolved.result.meta.error?.fallbackSafe).toBe(learning && !hadPotentialSideEffects);
       if (kind === "wrapped-tpm") {
         const failure = classifyEmbeddedRunnerResultForModelFallback({
           ...ctx,
@@ -546,7 +603,7 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
           ),
         );
       } else {
-        mockAgentRun(resolved.result);
+        mockAgentRun(resolved.result, attempts);
       }
       const onPotentialSideEffects = vi.fn();
       const before = Date.now();
@@ -558,11 +615,14 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
       expect(res.hadPotentialSideEffects === true).toBe(hadPotentialSideEffects);
       if (learning) {
         const classification = res.errorClassification;
-        expect(
-          classification?.kind === "reason" && classification.learningRetryAtMs,
-        ).toBeGreaterThanOrEqual(before + 118);
+        expect(classification).toMatchObject({ kind: "reason", reason: "rate_limit" });
+        const retry = classification?.kind === "reason" && classification.learningRetryAtMs;
+        if (wait) {
+          expect(retry).toBeGreaterThanOrEqual(before + wait);
+        } else {
+          expect(retry).toBeUndefined();
+        }
         expect(res.status).toBe("error");
-        expect(res.hadPotentialSideEffects).toBe(false);
         expect(res.executionStarted).not.toBe(false);
       } else {
         expect(res.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });

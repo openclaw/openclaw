@@ -92,6 +92,15 @@ function assignNextRunAtMs(
   return nextRunAtMs;
 }
 
+function safeLearningRetryAt(result: CronJobRunResult) {
+  return (result.hadPotentialSideEffects === false || result.learningEffectsVerified === true) &&
+    result.executionStarted !== false &&
+    result.errorClassification?.kind === "reason" &&
+    result.errorClassification.reason === "rate_limit"
+    ? result.errorClassification.learningRetryAtMs
+    : undefined;
+}
+
 export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
@@ -137,7 +146,6 @@ export function applyJobResult(
     opts.scheduleMode === "preserve"
       ? resolveManualOneShotOccurrenceAtMs(job, opts.scheduleOwnershipAtMs ?? result.startedAt)
       : undefined;
-  const retryFloorMs = result.status === "error" ? (result.rateLimitResetAt ?? 0) : 0;
   const preserveEveryAnchor = shouldPreserveEveryAnchor(job);
   delete job.state.admissionDeferred;
   job.state.queuedAtMs = undefined;
@@ -227,16 +235,19 @@ export function applyJobResult(
     (job.state.lastErrorReason === "rate_limit" ||
       job.state.lastErrorReason === "billing" ||
       result.rateLimitResetAt !== undefined);
-  const learningRetryAtMs =
-    learning &&
-    runFailed &&
-    (result.hadPotentialSideEffects === false || result.learningEffectsVerified === true) &&
-    result.executionStarted !== false &&
-    result.errorClassification?.kind === "reason" &&
-    result.errorClassification.reason === "rate_limit"
-      ? result.errorClassification.learningRetryAtMs
-      : undefined;
+  const learningRetryAtMs = learning && runFailed ? safeLearningRetryAt(result) : undefined;
   const previousConsecutiveErrors = normalizeConsecutiveErrors(job.state.consecutiveErrors);
+  const pendingLearningWait =
+    learning &&
+    previousConsecutiveErrors > 0 &&
+    previousScheduleState.pacedNextRunAtMs !== undefined &&
+    previousScheduleState.pacedNextRunAtMs > result.endedAt
+      ? previousScheduleState.pacedNextRunAtMs
+      : undefined;
+  const retryFloorMs =
+    result.status === "error"
+      ? Math.max(result.rateLimitResetAt ?? 0, pendingLearningWait ?? 0)
+      : 0;
   const computeNaturalNext = (
     restartInterval: boolean,
     fromMs = Math.max(result.endedAt, retryFloorMs - 1),
@@ -267,7 +278,7 @@ export function applyJobResult(
     }
     job.state.consecutiveSkipped = 0;
   } else if (result.status === "skipped") {
-    job.state.consecutiveErrors = 0;
+    job.state.consecutiveErrors = pendingLearningWait === undefined ? 0 : previousConsecutiveErrors;
     job.state.consecutiveSkipped = (job.state.consecutiveSkipped ?? 0) + 1;
   } else {
     job.state.consecutiveErrors = 0;
@@ -674,6 +685,9 @@ export function applyJobResult(
             return finish();
           }
           if (retryNextRunAtMs < normalNext) {
+            if (pendingLearningWait !== undefined) {
+              job.state.pacedNextRunAtMs = retryNextRunAtMs;
+            }
             sameOccurrence = true;
             if (opts.eventPlan && !job.pacing) {
               opts.eventPlan.nextOccurrenceAtMs = normalNext;
@@ -962,8 +976,8 @@ export function applyOutcomeToAuthoritativeJob(
         : "advance",
     scheduleOwnership:
       scheduleOwnership === "stale" &&
-      result.errorClassification?.kind === "reason" &&
-      result.errorClassification.learningRetryAtMs !== undefined &&
+      !editedDuringRun &&
+      safeLearningRetryAt(result) !== undefined &&
       isJobEnabled(job) &&
       sameLearningTarget(result.job, job)
         ? "current"

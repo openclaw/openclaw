@@ -1,5 +1,6 @@
 import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import type { NormalizeReplySkipReason } from "../../auto-reply/reply/normalize-reply-skip-reason.js";
 import type {
   CronDeliveryTrace,
@@ -38,6 +39,7 @@ export type CronRunnerStartedInfo = {
 
 export type CronCompletedPromptRun = {
   runResult: EmbeddedAgentRunResult;
+  fallbackAttempts?: readonly FallbackAttempt[];
   carriedExecDenial?: EmbeddedAgentRunResult["meta"]["failureSignal"];
   currentContextSnapshot?: CompactionAccountingFact["currentContextSnapshot"];
   fallbackProvider: string;

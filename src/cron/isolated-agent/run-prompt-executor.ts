@@ -15,6 +15,7 @@ import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunModelWorkState } from "../../agents/embedded-agent-runner/run/retry-budget.js";
+import { CLI_LIVE_SESSION_REFUSAL_TEXT, isFailoverError } from "../../agents/failover/error.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import {
@@ -481,6 +482,7 @@ export function createCronPromptExecutor(
           params.job.cyberAccessProgram ??
           params.cronSession.sessionEntry.cyberAccessProgram;
         if (cliExecution) {
+          let cliStarted = false;
           const allowCliAuthProfileForwarding = cliBackendAcceptsAuthProfileForwarding({
             provider: executionProvider,
             config: params.cfgWithAgentDefaults,
@@ -542,8 +544,13 @@ export function createCronPromptExecutor(
                   cliSessionBinding && hasCliSessionReuseMetadata(cliSessionBinding)
                     ? cliSessionBinding
                     : undefined;
+                const common = buildCommonRunParams();
                 const candidateResult = await runCliAgent({
-                  ...buildCommonRunParams(),
+                  ...common,
+                  onExecutionStarted: async () => {
+                    await common.onExecutionStarted();
+                    cliStarted = true;
+                  },
                   diagnosticOwner,
                   sessionEntry: params.cronSession.sessionEntry,
                   contextWindow: params.cronSession.sessionEntry.contextWindow,
@@ -594,7 +601,15 @@ export function createCronPromptExecutor(
             return result;
           } catch (error) {
             const progress = learningProgress.getStore();
-            if (progress) {
+            if (
+              progress &&
+              cliStarted &&
+              !(
+                isFailoverError(error) &&
+                error.reason === "overloaded" &&
+                CLI_LIVE_SESSION_REFUSAL_TEXT.has(error.code)
+              )
+            ) {
               progress.unverifiedEffect = true;
             }
             params.onFailedCandidateUsage?.(readCliExitUsage(error));
@@ -711,6 +726,7 @@ export function createCronPromptExecutor(
     });
     const completed = {
       runResult: fallbackResult.result,
+      fallbackAttempts: fallbackResult.attempts,
       carriedExecDenial: resolveCarriedExecDenial(),
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,

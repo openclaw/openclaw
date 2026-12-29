@@ -582,7 +582,11 @@ async function runCronIsolatedAgentTurnInTrace(
                 finalized.errorClassification = classifyLearningThroughput(
                   params.job,
                   resolveCronAgentErrorClassification(terminalOutcome, runError?.reason),
-                  { payloads: execution.runResult.payloads, error: runError },
+                  {
+                    payloads: execution.runResult.payloads,
+                    error: runError,
+                    attempts: execution.fallbackAttempts,
+                  },
                 );
                 finalized.interruptedByRestart =
                   resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
