@@ -92,19 +92,21 @@ function updateDetailsStack(
 }
 
 export function hasStreamingMarkdownHtml(markdown: string): boolean {
-  let index = markdown.indexOf("<");
-  if (index === -1) {
+  const candidate = /<(?![ \t])/gu;
+  let match = candidate.exec(markdown);
+  if (!match) {
     return false;
   }
   for (const [start, end] of findMarkdownCodeSpans(markdown)) {
-    if (index < start) {
+    if (match.index < start) {
       return true;
     }
-    if (index < end) {
-      index = markdown.indexOf("<", end);
-    }
-    if (index === -1) {
-      return false;
+    if (match.index < end) {
+      candidate.lastIndex = end;
+      match = candidate.exec(markdown);
+      if (!match) {
+        return false;
+      }
     }
   }
   return true;

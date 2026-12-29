@@ -56,12 +56,13 @@ describe("toStreamingMarkdownParts", () => {
     let source = "";
     withSanitizerBudget(() => {
       for (let index = 0; index < 40; index++) {
-        const paragraph = `Stable paragraph ${index} has **formatted** text.\n\n`;
+        const paragraph = `When a < b, paragraph ${index} has **formatted** text.\n\n`;
         source += paragraph;
         const previousCalls = sanitizedInputLengths.length;
         const fragment = streamFragment(source, {}, "stable-render-budget");
         expect(fragment.querySelectorAll("p")).toHaveLength(index + 1);
         expect(fragment.querySelectorAll("strong")).toHaveLength(index + 1);
+        expect(fragment.lastElementChild?.textContent).toContain("a < b");
         const deltaChars = sanitizedChars(previousCalls);
         expect(deltaChars).toBeGreaterThan(0);
         expect(deltaChars).toBeLessThan(paragraph.length * 2);
