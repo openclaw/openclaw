@@ -329,33 +329,28 @@ describe("admitScheduledOccurrence", () => {
         ownerProfileId: id,
         createdActor: { type: "human", source: "profile", id } as const,
       });
-      const cases: [
-        string,
-        OpenClawConfig,
-        "admin" | "member",
-        Partial<CronStoredJob>,
-        boolean,
-      ][] = [
-        ["named member", withRoles, "member", madeBy(bob), false],
-        ["member under the wildcard", withRoles, "member", madeBy(alice), false],
-        ["administrator", withRoles, "admin", madeBy(alice), true],
+      const cases: [string, OpenClawConfig, "admin" | "member", Partial<CronStoredJob>, boolean][] =
         [
-          "administrator's limited job",
-          withRoles,
-          "admin",
-          { ...madeBy(alice), scopeLimit: ["operator.write"] },
-          false,
-        ],
-        ["Gateway without roles", limits, "member", madeBy(bob), true],
-        [
-          "limited job on a Gateway without roles",
-          limits,
-          "member",
-          { ...madeBy(bob), scopeLimit: ["operator.write"] },
-          false,
-        ],
-        ["no limits", {}, "member", madeBy(bob), true],
-      ];
+          ["named member", withRoles, "member", madeBy(bob), false],
+          ["member under the wildcard", withRoles, "member", madeBy(alice), false],
+          ["administrator", withRoles, "admin", madeBy(alice), true],
+          [
+            "administrator's limited job",
+            withRoles,
+            "admin",
+            { ...madeBy(alice), scopeLimit: ["operator.write"] },
+            false,
+          ],
+          ["Gateway without roles", limits, "member", madeBy(bob), true],
+          [
+            "limited job on a Gateway without roles",
+            limits,
+            "member",
+            { ...madeBy(bob), scopeLimit: ["operator.write"] },
+            false,
+          ],
+          ["no limits", {}, "member", madeBy(bob), true],
+        ];
       for (const [name, cfg, assigned, recorded, allowed] of cases) {
         setUserProfileRole(alice, assigned);
         setRuntimeConfigSnapshot(cfg);

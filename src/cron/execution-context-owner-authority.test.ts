@@ -326,11 +326,7 @@ describe("scheduled owner authority", () => {
 
   it.each([
     ["embedded", false, ["computer", "nodes", "portal", "screen", "terminal"]],
-    [
-      "embedded",
-      true,
-      ["computer", "gateway", "nodes", "plugins", "portal", "screen", "terminal"],
-    ],
+    ["embedded", true, ["computer", "gateway", "nodes", "plugins", "portal", "screen", "terminal"]],
     ["CLI", false, ["computer", "nodes", "portal", "screen", "terminal"]],
   ] as const)(
     "keeps the owner's extra tools from sub-agents of a scheduled %s run (web content read=%s)",
