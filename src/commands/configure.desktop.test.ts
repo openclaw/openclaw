@@ -847,6 +847,42 @@ it.each([
   },
 );
 
+it.each(["paired", "manual", "superseded"])(
+  "preserves %s routing if approval storage fails",
+  async (mode) => {
+    const config = mode === "manual" ? activeVision : vision;
+    await fixture(config, async ({ attempt, check, read, restore }) => {
+      check.mockResolvedValue(checked);
+      const writer = machineState.writeConfigMachineStateAsync;
+      const newer = { ...vision, desktop: { computer: "off" }, tools: { deny: ["exec"] } };
+      using failure = vi
+        .spyOn(machineState, "writeConfigMachineStateAsync")
+        .mockImplementation(async (key, ...args) => {
+          if (!key.startsWith("desktop.computer.")) {
+            return writer(key, ...args);
+          }
+          expect((await read()).desktop?.computer).toBeTruthy();
+          if (mode === "superseded") {
+            await restore(newer);
+          }
+          throw new Error("approval storage failed");
+        });
+      await expect(attempt([mode === "manual" ? "test" : "allow"])).rejects.toThrow(
+        "approval storage failed",
+      );
+      expect(failure).toHaveBeenCalled();
+      await closeOpenClawStateDatabaseAsync();
+      const actual = await read();
+      expect(actual.desktop).toEqual(mode === "superseded" ? newer.desktop : undefined);
+      expect(actual.plugins).toEqual(mode === "manual" ? active.plugins : undefined);
+      if (mode === "superseded") {
+        expect(actual).toEqual(newer);
+      }
+      expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
+    });
+  },
+);
+
 it("rolls back desktop approval when cancellation wins at commit and allows retry", async () => {
   await fixture(vision, async ({ attempt, check, read }) => {
     check.mockResolvedValue(checked);
@@ -861,8 +897,10 @@ it("rolls back desktop approval when cancellation wins at commit and allows retr
     ).rejects.toThrow(/cancelled/i);
     expect(onDesktopCommit).toHaveBeenCalledOnce();
     await closeOpenClawStateDatabaseAsync();
-    expect(await hasComputerConsent((await read()).desktop!.computer!)).toBe(false);
-    await attempt(["test"]);
+    expect((await read()).desktop).toBeUndefined();
+    expect((await read()).plugins).toBeUndefined();
+    expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
+    await attempt(["allow"]);
     expect(await hasComputerConsent((await read()).desktop!.computer!)).toBe(true);
   });
 });
@@ -984,9 +1022,10 @@ it.each(["cancel", "revoke"])("rejects a queued desktop approval on %s", async (
     ).rejects.toThrow(phase);
     record.mockRestore();
     await closeOpenClawStateDatabaseAsync();
-    const published = (await read()).desktop!.computer!;
-    expect(await hasComputerConsent(published)).toBe(false);
-    await attempt(["test"]);
+    expect((await read()).desktop).toBeUndefined();
+    expect((await read()).plugins).toBeUndefined();
+    expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
+    await attempt(["allow"]);
     expect(await hasComputerConsent((await read()).desktop!.computer!)).toBe(true);
   });
 });
@@ -1012,15 +1051,21 @@ it.each(["off", "test"])(
       await expect(work.run(() => attempt([choice]))).rejects.toThrow(
         "cancelled after publication",
       );
-      expect(save).toHaveBeenCalledOnce();
+      expect(save).toHaveBeenCalledTimes(choice === "off" ? 1 : 2);
       const published = await read();
       if (choice === "off") {
         expect(published.desktop?.computer).toBe("off");
         await restore(prior);
+      } else {
+        expect(published.desktop).toBeUndefined();
+        expect(published.plugins).toEqual(active.plugins);
       }
       await closeOpenClawStateDatabaseAsync();
       resetConfigRuntimeState();
-      expect(await hasComputerConsent((await read()).desktop!.computer!)).toBe(false);
+      expect(await hasStoredComputerConsent(resolveConfigPath())).toBe(false);
+      if (prior.desktop?.computer) {
+        expect(await hasComputerConsent(prior.desktop.computer)).toBe(false);
+      }
     });
   },
 );

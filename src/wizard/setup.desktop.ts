@@ -174,6 +174,7 @@ async function readDesktopTarget(
     approvalCommitted: () => receipt,
     save: async (next: OpenClawConfig, binding: string | null, cleanupOnly = false) => {
       const { saveComputerConsent } = await import("../gateway/desktop/computer-consent.js");
+      let published: Awaited<ReturnType<typeof writeWizardConfigFile>> | undefined;
       const saved = await saveComputerConsent(
         configPath,
         binding,
@@ -200,9 +201,31 @@ async function readDesktopTarget(
               writeOptions: { assertConfigPathForWrite: assertSetupCurrent, beforeCommit },
             },
           );
+          published = committed;
           return committed.nextConfig;
         },
-      );
+      ).catch(async (error: unknown) => {
+        if (
+          binding !== null &&
+          published?.persistedHash &&
+          (!receipt || (await receipt) === false)
+        ) {
+          const latest = await readSetupConfigAuthority();
+          if (
+            latest.snapshot.valid &&
+            latest.snapshot.path === configPath &&
+            latest.snapshot.hash === published.persistedHash
+          ) {
+            await writeWizardConfigFile(current, {
+              baseSnapshot: latest.snapshot,
+              baseHash: published.persistedHash,
+              mergeBase: published.persistedSourceConfig ?? published.nextConfig,
+              allowConfigSizeDrop: true,
+            });
+          }
+        }
+        throw error;
+      });
       assertSetupCurrent();
       return saved;
     },
