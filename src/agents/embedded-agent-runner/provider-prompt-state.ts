@@ -90,7 +90,7 @@ const thinkingAttempt = Symbol.for("openclaw.thinkingAttempt");
 // the entire remaining response window on an optional worker admission wait;
 // leave enough time for inline preparation and a fast provider dispatch.
 const PROVIDER_DISPATCH_RESERVE_MS = 250;
-const PROMPT_RESPONSE_HEADROOM_MS = 2_000;
+const PROMPT_RESPONSE_HEADROOM_MS = 3_500;
 
 function optionalCapacityWaitMs(remainingBudgetMs: number): number {
   // A checkpoint summary has its own watchdog in agent-session-compaction.ts,
@@ -118,10 +118,6 @@ export type ProviderPromptState = {
 
 export const checkpointSummaryRequest = new AsyncLocalStorage<true>();
 
-// The first-event watchdog starts before the inner stream (including work such
-// as provider-review-continuation's session-store read). Its live deadline is
-// published here so optional capacity waiting never outlives time the watchdog
-// has already spent before this wrapper runs.
 export const activeFirstEventWatchdog = new AsyncLocalStorage<{
   get deadlineAtMs(): number | undefined;
 }>();

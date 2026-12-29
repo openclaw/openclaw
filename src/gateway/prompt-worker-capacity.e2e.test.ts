@@ -12,7 +12,14 @@ import {
   type PromptPreparationTask,
 } from "../agents/embedded-agent-runner/provider-prompt-state.js";
 import { streamWithIdleTimeout } from "../agents/embedded-agent-runner/run/llm-idle-timeout.js";
+import { CHECKPOINT_INSTRUCTION_MARKER } from "../agents/sessions/compaction/checkpoint.js";
 import { createZeroUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import {
+  appendTranscriptMessage,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
+import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { findTrackedWorker } from "../infra/worker-cpu.js";
 import { workerScriptName } from "../infra/worker-diagnostic-script.js";
@@ -73,6 +80,7 @@ const counters = {
   inlineProvider: 0,
   inlineHistory: 0,
   providerRequests: 0,
+  summaryRequests: 0,
 };
 
 type PromptSubmission = {
@@ -94,6 +102,11 @@ const cleanupCallbacks = new Set<() => void>();
 let activeScenario: string | undefined;
 let scenarioStartedAt = 0;
 let providerResponseDelayMs = 0;
+let summaryStartedAt = 0;
+let lastProviderRefusalAt = 0;
+const summaryDispatchGapsMs: number[] = [];
+const summaryReplyDurationsMs: number[] = [];
+const checkpointCompletionDurationsMs: number[] = [];
 
 function roundedMs(value: number): number {
   return Math.round(value * 10) / 10;
@@ -126,7 +139,11 @@ function resetCounters() {
   counters.inlineProvider = 0;
   counters.inlineHistory = 0;
   counters.providerRequests = 0;
+  counters.summaryRequests = 0;
   providerResponseDelayMs = 0;
+  summaryDispatchGapsMs.length = 0;
+  summaryReplyDurationsMs.length = 0;
+  checkpointCompletionDurationsMs.length = 0;
   workerTaskEvents = [];
   promptSubmissions.length = 0;
 }
@@ -285,6 +302,69 @@ async function patchAgentTimeoutSeconds(timeoutSeconds: number) {
   });
 }
 
+async function patchCompactionConfig(timeoutSeconds: number | undefined) {
+  const before = await fixture.client.request<{ hash: string }>("config.get", {});
+  await fixture.client.request("config.patch", {
+    baseHash: before.hash,
+    raw: JSON.stringify({
+      agents: {
+        defaults: {
+          timeoutSeconds: 60,
+          compaction:
+            timeoutSeconds === undefined
+              ? { timeoutSeconds: 180, keepRecentTokens: null, memoryFlush: null }
+              : {
+                  timeoutSeconds,
+                  keepRecentTokens: 1,
+                  memoryFlush: { enabled: false },
+                },
+        },
+      },
+    }),
+  });
+}
+
+async function seedLongSession(totalTokens: number, fixtureName: string) {
+  const now = Date.now();
+  const scope = {
+    agentId: "main",
+    sessionId: randomUUID(),
+    sessionKey: "agent:main:main",
+    storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+  };
+  await upsertSessionEntryCore(scope, {
+    sessionId: scope.sessionId,
+    updatedAt: now,
+    totalTokens,
+    totalTokensFresh: true,
+    totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
+  });
+  for (let turn = 0; turn < 4; turn += 1) {
+    await appendTranscriptMessage(scope, {
+      message: { role: "user", content: `Historical request ${turn}`, timestamp: now },
+    });
+    await appendTranscriptMessage(scope, {
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: `Historical answer ${turn} ${"x".repeat(totalTokens)}` }],
+        api: "openai-responses",
+        provider: "mock-openai",
+        model: `${fixtureName}-fixture`,
+        usage: {
+          input: totalTokens,
+          output: 10,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: totalTokens + 10,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop",
+        timestamp: now,
+      },
+    });
+  }
+}
+
 const rounds = Math.max(1, Number.parseInt(process.env.OPENCLAW_E2E_ROUNDS ?? "1", 10));
 
 describe("gateway prompt worker capacity behavior", () => {
@@ -355,6 +435,7 @@ describe("gateway prompt worker capacity behavior", () => {
         counters.workerSuccess++;
       } else if (event.outcome === "failed") {
         counters.workerFailed++;
+        lastProviderRefusalAt = performance.now();
       }
       traceEvent("worker_task", {
         outcome: event.outcome,
@@ -377,6 +458,29 @@ describe("gateway prompt worker capacity behavior", () => {
     });
 
     fixture = createChatFixture("prompt-worker-capacity", {
+      onEvent: ({ payload }) => {
+        if (
+          payload &&
+          typeof payload === "object" &&
+          "stream" in payload &&
+          payload.stream === "compaction" &&
+          "data" in payload &&
+          payload.data &&
+          typeof payload.data === "object" &&
+          "phase" in payload.data &&
+          payload.data.phase === "end"
+        ) {
+          if (summaryStartedAt > 0) {
+            const durationMs = roundedMs(performance.now() - summaryStartedAt);
+            checkpointCompletionDurationsMs.push(durationMs);
+            traceEvent("checkpoint_completed", {
+              durationMs,
+              watchdogMs: 1_000,
+            });
+            summaryStartedAt = 0;
+          }
+        }
+      },
       configure: (cfg, model) => ({
         ...cfg,
         agents: {
@@ -396,6 +500,27 @@ describe("gateway prompt worker capacity behavior", () => {
             setTimeout(resolve, 400);
           });
           return "Watchdog budget loopback reply.";
+        }
+        if (body.includes(CHECKPOINT_INSTRUCTION_MARKER)) {
+          counters.summaryRequests++;
+          summaryStartedAt = performance.now();
+          const dispatchGapMs = roundedMs(summaryStartedAt - lastProviderRefusalAt);
+          summaryDispatchGapsMs.push(dispatchGapMs);
+          traceEvent("summary_provider_request", {
+            count: counters.summaryRequests,
+            replyDelayMs: 400,
+            dispatchGapMs,
+          });
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 400);
+          });
+          const replyMs = roundedMs(performance.now() - summaryStartedAt);
+          summaryReplyDurationsMs.push(replyMs);
+          traceEvent("summary_provider_reply", {
+            count: counters.summaryRequests,
+            replyMs,
+          });
+          return "Compacted session checkpoint summary.";
         }
         traceEvent("provider_request", {
           count: counters.providerRequests,
@@ -1068,6 +1193,85 @@ describe("gateway prompt worker capacity behavior", () => {
           blocker.release();
         }
       }, 60_000);
+
+      it("I: warm request-boundary summary honors a one-second compaction watchdog under saturation", async () => {
+        await seedLongSession(110_000, "prompt-worker-capacity");
+        resetCounters();
+        await patchCompactionConfig(1);
+        beginScenario("I", {
+          timeoutSeconds: 60,
+          compactionTimeoutSeconds: 1,
+          summaryReplyDelayMs: 400,
+        });
+        try {
+          const blocker = await startBudgetBlocker();
+          try {
+            const startedAt = performance.now();
+            traceEvent("parent_turn_deadline", {
+              timeoutSeconds: 60,
+              remainingMs: 60_000,
+            });
+            const pending = sendChatAndWait(
+              fixture.client,
+              "agent:main:main",
+              "Answer after maintenance.",
+              120_000,
+            );
+            await waitForWorkerTask((event) => event.outcome === "failed");
+            const refusedAt = performance.now();
+            traceEvent("summary_history_refused", {
+              elapsedMs: roundedMs(refusedAt - startedAt),
+              submissions: promptSubmissions.map((entry) => ({
+                kind: entry.kind,
+                timeoutMs: entry.timeoutMs,
+                tMs: entry.tMs,
+              })),
+            });
+            await pending;
+            traceEvent("chat_settled", {
+              elapsedMs: roundedMs(performance.now() - startedAt),
+              providerRequests: counters.providerRequests,
+              summaryRequests: counters.summaryRequests,
+              inlineHistory: counters.inlineHistory,
+              inlineProvider: counters.inlineProvider,
+              workerFailed: counters.workerFailed,
+              summaryDispatchGapsMs,
+              summaryReplyDurationsMs,
+              checkpointCompletionDurationsMs,
+              submissions: promptSubmissions.map((entry) => ({
+                kind: entry.kind,
+                timeoutMs: entry.timeoutMs,
+                tMs: entry.tMs,
+              })),
+            });
+            expect(counters.summaryRequests).toBeGreaterThanOrEqual(1);
+            expect(summaryDispatchGapsMs).toHaveLength(counters.summaryRequests);
+            for (const gapMs of summaryDispatchGapsMs) {
+              expect(gapMs).toBeLessThan(500);
+            }
+            expect(summaryReplyDurationsMs).toHaveLength(counters.summaryRequests);
+            for (const replyMs of summaryReplyDurationsMs) {
+              expect(replyMs).toBeLessThan(1_000);
+            }
+            // The checkpoint completion event proves the runner accepted the
+            // summary before the one-second compaction watchdog discarded it.
+            expect(checkpointCompletionDurationsMs.length).toBeGreaterThanOrEqual(1);
+            for (const durationMs of checkpointCompletionDurationsMs) {
+              expect(durationMs).toBeLessThan(1_000);
+            }
+            const historySubmissions = promptSubmissions.filter(
+              (entry) => entry.kind === "history",
+            );
+            expect(historySubmissions.length).toBeGreaterThanOrEqual(1);
+            expect(historySubmissions[0]!.timeoutMs).toBeUndefined();
+          } finally {
+            blocker.release();
+          }
+        } finally {
+          await patchCompactionConfig(undefined);
+          await patchAgentTimeoutSeconds(30);
+        }
+      }, 120_000);
     });
   }
 });

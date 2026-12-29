@@ -1178,6 +1178,47 @@ describe("provider prompt worker capacity handling", () => {
     }
   });
 
+  it("preserves a 3400ms provider reply inside a five-second first-event watchdog", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const payload = { input: "five second watchdog provider", model: model.id };
+    const capacity = createDeferred();
+    const controller = new AbortController();
+    const worker = vi
+      .spyOn(promptPool(), "run")
+      .mockRejectedValue(overloadedError(capacity.promise));
+
+    try {
+      const startedAt = performance.now();
+      setTimeout(() => controller.abort(new Error("LLM idle timeout (5s)")), 5_000);
+      const pending = submitProviderPrompt(payload, {
+        signal: controller.signal,
+        firstEventTimeoutMs: 5_000,
+      }).then(
+        (result) =>
+          new Promise<typeof result>((resolve) => {
+            setTimeout(() => resolve(result), 3_400);
+          }),
+      );
+      const settled = Promise.allSettled([pending]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(worker.mock.calls[0]?.[1]?.timeoutMs).toBeUndefined();
+      expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(3_400);
+      await pending;
+      await settled;
+
+      expect(performance.now() - startedAt).toBe(3_400);
+      expect(controller.signal.aborted).toBe(false);
+    } finally {
+      capacity.resolve();
+      worker.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the full provider capacity wait when the remaining turn budget absorbs it", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
     const payload = { input: "affordable turn deadline provider", model: model.id };
@@ -1188,7 +1229,7 @@ describe("provider prompt worker capacity handling", () => {
 
     try {
       const startedAt = performance.now();
-      const turnDeadlineAtMs = Date.now() + 4_250;
+      const turnDeadlineAtMs = Date.now() + 6_250;
       const pending = submitProviderPrompt(payload, {
         firstEventTimeoutMs: 30_000,
         getRunAbortDeadlineAtMs: () => turnDeadlineAtMs,
@@ -1202,7 +1243,7 @@ describe("provider prompt worker capacity handling", () => {
       await pending;
 
       expect(performance.now() - startedAt).toBe(2_000);
-      expect(Date.now()).toBe(turnDeadlineAtMs - 2_250);
+      expect(Date.now()).toBe(turnDeadlineAtMs - 4_250);
       expect(worker).toHaveBeenCalledTimes(1);
       expect(vi.mocked(prepareProviderPrompt)).toHaveBeenCalledTimes(1);
       await settled;
@@ -1966,7 +2007,7 @@ describe("history prompt worker capacity handling", () => {
 
     try {
       const startedAt = performance.now();
-      const turnDeadlineAtMs = Date.now() + 4_250;
+      const turnDeadlineAtMs = Date.now() + 6_250;
       let done = false;
       const pending = preparePromptCacheHistory(messages, undefined, false, turnDeadlineAtMs).then(
         () => {
@@ -1984,7 +2025,7 @@ describe("history prompt worker capacity handling", () => {
 
       expect(done).toBe(true);
       expect(performance.now() - startedAt).toBe(2_000);
-      expect(Date.now()).toBe(turnDeadlineAtMs - 2_250);
+      expect(Date.now()).toBe(turnDeadlineAtMs - 4_250);
       expect(worker).toHaveBeenCalledTimes(1);
       expect(vi.mocked(fingerprintMessage)).toHaveBeenCalledTimes(3);
       expect(warn).toHaveBeenCalledTimes(1);
