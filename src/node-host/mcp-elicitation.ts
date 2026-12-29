@@ -47,7 +47,8 @@ function forwardQuestion(gateway: NodeHostClient, id?: string): McpElicitationHa
 export function bindNodeMcpElicitation(client: Client, gateway: NodeHostClient) {
   const withElicitation = bindMcpClientElicitation(client);
   const lifecycle = createMcpRequestLifecycle(
-    resolveTimeoutMs("agents.mcp.elicitation", MCP_ELICITATION_TIMEOUT_MS),
+    () => resolveTimeoutMs("agents.mcp.elicitation", MCP_ELICITATION_TIMEOUT_MS),
+    MAX_TIMER_TIMEOUT_MS,
   );
   return async <T>(
     id: string | undefined,
@@ -55,14 +56,10 @@ export function bindNodeMcpElicitation(client: Client, gateway: NodeHostClient) 
     request: (options: { timeout: number; signal: AbortSignal }) => Promise<T>,
   ) => {
     const call = new AbortController();
-    const timeout = Math.min(
-      MAX_TIMER_TIMEOUT_MS,
-      options.timeout + resolveTimeoutMs("agents.mcp.elicitation", MCP_ELICITATION_TIMEOUT_MS),
-    );
     try {
       return await lifecycle.run(
         { requestTimeoutMs: options.timeout },
-        (signal, holdForHumanInput) => {
+        (signal, holdForHumanInput, timeout) => {
           const invoke = () => request({ timeout, signal });
           return runWithMcpElicitationHandler(forwardQuestion(gateway, id), () =>
             withElicitation(signal, invoke, holdForHumanInput),

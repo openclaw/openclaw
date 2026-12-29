@@ -3,7 +3,10 @@ import { getSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.j
 
 let clientModule: Promise<typeof import("@modelcontextprotocol/client")> | undefined;
 
-export function createMcpRequestLifecycle(humanInputTimeoutMs: () => number) {
+export function createMcpRequestLifecycle(
+  humanInputTimeoutMs: () => number,
+  maxInteractiveTimeoutMs = Infinity,
+) {
   const timeouts = new WeakSet<object>();
   return {
     didTimeout: (error: unknown) =>
@@ -19,6 +22,10 @@ export function createMcpRequestLifecycle(humanInputTimeoutMs: () => number) {
     ): Promise<T> => {
       const requestSignal = parentSignal ?? getSessionMcpRequestSignal();
       let deadline = performance.now() + timeoutMs;
+      const interactiveTimeoutMs = Math.min(
+        maxInteractiveTimeoutMs,
+        addSafeTimeoutDelayGraceMs(timeoutMs, humanInputTimeoutMs()),
+      );
       const { SdkError, SdkErrorCode } = await (clientModule ??=
         import("@modelcontextprotocol/client"));
       requestSignal?.throwIfAborted();
@@ -33,7 +40,6 @@ export function createMcpRequestLifecycle(humanInputTimeoutMs: () => number) {
         timeouts.add(timeoutError);
         abortController.abort(timeoutError);
       };
-      const interactiveTimeoutMs = addSafeTimeoutDelayGraceMs(timeoutMs, humanInputTimeoutMs());
       let humanInputRemainingMs = interactiveTimeoutMs - timeoutMs;
       let humanInputStartedAt = 0;
       let humanInputWaits = 0;
