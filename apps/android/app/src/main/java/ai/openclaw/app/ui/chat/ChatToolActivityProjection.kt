@@ -19,6 +19,7 @@ internal class ChatToolLinks(
   private val nested = mutableMapOf<ToolKey, ToolKey?>()
   private val retained = mutableMapOf<ToolKey, Boolean>()
   private val previews = mutableMapOf<ToolKey, String?>()
+  private val legacyMarkers = mutableMapOf<ToolKey, String>()
   private val requests = mutableMapOf<ToolKey, String?>()
 
   fun record(
@@ -28,6 +29,7 @@ internal class ChatToolLinks(
     parentId: String?,
     presentationKey: ToolKey? = null,
     savedDispatcher: ChatToolActivity? = null,
+    legacyMarker: String? = null,
     retain: Boolean? = null,
   ) {
     if (runId == null || id == null || (!dispatcher && parentId == null)) return
@@ -41,11 +43,19 @@ internal class ChatToolLinks(
     if (parentId != null) {
       val parent = toolIdentity(runId, parentId)
       parents[key] = parent
+      if (legacyMarker != null) legacyMarkers[parent] = legacyMarker
       nested[parent] = key.takeIf { parent !in nested || nested[parent] == key }
     }
   }
 
-  fun hidesDispatcher(key: ToolKey): Boolean = (key in nested || history?.nested?.containsKey(key) == true) && (history?.retained?.get(key) ?: retained[key]) != true
+  fun hidesDispatcher(key: ToolKey): Boolean {
+    if (key !in nested && history?.nested?.containsKey(key) != true) return false
+    val saved = history ?: this
+    val marker = saved.legacyMarkers[key]
+    val preview = saved.previews[key]
+    if (marker != null && !preview.isNullOrBlank() && preview != marker) return false
+    return (saved.retained[key] ?: retained[key]) != true
+  }
 
   fun hasDispatcherOutcome(key: ToolKey): Boolean = key in retained
 

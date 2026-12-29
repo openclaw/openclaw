@@ -241,6 +241,7 @@ data class ChatToolActivity(
   val dispatcher: Boolean = false,
   val parentToolCallId: String? = null,
   val resultOmitted: Boolean = false,
+  val legacyResultMarker: Boolean = false,
   val dispatchedCommandFailure: Boolean = false,
   @kotlinx.serialization.Transient val requestedCommand: String? = null,
   @kotlinx.serialization.Transient val hasRecordedCommand: Boolean = false,
@@ -650,6 +651,7 @@ data class ChatCommandEntry(
 data class ChatInFlightRun(
   val runId: String,
   val text: String,
+  internal val commands: List<ChatPendingToolCall> = emptyList(),
 )
 
 /** Gateway placement for nested task activity; the physical cursor never uses display order. */

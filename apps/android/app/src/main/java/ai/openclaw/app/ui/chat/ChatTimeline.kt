@@ -152,6 +152,7 @@ internal fun prepareChatHistory(
         tool.dispatcher,
         parent.takeIf { message.activity == null || prepared?.isVisible == true },
         savedDispatcher = tool.takeIf { it.dispatcher && !unpairedResult },
+        legacyMarker = tool.result.takeIf { tool.legacyResultMarker && !unpairedResult },
         retain =
           when {
             prepared?.unpairedCall == true -> null

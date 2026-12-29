@@ -1417,6 +1417,70 @@ class ChatControllerStreamReplayTest {
   }
 
   @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun restoredCommandUsesCumulativeOutputWithoutReopeningFinishedOrHiddenCalls() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val between =
+        (1..33).joinToString(",") { index ->
+          """{"sessionKey":"main","runId":"remote","stream":"item","data":{"kind":"tool","itemId":"tool:other-$index","toolCallId":"other-$index","name":"read","phase":"end","status":"completed","title":"Read"}}"""
+        }
+      val snapshot =
+        """{
+          "sessionId":"session-1","messages":[],"sessionInfo":{"key":"main","sessionId":"session-1","hasActiveRun":true},
+          "inFlightRun":{"runId":"remote","text":"","events":[
+            {"sessionKey":"main","runId":"remote","stream":"tool","ts":1,"data":{"phase":"start","toolCallId":"saved","name":"bash","args":{"command":"check draft"}}},
+            $between,
+            {"sessionKey":"main","runId":"remote","stream":"tool","ts":2,"data":{"phase":"update","toolCallId":"saved","name":"bash","outputOnly":true,"partialResult":{"text":"First line"}}},
+            {"sessionKey":"main","runId":"remote","stream":"tool","ts":3,"data":{"phase":"start","toolCallId":"done","name":"exec","args":{"command":"finish"}}},
+            {"sessionKey":"main","runId":"remote","stream":"tool","ts":4,"data":{"phase":"result","toolCallId":"done","name":"exec","result":"done"}},
+            {"sessionKey":"main","runId":"remote","stream":"tool","ts":5,"data":{"phase":"start","toolCallId":"hidden","name":"exec","display":false,"args":{"command":"hidden"}}},
+            {"sessionKey":"other","runId":"remote","stream":"tool","ts":6,"data":{"phase":"start","toolCallId":"other","name":"exec","args":{"command":"unrelated"}}}
+          ]}
+        }"""
+      gateway.respondWith("chat.history", snapshot)
+      val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+      controller.load("main")
+      runCurrent()
+      assertEquals(listOf("First line"), controller.attachedRows().map { it.result })
+      val start = controller.pendingToolCalls.value.single()
+      assertEquals("check draft", completedCommandText(controller.attachedRows().single()))
+      controller.attachedFrame("tool", """{"phase":"update","name":"bash","toolCallId":"saved","outputOnly":true,"hideFromChannelProgress":true,"partialResult":{"text":"Both lines"}}""")
+      controller.refresh()
+      runCurrent()
+      assertEquals("Both lines", controller.attachedRows().single().result)
+      assertEquals(
+        start.presentationId,
+        controller.pendingToolCalls.value
+          .single()
+          .presentationId,
+      )
+      assertTrue(controller.localPendingToolCalls.first().isEmpty())
+    }
+
+  @Test
+  fun workerDispatcherPreviewWaitsForThePreparedCommandWhenStartIsMissing() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+
+      fun update(
+        id: String,
+        text: String,
+      ) = controller.handleGatewayEvent("session.tool", """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"phase":"update","toolCallId":"$id","name":"dispatch_action","partialResult":{"text":"$text"}}}""")
+      update("outer", "Draft checked")
+      assertTrue(controller.attachedRows().isEmpty())
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:outer","toolCallId":"outer","phase":"update","name":"exec","commandBearing":true,"title":"Exec","status":"running"}""")
+      assertEquals("Draft checked", controller.attachedRows().single().result)
+      assertTrue(controller.attachedRows().single().dispatcher)
+      update("outer", "Report ready")
+      assertEquals("Report ready", controller.attachedRows().single().result)
+      update("lookup", "Not a command")
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:lookup","toolCallId":"lookup","phase":"update","name":"read","title":"Read","status":"running"}""")
+      assertNull(controller.attachedRows().single { it.toolCallId == "lookup" }.result)
+    }
+
+  @Test
   fun successiveOutputOnlySnapshotsKeepTheSameVisibleCommand() =
     runTest {
       for (event in listOf("agent", "session.tool")) {
@@ -1751,6 +1815,11 @@ class ChatControllerStreamReplayTest {
       fun completed(id: String) = controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:$id","toolCallId":"$id","phase":"end","name":"exec","title":"Exec","status":"completed"}""")
 
       fun display(id: String) = completedToolResultPresentation(controller.attachedRows().single { it.toolCallId == id })
+      controller.attachedFrame("tool", """{"phase":"result","name":"exec","toolCallId":"gate","isError":false,"result":{"content":[{"type":"text","text":"Not available this turn"}],"details":{"gated":true}}}""")
+      assertEquals("Blocked", display("gate").outcome)
+      assertEquals("Not available this turn", display("gate").output)
+      completed("gate")
+      assertNull(display("gate").outcome)
       receipt("pending", """{"status":"approval-pending"}""")
       receipt("unavailable", """{"status":"approval-unavailable"}""")
       receipt("denied", """{"status":"skipped","deniedReason":"policy"}""")
@@ -2225,6 +2294,31 @@ class ChatControllerStreamReplayTest {
       assertEquals("exec", row.name)
       assertEquals("draft missing", row.result)
       assertEquals("Failed", completedToolResultPresentation(row).outcome)
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun olderNestedMarkerKeepsTheDistinctSavedDispatcherPreviewAccessible() =
+    runTest {
+      val marker = "[Nested tool output omitted: exceeds display limit]"
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith(
+        "chat.history",
+        """{
+          "sessionId":"session-1",
+          "messages":[
+            {"role":"custom","customType":"openclaw.nested-tool.v1","__openclaw":{"id":"step","runId":"run"},"content":[
+              {"type":"toolCall","id":"child","name":"exec","parentToolCallId":"call","arguments":{"command":"check draft"}},
+              {"type":"toolResult","toolCallId":"child","toolName":"exec","parentToolCallId":"call","content":[{"type":"text","text":"$marker"}]}
+            ]},
+            {"role":"toolResult","__openclaw":{"id":"result","runId":"run"},"toolCallId":"call","toolName":"dispatch_action","content":"Saved report"}
+          ]
+        }""",
+      )
+      val controller = newController(gateway)
+      controller.load("main")
+      runCurrent()
+      assertEquals(mapOf("child" to marker, "call" to "Saved report"), controller.attachedRows().associate { it.toolCallId to it.result })
     }
 
   @OptIn(ExperimentalCoroutinesApi::class)

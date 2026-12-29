@@ -1980,6 +1980,10 @@ private fun ChatMessageList(
       !gatewayOffline && it.selectionGeneration == selectionGeneration &&
         (session?.sessionId == null || it.sessionId == session.sessionId) && it.scope == history.toolScope
     }
+  val toolSessionId = session?.sessionId ?: presentedTools?.sessionId
+  var firstToolSessionId by remember(fullMessageOwner, selectionGeneration, gatewayOffline) { mutableStateOf(toolSessionId) }
+  if (firstToolSessionId == null && toolSessionId != null) SideEffect { firstToolSessionId = toolSessionId }
+  val replacementId = toolSessionId?.takeIf { firstToolSessionId != null && it != firstToolSessionId }
   var expandedWorkKeys by rememberSaveable(
     fullMessageOwner,
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
@@ -2165,7 +2169,7 @@ private fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.ToolActivity -> {
-                      key(fullMessageOwner, selectionGeneration, session?.sessionId, gatewayOffline) { ToolActivityDisclosure(item, sessionKey, waitingForApproval) }
+                      key(fullMessageOwner, selectionGeneration, replacementId, gatewayOffline) { ToolActivityDisclosure(item, sessionKey, waitingForApproval) }
                     }
 
                     is ChatTimelineItem.QuestionPrompt -> {

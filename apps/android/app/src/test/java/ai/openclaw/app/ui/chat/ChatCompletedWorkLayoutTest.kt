@@ -13,6 +13,7 @@ import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.i18n.nativeString
@@ -386,6 +387,30 @@ class ChatCompletedWorkLayoutTest {
     showToolResults(listOf(toolResult("check", "exec", "Stored report", false)))
     live.assertDoesNotExist()
     composeRule.onNodeWithText("Stored report").assertIsDisplayed()
+  }
+
+  @Test
+  fun fillingTheCachedSessionIdPreservesAnExpandedReceiptUntilReplacement() {
+    showToolResults(listOf(toolResult("check", "exec", "Stored report", false)))
+    val roster = ReflectionHelpers.getField<MutableStateFlow<List<ChatSessionEntry>>>(controller, "presentedSessions")
+
+    fun publishId(id: String?) {
+      composeRule.runOnIdle { roster.value = roster.value.map { if (it.key == SESSION) it.copy(sessionId = id) else it } }
+      composeRule.waitUntil { composeRule.runOnIdle { model.chatSessions.value.any { it.key == SESSION && it.sessionId == id } } }
+      composeRule.waitForIdle()
+    }
+    publishId(null)
+    val group = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    group.performClick()
+    composeRule.onNode(hasText("Exec") and hasClickAction()).performClick()
+    val output = composeRule.onNodeWithText("Stored report")
+    output.assertIsDisplayed()
+    publishId("completed-work-proof")
+    capture("hydrated-command")
+    output.assertIsDisplayed()
+    publishId("replacement")
+    group.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
+    output.assertDoesNotExist()
   }
 
   @Test
