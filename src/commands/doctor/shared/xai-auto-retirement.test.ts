@@ -138,6 +138,24 @@ it("keeps a pinned session when its successor is outside the allowed models", as
   expect(repairSession(entry, "main", resolve, "xai/grok-4.7", warnings)).toBe(false);
   expect(entry).toMatchObject({ modelOverride: "auto", authProfileOverride: "xai:fixture" });
   expect(warnings).toEqual([expect.stringContaining("not permitted")]);
+  const profileWarnings: string[] = [];
+  const profileResolve = createResolver({
+    cfg,
+    env: { ...state.env, OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
+    warnings: profileWarnings,
+    checkModelPolicy: true,
+  });
+  expect(repairSession(entry, "main", profileResolve, "xai/grok-4.7", profileWarnings)).toBe(false);
+  profileResolve({
+    modelRef: "xai/auto",
+    agentId: "main",
+    authProfileId: "xai:missing",
+    authProfileSource: "user",
+  });
+  expect(profileWarnings).toHaveLength(2);
+  expect(
+    profileWarnings.every((line) => line.includes("openclaw --profile work doctor --fix")),
+  ).toBe(true);
 });
 
 it("removes a Decision selection its provider manifest retires", () => {
