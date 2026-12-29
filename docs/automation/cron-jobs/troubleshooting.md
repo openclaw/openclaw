@@ -45,6 +45,7 @@ openclaw doctor
   <Accordion title="Reminder creation rejected">
     - Empty delivery targets are rejected. Supply a valid target, or omit the optional object (for example, `delivery.failureDestination`) instead of filling its fields with empty strings.
     - A one-time `schedule.kind: "at"` cannot have a `trigger`. Remove `trigger` for an ordinary reminder, or use a recurring `every` or `cron` schedule for a condition.
+    - `The original authenticated authority could not be retained for this automation.`: creation, enabling, or an execution edit failed. Nothing was saved; stopped jobs stay off. Creating in **Automations** or the CLI uses your sign-in instead of an invitation’s tool and workspace limits. Use this only if intended. Enabling won’t replace invitation-bound authority. For existing jobs, retry as the saved requester. If already in **Automations**, reconnect with a supported sign-in. If it persists, ask the administrator to check your access.
 
   </Accordion>
   <Accordion title="Automations not firing">
@@ -78,7 +79,6 @@ openclaw doctor
     - `The operator authority that created this automation was refused (device, access grant, role or definition changed); recreate it from an authenticated turn. Cause: <reason>`: read the `Cause` under **Activity history** → **Show details** or run `openclaw automations runs <jobId> --limit 1`. Fix the cause, then re-enable as the saved requester in **Automations** or the CLI. A signed-in administrator can resume the job once the owner's grant is valid again.
     - `OpenClaw's sign-in token or password changed`: for eligible jobs, the saved requester can sign in with the new one and re-enable. This cannot renew invitation-bound access or restore a removed device's authority. Try device review below if offered.
     - **Removed OpenClaw ID device:** As owner, sign in to the replacement device’s Control UI with the same OpenClaw ID. Try resuming the paused agent-turn job in **Automations**. If prompted `Choose Edit to review and save it on this device.`, review and save there, then enable. The CLI cannot do this.
-    - `The original authenticated authority could not be retained for this automation.`: OpenClaw couldn't save your sign-in to create, enable, or change how a job runs. This can happen in an automation run or an incognito, ACP, plugin-owned, or agent-harness conversation. No change is saved; stopped jobs stay off. Retry in **Automations** while signed in. For existing jobs, use the saved requester’s sign-in, including in the CLI. If already in **Automations**, reconnect with a supported sign-in and retry. If it persists, ask the Gateway administrator to check your access.
 
     Check history: enabling can succeed even if the next run fails. For a one-time job without a next run, use **Run now** or reschedule, then check history. Recreate from an authorized sign-in only if the saved authority cannot be restored.
 
