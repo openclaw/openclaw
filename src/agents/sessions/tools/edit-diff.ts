@@ -455,7 +455,7 @@ function consumeMatchingTrailingWhitespace(
         offset === 0 &&
         folded.length === 1 &&
         isHorizontalWhitespace(folded) &&
-        /^[ \t]*\S/.test(rest)
+        /\S/.test(rest)
       ) {
         return end + segment.index + segment.segment.length;
       }

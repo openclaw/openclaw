@@ -104,6 +104,7 @@ describe("edit tool", () => {
     ["foo\t\n", "foo ", "bar", "bar\t\n"],
     ["foo\tbar\n", "foo ", "baz", "baz\tbar\n"],
     ["foo\tbar\n", "foo ", "baz\t", "baz\tbar\n"],
+    ["foo\t\u00a0bar\n", "foo ", "baz\t", "baz\t\u00a0bar\n"],
     ["foo\t\n", "foo ", "baz ", "baz \t\n"],
     ["foo\tbar\n", "foo ", "baz\n", "baz\n\tbar\n"],
   ])("respects fuzzy whitespace in %j", async (original, oldText, newText, expected) => {
