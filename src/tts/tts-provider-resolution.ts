@@ -444,6 +444,20 @@ export async function resolveTtsProviderAsync(
   return config.provider;
 }
 
+export function resolveChosenTtsProvider(
+  config: ResolvedTtsConfig,
+  prefs: TtsUserPrefs | undefined,
+  registry: TtsProviderRegistry,
+): TtsProvider | undefined {
+  const choice = prefs && ttsProviderChoices(config, prefs, registry).next().value;
+  const chosen = choice
+    ? "chosen" in choice && choice.chosen
+    : config.providerSource === "config" && config.provider;
+  return chosen
+    ? (registry.canonicalizeSpeechProviderId(chosen, config.sourceConfig) ?? chosen)
+    : undefined;
+}
+
 export function resolvePreparedTtsProvider(params: {
   config: ResolvedTtsConfig;
   prefs: TtsUserPrefs;
@@ -539,11 +553,14 @@ export function isTtsProviderConfigured(
   return isSpeechProviderConfigured(config, provider, cfg, defaultProviderRegistry);
 }
 
+type SpeechSelection = { prefs: TtsUserPrefs; agentDir?: string };
+
 function resolveSpeechProviderConfiguration(
   config: ResolvedTtsConfig,
   provider: TtsProvider | SpeechProviderPlugin,
   cfg: OpenClawConfig | undefined,
   registry: TtsProviderRegistry,
+  selection?: SpeechSelection,
 ) {
   const effectiveCfg = cfg ? resolveProviderRuntimeConfig(cfg, registry) : config.sourceConfig;
   const resolvedProvider =
@@ -555,6 +572,9 @@ function resolveSpeechProviderConfiguration(
     provider: resolvedProvider,
     context: {
       cfg: effectiveCfg,
+      agentDir: selection?.agentDir,
+      selectedExplicitly:
+        resolveChosenTtsProvider(config, selection?.prefs, registry) === resolvedProvider.id,
       providerConfig: resolveLazyProviderConfig(
         config,
         resolvedProvider.id,
@@ -587,6 +607,7 @@ export async function isTtsProviderConfiguredAsync(
   provider: TtsProvider | SpeechProviderPlugin,
   cfg?: OpenClawConfig,
   onError?: (error: unknown) => void,
+  selection?: SpeechSelection,
 ): Promise<boolean> {
   return await isSpeechProviderConfiguredAsync(
     config,
@@ -594,6 +615,7 @@ export async function isTtsProviderConfiguredAsync(
     cfg,
     defaultProviderRegistry,
     onError,
+    selection,
   );
 }
 
@@ -603,9 +625,16 @@ async function isSpeechProviderConfiguredAsync(
   cfg: OpenClawConfig | undefined,
   registry: TtsProviderRegistry,
   onError?: (error: unknown) => void,
+  selection?: SpeechSelection,
 ): Promise<boolean> {
   try {
-    const configured = resolveSpeechProviderConfiguration(config, provider, cfg, registry);
+    const configured = resolveSpeechProviderConfiguration(
+      config,
+      provider,
+      cfg,
+      registry,
+      selection,
+    );
     if (!configured) {
       return false;
     }
