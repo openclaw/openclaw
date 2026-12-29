@@ -220,10 +220,13 @@ type AssistantSilenceBlockFact = {
   explicitPhase: boolean;
 };
 
-function collectAssistantSilenceBlockFact(value: unknown): AssistantSilenceBlockFact {
+function collectAssistantSilenceBlockFact(
+  message: Record<string, unknown>,
+  value: unknown,
+): AssistantSilenceBlockFact {
   const block = asOptionalRecord(value);
   const textType = isAssistantTextContentBlockType(block?.type);
-  const phase = textType && block ? parseAssistantTextSignature(block)?.phase : undefined;
+  const phase = textType && block ? assistantBlockPhase(message, block) : undefined;
   const raw = textType && typeof block?.text === "string" ? block.text : undefined;
   const tagged = raw === undefined ? undefined : readTaggedReplyControl(raw);
   const text = tagged && tagged.text === undefined ? SILENT_REPLY_TOKEN : raw;
@@ -300,7 +303,7 @@ export function isSilentAssistantTranscriptMessage(message: unknown): boolean {
   return isSilentAssistantFromFacts(
     assistantSilenceOverride(message),
     Array.isArray(record?.content)
-      ? record.content.map(collectAssistantSilenceBlockFact)
+      ? record.content.map((block) => collectAssistantSilenceBlockFact(record, block))
       : undefined,
     normalizeAssistantPhase(record?.phase),
   );

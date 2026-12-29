@@ -216,6 +216,43 @@ it.each(["mixed-parallel", "deferred-exclusive"] as const)(
   },
 );
 
+it("admits parallel work past a blocked repeat before the first result settles", async () => {
+  const release = createDeferred();
+  const started = createDeferred();
+  const calls = Array.from({ length: 20 }, (_, i) => ({ ...call("read"), id: "read-" + i }));
+  calls.push(call("other"));
+  const read = vi.fn(async (id: string) => {
+    if (id === "read-0") {
+      await release.promise;
+    }
+    return { content: [], details: {} };
+  });
+  const { response, run, persisted } = runFixture({
+    config: { toolRepeatRecoveryAttempts: 1, shouldStopAfterTurn: () => true },
+    tools: [
+      tool("read", read),
+      tool("other", async () => {
+        started.resolve();
+        return { content: [], details: {} };
+      }),
+    ],
+  });
+  cleanup(run, [response], release.resolve);
+  startCalls(response, calls);
+  fixtures.finishMessageStream(response, assistant(calls));
+  await wait(started.promise);
+  expect(resultFor(persisted, "read-0")).toBeUndefined();
+  expect(resultFor(persisted, "read-19")).toBeUndefined();
+  release.resolve();
+  await run;
+  expect(read).toHaveBeenCalledTimes(19);
+  expect(resultFor(persisted, "read-19")).toMatchObject({
+    isError: true,
+    details: { deniedReason: "tool_repeat_limit" },
+  });
+  expect(results(persisted).map((result) => result.toolCallId)).toContain("other");
+});
+
 it("keeps an independent answer visible while an async tool is running with recovery enabled", async () => {
   const release = createDeferred();
   const visible = createDeferred();

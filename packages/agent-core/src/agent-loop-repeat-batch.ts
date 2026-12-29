@@ -99,6 +99,9 @@ export async function completeToolRepeatStopBatch(
   blocks: ReadonlyMap<AgentToolCall, ToolRepeatVerdict>,
   recovery: ToolRepeatState["recovery"],
 ): Promise<ExecutedToolCallBatch> {
+  if (recovery) {
+    batch.onParallelStarted?.();
+  }
   await batch.waitForPrevious?.();
   const messages: ToolResultMessage[] = [];
   for (const [toolCall, verdict] of blocks) {
