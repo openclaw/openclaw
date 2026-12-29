@@ -98,7 +98,7 @@ type MediaGenerateCapabilitySummaryOptions = {
 export function createMediaGenerateProviderListAction<T extends MediaGenerateProvider>(
   params: Pick<
     Parameters<typeof createMediaGenerateProviderListActionResult<T>>[0],
-    "kind" | "emptyText" | "listModes" | "summarizeCapabilities"
+    "kind" | "emptyText" | "listModes" | "summarizeCapabilities" | "describeInputs"
   > & { listProviders: (params: { config?: OpenClawConfig }) => T[] },
 ) {
   return (config?: OpenClawConfig, options?: MediaGenerateProviderAuth) =>
@@ -157,6 +157,7 @@ export async function createMediaGenerateProviderListActionResult<
     provider: TProvider,
     options?: MediaGenerateCapabilitySummaryOptions,
   ) => string;
+  describeInputs?: (provider: TProvider, modes: readonly string[]) => string | undefined;
   formatAuthHint?: (provider: { id: string; authEnvVars: readonly string[] }) => string | undefined;
 }): Promise<MediaGenerateActionResult> {
   if (params.providers.length === 0) {
@@ -232,39 +233,42 @@ export async function createMediaGenerateProviderListActionResult<
       const hasCapabilitiesOverride = Boolean(
         provider.capabilitiesByModel && Object.hasOwn(provider.capabilitiesByModel, entry.model),
       );
-      if (!hasCatalogOverride && !hasCapabilitiesOverride) {
-        if (entry.modes === undefined && !entry.capabilities) {
-          return [];
-        }
-        const modes =
-          entry.modes ??
-          params.listModes({
-            ...provider,
-            capabilities: entry.capabilities,
-            capabilitiesByModel: undefined,
-          });
-        const modelModes = [...new Set(modes)];
-        if (
-          modelModes.length === providerModes.size &&
-          modelModes.every((mode) => providerModes.has(mode))
-        ) {
-          return [];
-        }
-        return [
-          `  model ${entry.model}: modes=${modelModes.length > 0 ? modelModes.join("/") : "none"}`,
-        ];
+      if (
+        !hasCatalogOverride &&
+        !hasCapabilitiesOverride &&
+        entry.modes === undefined &&
+        !entry.capabilities
+      ) {
+        return [];
       }
       const modelProvider = {
         ...provider,
         capabilities: entry.capabilities ?? provider.capabilities,
         capabilitiesByModel: undefined,
       };
+      const modes = entry.modes ?? params.listModes(modelProvider);
+      const inputHint = params.describeInputs?.(modelProvider, modes);
+      if (!hasCatalogOverride && !hasCapabilitiesOverride) {
+        const modelModes = [...new Set(modes)];
+        const sameModes =
+          modelModes.length === providerModes.size &&
+          modelModes.every((mode) => providerModes.has(mode));
+        const summary = [
+          sameModes ? undefined : `modes=${modelModes.length > 0 ? modelModes.join("/") : "none"}`,
+          inputHint,
+        ]
+          .filter(Boolean)
+          .join(", ");
+        return summary ? [`  model ${entry.model}: ${summary}`] : [];
+      }
       const modelCapabilities = params.summarizeCapabilities(modelProvider, {
         modes: entry.modes,
         includeModes: false,
       });
       const modelModes = entry.modes?.length ? `modes=${entry.modes.join("/")}` : undefined;
-      const modelSummary = [modelModes, modelCapabilities || undefined].filter(Boolean).join(", ");
+      const modelSummary = [modelModes, modelCapabilities || undefined, inputHint]
+        .filter(Boolean)
+        .join(", ");
       return [`  model ${entry.model}: ${modelSummary || "no capabilities declared"}`];
     });
     return [

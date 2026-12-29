@@ -157,6 +157,19 @@ describe("CronService failure alerts", () => {
       ),
   );
 
+  it("keeps counting failures across an edit that resends enabled, until a real re-enable", () =>
+    withAlerts(async ({ cron, addJob, runJob }) => {
+      const job = await addJob("nightly sync", { failureAlert: { after: 2 } });
+      await runJob(job, 0, timeoutFailure);
+      await cron.update(job.id, { description: "Edited on the Automations page", enabled: true });
+      await runJob(job, 1);
+      expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(2);
+
+      await cron.update(job.id, { enabled: false });
+      await cron.update(job.id, { enabled: true });
+      expect(cron.getJob(job.id)?.state.consecutiveErrors).toBe(0);
+    }));
+
   it("follows the next channel after moving to a chat without a topic", () =>
     withAlerts(async ({ cron, addJob, runJob, sendCronFailureAlert, runCronFailureRepair }) => {
       const job = await addJob("weekly report", {
@@ -1106,37 +1119,84 @@ describe("CronService failure alerts", () => {
       { useFallback: true },
     ));
 
-  it("keeps the fallback after a rejected implicit alert in its isolated job's owner session", () =>
-    withAlerts(async ({ cron, enqueueSessionEvent, sendCronFailureAlert, addJob }) => {
-      const sessionKey = "agent:work:conversation:creator";
-      const job = await addJob("watcher", {
-        sessionTarget: "isolated",
-        agentId: "work",
-        owner: { agentId: "work", sessionKey },
-        delivery: { mode: "none" },
-        failureAlert: { channel: "last" },
-      });
-      await cron.run(job.id, "force");
-      await alertCallArg(sendCronFailureAlert).onDeliverySettled({
-        delivered: false,
-        status: "not-delivered",
-        error: "recipient unavailable",
-      });
-      expect(cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
-        "not-delivered",
-      );
-      expect(enqueueSessionEvent).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({
+  it.each(["implicit", "script webhook", "delivery webhook"] as const)(
+    "keeps a safe rejected %s alert in its isolated job's owner session",
+    (kind) =>
+      withAlerts(async ({ cron, enqueueSessionEvent, sendCronFailureAlert, addJob, runJob }) => {
+        const sessionKey = "agent:work:conversation:creator";
+        const webhook = kind !== "implicit";
+        const deliveryFailure = kind === "delivery webhook";
+        const error = `${privateError}\n    at openclaw-code-mode:user.js:1:7`;
+        const sideEffectGuidance =
+          "This run may have made changes, so it was not retried. Check what changed. Run it again only if needed.";
+        const job = await addJob("watcher", {
+          sessionTarget: "isolated",
           agentId: "work",
-          sessionKey,
-          deliver: false,
-          requireExactSessionKey: true,
-          deliveryContext: { channel: "webchat" },
-          contextKey: `cron:${job.id}:failure-alert`,
-        }),
-      );
-    }));
+          ...(webhook ? { sessionKey } : {}),
+          owner: { agentId: "work", sessionKey },
+          delivery: deliveryFailure ? createTelegramDelivery() : { mode: "none" },
+          failureAlert: webhook
+            ? { mode: "webhook", to: "https://alerts.example.test/cron" }
+            : { channel: "last" },
+        });
+        await runJob(
+          job,
+          1,
+          deliveryFailure
+            ? { status: "ok", delivered: false, deliveryError: error }
+            : {
+                status: "error",
+                error,
+                errorClassification: { kind: "permanent" },
+                ...(webhook
+                  ? {
+                      failureNotificationDetail: {
+                        kind: "script-failure",
+                        source: "payload",
+                        code: "internal_error",
+                      },
+                      hadPotentialSideEffects: true,
+                    }
+                  : {}),
+              },
+        );
+        const alert = alertCallArg(sendCronFailureAlert);
+        if (webhook) {
+          expect(alert.text).toContain(`Last error: ${error}`);
+        }
+        await alert.onDeliverySettled({
+          delivered: false,
+          status: "not-delivered",
+          error: "recipient unavailable",
+        });
+        expect(cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+          "not-delivered",
+        );
+        const expected = deliveryFailure
+          ? "Automation “watcher” finished, but OpenClaw couldn’t deliver the result.\nCheck automation history for details."
+          : [
+              'Automation "watcher" failed',
+              ...(webhook
+                ? ["Cause: automation script failed internally", sideEffectGuidance]
+                : ["Check automation history for details."]),
+            ].join("\n");
+        expect(enqueueSessionEvent).toHaveBeenCalledWith(
+          `${expected}\nThe failure alert couldn't be sent.`,
+          expect.objectContaining({
+            agentId: "work",
+            sessionKey,
+            ...(!webhook
+              ? {
+                  deliver: false,
+                  requireExactSessionKey: true,
+                  deliveryContext: { channel: "webchat" },
+                }
+              : {}),
+            contextKey: `cron:${job.id}:failure-alert`,
+          }),
+        );
+      }),
+  );
 
   it("groups an incident, alerts on a changed cause, and recovers silently", () =>
     withAlerts(

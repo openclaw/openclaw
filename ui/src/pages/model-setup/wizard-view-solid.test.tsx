@@ -152,6 +152,42 @@ it("shows live sign-in activity and focuses the primary action as each step chan
   expect(primary.querySelector(".btn__spinner")).not.toBeNull();
 });
 
+it.each<StepState["step"]>([
+  {
+    id: "reuse",
+    type: "select",
+    message: "How do you want to continue?",
+    options: [
+      { label: "Reuse my existing account", value: "reuse" },
+      { label: "Sign in with a different account", value: "new" },
+    ],
+  },
+  { id: "overwrite", type: "confirm", message: "Replace the saved key?" },
+])("leaves cancelling a $type question to the close button", async (step) => {
+  const cancel = vi.fn();
+  const { container } = mountSolid(() => (
+    <ModelSetupWizard
+      {...wizardDefaults}
+      state={stepState(step)}
+      value={undefined}
+      onCancel={cancel}
+    />
+  ));
+  flush();
+  await container.querySelector("openclaw-modal-dialog")!.updateComplete;
+  const answers =
+    step.type === "confirm" ? ["No", "Yes"] : step.options!.map((option) => option.label);
+  await waitForFast(() =>
+    expect(
+      Array.from(container.querySelectorAll(".model-setup-wizard__body button"), (button) =>
+        button.textContent?.trim(),
+      ),
+    ).toEqual(answers),
+  );
+  container.querySelector<HTMLButtonElement>('[aria-label="Cancel"]')!.click();
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
 const redirectStep = {
   id: "oauth",
   type: "progress" as const,
@@ -226,7 +262,7 @@ it("shows device-code expiry only near the end and retires an expired code", asy
   await container.querySelector("openclaw-modal-dialog")!.updateComplete;
 
   expect(container.querySelector(".wizard-sign-in__lead")?.textContent).toBe(
-    "GitHub is open in a new tab. Make sure it shows the same code before you approve.",
+    "GitHub is open in a new tab. Enter the code shown here if prompted, or check that the codes match. After approving, return to this OpenClaw window to see the result.",
   );
   expect(container.querySelector("code")?.textContent).toBe("WDJB-MJHT");
   expect(container.textContent).not.toContain("Expires in");
@@ -237,11 +273,11 @@ it("shows device-code expiry only near the end and retires an expired code", asy
 
   vi.advanceTimersByTime(4 * 60_000);
   flush();
-  expect(container.querySelector("code")).toBeNull();
+  expect(container.querySelector(".wizard-sign-in__ring, .wizard-sign-in code")).toBeNull();
   expect(container.querySelector('[role="alert"]')?.textContent).toContain(
     "The sign-in timer ended. If you haven’t approved access, select Cancel sign-in and start again.",
   );
-  expect(container.querySelector(".wizard-sign-in__ring")).toBeNull();
+  expect(container.querySelector(".wizard-sign-in__title, .wizard-sign-in__lead")).toBeNull();
 });
 
 it.each([
