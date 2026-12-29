@@ -2844,9 +2844,13 @@ describe("scripts/crabbox-wrapper", () => {
     expect(invocations.filter(([command]) => command === "whoami")).toEqual([]);
   });
 
-  it.each([["--id", "tbx_unused", "--no-sync"]])(
-    "rejects unsupported Testbox sync flags before delegation: %j",
-    (...flags) => {
+  it.each([
+    { flags: ["--id", "tbx_unused", "--no-sync"], unsupported: "--no-sync" },
+    { flags: ["--stop-after", "never"], unsupported: "--stop-after" },
+    { flags: ["--stop-after=always"], unsupported: "--stop-after" },
+  ])(
+    "rejects unsupported Testbox run options before staging or delegation: $flags",
+    ({ flags, unsupported }) => {
       const invocationLog = makeInvocationLog();
       const result = runDefaultWrapper(["run", ...flags, "--", "echo ok"], {
         configJson: { provider: "blacksmith-testbox" },
@@ -2854,8 +2858,13 @@ describe("scripts/crabbox-wrapper", () => {
       });
 
       expect(result).toMatchObject({ status: 2, stdout: "" });
-      expect(result.stderr).toContain("provider=blacksmith-testbox does not support --no-sync");
-      expect(readInvocations(invocationLog).filter(([command]) => command === "run")).toEqual([]);
+      expect(result.stderr).toContain(`provider=blacksmith-testbox does not support ${unsupported}`);
+      expect(result.stderr).not.toContain("syncing from temporary full checkout");
+      expect(
+        readInvocations(invocationLog).filter(([command]) =>
+          ["sync-plan", "run", "warmup"].includes(command ?? ""),
+        ),
+      ).toEqual([]);
     },
   );
 
@@ -2936,16 +2945,22 @@ describe("scripts/crabbox-wrapper", () => {
     { provider: "aws", flags: ["--no-sync"], command: ["echo", "ok"] },
     { provider: "blacksmith-testbox", flags: [], command: ["echo", "--no-sync"] },
     { provider: "blacksmith-testbox", flags: ["--label", "--no-sync"], command: ["echo", "ok"] },
+    { provider: "aws", flags: ["--stop-after=always"], command: ["echo", "ok"] },
+    { provider: "blacksmith-testbox", flags: [], command: ["echo", "--stop-after=always"] },
+    { provider: "blacksmith-testbox", flags: ["--label", "--stop-after"], command: ["echo", "ok"] },
+    {
+      provider: "blacksmith-testbox",
+      flags: ["--stop-after=never", "--stop-after="],
+      command: ["echo", "ok"],
+    },
   ])(
-    "preserves sync flags outside Testbox run options: $provider $flags $command",
+    "preserves supported run options and command arguments: $provider $flags $command",
     ({ provider, flags, command }) => {
-      const { output } = runSuccessfulDefaultWrapper(runArgs(provider, ...flags, "--", ...command));
-
-      if (flags.length > 0) {
-        expect(output.args).toContain("--no-sync");
-      } else {
-        expect(output.args.at(-1)).toContain("echo --no-sync");
-      }
+      const { output, remoteCommand } = runSuccessfulDefaultWrapper(
+        runArgs(provider, ...flags, "--", ...command),
+      );
+      expect(output.args).toEqual(expect.arrayContaining(flags));
+      expect(remoteCommand).toContain(command.join(" "));
     },
   );
 
