@@ -369,7 +369,9 @@ it.each(["streamed", "recovered"])(
       total: 1250,
       cost: { total: 0.005284 },
     });
-    expect(usageEvents(onAgentEvent)).toEqual([{ stream: "usage", data: { outputTokens: 50 } }]);
+    expect(usageEvents(onAgentEvent)).toEqual([
+      { stream: "usage", data: { outputTokens: 50, totalTokens: 1_250 } },
+    ]);
   },
 );
 
@@ -442,8 +444,8 @@ it("accounts queued message_end delivery across a retry", async () => {
     expect(subscription.getUsageTotals()).toMatchObject(expectedUsage(300, 20, 0.625));
     expect(subscription.getLastAssistantUsage()).toMatchObject(expectedUsage(200, 8, 0.5, true));
     expect(usageEvents(onAgentEvent)).toEqual([
-      { stream: "usage", data: { outputTokens: 12 } },
-      { stream: "usage", data: { outputTokens: 20 } },
+      { stream: "usage", data: { outputTokens: 12, totalTokens: 112 } },
+      { stream: "usage", data: { outputTokens: 20, totalTokens: 320 } },
     ]);
   } finally {
     deliveryGate.release();
@@ -596,7 +598,21 @@ it.each([
     ]);
     expect(usageEvents(onAgentEvent)).toEqual(
       expected.output || call.usage.usageReport?.state === "available"
-        ? [{ stream: "usage", data: { outputTokens: expected.output } }]
+        ? [
+            {
+              stream: "usage",
+              data: {
+                outputTokens: expected.output,
+                totalTokens: Math.max(
+                  expected.total,
+                  expected.input +
+                    expected.output +
+                    ("cacheRead" in expected ? expected.cacheRead : 0) +
+                    ("cacheWrite" in expected ? expected.cacheWrite : 0),
+                ),
+              },
+            },
+          ]
         : [],
     );
     expectDefined(terminal, "Expected assistant completion").usage.input = 999;
@@ -735,8 +751,8 @@ it("retains billed cost-only usage after a prior model call", async () => {
   });
   expect(subscription.getLastAssistantUsage()).toEqual(lastCallUsage);
   expect(usageEvents(onAgentEvent)).toEqual([
-    { stream: "usage", data: { outputTokens: 20 } },
-    { stream: "usage", data: { outputTokens: 22 } },
+    { stream: "usage", data: { outputTokens: 20, totalTokens: 120 } },
+    { stream: "usage", data: { outputTokens: 22, totalTokens: 127 } },
   ]);
 
   subscription.unsubscribe();

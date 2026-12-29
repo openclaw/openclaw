@@ -11,17 +11,23 @@ import {
   promptCacheKeepWarmState,
   type PromptCacheIdleCompaction,
 } from "../agents/prompt-cache-keep-warm-candidates.js";
-import { runPromptCacheKeepWarm, startEarlySummary } from "../agents/prompt-cache-keep-warm.js";
+import {
+  runPromptCacheKeepWarm,
+  startEarlySummary,
+  takeCompactionSummary,
+} from "../agents/prompt-cache-keep-warm.js";
 import * as sessionFork from "../agents/session-fork-run.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../agents/usage.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import * as hostMemory from "../infra/host-memory.js";
+import { loadSessionCostSummary } from "../infra/session-cost-usage.js";
 import { getBackgroundWorkSnapshot } from "../process/background-work.js";
 import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
@@ -46,7 +52,18 @@ let contextWindow = WINDOW;
 let timeoutSeconds: number | undefined;
 let plugins: "memory" | undefined;
 let retention: "short" | "none" = "short";
-let summaries: "hold" | "write" | "fail" | "fail once" | "too long" | "unusable" = "hold";
+let summaries:
+  | "hold"
+  | "write"
+  | "fail"
+  | "fail once"
+  | "break once"
+  | "stall"
+  | "too long"
+  | "unusable" = "hold";
+const FREE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+const PAID = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
+let price = FREE;
 let outputTokens = 20;
 let maxTokens = 4_096;
 let background = true;
@@ -56,7 +73,12 @@ let cached = true;
 let overflows = 0;
 let notes: "write" | "hold" | "fail" = "write";
 
-const write = (response: ServerResponse, text: string, promptTokens: number) => {
+const write = (
+  response: ServerResponse,
+  text: string,
+  promptTokens: number,
+  ends?: "breaks" | "stalls",
+) => {
   const send = (type: string, data: object = {}) =>
     response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
   response.writeHead(200, { "content-type": "text/event-stream" });
@@ -76,6 +98,14 @@ const write = (response: ServerResponse, text: string, promptTokens: number) => 
       },
     },
   });
+  if (ends === "stalls") {
+    return;
+  }
+  if (ends === "breaks") {
+    send("error", { error: { type: "api_error", message: "reply broke off" } });
+    response.end();
+    return;
+  }
   send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
   send("content_block_delta", { index: 0, delta: { type: "text_delta", text } });
   send("content_block_stop", { index: 0 });
@@ -132,7 +162,7 @@ const chat = createChatFixture("background-compaction", {
               input: ["text"],
               contextWindow,
               maxTokens,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              cost: price,
             },
           ],
         },
@@ -179,6 +209,15 @@ const chat = createChatFixture("background-compaction", {
         return undefined;
       }
       const size = measured;
+      if (summaries === "break once") {
+        summaries = "write";
+        write(response, "", size, "breaks");
+        return undefined;
+      }
+      if (summaries === "stall") {
+        write(response, "", size, "stalls");
+        return undefined;
+      }
       const finish = () =>
         write(response, summaries === "unusable" ? "No sections here." : CHECKPOINT, size);
       if (summaries !== "hold") {
@@ -267,6 +306,7 @@ beforeEach(async () => {
   countsOutput = false;
   refused.length = 0;
   cached = true;
+  price = FREE;
   plugins = undefined;
   contextWindow = WINDOW;
   timeoutSeconds = undefined;
@@ -308,7 +348,7 @@ afterAll(stop, 120_000);
 /** Cases without plugins share one Gateway. */
 const start = async (selected?: typeof plugins) => {
   plugins = selected;
-  const wanted = `${plugins}/${retention}/${contextWindow}/${timeoutSeconds}/${maxTokens}/${background}`;
+  const wanted = `${plugins}/${retention}/${contextWindow}/${timeoutSeconds}/${maxTokens}/${background}/${price.input}`;
   if (running !== wanted) {
     await stop();
     await chat.start();
@@ -498,7 +538,10 @@ it("uses the smaller window that the chat selected", async () => {
   expect(await startEarlySummary(candidate, signal)).toBeUndefined();
   await patchSessionEntryCore(candidate, () => ({ contextTokens: 120_000 }));
   const fallback = { provider: "other", model: "fallback" };
-  expect(await startEarlySummary(candidate, signal, fallback)).toBeUndefined();
+  const compacting = { authProfileId: undefined, onUsage: () => {} };
+  expect(
+    await startEarlySummary(candidate, signal, { ...compacting, route: fallback }),
+  ).toBeUndefined();
   expect(requests).toEqual(["answer"]);
   expect(await startEarlySummary(candidate, signal)).toBe(0);
   expect(requests).toEqual(["answer", "summary"]);
@@ -1345,6 +1388,21 @@ const fillWithSummary = async (sessionKey: string) => {
   await waitForSessionMaintenance(sessionKey);
   requests.length = 0;
 };
+const billedSummaries = async (sessionKey: string) => {
+  const manager = await SessionManager.openAsync({
+    agentId: "main",
+    sessionKey,
+    sessionId: stored(sessionKey)!.sessionId,
+    storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+  });
+  return manager
+    .getBranch()
+    .flatMap((entry) =>
+      entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE
+        ? [entry.data]
+        : [],
+    );
+};
 /** The parts of a request that must repeat for the provider to read them from its cache. */
 const prefix = (body: string) => {
   const { system, tools, messages } = JSON.parse(
@@ -1371,6 +1429,7 @@ it("compacts on request with the summary that is ready", async () => {
 it.each(["rpc", "command"])(
   "compacts on request from the cached history (%s)",
   async (route) => {
+    price = { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 };
     await start();
     const key = `agent:main:manual-cached-${route}`;
     summaries = "write";
@@ -1384,6 +1443,20 @@ it.each(["rpc", "command"])(
     expect(summary.tools).toEqual(answered.tools);
     expect(summary.messages.slice(0, answered.messages.length)).toEqual(answered.messages);
     expect(compactions(key)).toBe(1);
+    expect(await billedSummaries(key)).toEqual([
+      expect.objectContaining({
+        usage: expect.objectContaining({
+          input: 10,
+          cacheRead: 99_890,
+          cacheWrite: 100,
+          cost: expect.objectContaining({
+            input: expect.closeTo(0.00005),
+            cacheRead: expect.closeTo(0.049945, 5),
+            cacheWrite: expect.closeTo(0.000625, 5),
+          }),
+        }),
+      }),
+    ]);
   },
   180_000,
 );
@@ -1447,6 +1520,113 @@ it("writes a new summary for a request with instructions", async () => {
   expect(requests).toEqual(["summary"]);
   expect(summaryBodies[0]).toContain("Focus on the heron");
   expect(compactions(key)).toBe(1);
+}, 180_000);
+
+const SUMMARY_CHARGE = { cacheRead: expect.closeTo(0.049945, 5) };
+
+it("records a cached summary reply that broke off", async () => {
+  price = PAID;
+  await start();
+  const key = "agent:main:manual-broken";
+  await fill(key, 100_000);
+  await waitForSessionMaintenance(key);
+  summaries = "break once";
+  expect(await compact(key)).toMatchObject({ ok: true, compacted: true });
+  expect(requests).toEqual(["answer", "summary", "summary"]);
+  const billed = await billedSummaries(key);
+  expect(billed).toEqual([
+    expect.objectContaining({
+      usage: { cost: expect.objectContaining({ ...SUMMARY_CHARGE, status: "partial" }) },
+    }),
+    expect.objectContaining({
+      usage: expect.objectContaining({
+        cacheRead: 99_890,
+        output: 20,
+        cost: expect.objectContaining(SUMMARY_CHARGE),
+      }),
+    }),
+  ]);
+  const { sessionId } = stored(key)!;
+  const total = await loadSessionCostSummary({
+    agentId: "main",
+    sessionId,
+    sessionTarget: {
+      agentId: "main",
+      sessionKey: key,
+      sessionId,
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    },
+    config: {},
+  });
+  expect(total?.cacheReadCost).toBeCloseTo(((2 * 890 + 3 * 99_890) * 0.5) / 1_000_000, 5);
+  expect(total?.missingCostEntries).toBe(1);
+}, 180_000);
+
+it.each(["before the next one", "while it arrives"])(
+  "records a paid summary reply when the compaction is stopped %s",
+  async (moment) => {
+    price = PAID;
+    await start();
+    const sessionKey = `agent:main:manual-stopped-${moment.replaceAll(" ", "-")}`;
+    await fill(sessionKey, 100_000);
+    await waitForSessionMaintenance(sessionKey);
+    const stalls = moment === "while it arrives";
+    summaries = stalls ? "stall" : "hold";
+    const { runId } = await chat.client.request<{ runId: string }>("chat.send", {
+      sessionKey,
+      message: "/compact",
+      deliver: false,
+      idempotencyKey: randomUUID(),
+    });
+    if (stalls) {
+      await until(() => expect(requests).toEqual(["answer", "summary"]));
+      await sleep(1_000);
+    } else {
+      await until(() => expect(held).toHaveLength(1));
+      summaries = "unusable";
+      held.shift()?.();
+      summaries = "hold";
+      await until(() => expect(requests).toEqual(["answer", "summary", "summary"]));
+    }
+    await chat.client.request("chat.abort", { sessionKey, runId });
+    await vi.waitFor(
+      async () =>
+        expect(await billedSummaries(sessionKey)).toEqual([
+          expect.objectContaining({
+            usage: expect.objectContaining({ cost: expect.objectContaining(SUMMARY_CHARGE) }),
+          }),
+        ]),
+      { timeout: 20_000, interval: 100 },
+    );
+    expect(compactions(sessionKey)).toBe(0);
+  },
+  180_000,
+);
+
+it("writes no cached summary for a compaction that pays with another profile", async () => {
+  await start();
+  const sessionKey = "agent:main:manual-profile";
+  summaries = "write";
+  await fill(sessionKey, 100_000);
+  await waitForSessionMaintenance(sessionKey);
+  const { modelProvider: provider, model } = stored(sessionKey)!;
+  const take = (authProfileId?: string) =>
+    takeCompactionSummary({
+      candidate: {
+        agentId: "main",
+        sessionKey,
+        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      },
+      route: { provider: provider!, model: model! },
+      write: { authProfileId, onUsage: () => {} },
+      signal: AbortSignal.timeout(60_000),
+      timeoutMs: 60_000,
+      onProgress: () => {},
+    });
+  expect(await take("background:backup")).toBeUndefined();
+  expect(requests).toEqual(["answer"]);
+  expect(await take()).toBeDefined();
+  expect(requests).toEqual(["answer", "summary"]);
 }, 180_000);
 
 it("compacts on request after the cached summary failed", async () => {

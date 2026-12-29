@@ -482,6 +482,7 @@ export function clearRuntimeAuthProfileStoreSnapshotAtDatabasePath(
 
 export type RuntimeSnapshotRenewal = {
   detached?: OwnedRuntimeSnapshot;
+  announcedByOwner?: boolean;
   oauthRenewal?: OAuthRenewal;
 };
 
@@ -491,7 +492,7 @@ function setRuntimeAuthProfileStoreSnapshotAtKey(
   agentDir: string | undefined,
   owner: RuntimeAuthSharedOwner,
   legacyCandidates?: RuntimeAuthProfileLegacyCandidates,
-  { detached, oauthRenewal }: RuntimeSnapshotRenewal = {},
+  { detached, oauthRenewal, announcedByOwner }: RuntimeSnapshotRenewal = {},
 ): void {
   const current = runtimeAuthStoreSnapshots.get(key);
   const previous = current ?? detached;
@@ -523,14 +524,20 @@ function setRuntimeAuthProfileStoreSnapshotAtKey(
     owner,
     legacyCandidates,
   });
-  if (changedMetadata !== "unchanged") {
+  const renewal =
+    changedMetadata === "pending" || changedMetadata === "settled" ? changedMetadata : undefined;
+  if (changedMetadata !== "unchanged" && !(renewal && announcedByOwner)) {
     notifyRuntimeAuthStoreMutation(
       agentDir,
       profileSetChanged,
       changedMetadata === "availability",
-      changedMetadata === "pending" || changedMetadata === "settled" ? changedMetadata : undefined,
+      renewal,
     );
   }
+}
+
+export function announceSharedOAuthRenewal(renewal: OAuthRenewal): void {
+  notifyRuntimeAuthStoreMutation(undefined, false, false, renewal);
 }
 
 export function setRuntimeAuthProfileStoreSnapshot(
@@ -659,9 +666,9 @@ export function noteRuntimeAuthProfileStorePersistedMutation(
       }
     }
   }
-  const snapshotFollows =
-    mutation.oauthRenewal && agentDir && runtimeAuthStoreSnapshots.has(ownerKey);
-  if ((mutation.credentialsChanged || mutation.profileSetChanged) && !snapshotFollows) {
+  const announcementFollows =
+    mutation.oauthRenewal && (!agentDir || runtimeAuthStoreSnapshots.has(ownerKey));
+  if ((mutation.credentialsChanged || mutation.profileSetChanged) && !announcementFollows) {
     notifyRuntimeAuthStoreMutation(
       agentDir,
       mutation.profileSetChanged === true,
@@ -712,7 +719,7 @@ export function publishRuntimeAuthProfileSharedCredentialMutation(
         key === owner.databasePath ? undefined : path.dirname(key),
         entry.owner,
         entry.legacyCandidates,
-        { oauthRenewal: mutation.oauthRenewal },
+        { oauthRenewal: mutation.oauthRenewal, announcedByOwner: true },
       );
     }
     if (deferred.some((entry) => entry.databasePath === owner.databasePath)) {

@@ -68,12 +68,7 @@ import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
 import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
-import {
-  hasNonzeroUsage,
-  hasRecordedUsageCost,
-  normalizeUsage,
-  type UsageLike,
-} from "../../usage.js";
+import { isBilledUsage, type UsageLike } from "../../usage.js";
 import { SAFETY_MARGIN, estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
@@ -1220,7 +1215,7 @@ export async function runCheckpointCompaction(params: {
     const request: CheckpointRequest = async (...args) => {
       const reply = await summarize(...args);
       const { usage } = reply;
-      if (usage && (hasNonzeroUsage(normalizeUsage(usage)) || hasRecordedUsageCost(usage.cost))) {
+      if (usage && isBilledUsage(usage)) {
         params.recordUsage?.(usage);
       }
       return reply;

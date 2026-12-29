@@ -61,6 +61,7 @@ export const DEFAULT_CRON_FORM: CronFormState = {
   failureAlertAccountId: "",
   failureAlertThreadId: undefined,
   timeoutSeconds: "",
+  tokenBudget: "",
 };
 
 export function createInitialCronState<Row = CronJob>(
