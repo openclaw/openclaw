@@ -504,7 +504,7 @@ export async function runAgentHarnessAttempt(
         !result.yieldDetected &&
         !captureAgentPluginRuntimeRefresh().continuesAfterAttempt() &&
         !resolveProviderRefusal(result.currentAttemptAssistant ?? result.lastAssistant) &&
-        batch.checkReply(result.assistantTexts.at(-1) ?? "")
+        batch.checkReply(result.assistantTexts.at(-1) ?? "", "validate")
       ) {
         return {
           ...result,

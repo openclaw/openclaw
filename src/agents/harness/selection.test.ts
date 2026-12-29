@@ -506,6 +506,54 @@ function registerTestCompactor(
 }
 
 describe("runAgentHarnessAttempt", () => {
+  it("preserves a plugin scribe failure without consuming a follow-up", async () => {
+    const { ConversationScribeWork } = await import("../knowledge-conversation-scribe.js");
+    const key = "agent:main:source";
+    const work = ConversationScribeWork.fromPrompt(
+      "agent:main:scribe",
+      "- Conversations: active only, from any time.\n- Each run: learn up to 8 pending conversations.\nUse knowledge_plan_conversations.",
+    )!;
+    work.observe(
+      "sessions_list",
+      { details: { sessions: [{ key, updatedAt: 2000 }], hasMore: false } },
+      false,
+    );
+    work.inventory();
+    work.observe(
+      "knowledge_plan_conversations",
+      { details: { pending: [key], covered: [], remaining: 0, coveredCount: 0 } },
+      false,
+    );
+    const page = {
+      sessionKey: key,
+      offset: 0,
+      messages: [{ timestamp: 2000 }],
+      hasMore: true,
+      nextOffset: 75,
+    };
+    work.historyAfter(key, page);
+    work.observe("sessions_history", { details: page }, false);
+    const text = "Scribe status: failed — incomplete history";
+    registerHarness({
+      runAttempt: async () => ({ ...createAttemptResult("plugin"), assistantTexts: [text] }),
+    });
+    const result = await runAgentHarnessAttempt({
+      ...createAttemptParams(providerRuntimeConfig("codex", "codex")),
+      completionCheck: { unfinishedPlan: false, conversationScribe: work },
+    });
+    expect(result.terminal.kind).toBe("ok");
+    expect(result.assistantTexts).toEqual([text]);
+    expect(work.checkReply(text)).toContain("offset 75");
+    expect(work.checkReply(text)).toContain("offset 75");
+    work.observe("sessions_history", { details: { ...page, offset: 75, hasMore: false } }, false);
+    expect(() => work.publicationWindow(key, 2000)).toThrow("No complete read");
+    work.observe("sessions_history", { details: { sessionKey: key, windowReset: true } }, false);
+    const fresh = { ...page, hasMore: false };
+    work.historyAfter(key, fresh);
+    work.observe("sessions_history", { details: fresh }, false);
+    expect(work.publicationWindow(key, 2000)).toBe(2000);
+  });
+
   it.each(["native", "missing", "host"] as const)(
     "admits V3 omission only for captured %s ownership",
     async (ownership) => {

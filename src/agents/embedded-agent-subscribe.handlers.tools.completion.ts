@@ -1,5 +1,6 @@
 import { asOptionalObjectRecord, asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { readDispatchCall } from "../../packages/agent-core/src/dispatch-call.js";
 import { getInternalToolResultProvenance } from "../../packages/agent-core/src/internal-hooks.js";
 import { projectAgentToolActivity } from "../infra/agent-activity-events.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
@@ -84,6 +85,7 @@ import {
 } from "./embedded-agent-tool-results.js";
 import { parseExecApprovalResultText } from "./exec-approval-result.js";
 import { isCronAddAction } from "./harness/tool-result-facts.js";
+import { failedHistoryReads } from "./knowledge-scribe-scope.js";
 import { readMcpConnectAction } from "./mcp-connect-action.js";
 import { readMcpAppChannelView } from "./mcp-ui-resource.js";
 import type { AgentEvent } from "./runtime/index.js";
@@ -131,15 +133,6 @@ export async function prepareToolExecutionEnd(
   if (connectAction) {
     ctx.state.latestMcpConnectAction = connectAction;
   }
-  try {
-    ctx.params.onAgentToolResult?.({
-      toolName,
-      result: sanitizedResult,
-      isError: observerIsError,
-    });
-  } catch (error) {
-    ctx.log.warn(`onAgentToolResult handler failed: tool=${toolName} error=${String(error)}`);
-  }
   const eventResult = isExecToolName(toolName)
     ? capLiveExecResult(sanitizedResult)
     : sanitizedResult;
@@ -154,6 +147,36 @@ export async function prepareToolExecutionEnd(
   const executionPrevented = consumePreExecutionBlockedToolCall(toolCallId, runId);
   const structuredReplaySafe = consumeStructuredReplaySafeToolCall(toolCallId, runId);
   const startArgs = asOptionalObjectRecord(adjustedArgs) ?? initialArgs;
+  try {
+    const event = { toolName, result: sanitizedResult, isError: observerIsError };
+    if (observerIsError && ctx.params.onAgentToolResult) {
+      const call =
+        toolName === "dispatch_action"
+          ? readDispatchCall(startArgs)
+          : { id: toolName, input: startArgs };
+      if (
+        "id" in call &&
+        (call.id === "sessions_history" || call.id === "openclaw:core:sessions_history")
+      ) {
+        const args = asOptionalObjectRecord(call.input);
+        if (
+          args?.view !== undefined ||
+          args?.messageId !== undefined ||
+          args?.cursor !== undefined
+        ) {
+          failedHistoryReads.set(event, null);
+        } else if (typeof args?.sessionKey === "string") {
+          failedHistoryReads.set(event, {
+            sessionKey: args.sessionKey,
+            offset: typeof args.offset === "number" ? args.offset : 0,
+          });
+        }
+      }
+    }
+    ctx.params.onAgentToolResult?.(event);
+  } catch (error) {
+    ctx.log.warn(`onAgentToolResult handler failed: tool=${toolName} error=${String(error)}`);
+  }
   const explicitHideFromChannelProgress =
     evt.hideFromChannelProgress === true || startData?.hideFromChannelProgress === true;
   const callSummary = buildToolCallSummary(
