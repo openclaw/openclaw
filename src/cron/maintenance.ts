@@ -273,5 +273,7 @@ export async function stopCronMaintenance(): Promise<void> {
   unsubscribeDatabaseLifecycle = undefined;
   scheduleMaintenance = undefined;
   await Promise.all([scope?.stop(), scheduledSweep, promptCacheKeepWarmPass]);
-  await Promise.all([...promptCacheKeepWarmState.summaries.values()].map(({ idle }) => idle));
+  await Promise.all(
+    [...promptCacheKeepWarmState.summaries.values()].flatMap(({ idle }) => idle ?? []),
+  );
 }

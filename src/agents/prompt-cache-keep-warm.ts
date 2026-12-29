@@ -833,6 +833,14 @@ async function prepareWarmFork(
   return prepared && { model, requester, workspaceDir: prepared.workspaceDir };
 }
 
+async function refusesSummary(
+  series: Pick<Series, "nextView" | "windowCovers">,
+  messages: AgentMessage[],
+) {
+  const view = await series.nextView(messages);
+  return view?.kind === "switch" || !(await series.windowCovers(messages));
+}
+
 async function summarizeIdleSession(params: {
   cfg: OpenClawConfig;
   source: NonNullable<Plan["source"]>;
@@ -867,18 +875,10 @@ async function summarizeIdleSession(params: {
   // it can fall outside the window the summary request reads.
   const sourceMessages = manager.buildSessionContext().messages;
   const view = await params.series.nextView(sourceMessages);
-  if (view?.kind === "switch") {
+  if (await refusesSummary(params.series, sourceMessages)) {
     return {
       ok: false,
-      error: "the history uses a switch view",
-      cancelled: true,
-      refusedOnSource: true,
-    };
-  }
-  if (!(await params.series.windowCovers(sourceMessages))) {
-    return {
-      ok: false,
-      error: "the history window leaves out messages the summary would replace",
+      error: "the history uses a switch view or its window leaves out messages",
       cancelled: true,
       refusedOnSource: true,
     };
@@ -1269,7 +1269,15 @@ async function processCandidate(
   }
   // Looks at the chat again instead of queueing, so a summary never starts from a stale plan.
   if (summarize && state.summaries.size > (early ? 1 : 0)) {
-    return now + EARLY_SUMMARY_RECHECK_MS;
+    if (!series.interactive || series.copiedChat) {
+      return now + EARLY_SUMMARY_RECHECK_MS;
+    }
+    const options = { through: source, signal, forkRead: "history" } as const;
+    const manager = await SessionManager.openModelContextAsync(source, options);
+    if (!(await refusesSummary(series, manager.buildSessionContext().messages))) {
+      return now + EARLY_SUMMARY_RECHECK_MS;
+    }
+    summarize = undefined;
   }
   // The cache would expire before a queued summary starts.
   early?.cancel();
@@ -1864,7 +1872,10 @@ export async function takeCompactionSummary(params: {
       ? summary
       : undefined;
   // Another chat's idle summary can hold the queue for minutes.
-  if (!summary?.sent && [...state.summaries].some(([other, { idle }]) => other !== key && idle)) {
+  if (
+    !summary?.sent &&
+    [...state.summaries].some(([other, { idle }]) => other !== key && Boolean(idle))
+  ) {
     summary?.cancel();
     return undefined;
   }
