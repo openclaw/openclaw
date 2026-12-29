@@ -27,6 +27,7 @@ function setup(phase: ApplicationGatewayPhase, stale = true, hidden = false) {
     lastErrorCode: null,
     client: {
       needsWakeReconnect: stale,
+      gatewayRetryPending: false,
       needsReachabilityReconnect: false,
       awaitingControlUiUpgrade: false,
       checkInboundSilence: () => {},
@@ -598,6 +599,8 @@ it.each(["restored tab", "restored link", "adopted client"])(
       "Gateway access stopped [access-cause=plugin-lifetime-retired]; retry after policy refresh.",
     );
     expect(snapshot.lastErrorCode).toBe("OPERATOR_ACCESS_DENIED");
+    expect(snapshot.client.needsWakeReconnect).toBe(false);
+    expect(snapshot.client.needsReachabilityReconnect).toBe(false);
     expect(snapshot.reconnectAt).toBe(Date.now() + 33_000);
     if (trigger === "restored tab") {
       pageshow(true);
@@ -617,6 +620,12 @@ it.each(["restored tab", "restored link", "adopted client"])(
     expect(wsInstances).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(wsInstances).toHaveLength(2);
+    // A restored tab can replace a stalled socket as soon as the delay expires.
+    expect(snapshot.lastErrorCode).toBe("OPERATOR_ACCESS_DENIED");
+    pageshow(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(wsInstances).toHaveLength(3);
   },
 );
 

@@ -37,6 +37,9 @@ suite.define(() => {
         if (transient) {
           await page.getByText("Reconnecting", { exact: true }).first().waitFor();
           await page.clock.runFor(7_000);
+          await expect
+            .poll(async () => (await gateway.getRequests("connect")).length)
+            .toBe(attempts + 1);
         } else {
           const gate = page.locator(".login-gate");
           await gate.getByText("No access to this Gateway", { exact: true }).waitFor();
