@@ -93,7 +93,7 @@ pr_subcommand_classification() {
     ls | workspace | ci-dispatch)
       printf 'advisory\n'
       ;;
-    gc | lock-recover | dependency-cache-recover | dependency-hold-release | tooling-recover | review-transition-recover | worktree-recovery-plan | worktree-recover | review-init | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | review-tests | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-workflow-successor | prepare-publish-for-proof | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-push | prepare-sync-head | prepare-run | merge-verify | merge-run | merge-recover | merge-complete)
+    gc | lock-recover | dependency-cache-recover | dependency-hold-release | tooling-recover | review-transition-recover | worktree-recovery-plan | worktree-recover | review-init | review-setup | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | review-tests | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-workflow-successor | prepare-publish-for-proof | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-push | prepare-sync-head | prepare-run | merge-verify | merge-run | merge-recover | merge-complete)
       printf 'landing\n'
       ;;
     *) return 1 ;;
@@ -1937,6 +1937,7 @@ Usage:
     Preserve selected unknown file bytes and restore its journaled source; no transition completion or rebind.
     Requires current official-main tooling and the retained checkout. Exclude other writers until reconciliation.
   scripts/pr review-init <PR>
+  scripts/pr review-setup <PR>
   scripts/pr review-checkout-main <PR>
   scripts/pr review-checkout-pr <PR>
   scripts/pr review-claim <PR>
@@ -2325,6 +2326,9 @@ main() {
     ci-dispatch)
       [ "$#" -eq 1 ] || { [ "$#" -eq 3 ] && [ "$2" = --backend ] && [ "$3" = crabbox ]; } || { usage; exit 2; }
       ;;
+    review-setup)
+      [ "$#" -eq 1 ] || { usage; exit 2; }
+      ;;
     review-init | review-checkout-main | review-checkout-pr | review-claim | review-guard | review-artifacts-init | review-validate-artifacts | prepare-init | prepare-correction-init | prepare-correction-continue | prepare-correction-review-init | prepare-baseline-refresh | prepare-baseline-successor | prepare-baseline-signing-request | prepare-baseline-signing-continue | prepare-validate-commit | prepare-gates | prepare-sync-head | prepare-run | merge-verify)
       [ "$#" -ge 1 ] || { usage; exit 2; }
       ;;
@@ -2408,6 +2412,9 @@ main() {
       local pr="${1-}"
       [ -n "$pr" ] || { usage; exit 2; }
       review_init "$pr"
+      ;;
+    review-setup)
+      review_init "$1" pr
       ;;
     review-checkout-main)
       local pr="${1-}"
