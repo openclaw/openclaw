@@ -24,7 +24,11 @@ import type { CronDeliveryPreview, CronJobCreate } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { OperatorRefusalError, operatorRefusalText } from "../operator-refusal.js";
+import {
+  AutomationEditError,
+  OperatorRefusalError,
+  operatorRefusalText,
+} from "../operator-refusal.js";
 import { assertScheduledAutomationHostAllowed } from "../operator-run-recovery.js";
 import {
   applyCronCreateCallerScopeDefault,
@@ -39,6 +43,7 @@ import {
 } from "./cron-caller-scope.js";
 import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
+import { isAnotherPersonsCronJob } from "./cron-human-owner.js";
 import {
   captureCronCreatorSession,
   requiresExplicitAgentRuntimeToolsAllow,
@@ -267,6 +272,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   const previewContext = { cfg, defaultAgentId: context.cron.getDefaultAgentId() };
   const setupSession = creator.session;
   const creatorProfileId = sessionCreatorProfileId(creatorOptions.createdActor);
+  const declarationEditor = callerScope?.personalProfileId ?? creatorProfileId;
   const keepDeclarationFor =
     !commandCreation.creation &&
     setupSession &&
@@ -318,7 +324,19 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
         context.cron.add(jobCreate, {
           deliveryChannel,
           streamExecApproval,
-          validateJob: (job) => {
+          validateJob: (job, previous) => {
+            if (
+              previous &&
+              previous !== job &&
+              declarationEditor &&
+              isAnotherPersonsCronJob(previous, declarationEditor)
+            ) {
+              throw new AutomationEditError(
+                !callerScope || creatorAuthority?.grant.automations === "manage"
+                  ? "takeOwnership"
+                  : "owner",
+              );
+            }
             if (job.enabled && job.payload.kind === "command" && creatorAuthority) {
               assertScheduledAutomationHostAllowed(creatorAuthority, "create this automation");
             }
@@ -372,6 +390,10 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
           retryable: false,
         }),
       );
+      return;
+    }
+    if (err instanceof AutomationEditError) {
+      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, err.message));
       return;
     }
     if (

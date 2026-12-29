@@ -414,24 +414,19 @@ it("edits the requester’s personal automations from any conversation without b
     "Alice page declaration",
   );
   const admin = ["operator.admin", "operator.write"];
-  for (const scopes of [undefined, admin]) {
-    await turn(
-      bob,
-      byAlice,
-      async (tools) => {
-        await addJob(tools, "Bob's declaration", {
-          ...declared,
-          payload: { ...timedPayload, message: "Bob's instructions", toolsAllow: [] },
-        });
-      },
-      "embedded",
-      false,
-      { scopes },
-    );
-    expect((await fixture.read()).find((job) => job.id === aliceDeclared.id)).toEqual(
-      aliceDeclared,
-    );
-  }
+  const bobsDeclaration = async (tools: CreatorTransportTools) => {
+    await addJob(tools, "Bob's declaration", {
+      ...declared,
+      payload: { ...timedPayload, message: "Bob's instructions", toolsAllow: [] },
+    });
+  };
+  await expect(
+    turn(bob, byAlice, bobsDeclaration, "embedded", false, { scopes: admin }),
+  ).rejects.toThrow("take ownership of it on the Automations page");
+  await expect(turn(bob, byAlice, bobsDeclaration)).rejects.toThrow(
+    "Only this automation’s owner or an administrator can change it.",
+  );
+  expect((await fixture.read()).find((job) => job.id === aliceDeclared.id)).toEqual(aliceDeclared);
   for (const job of [
     { enabled: true },
     { name: "Admin's label" },
@@ -452,25 +447,26 @@ it("edits the requester’s personal automations from any conversation without b
   using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const pageAdmin = createOperatorClient({ profileId: bob, scopes: ["operator.admin"] });
   pageAdmin.internal = { authenticatedOperator: true, authenticatedControlUi: true };
-  const pageDeclaration = await dispatchGatewayRequestInProcess<{ job: { id: string } }>(
-    "cron.add",
-    {
-      name: "Admin's page declaration",
-      declarationKey: "alice-page",
-      agentId: alicePageDeclared.agentId,
-      sessionKey: alicePageDeclared.sessionKey,
-      owner: alicePageDeclared.owner,
-      schedule: { kind: "every", everyMs: 60_000 },
-      sessionTarget: alicePageDeclared.sessionTarget,
-      payload: { ...timedPayload, message: "Admin's page instructions" },
-      delivery: { mode: "none" },
-    },
-    { client: pageAdmin, context: fixture.context },
-  );
-  expect(pageDeclaration.job.id).not.toBe(alicePageDeclared.id);
-  expect((await fixture.read()).find((job) => job.id === alicePageDeclared.id)).toEqual(
+  await expect(
+    dispatchGatewayRequestInProcess(
+      "cron.add",
+      {
+        name: "Admin's page declaration",
+        declarationKey: "alice-page",
+        agentId: alicePageDeclared.agentId,
+        sessionKey: alicePageDeclared.sessionKey,
+        owner: alicePageDeclared.owner,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: alicePageDeclared.sessionTarget,
+        payload: { ...timedPayload, message: "Admin's page instructions" },
+        delivery: { mode: "none" },
+      },
+      { client: pageAdmin, context: fixture.context },
+    ),
+  ).rejects.toThrow("take ownership of it on the Automations page");
+  expect((await fixture.read()).filter((job) => job.declarationKey === "alice-page")).toEqual([
     alicePageDeclared,
-  );
+  ]);
   await dispatchGatewayRequestInProcess(
     "cron.update",
     { id: original.id, patch: { schedule: { kind: "every", everyMs: 180_000 } } },
