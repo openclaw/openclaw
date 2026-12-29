@@ -6,6 +6,7 @@ import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { cronRequesterExecutionRevisionJob } from "../definition-hash.js";
 import { isCronScriptClonerSource } from "../human-owner.js";
 import { resolveCronRunAdmissionSource } from "../run-authority.js";
 import { cloneCronRuntimeAuthority, type CronRuntimeAuthority } from "../runtime-authority.js";
@@ -89,20 +90,13 @@ export function resolveCronJobRunRevision(job: CronStoredJob): string {
 }
 
 export function resolveCronRequesterExecutionRevision(job: CronStoredJob): string {
-  const {
-    openClawIdSuspension: _openClawIdSuspension,
-    streamOperatorSource: _streamOperatorSource,
-    createdActor: _createdActor,
-    ownerProfileId: _ownerProfileId,
-    ownerTransferPending: _ownerTransferPending,
-    toolsAllowProvenance: _toolsAllowProvenance,
-    ...executableJob
-  } = job;
-  return resolveCronJobRunRevision(executableJob);
+  return resolveCronJobConfigRevision(cronRequesterExecutionRevisionJob(job) as CronStoredJob);
 }
 
 export function resolveCronOperatorExecutionRevision(job: CronStoredJob): string {
-  return resolveCronRequesterExecutionRevision({ ...job, enabled: true });
+  return resolveCronJobConfigRevision(
+    cronRequesterExecutionRevisionJob(job, true) as CronStoredJob,
+  );
 }
 
 function cronRecipientSource(job: CronStoredJob, recipient: string | undefined) {

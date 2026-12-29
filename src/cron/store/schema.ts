@@ -12,6 +12,8 @@ type CronStoreDatabase = Pick<
   | "task_runs"
   | "operator_approval_standing_grants"
   | "operator_approval_standing_grant_generations"
+  | "operator_approvals"
+  | "delivery_queue_entries"
 >;
 
 export const CRON_JOB_READ_COLUMNS = [

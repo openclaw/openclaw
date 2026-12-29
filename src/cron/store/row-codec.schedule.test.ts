@@ -1,5 +1,11 @@
 import { expect, it } from "vitest";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
+import {
+  cronRequesterExecutionRevisionJob,
+  hashCronJobConfigRevision,
+} from "../definition-hash.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
+import { resolveCronOperatorExecutionRevision } from "../service/jobs-tool-policy.js";
 import { stampSkillReferenceSemantics } from "../skill-reference-semantics.js";
 import { makeCronStreamSandboxTarget } from "../stream-sandbox.test-support.js";
 import type { CronSchedule } from "../types.js";
@@ -138,4 +144,59 @@ it("drops a stale marker from loaded config jobs as well as runtime jobs", () =>
   ]);
   expect(loaded.store.jobs[0]).not.toHaveProperty("skillReferenceSemantics");
   expect(loaded.configJobs[0]).not.toHaveProperty("skillReferenceSemantics");
+});
+
+it("rewrites operator-source and review revisions sealed with a stale marker on read", () => {
+  const staleMarker = stampSkillReferenceSemantics("old prompt");
+  const base = makeCronJob({
+    payload: { kind: "agentTurn", message: "replaced prompt" },
+  });
+  const executionProjected = project({
+    ...(cronRequesterExecutionRevisionJob(base, true) as typeof base),
+    updatedAtMs: 0,
+    state: {},
+  });
+  const legacyExecutionRevision = hashCronJobConfigRevision(executionProjected, {
+    value: staleMarker,
+  });
+  const withOperatorSource = {
+    ...base,
+    operatorSource: {
+      source: { kind: "gateway", snapshot: operator },
+      executionRevision: legacyExecutionRevision,
+    },
+  };
+  const decodedOnce = rowToCronJob(
+    { job_id: base.id, state_json: "{}", updated_at: 1, runtime_updated_at_ms: 1 },
+    { ...withOperatorSource, skillReferenceSemantics: staleMarker },
+  )!;
+  const legacyProjected = project({
+    ...decodedOnce,
+    operatorSource: {
+      ...decodedOnce.operatorSource!,
+      executionRevision: legacyExecutionRevision,
+    },
+    updatedAtMs: 0,
+    state: {},
+  }) as Record<string, unknown>;
+  const legacyConfigRevision = hashCronJobConfigRevision(legacyProjected, {
+    value: staleMarker,
+  });
+  const decoded = rowToCronJob(
+    {
+      job_id: base.id,
+      state_json: JSON.stringify({
+        review: { reviewedAtMs: 1, configRevision: legacyConfigRevision },
+      }),
+      updated_at: 1,
+      runtime_updated_at_ms: 1,
+    },
+    { ...withOperatorSource, skillReferenceSemantics: staleMarker },
+  );
+  expect(decoded).not.toHaveProperty("skillReferenceSemantics");
+  expect(decoded?.operatorSource?.executionRevision).toBe(
+    resolveCronOperatorExecutionRevision(decoded!),
+  );
+  expect(decoded?.operatorSource?.executionRevision).not.toBe(legacyExecutionRevision);
+  expect(decoded?.state.review?.configRevision).toBe(resolveCronJobConfigRevision(decoded!));
 });

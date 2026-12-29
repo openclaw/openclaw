@@ -1,4 +1,4 @@
-import { hashCronJobDefinition } from "./definition-hash.js";
+import { hashCronJobConfigRevision } from "./definition-hash.js";
 import { projectCronJobThroughStorageCodec } from "./store/row-codec.js";
 import type { CronStoredJob } from "./types.js";
 
@@ -12,19 +12,9 @@ export class CronJobConfigRevisionConflictError extends Error {
   }
 }
 
-function configRevisionDefinition(projected: CronStoredJob) {
-  const {
-    pendingOwnerProfileId: _offer,
-    updatedAtMs: _updatedAtMs,
-    state: _state,
-    ...definition
-  } = projected;
-  return definition;
-}
-
 export function resolveCronJobConfigRevision(job: CronStoredJob): string {
   const projected = projectCronJobThroughStorageCodec({ ...job, updatedAtMs: 0, state: {} });
-  return hashCronJobDefinition(configRevisionDefinition(projected));
+  return hashCronJobConfigRevision(projected);
 }
 
 export type CronJobConfigRevisionResult = string | Error;

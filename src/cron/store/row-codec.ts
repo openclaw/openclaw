@@ -13,6 +13,10 @@ import {
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { normalizeSqliteNumber as normalizeNumber } from "../../infra/sqlite-number.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
+import {
+  cronRequesterExecutionRevisionJob,
+  hashCronJobConfigRevision,
+} from "../definition-hash.js";
 import { normalizeCronJobInput } from "../normalize.js";
 import { getInvalidPersistedCronJobReason } from "../persisted-shape.js";
 import { tryCronScheduleIdentity } from "../schedule-identity.js";
@@ -21,7 +25,10 @@ import {
   normalizeCronToolsAllowExecTargetRequirement,
   restoreCronPinnedExecGrant,
 } from "../scheduled-tool-policy.js";
-import { stripInvalidSkillReferenceMarker } from "../skill-reference-semantics.js";
+import {
+  isStaleSkillReferenceMarker,
+  stripInvalidSkillReferenceMarker,
+} from "../skill-reference-semantics.js";
 import type { CronJobState, CronStoredJob, CronStoreFile } from "../types.js";
 import {
   CRON_DELIVERY_REPAIR_REQUIRED_MESSAGE,
@@ -166,7 +173,7 @@ export function rowToCronJob(
     runtimeConfig.payload = { ...payload, toolsAllow: runtimeToolsAllow };
   }
   stripInvalidSkillReferenceMarker(runtimeConfig);
-  return {
+  const job = {
     ...runtimeConfig,
     id: row.job_id,
     ...(toolsAllowExecTarget ? { toolsAllowExecTarget } : {}),
@@ -176,6 +183,79 @@ export function rowToCronJob(
       normalizeNumber(row.runtime_updated_at_ms) ?? normalizeNumber(row.updated_at) ?? createdAtMs,
     state,
   } as CronStoredJob;
+  rewriteStaleSkillMarkerRevisionBindings(jobJson, job);
+  return job;
+}
+
+function staleSkillMarkerRevisions(jobJson: Record<string, unknown>, job: CronStoredJob) {
+  if (!isStaleSkillReferenceMarker(jobJson) || Object.hasOwn(job, "skillReferenceSemantics")) {
+    return null;
+  }
+  const skillMarker = { value: jobJson.skillReferenceSemantics };
+  const projected = projectCronJobThroughStorageCodec({ ...job, updatedAtMs: 0, state: {} });
+  const executionProjected = projectCronJobThroughStorageCodec({
+    ...(cronRequesterExecutionRevisionJob(job, true) as CronStoredJob),
+    updatedAtMs: 0,
+    state: {},
+  });
+  const legacyExecutionRevision = hashCronJobConfigRevision(executionProjected, skillMarker);
+  const newExecutionRevision = hashCronJobConfigRevision(executionProjected);
+  const legacyProjected = structuredClone(projected) as Record<string, unknown>;
+  const newProjected = structuredClone(projected) as Record<string, unknown>;
+  for (const [candidate, executionRevision] of [
+    [legacyProjected, legacyExecutionRevision],
+    [newProjected, newExecutionRevision],
+  ] as const) {
+    const operatorSource = isRecord(candidate.operatorSource)
+      ? candidate.operatorSource
+      : undefined;
+    if (
+      operatorSource?.executionRevision === legacyExecutionRevision ||
+      operatorSource?.executionRevision === newExecutionRevision
+    ) {
+      operatorSource.executionRevision = executionRevision;
+    }
+  }
+  return {
+    skillMarker,
+    legacyConfigRevision: hashCronJobConfigRevision(legacyProjected, skillMarker),
+    newConfigRevision: hashCronJobConfigRevision(newProjected),
+    legacyExecutionRevision,
+    newExecutionRevision,
+  };
+}
+
+export function resolveStaleSkillMarkerLegacyConfigRevision(
+  jobJson: Record<string, unknown>,
+  job: CronStoredJob,
+): string | null {
+  return staleSkillMarkerRevisions(jobJson, job)?.legacyConfigRevision ?? null;
+}
+
+function rewriteStaleSkillMarkerRevisionBindings(
+  jobJson: Record<string, unknown>,
+  job: CronStoredJob,
+): void {
+  const review = isRecord(job.state?.review) ? job.state.review : undefined;
+  if (!job.operatorSource && !review) {
+    return;
+  }
+  const revisions = staleSkillMarkerRevisions(jobJson, job);
+  if (!revisions) {
+    return;
+  }
+  if (job.operatorSource?.executionRevision === revisions.legacyExecutionRevision) {
+    job.operatorSource = {
+      ...job.operatorSource,
+      executionRevision: revisions.newExecutionRevision,
+    };
+  }
+  if (review?.configRevision === revisions.legacyConfigRevision) {
+    job.state = {
+      ...job.state,
+      review: { ...review, configRevision: revisions.newConfigRevision },
+    };
+  }
 }
 
 export function projectCronJobThroughStorageCodec(job: CronStoredJob): CronStoredJob {
@@ -195,6 +275,190 @@ export function projectCronJobThroughStorageCodec(job: CronStoredJob): CronStore
     throw new Error(`cannot project cron job ${job.id} through storage codecs`);
   }
   return projected;
+}
+
+export type StaleSkillMarkerRevisionPlan = {
+  legacyConfigRevision: string;
+  newConfigRevision: string;
+  legacyGrantRevision: string;
+  newGrantRevision: string;
+  generation: number;
+};
+
+export function resolveStaleSkillMarkerRevisionPlan(
+  row: Pick<
+    CronJobRow,
+    | "grant_definition_revision"
+    | "grant_definition_generation"
+    | "grant_definition_updated_at"
+    | "updated_at"
+  >,
+  jobJson: Record<string, unknown>,
+  job: CronStoredJob,
+): StaleSkillMarkerRevisionPlan | null {
+  if (
+    row.grant_definition_updated_at !== row.updated_at ||
+    typeof row.grant_definition_generation !== "number" ||
+    !Number.isSafeInteger(row.grant_definition_generation) ||
+    row.grant_definition_generation < 1
+  ) {
+    return null;
+  }
+  const revisions = staleSkillMarkerRevisions(jobJson, job);
+  if (!revisions) {
+    return null;
+  }
+  const legacyJob =
+    job.operatorSource?.executionRevision === revisions.newExecutionRevision
+      ? {
+          ...job,
+          operatorSource: {
+            ...job.operatorSource,
+            executionRevision: revisions.legacyExecutionRevision,
+          },
+        }
+      : job;
+  const legacyGrantRevision = resolveCronJobGrantDefinitionRevision(
+    legacyJob,
+    revisions.skillMarker,
+  );
+  if (row.grant_definition_revision !== legacyGrantRevision) {
+    return null;
+  }
+  return {
+    legacyConfigRevision: revisions.legacyConfigRevision,
+    newConfigRevision: revisions.newConfigRevision,
+    legacyGrantRevision,
+    newGrantRevision: resolveCronJobGrantDefinitionRevision(job),
+    generation: row.grant_definition_generation,
+  };
+}
+
+export function migrateStaleSkillMarkerGrantReferences(
+  db: EngineConnection,
+  params: { storeKey: string; jobId: string; plan: StaleSkillMarkerRevisionPlan },
+): void {
+  const { storeKey, jobId, plan } = params;
+  if (hasStandingGrantGenerationCompanion(db) && tableExists(db, "operator_approvals")) {
+    const stateDb = getCronStoreKysely(db);
+    const migrated = executeSqliteQuerySync(
+      db,
+      stateDb
+        .updateTable("operator_approval_standing_grants")
+        .set({ job_config_revision: plan.newConfigRevision })
+        .where("cron_job_id", "=", jobId)
+        .where("job_config_revision", "=", plan.legacyConfigRevision)
+        .where("revoked_at_ms", "is", null)
+        .where((eb) =>
+          eb.or([eb("expires_at_ms", "is", null), eb("expires_at_ms", ">", Date.now())]),
+        )
+        .where(
+          "minted_by_approval_id",
+          "in",
+          stateDb
+            .selectFrom("operator_approvals")
+            .select("approval_id")
+            .where("status", "=", "allowed")
+            .where("decision", "=", "allow-always"),
+        )
+        .where(
+          "grant_id",
+          "in",
+          stateDb
+            .selectFrom("operator_approval_standing_grant_generations")
+            .select("grant_id")
+            .where("job_definition_generation", "=", plan.generation),
+        )
+        .returningAll(),
+    );
+    operatorStandingGrantPublication.stagePostimages(db, migrated.rows);
+  }
+  if (tableExists(db, "delivery_queue_entries")) {
+    const entries = executeSqliteQuerySync(
+      db,
+      getCronStoreKysely(db)
+        .selectFrom("delivery_queue_entries")
+        .select(["id", "queue_name", "entry_json"])
+        .where("entry_json", "like", `%${plan.legacyConfigRevision}%`),
+    ).rows;
+    for (const entry of entries) {
+      if (!entry.entry_json.includes(plan.legacyConfigRevision)) {
+        continue;
+      }
+      const parsed = safeParseJsonRecord(entry.entry_json);
+      const receipt = parsed && isRecord(parsed.cronRunReceipt) ? parsed.cronRunReceipt : undefined;
+      if (
+        !parsed ||
+        receipt?.jobId !== jobId ||
+        receipt.storeKey !== storeKey ||
+        receipt.configRevision !== plan.legacyConfigRevision
+      ) {
+        continue;
+      }
+      receipt.configRevision = plan.newConfigRevision;
+      executeSqliteQuerySync(
+        db,
+        getCronStoreKysely(db)
+          .updateTable("delivery_queue_entries")
+          .set({ entry_json: JSON.stringify(parsed) })
+          .where("queue_name", "=", entry.queue_name)
+          .where("id", "=", entry.id),
+      );
+    }
+  }
+  if (tableExists(db, "cron_run_receipts")) {
+    executeSqliteQuerySync(
+      db,
+      getCronStoreKysely(db)
+        .updateTable("cron_run_receipts")
+        .set({ config_revision: plan.newConfigRevision })
+        .where("store_key", "=", storeKey)
+        .where("job_id", "=", jobId)
+        .where("config_revision", "=", plan.legacyConfigRevision),
+    );
+  }
+}
+
+export function repairStaleSkillMarkerRows(db: EngineConnection, storeKey: string): number {
+  const rows = loadCronRows(db, storeKey, undefined, { includeGrantDefinitionProjection: true });
+  let repaired = 0;
+  for (const row of rows) {
+    const jobJson = safeParseJsonRecord(row.job_json);
+    if (!jobJson || !isStaleSkillReferenceMarker(jobJson)) {
+      continue;
+    }
+    const job = rowToCronJob(row, jobJson);
+    if (!job) {
+      continue;
+    }
+    const plan = resolveStaleSkillMarkerRevisionPlan(row, jobJson, job);
+    if (!plan) {
+      continue;
+    }
+    const duplicates = executeSqliteQuerySync(
+      db,
+      getCronStoreKysely(db)
+        .selectFrom("cron_jobs")
+        .select("job_id")
+        .where("job_id", "=", row.job_id)
+        .limit(2),
+    ).rows.length;
+    if (duplicates !== 1) {
+      continue;
+    }
+    migrateStaleSkillMarkerGrantReferences(db, { storeKey, jobId: row.job_id, plan });
+    executeSqliteQuerySync(
+      db,
+      getCronStoreKysely(db)
+        .updateTable("cron_jobs")
+        .set({ grant_definition_revision: plan.newGrantRevision })
+        .where("store_key", "=", storeKey)
+        .where("job_id", "=", row.job_id)
+        .where("grant_definition_revision", "=", plan.legacyGrantRevision),
+    );
+    repaired += 1;
+  }
+  return repaired;
 }
 
 export function loadCronRows(
@@ -430,14 +694,34 @@ export function upsertCronJobRow(
   const existingDefinitionRevision = existingJob
     ? resolveCronJobGrantDefinitionRevision(existingJob)
     : null;
+  const staleMarkerPlan =
+    existingRow && existingJobJson && existingJob
+      ? resolveStaleSkillMarkerRevisionPlan(existingRow, existingJobJson, existingJob)
+      : null;
+  const staleMarkerPreservation =
+    staleMarkerPlan &&
+    values.grant_definition_revision === staleMarkerPlan.newGrantRevision &&
+    executeSqliteQuerySync(
+      db,
+      getCronStoreKysely(db)
+        .selectFrom("cron_jobs")
+        .select("job_id")
+        .where("job_id", "=", normalized.id)
+        .limit(2),
+    ).rows.length === 1
+      ? staleMarkerPlan
+      : null;
   const generationPreservationGuard =
     existingRow &&
     existingDefinitionRevision === values.grant_definition_revision &&
-    existingRow.grant_definition_revision === existingDefinitionRevision &&
+    (existingRow.grant_definition_revision === existingDefinitionRevision ||
+      staleMarkerPreservation !== null) &&
     existingRow.grant_definition_updated_at === existingRow.updated_at
       ? {
           jobJson: existingRow.job_json,
-          revision: existingDefinitionRevision,
+          revision: staleMarkerPreservation
+            ? staleMarkerPreservation.legacyGrantRevision
+            : existingDefinitionRevision,
           updatedAt: existingRow.updated_at,
         }
       : null;
@@ -528,6 +812,13 @@ export function upsertCronJobRow(
       }),
     ),
   );
+  if (staleMarkerPreservation) {
+    migrateStaleSkillMarkerGrantReferences(db, {
+      storeKey,
+      jobId: normalized.id,
+      plan: staleMarkerPreservation,
+    });
+  }
   return normalized;
 }
 

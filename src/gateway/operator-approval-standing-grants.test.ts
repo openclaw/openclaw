@@ -4,10 +4,15 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
+import { hashCronJobDefinition } from "../cron/definition-hash.js";
+import { stampSkillReferenceSemantics } from "../cron/skill-reference-semantics.js";
+import { stripJobRuntimeFields } from "../cron/store/job-config-codec.js";
 import {
   deleteCronJobRowInDatabase,
   loadCronRows,
   loadedCronStoreFromRows,
+  projectCronJobThroughStorageCodec,
+  repairStaleSkillMarkerRows,
   upsertCronJobRow,
 } from "../cron/store/row-codec.js";
 import {
@@ -277,6 +282,69 @@ function consumeInWorker(
 
 function consume(params: Parameters<typeof grantInput>[0]) {
   return consumeInWorker(params.databaseOptions, { ...grantInput(params), recordUse: true });
+}
+
+async function seedStaleMarkerGrant() {
+  const { databaseOptions, revision: newRevision, database, stateDb } = await seedMintedGrant();
+  const job = loadedCronStoreFromRows(loadCronRows(database.db, CRON_STORE_KEY)).store.jobs[0]!;
+  const staleMarker = stampSkillReferenceSemantics("the prompt before the downgrade edit");
+  const projected = projectCronJobThroughStorageCodec({ ...job, updatedAtMs: 0, state: {} });
+  const {
+    pendingOwnerProfileId: _offer,
+    updatedAtMs: _updatedAtMs,
+    state: _state,
+    ...configDefinition
+  } = projected;
+  const legacyRevision = hashCronJobDefinition({
+    ...configDefinition,
+    skillReferenceSemantics: staleMarker,
+  });
+  const {
+    enabled: _enabled,
+    state: _grantState,
+    ownerProfileId: _ownerProfileId,
+    pendingOwnerProfileId: _grantOffer,
+    ownerTransferPending: _ownerTransferPending,
+    ...grantDefinition
+  } = stripJobRuntimeFields(job);
+  const legacyGrantRevision = hashCronJobDefinition({
+    ...grantDefinition,
+    skillReferenceSemantics: staleMarker,
+  });
+  expect(legacyRevision).not.toBe(newRevision);
+  const row = executeSqliteQuerySync(
+    database.db,
+    stateDb.selectFrom("cron_jobs").selectAll().where("job_id", "=", "job-1"),
+  ).rows[0]!;
+  const definition = JSON.parse(row.job_json) as Record<string, unknown>;
+  definition.skillReferenceSemantics = staleMarker;
+  executeSqliteQuerySync(
+    database.db,
+    stateDb
+      .updateTable("cron_jobs")
+      .set({
+        job_json: JSON.stringify(definition),
+        grant_definition_revision: legacyGrantRevision,
+      })
+      .where("job_id", "=", "job-1"),
+  );
+  executeSqliteQuerySync(
+    database.db,
+    stateDb
+      .updateTable("operator_approval_standing_grants")
+      .set({ job_config_revision: legacyRevision })
+      .where("cron_job_id", "=", "job-1"),
+  );
+  return {
+    databaseOptions,
+    newRevision,
+    legacyRevision,
+    legacyGrantRevision,
+    database,
+    stateDb,
+    generation: row.grant_definition_generation,
+    newGrantRevision: row.grant_definition_revision,
+  };
 }
 
 describe("cron standing grant mint", () => {
@@ -823,6 +891,102 @@ describe("cron standing grant consumption", () => {
     const revision = seedCronJob(databaseOptions, cronJob({ enabled: false }));
     await mintGrant({ databaseOptions, jobConfigRevision: revision });
     expect((await consume({ databaseOptions, revision })).outcome).toBe("consumed");
+  });
+
+  it("preserves a grant minted on the older Gateway when a stale skill marker is dropped", async () => {
+    const { databaseOptions, newRevision } = await seedStaleMarkerGrant();
+    expect((await consume({ databaseOptions, revision: newRevision })).outcome).toBe("consumed");
+  });
+
+  it("migrates the grant and preserves its generation when the stripped job is persisted first", async () => {
+    const { databaseOptions, newRevision, database, stateDb, generation, newGrantRevision } =
+      await seedStaleMarkerGrant();
+    seedCronJob(databaseOptions, cronJob({ updatedAtMs: NOW_MS + 2_000 }));
+    const row = executeSqliteQuerySync(
+      database.db,
+      stateDb.selectFrom("cron_jobs").selectAll().where("job_id", "=", "job-1"),
+    ).rows[0]!;
+    expect(JSON.parse(row.job_json)).not.toHaveProperty("skillReferenceSemantics");
+    expect(row.grant_definition_revision).toBe(newGrantRevision);
+    expect(row.grant_definition_generation).toBe(generation);
+    expect(readGrantRows(databaseOptions)?.[0]?.job_config_revision).toBe(newRevision);
+    expect((await consume({ databaseOptions, revision: newRevision })).outcome).toBe("consumed");
+  });
+
+  it("still invalidates the grant when the replacement prompt really changes after re-upgrade", async () => {
+    const { databaseOptions, database, stateDb, generation } = await seedStaleMarkerGrant();
+    const editedRevision = seedCronJob(
+      databaseOptions,
+      cronJob({
+        updatedAtMs: NOW_MS + 2_000,
+        payload: { kind: "agentTurn", message: "run a different backup" },
+      }),
+    );
+    const row = executeSqliteQuerySync(
+      database.db,
+      stateDb.selectFrom("cron_jobs").selectAll().where("job_id", "=", "job-1"),
+    ).rows[0]!;
+    expect(row.grant_definition_generation).not.toBe(generation);
+    expect((await consume({ databaseOptions, revision: editedRevision })).outcome).toBe(
+      "job-revision-changed",
+    );
+  });
+
+  it("preserves the older grant when a new grant is minted after re-upgrade", async () => {
+    const { databaseOptions, newRevision } = await seedStaleMarkerGrant();
+    await mintGrant({
+      databaseOptions,
+      approvalId: "approval-2",
+      jobConfigRevision: newRevision,
+      operationBinding: buildCronExecOperationBinding({
+        command: "echo other",
+        cwd: "/work",
+        env: undefined,
+      }),
+    });
+    expect((await consume({ databaseOptions, revision: newRevision })).outcome).toBe("consumed");
+  });
+
+  it("does not preserve a grant for a malformed marker value", async () => {
+    const { databaseOptions, newRevision, database, stateDb } = await seedStaleMarkerGrant();
+    const row = executeSqliteQuerySync(
+      database.db,
+      stateDb.selectFrom("cron_jobs").selectAll().where("job_id", "=", "job-1"),
+    ).rows[0]!;
+    const definition = JSON.parse(row.job_json) as Record<string, unknown>;
+    definition.skillReferenceSemantics = 42;
+    executeSqliteQuerySync(
+      database.db,
+      stateDb
+        .updateTable("cron_jobs")
+        .set({ job_json: JSON.stringify(definition) })
+        .where("job_id", "=", "job-1"),
+    );
+    expect((await consume({ databaseOptions, revision: newRevision })).outcome).toBe(
+      "job-revision-changed",
+    );
+  });
+
+  it("repairs grant and receipt revisions before startup recovery comparisons", async () => {
+    const { databaseOptions, newRevision, legacyRevision, database } = await seedStaleMarkerGrant();
+    const receiptDb = getNodeSqliteKysely<{
+      cron_run_receipts: { config_revision: string; job_id: string };
+    }>(database.db);
+    executeSqliteQuerySync(
+      database.db,
+      receiptDb
+        .updateTable("cron_run_receipts")
+        .set({ config_revision: legacyRevision })
+        .where("job_id", "=", "job-1"),
+    );
+    expect(repairStaleSkillMarkerRows(database.db, CRON_STORE_KEY)).toBe(1);
+    expect(readGrantRows(databaseOptions)?.[0]?.job_config_revision).toBe(newRevision);
+    const receiptRows = executeSqliteQuerySync(
+      database.db,
+      receiptDb.selectFrom("cron_run_receipts").selectAll().where("job_id", "=", "job-1"),
+    ).rows;
+    expect(receiptRows.map((row) => row.config_revision)).toContain(newRevision);
+    expect((await consume({ databaseOptions, revision: newRevision })).outcome).toBe("consumed");
   });
 
   it("survives a gateway restart and orphan cleanup of pending approvals", async () => {

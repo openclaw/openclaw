@@ -79,7 +79,10 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
   };
 }
 
-export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): string {
+export function resolveCronJobGrantDefinitionRevision(
+  job: CronStoredJob,
+  skillMarker?: { value: unknown },
+): string {
   const storedDefinition = safeParseJsonRecord(JSON.stringify(stripJobRuntimeFields(job)));
   if (!storedDefinition) {
     throw new Error(`Cannot canonicalize cron job ${job.id} for grant revision`);
@@ -92,7 +95,9 @@ export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): strin
     ownerTransferPending: _ownerTransferPending,
     ...definition
   } = storedDefinition;
-  return hashCronJobDefinition(definition);
+  return hashCronJobDefinition(
+    skillMarker ? { ...definition, skillReferenceSemantics: skillMarker.value } : definition,
+  );
 }
 
 export function decodeStoredCronJobConfig(

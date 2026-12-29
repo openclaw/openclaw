@@ -10,6 +10,23 @@ export function hasSkillReferenceOptIn(marker: string | undefined, message: stri
   return marker === stampSkillReferenceSemantics(message);
 }
 
+export function isStaleSkillReferenceMarker(config: Record<string, unknown>): boolean {
+  return (
+    typeof config.skillReferenceSemantics === "string" &&
+    /^explicit-v1:[A-Za-z0-9_-]{43}$/.test(config.skillReferenceSemantics) &&
+    hasInvalidSkillReferenceMarker(config)
+  );
+}
+
+export function hasInvalidSkillReferenceMarker(config: Record<string, unknown>): boolean {
+  if (!Object.hasOwn(config, "skillReferenceSemantics")) {
+    return false;
+  }
+  const probe = { ...config };
+  stripInvalidSkillReferenceMarker(probe);
+  return !Object.hasOwn(probe, "skillReferenceSemantics");
+}
+
 export function stripInvalidSkillReferenceMarker(config: Record<string, unknown>): void {
   const payload =
     config.payload !== null && typeof config.payload === "object" && !Array.isArray(config.payload)

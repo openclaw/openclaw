@@ -8,6 +8,7 @@ import {
   fingerprintCronRuntimeRows,
   loadedCronStoreFromRows,
   loadCronRows,
+  repairStaleSkillMarkerRows,
 } from "./row-codec.js";
 import {
   loadCronRuntimeAuthorities,
@@ -53,6 +54,16 @@ export function loadCronStoreFromDatabase(
       writer.committed();
     }
     rows = loadCronRows(database, storeKey);
+  }
+  if (writer) {
+    const repaired = writer.write(
+      (db) => repairStaleSkillMarkerRows(db, storeKey),
+      "cron.stale-skill-marker-repair",
+    );
+    if (repaired > 0) {
+      writer.committed();
+      rows = loadCronRows(database, storeKey);
+    }
   }
   const loaded = loadedCronStoreFromRows(rows);
   if (rows.length > 0) {

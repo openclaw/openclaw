@@ -18,7 +18,11 @@ import {
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronJobGrantDefinitionRevision } from "./job-config-codec.js";
 import { importLegacyCronMemberSources } from "./member-source-role-import.js";
-import { rowToCronJob } from "./row-codec.js";
+import {
+  migrateStaleSkillMarkerGrantReferences,
+  resolveStaleSkillMarkerRevisionPlan,
+  rowToCronJob,
+} from "./row-codec.js";
 import type { CronRuntimeWorkerOperations } from "./runtime-worker.types.js";
 
 export function importLegacyCronMemberSourcesInWorker(
@@ -74,6 +78,15 @@ function importSources(
     const next = importLegacyCronMemberSources(previous, input);
     if (next === previous) {
       continue;
+    }
+    const staleMarkerPlan = resolveStaleSkillMarkerRevisionPlan(row, definition, previous);
+    if (staleMarkerPlan && counts.get(row.job_id) === 1) {
+      migrateStaleSkillMarkerGrantReferences(db, {
+        storeKey: row.store_key,
+        jobId: row.job_id,
+        plan: staleMarkerPlan,
+      });
+      row.grant_definition_revision = staleMarkerPlan.newGrantRevision;
     }
     const previousRevision = resolveCronJobConfigRevision(previous);
     const nextRevision = resolveCronJobConfigRevision(next);

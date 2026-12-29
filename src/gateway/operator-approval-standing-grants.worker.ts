@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import type { Selectable } from "kysely";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronJobGrantDefinitionRevision } from "../cron/store/job-config-codec.js";
 import { importLegacyCronMemberSources } from "../cron/store/member-source-role-import.js";
 import {
   loadedCronStoreFromRows,
+  migrateStaleSkillMarkerGrantReferences,
   resolveCronJobGrantDefinitionGenerationFloor,
+  resolveStaleSkillMarkerRevisionPlan,
 } from "../cron/store/row-codec.js";
 import { readCronRunReceiptCurrentFactsInDatabase } from "../cron/store/run-receipt-read.js";
 import type { CronStoredJob } from "../cron/types.js";
@@ -186,6 +189,27 @@ export function mintCronStandingGrantLocked(
     return;
   }
   const grantDefinitionRevision = resolveCronJobGrantDefinitionRevision(job);
+  const staleMarkerPlan = (() => {
+    const jobJson = safeParseJsonRecord(jobRow.job_json);
+    return jobJson ? resolveStaleSkillMarkerRevisionPlan(jobRow, jobJson, job) : null;
+  })();
+  if (staleMarkerPlan && params.jobConfigRevision === staleMarkerPlan.newConfigRevision) {
+    migrateStaleSkillMarkerGrantReferences(database.db, {
+      storeKey: jobRow.store_key,
+      jobId: jobRow.job_id,
+      plan: staleMarkerPlan,
+    });
+    executeSqliteQuerySync(
+      database.db,
+      stateDb
+        .updateTable("cron_jobs")
+        .set({ grant_definition_revision: staleMarkerPlan.newGrantRevision })
+        .where("store_key", "=", jobRow.store_key)
+        .where("job_id", "=", jobRow.job_id)
+        .where("grant_definition_revision", "=", staleMarkerPlan.legacyGrantRevision),
+    );
+    jobRow.grant_definition_revision = staleMarkerPlan.newGrantRevision;
+  }
   let jobDefinitionGeneration = decodeDefinitionGeneration(jobRow.grant_definition_generation);
   const projectionStale =
     jobRow.grant_definition_revision !== grantDefinitionRevision ||
@@ -295,9 +319,6 @@ export function lookupCronStandingGrantInDatabase(
     if (grant.expires_at_ms !== null && grant.expires_at_ms <= nowMs) {
       return { outcome: "expired" };
     }
-    if (grant.job_config_revision !== params.jobConfigRevision) {
-      return { outcome: "job-revision-changed" };
-    }
     const jobRows = executeSqliteQuerySync(
       db,
       stateDb.selectFrom("cron_jobs").selectAll().where("job_id", "=", params.cronJobId).limit(2),
@@ -310,14 +331,31 @@ export function lookupCronStandingGrantInDatabase(
     if (!job) {
       return { outcome: "job-missing" };
     }
+    const jobRow = jobRows[0]!;
+    const staleMarkerPlan = (() => {
+      const jobJson = safeParseJsonRecord(jobRow.job_json);
+      return jobJson ? resolveStaleSkillMarkerRevisionPlan(jobRow, jobJson, job) : null;
+    })();
+    const legacyRevisionAccepted =
+      staleMarkerPlan !== null &&
+      grant.job_config_revision === staleMarkerPlan.legacyConfigRevision &&
+      ((params.jobConfigRevision === staleMarkerPlan.newConfigRevision &&
+        params.handle.configRevision === staleMarkerPlan.newConfigRevision) ||
+        (params.jobConfigRevision === staleMarkerPlan.legacyConfigRevision &&
+          params.handle.configRevision === staleMarkerPlan.legacyConfigRevision));
+    if (grant.job_config_revision !== params.jobConfigRevision && !legacyRevisionAccepted) {
+      return { outcome: "job-revision-changed" };
+    }
     if (
       job.openClawIdSuspension ||
-      resolveCronJobConfigRevision(job) !== grant.job_config_revision
+      (resolveCronJobConfigRevision(job) !== grant.job_config_revision && !legacyRevisionAccepted)
     ) {
       return { outcome: "job-revision-changed" };
     }
-    const jobRow = jobRows[0]!;
-    if (jobRow.grant_definition_revision !== resolveCronJobGrantDefinitionRevision(job)) {
+    if (
+      jobRow.grant_definition_revision !== resolveCronJobGrantDefinitionRevision(job) &&
+      !legacyRevisionAccepted
+    ) {
       return { outcome: "job-revision-changed" };
     }
     if (jobRow.grant_definition_updated_at !== jobRow.updated_at) {

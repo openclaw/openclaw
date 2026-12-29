@@ -12,14 +12,21 @@ import {
 } from "../../state/json-predicate-fields.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import type { CronFailureNotificationDelivery, CronJob } from "../types.js";
-import { rowToCronJob } from "./row-codec.js";
+import { resolveStaleSkillMarkerLegacyConfigRevision, rowToCronJob } from "./row-codec.js";
 import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
 import type { CronRunDeliveryReceipt, CronRunReceiptHandle } from "./run-receipt.types.js";
 import { getCronStoreKysely } from "./schema.js";
 
-function matchesCronDeliveryRevision(job: CronJob, receipt: CronRunDeliveryReceipt): boolean {
+function matchesCronDeliveryRevision(
+  job: CronJob,
+  receipt: CronRunDeliveryReceipt,
+  legacyConfigRevision?: string | null,
+): boolean {
   const matches = (candidate: CronJob) =>
     resolveCronJobConfigRevision(candidate) === receipt.configRevision ||
+    (legacyConfigRevision !== null &&
+      legacyConfigRevision !== undefined &&
+      receipt.configRevision === legacyConfigRevision) ||
     ((candidate.schedule.kind === "at" || candidate.trigger?.once === true) &&
       !candidate.enabled &&
       candidate.state.oneShotEnded === true &&
@@ -52,7 +59,19 @@ export function resolveCompletedCronDeliveryInDatabase(
   if (!proof?.configRevision || (proof.directDelivery && capturedDelivered)) {
     return undefined;
   }
-  const delivered = matchesCronDeliveryRevision(job, proof);
+  const row = executeSqliteQueryTakeFirstSync(
+    database,
+    getCronStoreKysely(database)
+      .selectFrom("cron_jobs")
+      .select(["job_json"])
+      .where("store_key", "=", receipt.storeKey)
+      .where("job_id", "=", receipt.jobId),
+  );
+  const definition = row ? safeParseJsonRecord(row.job_json) : null;
+  const legacyConfigRevision = definition
+    ? resolveStaleSkillMarkerLegacyConfigRevision(definition, job)
+    : null;
+  const delivered = matchesCronDeliveryRevision(job, proof, legacyConfigRevision);
   return { delivered, status: delivered ? "delivered" : "unknown" };
 }
 
@@ -91,7 +110,14 @@ export function settleCronDeliveryInDatabase(
   }
   const definition = safeParseJsonRecord(row.job_json);
   const job = definition && rowToCronJob(row, definition);
-  if (!job || !matchesCronDeliveryRevision(job, receipt)) {
+  if (
+    !job ||
+    !matchesCronDeliveryRevision(
+      job,
+      receipt,
+      resolveStaleSkillMarkerLegacyConfigRevision(definition, job),
+    )
+  ) {
     return undefined;
   }
   job.state.lastDelivered = true;
