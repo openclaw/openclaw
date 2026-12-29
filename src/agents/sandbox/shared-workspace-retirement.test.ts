@@ -219,6 +219,99 @@ it("keeps an implicit shared container user from changing and admits operator re
   await expect(prepare()).resolves.toBeDefined();
 });
 
+it("holds shared and private workspaces when a configured root is inside the shared workspace", async () => {
+  listed = false;
+  config.agents!.defaults!.sandbox!.scope = "shared";
+  const shared = path.join(root, "shared-a4d26868");
+  await expect(prepare()).resolves.toMatchObject({ workspaceDir: shared });
+  const nested = path.join(shared, "nested-private");
+  const separate = path.join(state.root, "separate");
+  config.agents!.entries = {
+    main: {},
+    private: { sandbox: { scope: "session", workspaceRoot: nested } },
+    other: { sandbox: { scope: "session", workspaceRoot: separate } },
+  };
+  setRuntimeConfigSnapshot(config);
+  await expectSandboxWorkspaceRecovery(prepare(), /overlaps a sandbox workspace root/u);
+  await expectSandboxWorkspaceRecovery(
+    prepare("agent:private:private"),
+    /reserved shared workspace directory/u,
+  );
+  await expect(prepare("agent:other:private")).resolves.toBeDefined();
+  await expect(fs.stat(nested)).rejects.toMatchObject({ code: "ENOENT" });
+  await fs.mkdir(nested);
+  const marker = "private-marker";
+  await fs.writeFile(path.join(nested, marker), "private");
+  const alias = path.join(state.root, "private-alias");
+  await fs.symlink(nested, alias, "dir");
+  config.agents!.entries!.private!.sandbox!.workspaceRoot = alias;
+  setRuntimeConfigSnapshot(config);
+  await expectSandboxWorkspaceRecovery(prepare(), /overlaps a sandbox workspace root/u);
+  await expectSandboxWorkspaceRecovery(
+    prepare("agent:private:private"),
+    /reserved shared workspace directory/u,
+  );
+  const recovered = path.join(state.root, "private-recovered");
+  await fs.rename(nested, recovered);
+  config.agents!.entries!.private!.sandbox!.workspaceRoot = recovered;
+  setRuntimeConfigSnapshot(config);
+  await expect(prepare()).resolves.toMatchObject({ workspaceDir: shared });
+  await expect(prepare("agent:private:private")).resolves.toBeDefined();
+  await expect(fs.readFile(path.join(recovered, marker), "utf8")).resolves.toBe("private");
+});
+
+it("reserves former shared names in configured and resolved sandbox roots", async () => {
+  listed = false;
+  const shared = path.join(root, "shared-a4d26868");
+  const nested = path.join(shared, "nested-private");
+  const outside = path.join(state.root, "outside");
+  const alias = path.join(state.root, "alias");
+  await fs.mkdir(nested, { recursive: true });
+  await fs.mkdir(outside);
+  await fs.symlink(nested, alias, "dir");
+  await fs.symlink(outside, path.join(shared, "outside"), "dir");
+  const marker = path.join(nested, "private-marker");
+  await fs.writeFile(marker, "private");
+  const sandbox = config.agents!.defaults!.sandbox!;
+  for (const workspaceRoot of [
+    alias,
+    path.join(shared, "outside"),
+    path.join(root, "SHARED-A4D26868"),
+    path.join(root, "\u017Fhared-a4d26868"),
+  ]) {
+    sandbox.workspaceRoot = workspaceRoot;
+    await expectSandboxWorkspaceRecovery(prepare(), /reserved shared workspace directory/u);
+  }
+  await expect(fs.readFile(marker, "utf8")).resolves.toBe("private");
+  sandbox.workspaceRoot = outside;
+  await expect(prepare()).resolves.toBeDefined();
+  await fs.mkdir(path.join(outside, "shared-case-probe"));
+  const sharedCaseAlias = await fs.access(path.join(outside, "\u017Fhared-case-probe")).then(
+    () => true,
+    () => false,
+  );
+  sandbox.scope = "shared";
+  config.agents!.entries = {
+    main: {},
+    private: {
+      sandbox: {
+        scope: "session",
+        workspaceRoot: path.join(outside, "\u017Fhared-a4d26868", "nested"),
+      },
+    },
+  };
+  setRuntimeConfigSnapshot(config);
+  if (sharedCaseAlias) {
+    await expectSandboxWorkspaceRecovery(prepare(), /overlaps a sandbox workspace root/u);
+  } else {
+    await expect(prepare()).resolves.toBeDefined();
+  }
+  await expectSandboxWorkspaceRecovery(
+    prepare("agent:private:private"),
+    /reserved shared workspace directory/u,
+  );
+});
+
 it("keeps a shared directory creation failure out of verbose group replies", async () => {
   listed = false;
   config.agents!.defaults!.sandbox!.scope = "shared";
@@ -529,10 +622,18 @@ it("keeps a replacement container and its registration during named recovery", a
   expect(await readRegistryEntry(name)).toMatchObject({ containerName: name, configHash: hash });
 });
 
-it.each(["browser", "container"] as const)(
-  "requires explicit original Docker confirmation to recover an unpinned %s",
-  async (kind) => {
-    const entry = { ...legacy(), backendTarget: undefined };
+it.each([
+  ["browser", "previous"],
+  ["container", "previous"],
+  ["browser", "current"],
+  ["container", "current"],
+] as const)(
+  "requires explicit original Docker confirmation to recover an unpinned %s (%s)",
+  async (kind, generation) => {
+    if (generation === "current") {
+      hash = `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current`;
+    }
+    const entry = { ...legacy(), configHash: hash, backendTarget: undefined };
     if (kind === "browser") {
       await updateBrowserRegistry({ ...entry, cdpPort: 0 });
     } else {
@@ -555,9 +656,13 @@ it.each(["browser", "container"] as const)(
       }
       return original(engine, args, options);
     });
-    await expectSandboxWorkspaceRecovery(prepare(), /--original-docker-daemon <id>/u);
-    expect({ running, restart }).toEqual({ running: true, restart: "always" });
-    await expect(remove(name)).rejects.toThrow(/--original-docker-daemon <id>/u);
+    if (generation === "previous") {
+      await expectSandboxWorkspaceRecovery(prepare(), /--original-docker-daemon <id>/u);
+      expect({ running, restart }).toEqual({ running: true, restart: "always" });
+      await expect(remove(name)).rejects.toThrow(/--original-docker-daemon <id>/u);
+    } else {
+      await expect(prepare()).resolves.toBeDefined();
+    }
     await expect(remove(name, undefined, {})).rejects.toThrow(/--original-docker-daemon <id>/u);
     await expect(remove(name, undefined, { originalDockerDaemon: "different" })).rejects.toThrow(
       /does not match --original-docker-daemon/u,

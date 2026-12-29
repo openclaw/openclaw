@@ -179,12 +179,7 @@ export async function captureSandboxRecoveryGeneration(
   originalDockerDaemon?: string,
 ) {
   const recorded = recordedEngine(runtime);
-  if (
-    !recorded &&
-    runtime.entry.sessionKey === "shared" &&
-    !runtime.entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX) &&
-    !originalDockerDaemon
-  ) {
+  if (!recorded && runtime.entry.sessionKey === "shared" && !originalDockerDaemon) {
     throw recovery(
       runtime,
       new Error("Confirm the original daemon's ID from docker info --format '{{.ID}}'."),

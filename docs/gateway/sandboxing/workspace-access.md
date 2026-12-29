@@ -22,6 +22,11 @@ change the shared workspace.
 With `scope: "shared"` and `workspaceAccess: "none"` or `"ro"`, the workspace lives in
 `shared-a4d26868` under `sandbox.workspaceRoot`. Private agent and session workspaces have
 their own directories alongside it.
+Use separate sandbox roots outside any `shared-a4d26868` directory, including directories
+from earlier configurations. The name is reserved regardless of case. OpenClaw checks
+configured paths and symbolic links. If a
+configured sandbox root is inside the shared workspace, move any private files to a separate
+root before updating the configuration and using either workspace.
 
 ### Recover a previous shared workspace
 
@@ -67,7 +72,9 @@ even when the Docker connection is unchanged. This includes shared browsers from
 shared Docker sandboxes created through TCP or SSH. Stop the Gateway, select the original Docker
 connection, and verify the daemon's ID with `docker info --format '{{.ID}}'`. Run
 `openclaw sandbox recreate --runtime <name> --original-docker-daemon <id>`, adding `--browser`
-for a browser. Save any needed files from the runtime before recreating it.
+for a browser. The named command also requires the daemon ID for current shared browsers and
+Docker sandboxes without a recorded daemon. Save any needed files from the runtime before
+recreating it.
 
 If several Gateways share an engine, give each one distinct Docker and browser container prefixes
 and nonoverlapping workspace roots. Before changing engines or prefixes, retire any unregistered
