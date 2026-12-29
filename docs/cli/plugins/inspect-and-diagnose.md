@@ -53,15 +53,15 @@ to missing plugins. It does not check the running Gateway: use [`openclaw health
 
 ### Doctor priorities and repair steps
 
-| Problem                                    | What to do                                                                                                                                                                |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A plugin fails to load                     | Run `openclaw plugins inspect <id> --runtime` and fix the path, ownership, dependency, or install it names. Keep the plugin's config.                                     |
-| `sdk-incompatible`, or an SDK import error | The plugin does not match this OpenClaw version. Run `openclaw plugins update <id>`. If the error names a nested SDK and an update does not help, contact the author.     |
-| `present but blocked`                      | A path-safety check blocked the plugin. Fix the ownership or world-writable permissions named in the diagnostic. Do not remove `plugins.entries.<id>` or `plugins.allow`. |
-| Unfinished data migration                  | Stop the Gateway, run `openclaw doctor --fix`, and start the Gateway again.                                                                                               |
-| Missing `register` or `activate` export    | Rerun with `OPENCLAW_PLUGIN_LOAD_DEBUG=1` to see what the module exports.                                                                                                 |
-| Legacy compatibility notice                | Not urgent. Update or replace the plugin.                                                                                                                                 |
-| Version mismatch                           | Run the update command that Doctor prints before you restart the Gateway. If it prints none, no compatible release exists yet: keep the current version.                  |
+| Problem                                    | What to do                                                                                                                                                                                                                                                            |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A plugin fails to load                     | Run `openclaw plugins inspect <id> --runtime` and fix the path, ownership, dependency, or install it names. Keep the plugin's config.                                                                                                                                 |
+| `sdk-incompatible`, or an SDK import error | The plugin does not match this OpenClaw version. Stop the Gateway, run `openclaw plugins update <id>`, then start it again (see [Update](/cli/plugins/uninstall-and-update#update)). If the error names a nested SDK and an update does not help, contact the author. |
+| `present but blocked`                      | A path-safety check blocked the plugin. Fix the ownership or world-writable permissions named in the diagnostic. Do not remove `plugins.entries.<id>` or `plugins.allow`.                                                                                             |
+| Unfinished data migration                  | Stop the Gateway, run `openclaw doctor --fix`, and start the Gateway again.                                                                                                                                                                                           |
+| Missing `register` or `activate` export    | Rerun with `OPENCLAW_PLUGIN_LOAD_DEBUG=1` to see what the module exports.                                                                                                                                                                                             |
+| Legacy compatibility notice                | Not urgent. Update or replace the plugin.                                                                                                                                                                                                                             |
+| Version mismatch                           | Run the update command that Doctor prints before you restart the Gateway. If it prints none, no compatible release exists yet: keep the current version.                                                                                                              |
 
 ## Registry
 

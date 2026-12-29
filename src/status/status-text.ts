@@ -53,6 +53,7 @@ import { resolveSelectedAndActiveModel } from "../auto-reply/model-runtime.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import { resolveFreshSessionTotalTokens } from "../config/sessions.js";
+import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionLifecycleTimestampsAsync } from "../config/sessions/lifecycle-read.js";
 import { hasSessionAutoModelFallbackProvenance } from "../config/sessions/model-override-provenance.js";
@@ -78,6 +79,10 @@ import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveNormalizedAccountEntry } from "../routing/account-lookup.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
+import {
+  readSessionInputProfileId,
+  type SessionParticipantInputContext,
+} from "../sessions/session-participant-input.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
 import { prepareTtsPreferences } from "../tts/tts-preferences.js";
 import {
@@ -90,12 +95,15 @@ import { estimateAggregateUsageCostAsync, formatUsd } from "../utils/usage-forma
 import {
   buildCodexSyntheticUsageAuth,
   resolveUsageCredentialType,
-  shouldUseCodexSyntheticUsageForRuntime,
 } from "./codex-synthetic-usage.js";
 import { resolveActiveFallbackState } from "./fallback-notice-state.js";
 import { readSessionFallbackModelAsync } from "./session-fallback-model.js";
 import type { StatusMessageParts } from "./status-message.js";
-import { createStatusModelResolver } from "./status-model-auth.js";
+import {
+  createStatusModelResolver,
+  resolveCodexStatusUsage,
+  withStatusUsageAccount,
+} from "./status-model-auth.js";
 import { formatCompactPluginHealthLine } from "./status-plugin-health.js";
 import type { BuildStatusTextParams } from "./status-text.types.js";
 
@@ -109,6 +117,7 @@ function buildStatusUptimeValue(): string {
 const USAGE_OAUTH_ONLY_PROVIDERS = new Set([
   "anthropic",
   "github-copilot",
+  "google",
   "google-gemini-cli",
   "openai",
 ]);
@@ -253,7 +262,7 @@ export async function buildStatusText(params: BuildStatusTextParams): Promise<st
 }
 
 export async function buildStatusReplyParts(
-  params: BuildStatusTextParams,
+  params: BuildStatusTextParams & { ctx?: SessionParticipantInputContext },
 ): Promise<StatusMessageParts> {
   const {
     cfg,
@@ -408,7 +417,6 @@ export async function buildStatusReplyParts(
       isOpenAIResponsesApi(lastCacheKeyFact.modelApi))
       ? "not sent"
       : undefined;
-  let selectedModelAuth = selectedResolution.authLabel;
   const activeResolution = modelRefs.activeDiffers
     ? await resolveModel({
         provider: activeStatusProvider,
@@ -434,33 +442,29 @@ export async function buildStatusReplyParts(
     config: cfg,
     state: sessionEntry,
   });
-  if (
-    shouldPreferActiveRuntimeAliasAuthLabel({
-      runtimeAliasModelEquivalent,
-      selectedAuthLabel: selectedModelAuth,
-      activeAuthLabel: activeModelAuth,
-    })
-  ) {
-    selectedModelAuth = activeModelAuth;
-  }
+  const useActiveAuth =
+    !selectedResolution.unavailableReason &&
+    runtimeAliasModelEquivalent &&
+    (!selectedResolution.authLabel ||
+      shouldPreferActiveRuntimeAliasAuthLabel({
+        runtimeAliasModelEquivalent,
+        selectedAuthLabel: selectedResolution.authLabel,
+        activeAuthLabel: activeModelAuth,
+      }));
+  const displayedAuth = useActiveAuth ? activeResolution : selectedResolution;
+  const selectedModelAuth = useActiveAuth ? activeModelAuth : selectedResolution.authLabel;
   const activeRuntimeIsAuthoritative =
     !modelRefs.activeDiffers ||
     fallbackState.active ||
     hasSessionAutoModelFallbackProvenance(sessionEntry) ||
     runtimeAliasModelEquivalent;
-  const usageAuthLabel = activeRuntimeIsAuthoritative ? activeModelAuth : selectedModelAuth;
-  const usageStatusProvider = activeRuntimeIsAuthoritative
-    ? activeStatusProvider
-    : selectedStatusProvider;
-  const usageProvider = activeRuntimeIsAuthoritative ? activeProvider : selectedLookupProvider;
-  const selectedUsageCredentialType = resolveUsageCredentialType(usageAuthLabel);
+  const usageStatusProvider = useActiveAuth ? activeStatusProvider : selectedStatusProvider;
+  const usageProvider = useActiveAuth ? activeProvider : selectedLookupProvider;
+  const selectedUsageCredentialType = resolveUsageCredentialType(selectedModelAuth);
   const useCodexSyntheticUsage =
     selectedUsageCredentialType !== "api_key" &&
-    shouldUseCodexSyntheticUsageForRuntime({
-      provider: usageStatusProvider,
-      effectiveHarness,
-      sessionHarnessId: sessionEntry?.agentHarnessId,
-    });
+    resolveCodexStatusUsage({ cfg, sessionEntry }, usageStatusProvider, effectiveHarness) !==
+      undefined;
   const resolveCodexSyntheticUsageAuthProfileId = async (): Promise<string | undefined> => {
     const normalizedProfileId = sessionEntry?.authProfileOverride?.trim();
     if (!normalizedProfileId) {
@@ -484,19 +488,23 @@ export async function buildStatusReplyParts(
       return undefined;
     }
   };
-  const codexUsageAuthProfileId = useCodexSyntheticUsage
-    ? await resolveCodexSyntheticUsageAuthProfileId()
-    : undefined;
   const usageCredentialType = useCodexSyntheticUsage ? "token" : selectedUsageCredentialType;
   const currentUsageProvider =
     resolveUsageProviderId(usageStatusProvider, { credentialType: usageCredentialType }) ??
     resolveUsageProviderId(usageProvider, { credentialType: usageCredentialType });
-  const normalizedUsageAuth = normalizeOptionalLowercaseString(usageAuthLabel);
-  const { requiredAuthProfileId } = activeRuntimeIsAuthoritative
-    ? activeResolution
-    : selectedResolution;
+  const normalizedUsageAuth = normalizeOptionalLowercaseString(selectedModelAuth);
+  const requiredAuthProfileId = displayedAuth.nativeCodexHome
+    ? undefined
+    : (displayedAuth.authProfileId ??
+      (useCodexSyntheticUsage ? await resolveCodexSyntheticUsageAuthProfileId() : undefined));
+  const unresolvedPin =
+    !displayedAuth.nativeCodexHome &&
+    !requiredAuthProfileId &&
+    resolveCollapsedSessionAuthPinSource(sessionEntry) === "user";
   const providerUsageLine: Promise<string | null> =
     currentUsageProvider &&
+    !unresolvedPin &&
+    !displayedAuth.unavailableReason &&
     (usageStatusProvider !== "claude-cli" || requiredAuthProfileId) &&
     (!USAGE_OAUTH_ONLY_PROVIDERS.has(currentUsageProvider) ||
       requiredAuthProfileId === CLAUDE_CLI_PROFILE_ID ||
@@ -505,26 +513,38 @@ export async function buildStatusReplyParts(
       normalizedUsageAuth?.startsWith("oauth") ||
       normalizedUsageAuth?.startsWith("token"))
       ? (async () => {
+          const unavailable =
+            requiredAuthProfileId && USAGE_OAUTH_ONLY_PROVIDERS.has(currentUsageProvider)
+              ? "📊 Usage: quota unavailable for the selected account"
+              : null;
           try {
             const usageSummaryTimeoutMs = useCodexSyntheticUsage ? 8000 : 3500;
-            const usageSummary = await loadProviderUsageSummary({
-              timeoutMs: usageSummaryTimeoutMs,
-              providers: [currentUsageProvider],
+            const usageSummary = await withStatusUsageAccount(
               requiredAuthProfileId,
-              agentDir: statusAgentDir,
-              workspaceDir: statusWorkspaceDir,
-              config: cfg,
-              auth: useCodexSyntheticUsage
-                ? [buildCodexSyntheticUsageAuth({ authProfileId: codexUsageAuthProfileId })]
+              !isGroup && params.modelSelectionContext === "chat" && params.ctx
+                ? readSessionInputProfileId(params.ctx)
                 : undefined,
-            });
-            const usageEntry = usageSummary.providers[0];
-            const summaryLine =
-              (usageEntry && formatUsageWindowSummary(usageEntry)) ??
-              (requiredAuthProfileId ? "quota unavailable for the selected account" : null);
-            return summaryLine ? `📊 Usage: ${summaryLine}` : null;
+              (authStore) =>
+                loadProviderUsageSummary({
+                  authStore,
+                  timeoutMs: usageSummaryTimeoutMs,
+                  providers: [currentUsageProvider],
+                  requiredAuthProfileId,
+                  allowProviderScopedUsage: true,
+                  agentDir: statusAgentDir,
+                  workspaceDir: statusWorkspaceDir,
+                  config: cfg,
+                  auth: useCodexSyntheticUsage
+                    ? [buildCodexSyntheticUsageAuth({ authProfileId: requiredAuthProfileId })]
+                    : undefined,
+                }),
+            );
+            const usageEntry = usageSummary?.providers[0];
+            const summaryLine = usageEntry && formatUsageWindowSummary(usageEntry);
+            const label = usageEntry?.usageSource === "provider" ? "Provider usage" : "Usage";
+            return summaryLine ? `📊 ${label}: ${summaryLine}` : unavailable;
           } catch {
-            return null;
+            return unavailable;
           }
         })()
       : Promise.resolve(null);
@@ -903,6 +923,7 @@ export async function buildStatusReplyParts(
     groupActivation,
     resolvedThink: effectiveThinkLevel,
     requestedThink: requestedThinkLevel,
+    requestedProfileDefault: profileThinkingSelection?.requestedProfileDefault,
     resolvedFast: effectiveFastMode,
     resolvedHarness: effectiveHarness,
     resolvedVerbose: resolvedVerboseLevel,
@@ -910,7 +931,7 @@ export async function buildStatusReplyParts(
     resolvedElevated: resolvedElevatedLevel,
     modelAuth: selectedModelAuth,
     selectedEndpoint: selectedResolution.endpoint,
-    selectedUnavailableReason: selectedResolution.unavailableReason,
+    selectedUnavailableReason: displayedAuth.unavailableReason,
     selectedCacheKey,
     activeModelAuth,
     uptimeValue: buildStatusUptimeValue(),

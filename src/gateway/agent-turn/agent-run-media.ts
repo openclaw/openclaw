@@ -105,13 +105,14 @@ export function dispatchAgentRunWithMedia(
 export function resolveAgentRunMediaRequesterContext(
   options: Pick<
     AgentCommandGatewayIngressOpts,
-    "runContext" | "messageChannel" | "groupChannel" | "groupSpace"
+    "runContext" | "messageChannel" | "groupChannel" | "groupSpace" | "operatorAuthority"
   >,
   caller?: WebchatReplyMediaRequesterContext,
 ): WebchatReplyMediaRequesterContext {
   const runContext = options.runContext;
   return {
     ...caller,
+    participationCeiling: options.operatorAuthority?.participationCeiling,
     SenderId: runContext?.senderId ?? caller?.SenderId,
     SenderName: runContext?.senderName ?? caller?.SenderName,
     SenderUsername: runContext?.senderUsername ?? caller?.SenderUsername,

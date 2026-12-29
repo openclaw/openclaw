@@ -87,6 +87,25 @@ function draw(messages: unknown[], overrides: Partial<Parameters<typeof renderCh
   });
 }
 
+it("inserts tool activity without detaching the working indicator", async () => {
+  const intro = nativeMessage("assistant", "Checking files.", 2, { id: "intro", runId });
+  draw([user, intro]);
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-working-indicator")).not.toBeNull(),
+  );
+  const indicator = container.querySelector(".chat-working-indicator")!;
+  const observer = new MutationObserver(() => {});
+  observer.observe(indicator.parentElement!, { childList: true });
+  draw([user, intro, tool("next", "Inspect file", "running", runId, 3)]);
+  const changes = observer.takeRecords();
+  observer.disconnect();
+  expect(indicator.previousElementSibling?.classList.contains("chat-activity-group")).toBe(true);
+  expect(container.querySelector(".chat-working-indicator")).toBe(indicator);
+  for (const change of changes) {
+    expect(change.removedNodes).not.toContain(indicator);
+  }
+});
+
 it("limits live copy to the newest activity group in the active run, not history or another run", async () => {
   transcript = createTestTranscript("activity-headline-history");
   saveChatSessionScrollPosition("activity-headline-history", "main", {

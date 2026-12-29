@@ -500,9 +500,9 @@ export function captureOwnedTranscriptWriteAssertion(
   );
 }
 
-export function captureOwnedTranscriptSenderAssertion(sessionKey: string) {
+export function captureOwnedTranscriptSenderAssertion(receiverSessionKey: string) {
   const target = ownedTranscriptWriteContext.getStore()?.sessionTarget;
-  return target?.sessionKey === sessionKey
+  return target && target.sessionKey !== receiverSessionKey
     ? captureOwnedTranscriptWriteAssertion(target)
     : undefined;
 }

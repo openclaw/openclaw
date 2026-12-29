@@ -474,6 +474,9 @@ export function loadUiPreferences(
       ...(parsed.chatModelChangeConfirm === false ? { chatModelChangeConfirm: false } : {}),
       dismissedReadOnlyConfigNotice: normalizeOptionalString(parsed.dismissedReadOnlyConfigNotice),
       ...(parsed.openLinksInControlUiBrowser === true ? { openLinksInControlUiBrowser: true } : {}),
+      ...(typeof parsed.openGitHubLinksExternally === "boolean"
+        ? { openGitHubLinksExternally: parsed.openGitHubLinksExternally }
+        : {}),
       ...(parsed.openLinksExternally === true ? { openLinksExternally: true } : {}),
     };
     return settings;
@@ -636,6 +639,7 @@ export function saveSettings(
     chatModelChangeConfirm: next.chatModelChangeConfirm === false ? false : undefined,
     dismissedReadOnlyConfigNotice: normalizeOptionalString(next.dismissedReadOnlyConfigNotice),
     openLinksInControlUiBrowser: next.openLinksInControlUiBrowser === true ? true : undefined,
+    openGitHubLinksExternally: next.openGitHubLinksExternally,
     openLinksExternally: next.openLinksExternally === true ? true : undefined,
   };
   saveBackgroundPreference(next.gatewayUrl, next.background);

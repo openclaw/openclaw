@@ -25,9 +25,11 @@ export type AdmittedRunOperatorAuthority = Readonly<{
   canonicalIdentity: Readonly<{ profileId: string }> | null;
   clientId?: import("../../packages/gateway-protocol/src/client-info.js").GatewayClientId;
   openclawIdPrincipal?: import("../gateway/openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;
+  openclawIdDeviceId?: string;
   device?: Readonly<{ deviceId: string; key: string }>;
   deviceScopeCeiling?: readonly string[];
   authPolicy?: GatewayAuthPolicyFacts;
+  roleOnly?: true;
   sharedGeneration?: string;
   ingress?: Readonly<
     RemoteIngressPrincipalIdentity & {

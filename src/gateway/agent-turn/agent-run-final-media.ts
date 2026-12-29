@@ -46,14 +46,18 @@ import {
 export type AgentRunFinalMediaDelivery = "complete" | "partial";
 
 export async function finalizeAgentRunMedia(
-  params: Parameters<typeof createAssistantCommentaryMediaCustody>[0] & {
-    options: AgentCommandGatewayIngressOpts;
+  params: Omit<
+    Parameters<typeof createAssistantCommentaryMediaCustody>[0],
+    "logGateway" | "prepareAssistantTranscriptMessage"
+  > & {
+    logGateway: Parameters<typeof prepareWebchatReplyMediaForDisplay>[0]["logGateway"];
+    options: Parameters<typeof selectSourceDeliverablePayloads>[1];
   },
   reply: NonNullable<
     Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0]
   >,
   candidates: OutboundPayloadPlan[],
-  reportDelivery: (delivery: AgentRunFinalMediaDelivery) => void,
+  reportDelivery?: (delivery: AgentRunFinalMediaDelivery) => void,
 ): Promise<void> {
   const { options, session } = params;
   const visible = new Set(
@@ -200,7 +204,7 @@ export async function finalizeAgentRunMedia(
       const uncommitted = plan.filter((_, index) => !committedSourceContent[index]);
       if (!uncommitted.some(({ parts }) => parts.mediaUrls.length > 0)) {
         if (committedMedia) {
-          reportDelivery("complete");
+          reportDelivery?.("complete");
         }
         return;
       }
@@ -213,6 +217,7 @@ export async function finalizeAgentRunMedia(
         storePath: scope.storePath,
         inputs: uncommitted.map((entry) => ({ kind: "prepared", plan: entry })),
         abortSignal: params.abortSignal,
+        logGateway: params.logGateway,
         includeSensitiveMedia: false,
         includeSensitiveDisplay: false,
       });
@@ -220,6 +225,9 @@ export async function finalizeAgentRunMedia(
         throw new Error("WebChat final media could not be prepared");
       }
       const reportCurrentInputDelivery = (withheld?: ReadonlySet<AssistantDisplayContentBlock>) => {
+        if (!reportDelivery) {
+          return;
+        }
         const currentInputMedia = uncommitted.flatMap((entry, index) => {
           if (!answersCurrentInput(entry) || entry.parts.mediaUrls.length === 0) {
             return [];

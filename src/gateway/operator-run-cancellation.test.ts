@@ -268,7 +268,7 @@ describe("operator access cancellation", () => {
             "admitted continuation's recorded source",
           );
           expect(saved.kind).toBe("gateway");
-          expect(source.entry.adapter.initiatingPersonalOperator).toBeUndefined();
+          expect(source.entry.adapter.initiatingPersonalOperator).toBe(retained.authority);
           expect(captureSessionRestartOperatorSource(operation)).toEqual(saved);
         } finally {
           releaseClaim();

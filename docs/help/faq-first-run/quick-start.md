@@ -34,7 +34,7 @@ where to run the Gateway see
     From source (contributors/dev):
 
     ```bash
-    git clone https://github.com/openclaw/openclaw.git
+    git clone --single-branch --filter=blob:none https://github.com/openclaw/openclaw.git
     cd openclaw
     pnpm install
     pnpm build
@@ -86,8 +86,9 @@ where to run the Gateway see
     **Localhost (same machine):**
 
     - Open `http://127.0.0.1:18789/`.
-    - If it asks for a token or password, paste the value of `gateway.auth.token` (or `OPENCLAW_GATEWAY_TOKEN`) or `gateway.auth.password` (or `OPENCLAW_GATEWAY_PASSWORD`).
-    - No token yet? Run `openclaw doctor --generate-gateway-token`.
+    - If the dashboard asks for a token, run `openclaw gateway auth-token --show` in an interactive terminal on the Gateway host and paste the output into **Gateway secret**. The token comes from `gateway.auth.token` or `OPENCLAW_GATEWAY_TOKEN`; `openclaw config get gateway.auth.token` always hides the token.
+    - If the dashboard asks for a password, paste the value of `gateway.auth.password` (or `OPENCLAW_GATEWAY_PASSWORD`) into **Gateway secret**.
+    - If the dashboard asks for a token and none is configured yet, run `openclaw doctor --generate-gateway-token`, restart the Gateway, then run `openclaw gateway auth-token --show`. See [Dashboard](/web/dashboard) for the full recovery steps.
     - If PowerShell says running scripts is disabled, use [npm's `openclaw.cmd`](/platforms/windows#powershell-execution-policy).
 
     **Not on localhost:**
@@ -404,10 +405,10 @@ where to run the Gateway see
 
   <Accordion title="Can I use Claude Max subscription without an API key?">
     Yes. OpenClaw can use the Claude Code login on the Gateway host. It works with Pro, Max,
-    Team, and Enterprise plans, and usage counts toward your plan's limits.
+    Team, and Enterprise plans.
 
-    Anthropic has changed how it bills this use, so check [Anthropic](/providers/anthropic)
-    first. For production or multi-user use, an Anthropic API key is the safer choice.
+    [Claude CLI usage may cost extra](/providers/anthropic#billing-and-claude-p).
+    For production or multi-user use, an Anthropic API key is the safer choice.
 
   </Accordion>
 

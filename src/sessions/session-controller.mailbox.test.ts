@@ -1,13 +1,19 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
-import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../agents/run-termination.js";
 import {
   createQueueTestRun,
   rejectQueuePreparation,
 } from "../auto-reply/reply/queue.test-helpers.js";
 import { scheduleFollowupDrain } from "../auto-reply/reply/queue/drain.js";
 import { reserveSteerCandidate, enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
-import { admitFollowupRunLifecycle } from "../auto-reply/reply/queue/lifecycle.js";
+import {
+  admitFollowupRunLifecycle,
+  completeFollowupRunLifecycle,
+} from "../auto-reply/reply/queue/lifecycle.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { FollowupRunDeferredError, type FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
@@ -26,6 +32,7 @@ import {
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
 import {
   reserveSessionControllerSource,
+  attachSessionControllerInputOperation,
   bindSessionControllerSource,
   claimSessionControllerInput,
   releaseSessionControllerClaim,
@@ -1048,6 +1055,27 @@ describe("early source injection custody", () => {
     expect(claim.inputs).toEqual([second]);
   });
 
+  it("lets a later source go once the runtime has an earlier one it has not read", async () => {
+    const first = earlySource();
+    const second = earlySource();
+    const a = inject(first);
+    const b = inject(second);
+    a.submitted();
+    const { admitted, pending } = observeAdmission(b);
+    await new Promise(setImmediate);
+    expect(admitted).not.toHaveBeenCalled();
+    expect(await a.admit()).toBe(true);
+    a.submitted();
+    expect(await pending).toBe(true);
+    expect([first.phase, second.phase]).toEqual(["injecting", "injecting"]);
+
+    b.finish(false);
+    a.finish(false);
+    const claim = await claimSessionControllerTask(first, () => {});
+    expect(claim.inputs).toEqual([first]);
+    expect(second.phase).toBe("preparing");
+  });
+
   it("keeps uncertain cancelled native work until finish and joins source cleanup", async () => {
     const cleanup = createDeferredCore();
     const cancel = vi.fn();
@@ -1125,6 +1153,8 @@ describe("committed source withdrawal", () => {
     expect(input.withdrawalHolds).toBe(0);
     expect(hold.commit(reason)).toBe(false);
     expect(cancel).toHaveBeenCalledExactlyOnceWith(reason);
+    const bind = () => bindSessionControllerSource(input, source("late preparation"));
+    await expect(Promise.resolve().then(bind)).rejects.toBe(reason);
   });
 
   it("commits after revocation and retirement without touching a same-ID successor", async () => {
@@ -1223,6 +1253,61 @@ it("releases a settled mailbox claim and tool authority while the reply operatio
 });
 
 describe("exact source cancellation authority", () => {
+  it.for(["owner", "joining owner", "different reset", "failure", "cleanup", "stop"] as const)(
+    "only treats the adopting operation’s own reset as expected cleanup (%s)",
+    async (kind) => {
+      const input = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+      const run = source("waiting result");
+      const reason = createAgentRunDirectAbortError(kind === "stop" ? "user-stop" : "reset");
+      const expected = kind === "owner" || kind === "joining owner";
+      const separate =
+        kind === "stop"
+          ? reason
+          : kind === "different reset"
+            ? createAgentRunDirectAbortError("reset")
+            : new Error("independent failure");
+      const failure = expected || kind === "cleanup" ? reason : separate;
+      const claim = await claimSessionControllerTask(input, () => {});
+      const operation = activeOperation("reset-adoption", {
+        mailboxClaim: claim,
+        upstreamAbortSignal: claim.abortController.signal,
+      });
+      const settled = vi.fn(() => {
+        if (kind === "cleanup") {
+          throw separate;
+        }
+      });
+      run.turnAdoptionLifecycle = {
+        async onAdopted() {
+          operation.abort(reason);
+          if (kind !== "owner") {
+            completeFollowupRunLifecycle(run);
+          }
+          expect(settled).not.toHaveBeenCalled();
+          throw failure;
+        },
+        onSettled: settled,
+      };
+      bindSessionControllerSource(input, run);
+      attachSessionControllerInputOperation(run, operation);
+      try {
+        await expect(admitFollowupRunLifecycle(run)).rejects.toBe(failure);
+        expect(operation.abortSignal.reason).toBe(reason);
+      } finally {
+        operation.complete();
+        releaseSessionControllerClaim(claim);
+      }
+      const final = captureSessionControllerSourceSettlement(input);
+      if (expected) {
+        await expect(final).resolves.toBeUndefined();
+        await expect(claim.settlement.promise).resolves.toBeUndefined();
+      } else {
+        await expect(final).rejects.toBe(separate);
+        await expect(claim.settlement.promise).rejects.toMatchObject({ errors: [separate] });
+      }
+      expect(settled).toHaveBeenCalledOnce();
+    },
+  );
   it.each([
     ["restart", () => createAgentRunRestartAbortError()],
     ["timeout", () => new DOMException("execution deadline", "TimeoutError")],

@@ -12,6 +12,7 @@ import {
   isSubagentSessionKey,
 } from "../../routing/session-key.js";
 import type { ProviderReviewTerminalFact } from "../../sessions/provider-review-terminal.js";
+import { STALLED_TURN_NOTICE_TEXT } from "../../sessions/session-controller.watchdog-error.js";
 import {
   createLiveRestartResumeMarker,
   createRestartResumeMarker,
@@ -444,11 +445,12 @@ export function projectSessionLifecyclePatch(
       operatorSource: params.restartOperatorSource ?? { kind: "unavailable", reason: "no-source" },
     });
   } else if (
-    params.gatewayShutdown &&
-    patch.status === "done" &&
     eventRunId &&
-    entry.lifecycleRunId === eventRunId &&
-    entry.resumeAfterRestart?.sourceRunId === eventRunId
+    entry.resumeAfterRestart?.sourceRunId === eventRunId &&
+    ((params.gatewayShutdown && patch.status === "done" && entry.lifecycleRunId === eventRunId) ||
+      (terminal?.stopReason === "aborted" &&
+        (entry.lifecycleRunId === eventRunId ||
+          (!entry.lifecycleRunId && entry.activeWriterRunId === eventRunId))))
   ) {
     patch.resumeAfterRestart = undefined;
   }
@@ -474,7 +476,9 @@ export function projectSessionLifecyclePatch(
   if (
     (phase === "error" || phase === "end") &&
     eventRunId &&
-    (patch.status === "failed" || patch.status === "timeout")
+    (patch.status === "failed" ||
+      patch.status === "timeout" ||
+      (patch.status === "killed" && params.event.data?.errorNotice === STALLED_TURN_NOTICE_TEXT))
   ) {
     effects.failedRun = {
       runId: eventRunId,

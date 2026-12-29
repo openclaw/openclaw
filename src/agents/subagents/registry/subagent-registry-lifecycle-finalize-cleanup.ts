@@ -18,6 +18,7 @@ import {
   clearSubagentPendingDelivery,
   isSubagentDeliveryClosed,
   recordRequesterHandoff,
+  keepsUndeliveredSubagentResult,
 } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
@@ -463,8 +464,9 @@ async function finishSubagentCleanup(
     finalizeDelivery?: (draft: SubagentRunRecord) => void;
   },
 ): Promise<void> {
-  const { cleanup, cleanupGeneration, stateContext, isCurrent } = args;
-  let entry = args.entry;
+  const { cleanupGeneration, stateContext, isCurrent } = args;
+  let entry = getCurrentSubagentRunOwner(context.options.runs, args.entry) ?? args.entry;
+  const cleanup = keepsUndeliveredSubagentResult(entry) ? "keep" : args.cleanup;
   if (cleanup === "delete" && isSubagentDeliveryClosed(entry)) {
     const childSessionCleanup = createSubagentChildSessionCleanup(
       context,

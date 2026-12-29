@@ -210,6 +210,7 @@ export function createTalkClientAgentRuntime(params: {
               toolsAllow: runParams.toolsAllow,
               toolBindings: runParams.toolBindings,
               clientCaps: runParams.clientCaps,
+              gatewayUiCommandTarget: runParams.gatewayUiCommandTarget,
               approvalReviewerDeviceId: runParams.approvalReviewerDeviceId,
               bashElevated: runParams.bashElevated,
               runContext,
@@ -303,6 +304,7 @@ export function createTalkClientAgentRuntime(params: {
                     sessionLoadOptions: { agentId },
                   },
                   requesterContext: execution.resolveAgentRunMediaRequesterContext({
+                    operatorAuthority: commandOptions.operatorAuthority,
                     runContext: {
                       ...runContext,
                       senderName: runParams.senderName,

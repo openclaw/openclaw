@@ -28,6 +28,8 @@ export {
   type MlDsa87Verifier,
 } from "./v2/browser-device.js";
 export * from "./v2/software-ml-dsa.js";
+export * from "./v2/libcrux-ml-dsa.js";
+export { libcruxSha256 } from "./v2/libcrux-pin.js";
 export {
   clientRecoveryKitLines,
   clientRecoveryKitRole,

@@ -415,6 +415,8 @@ describe("executeAgentTurn: provider failures", () => {
 
   it.each([
     { source: "admission", explicit: undefined, expected: ["medium", "medium"] },
+    { source: "admission", explicit: "high", expected: ["medium", "high"] },
+    { source: "session", explicit: "high", expected: ["medium", "high"] },
     { source: "queue-reset", explicit: undefined, expected: ["medium", "medium"] },
     { source: "queue-reset", explicit: "low", expected: ["low", "low"] },
     { source: "live-switch", explicit: undefined, expected: ["high", "medium"] },
@@ -467,9 +469,13 @@ describe("executeAgentTurn: provider failures", () => {
         provider,
         model: primary,
         thinkingCatalog,
-        thinkLevel: requestedThinkLevel,
-        thinkingExplicit: explicit !== undefined,
-        thinkLevelOverride: explicit ?? (source === "queue-reset" ? "default" : undefined),
+        ...(source === "session"
+          ? {}
+          : {
+              thinkLevel: requestedThinkLevel,
+              thinkingExplicit: explicit !== undefined,
+              thinkLevelOverride: explicit ?? (source === "queue-reset" ? "default" : undefined),
+            }),
       });
       followupRun.run.preparedModelProfile = initial;
       const seen: RunEmbeddedAgentInternalParams[] = [];
@@ -496,14 +502,19 @@ describe("executeAgentTurn: provider failures", () => {
           attempts: [],
         };
       });
-      await executeTestTurn({ followupRun });
+      const session =
+        source === "session"
+          ? { sessionId: "session", updatedAt: 1, thinkingLevel: explicit }
+          : undefined;
+      await executeTestTurn({ followupRun }, { getActiveSessionEntry: () => session });
       expect(seen.map(({ thinkLevel }) => thinkLevel)).toEqual(expected);
-      if (source === "live-switch") {
-        expect(seen.map(({ thinkingExplicit }) => thinkingExplicit)).toEqual([
-          explicit !== undefined,
-          explicit !== undefined,
-        ]);
+      if (explicit !== undefined) {
+        expect(seen.map((attempt) => attempt.requestedThinkLevel)).toEqual([explicit, explicit]);
       }
+      expect(seen.map(({ thinkingExplicit }) => thinkingExplicit)).toEqual([
+        explicit !== undefined,
+        explicit !== undefined,
+      ]);
       expect(seen.map(({ model }) => model)).toEqual([primary, fallback]);
       expect(seen.map(({ preparedModelProfile }) => preparedModelProfile)).toEqual([
         initial,
@@ -1542,39 +1553,52 @@ describe("executeAgentTurn: provider failures", () => {
     }
   });
 
-  it("filters already-appended native timeout details for direct and group delivery", async () => {
-    const detail =
-      "Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.";
-    for (const shared of [false, true]) {
-      for (const enabled of [false, true]) {
-        const text = "The request timed out.\n\nError details: " + detail;
-        const payload: ReplyPayload = { text, isError: true };
-        setReplyPayloadMetadata(payload, {
-          providerFailure: { reason: "timeout", rawError: detail },
-        });
-        state.runEmbeddedAgentMock.mockResolvedValueOnce({
-          payloads: [payload],
-          meta: { durationMs: 1 },
-        });
-        const followupRun = createFollowupRun({
-          config: { messages: { providerErrorDetails: { direct: enabled, group: enabled } } },
-        });
-        const result = await executeTestTurn({
-          followupRun,
-          ...(shared
-            ? { sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]) }
-            : {}),
-        });
-        expect(result.kind).toBe("success");
-        if (result.kind !== "success") {
-          throw new Error("Expected returned native timeout payload");
+  it.each([
+    {
+      detail:
+        "Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.",
+      code: undefined,
+    },
+    {
+      detail: "Model response headers timed out after 2000ms (retry.provider.timeoutMs).",
+      code: "openclaw.provider_headers_timeout",
+    },
+  ])(
+    "filters appended timeout details for direct and group delivery: $detail",
+    async ({ detail, code }) => {
+      for (const shared of [false, true]) {
+        for (const enabled of [false, true]) {
+          const text = "The request timed out.\n\nError details: " + detail;
+          const payload: ReplyPayload = { text, isError: true };
+          setReplyPayloadMetadata(payload, {
+            providerFailure: { reason: "timeout", rawError: detail, code },
+          });
+          state.runEmbeddedAgentMock.mockResolvedValueOnce({
+            payloads: [payload],
+            meta: { durationMs: 1 },
+          });
+          const followupRun = createFollowupRun({
+            config: { messages: { providerErrorDetails: { direct: enabled, group: enabled } } },
+          });
+          const result = await executeTestTurn({
+            followupRun,
+            ...(shared
+              ? {
+                  sessionCtx: createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0]),
+                }
+              : {}),
+          });
+          expect(result.kind).toBe("success");
+          if (result.kind !== "success") {
+            throw new Error("Expected returned native timeout payload");
+          }
+          expect(result.runResult.payloads?.[0]?.text).toBe(
+            enabled ? text : "The request timed out.",
+          );
         }
-        expect(result.runResult.payloads?.[0]?.text).toBe(
-          enabled ? text : "The request timed out.",
-        );
       }
-    }
-  });
+    },
+  );
 
   it.each([
     { audience: "direct", shared: false, showDetail: true },

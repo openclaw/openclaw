@@ -160,7 +160,10 @@ Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` together before you run 
 A plaintext `ws://` Gateway is accepted on loopback, private IP addresses, `.local`, and Tailnet
 `*.ts.net` hosts. For another trusted private DNS name, set `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1` in
 the environment. Otherwise use `wss://`, an SSH tunnel, or Tailscale. `openclaw node install` saves
-this variable for the service.
+this variable for the service and keeps it on later reinstalls to the same Gateway URL. A node
+pointed at a different Gateway must set it again. To remove it, reinstall with it set to an empty
+value; in PowerShell or Command Prompt use a single space, as for `OPENCLAW_WRAPPER` below. If you
+added it to the node's `node.systemd.env` file yourself, it stays there until you remove it.
 
 ## Service (background)
 
@@ -184,7 +187,31 @@ missing or unsupported. To return to automatic selection, run
 `openclaw node install --runtime node --force`.
 
 To start the node through your own executable, set `OPENCLAW_WRAPPER` to its path. It receives
-`node run` and the connection arguments, and must pass them to OpenClaw.
+`node run` and the connection arguments, and must pass them to OpenClaw. The service
+keeps the wrapper when you reinstall it, including with
+`npx -y openclaw@latest node install --force`, and the wrapper takes precedence over `--runtime`
+and `--runtime-path`. To stop using it, reinstall with `OPENCLAW_WRAPPER` set to an empty value:
+`OPENCLAW_WRAPPER= openclaw node install --force`. In PowerShell, set
+`$env:OPENCLAW_WRAPPER = " "` first; in Command Prompt, `set "OPENCLAW_WRAPPER= "`. Remove the
+variable afterwards so a later Gateway install in the same window doesn't clear its wrapper too.
+
+If the node service reads its config from a file set with `OPENCLAW_CONFIG_PATH`, set the same path
+when you reinstall the node or change its settings. A reinstall or `openclaw connect --service` from
+a shell that uses a different config file stops without changing the service and shows the command
+to run. The check is skipped for a node that starts through a wrapper, and for a relative path when
+the unit doesn't settle its working directory; for those setups, check the path before you
+reinstall.
+
+To move the node to another config file, set the variables in the message again in this shell,
+such as `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1`. If you use [Cloudflare Access](#cloudflare-access),
+set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` before you uninstall. Run
+`openclaw node uninstall`, then `openclaw node install` with the new path or without
+`OPENCLAW_CONFIG_PATH` for the default config. If the service reads the path from an environment
+file such as `node.systemd.env` in the state directory, change it there first.
+
+If an older node service starts through a file that is missing or can't be identified, the
+reinstall stops without changing the service. Set `OPENCLAW_WRAPPER` to the wrapper or to an
+empty value, then reinstall.
 
 If installation reports a runtime check failure, check the executable and working directory named in
 the error. With `runuser`, first change to a directory that the target user can read.
@@ -223,7 +250,8 @@ version before you restart it.
 
 Packaged `node run` processes and installed services check for updates every hour and when they
 reconnect. A node updates only when it is idle, at most once every 12 hours, and keeps its pairing and
-settings. The global CLI and a Gateway on the same machine are not changed.
+settings. The global CLI and a Gateway on the same machine are not changed. To update a connected node
+now, use [**Update** in New Session](/install/updating/automatic-updates#update-a-node-now).
 
 To turn this off on the node machine:
 
