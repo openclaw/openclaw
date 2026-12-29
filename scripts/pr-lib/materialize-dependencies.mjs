@@ -19,6 +19,242 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
+export function findPublishedTooling({
+  canonical,
+  git,
+  key,
+  matches,
+  sourceLock,
+  workspaces = [],
+  direct,
+}) {
+  const automatic = sourceLock !== undefined;
+  const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  // The authenticated bootstrap cannot import the producer's YAML parser. Admit only
+  // canonical one/two-document bytes, then key discovery before reading any donor.
+  const frozen = automatic ? sourceLock.toString() : "";
+  const documents = frozen.split("\n---\n");
+  const dependencies = documents.at(-1);
+  if (
+    automatic &&
+    (!dependencies ||
+      dependencies.startsWith("---\n") ||
+      frozen.startsWith("\uFEFF") ||
+      frozen.includes("\r") ||
+      (documents.length !== 1 &&
+        !(documents.length === 2 && documents[0].startsWith("---\n") && documents[0].length > 4)))
+  ) {
+    return undefined;
+  }
+  const installedBytes = Buffer.from(dependencies);
+  const expectedKey = automatic
+    ? "shared-pr-tooling-" + hash(`${canonical}\0${dependencies}`).slice(0, 16)
+    : undefined;
+  const sourceDigest = automatic ? hash(sourceLock) : undefined;
+  const installedDigest = automatic ? hash(installedBytes) : undefined;
+  function* candidates() {
+    // A producer's rename precedes Git registration repair. Only it may inspect that
+    // direct slot; automatic reuse requires the registered roster and reciprocal links.
+    if (!automatic && (direct || key)) {
+      yield direct || key;
+    }
+    const registered = git(canonical, ["worktree", "list", "--porcelain", "-z"]);
+    if (
+      registered.status !== 0 ||
+      (automatic && (registered.error || registered.signal || registered.stderr))
+    ) {
+      if (!automatic) {
+        throw new Error("Cannot list shared tooling worktrees.");
+      }
+      return;
+    }
+    for (const field of registered.stdout.split("\0")) {
+      if (field.startsWith("worktree ")) {
+        yield field.slice(9);
+      }
+    }
+  }
+  const physical = (path, directory = true) => {
+    const stat = lstatSync(path);
+    return (
+      (directory ? stat.isDirectory() : stat.isFile()) &&
+      stat.uid === process.getuid() &&
+      (stat.mode & 0o022) === 0 &&
+      realpathSync(path) === path
+    );
+  };
+  const read = (directory, args) => {
+    const result = git(directory, args);
+    if (result.status !== 0 || (automatic && (result.error || result.signal || result.stderr))) {
+      throw new Error("Unqualified tooling Git read");
+    }
+    return result.stdout.trim();
+  };
+  for (const candidate of candidates()) {
+    const name = basename(candidate);
+    if (
+      dirname(candidate) !== dirname(canonical) ||
+      !/^shared-pr-tooling-[a-f0-9]{16}(?:-[1-9]\d*)?$/.test(name) ||
+      (automatic && name !== expectedKey && !name.startsWith(expectedKey + "-")) ||
+      (key && candidate !== key && !new RegExp(`^${basename(key)}-[1-9]\\d*$`).test(name))
+    ) {
+      continue;
+    }
+    try {
+      const marker = join(candidate, ".openclaw-shared-tooling");
+      if (!automatic) {
+        if (realpathSync(candidate) !== candidate || !statSync(marker, { throwIfNoEntry: false })) {
+          continue;
+        }
+      } else if (
+        !physical(candidate) ||
+        !physical(marker, false) ||
+        lstatSync(marker).size > 4096 ||
+        lstatSync(marker).nlink !== 1
+      ) {
+        continue;
+      }
+      if (matches && !matches(candidate)) {
+        continue;
+      }
+      if (automatic) {
+        const receipt = JSON.parse(readFileSync(marker, "utf8"));
+        const lock = join(candidate, "node_modules/.pnpm/lock.yaml");
+        const source = join(candidate, "pnpm-lock.yaml");
+        if (!physical(lock, false) || !physical(source, false)) {
+          continue;
+        }
+        if (!readFileSync(lock).equals(installedBytes)) {
+          continue;
+        }
+        const store = join(candidate, "node_modules/.pnpm");
+        if (!physical(store)) {
+          continue;
+        }
+        if (
+          receipt.version !== 1 ||
+          receipt.key !== expectedKey ||
+          receipt.sourceLock !== sourceDigest ||
+          receipt.sourceLock !== hash(readFileSync(source)) ||
+          receipt.installedLock !== installedDigest ||
+          !isDeepStrictEqual(receipt.runtime, {
+            platform: process.platform,
+            arch: process.arch,
+            modules: process.versions.modules,
+            node: process.version,
+          })
+        ) {
+          continue;
+        }
+        for (const modules of [
+          join(candidate, "node_modules"),
+          join(candidate, "packages/markdown-core/node_modules"),
+        ]) {
+          if (
+            !lstatSync(modules, { throwIfNoEntry: false }) &&
+            modules !== join(candidate, "node_modules")
+          ) {
+            continue;
+          }
+          if (!physical(modules)) {
+            throw new Error("Unqualified tooling modules");
+          }
+          const ownedAlias = (path, aliasName) => {
+            const target = realpathSync(path);
+            if (statSync(target).uid !== process.getuid()) {
+              return false;
+            }
+            if (target.startsWith(store + sep)) {
+              return true;
+            }
+            if (
+              !workspaces.includes(aliasName) ||
+              !(target === candidate || dirname(target) === join(candidate, "packages"))
+            ) {
+              return false;
+            }
+            const manifest = join(target, "package.json");
+            return (
+              physical(manifest, false) &&
+              JSON.parse(readFileSync(manifest, "utf8")).name === aliasName
+            );
+          };
+          for (const entry of readdirSync(modules)) {
+            const path = join(modules, entry);
+            if (entry.startsWith(".")) {
+              if (!realpathSync(path).startsWith(candidate + sep)) {
+                throw new Error("Escaped tooling metadata");
+              }
+            } else if (entry.startsWith("@")) {
+              if (!physical(path)) {
+                throw new Error("Unqualified tooling scope");
+              }
+              for (const child of readdirSync(path)) {
+                if (!ownedAlias(join(path, child), `${entry}/${child}`)) {
+                  throw new Error("Escaped scoped tooling alias");
+                }
+              }
+            } else if (!ownedAlias(path, entry)) {
+              throw new Error("Escaped tooling alias");
+            }
+          }
+        }
+      }
+      if (
+        read(candidate, ["rev-parse", "--is-inside-work-tree"]) !== "true" ||
+        realpathSync(read(candidate, ["rev-parse", "--show-toplevel"])) !== candidate ||
+        realpathSync(
+          read(candidate, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+        ) !== join(canonical, ".git")
+      ) {
+        continue;
+      }
+      if (automatic) {
+        const admin = read(candidate, ["rev-parse", "--absolute-git-dir"]);
+        const pointer = join(candidate, ".git");
+        const back = join(admin, "gitdir");
+        if (
+          dirname(admin) !== join(canonical, ".git/worktrees") ||
+          !physical(admin) ||
+          !physical(pointer, false) ||
+          !physical(back, false)
+        ) {
+          continue;
+        }
+        const link = readFileSync(pointer, "utf8").trim();
+        if (
+          !link.startsWith("gitdir: ") ||
+          resolve(candidate, link.slice(8)) !== admin ||
+          resolve(admin, readFileSync(back, "utf8").trim()) !== pointer
+        ) {
+          continue;
+        }
+      }
+      const sparse = git(candidate, ["config", "--bool", "--get", "core.sparseCheckout"]);
+      if ((sparse.status !== 0 && sparse.status !== 1) || sparse.stdout.trim() === "true") {
+        continue;
+      }
+      if (
+        automatic &&
+        (sparse.error ||
+          sparse.signal ||
+          sparse.stderr ||
+          (sparse.status === 0 && sparse.stdout.trim() !== "false") ||
+          read(candidate, ["ls-files", "--", ":(icase).openclaw-shared-tooling"]) ||
+          read(candidate, ["--no-lazy-fetch", "ls-tree", "-z", "HEAD"])
+            .split("\0")
+            .some((entry) => /\t\.openclaw-shared-tooling$/i.test(entry)))
+      ) {
+        continue;
+      }
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
 export function assertDependencyInstallSpace(directory) {
   const required = 8n * 1024n ** 3n;
   let available;

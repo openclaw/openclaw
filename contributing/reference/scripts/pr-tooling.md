@@ -136,6 +136,17 @@ started with after the selection moves. Never remove the installation named by
 `git worktree remove --force <path>` only after confirming no running consumer uses them, for
 example in a quiet maintenance window. Environment overrides are replaced for that launch
 only; changed lockfiles still need an independent install.
+When no tooling root is explicitly selected, a new materialized wrapper can reuse
+an existing published sibling after the canonical installation fails its version
+check. The sibling must belong to the same canonical checkout, remain registered
+and full, and match the frozen lockfile and current Node version, ABI, platform
+and architecture. New publications record the runtime observed through pnpm after
+installation; this does not attest every dependency build hook's runtime. Empty
+markers from older publications remain usable by the existing tooling consumers,
+but do not qualify for automatic wrapper reuse. A missing or incompatible sibling
+keeps the private frozen-install path. Explicit selections and inherited package
+pins are unchanged; discovery never creates or upgrades a shared installation.
+
 The wrapper still selects and verifies code against the existing trust anchor.
 Installed package versions must exactly match the anchor manifest. On mismatch,
 the current wrapper extracts the authenticated anchor commit into a private

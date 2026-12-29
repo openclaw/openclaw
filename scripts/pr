@@ -1303,7 +1303,7 @@ const handoff = process.argv[2] === "handoff";
 const standalone = process.argv[2] === "collect";
 const control = handoff || standalone;
 const { bindGitInvocation } = control ? {} : await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
-const { assertDependencyInstallSpace = checkLegacyInstallSpace, projectDependencyInputs } = control ? {} : await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
+const { assertDependencyInstallSpace = checkLegacyInstallSpace, projectDependencyInputs, findPublishedTooling } = control ? {} : await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
 const canCollectAndHold = typeof collectAndHoldDependencyCache === "function";
 const deferred = process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION === "1";
 const alreadyCollected = process.env.OPENCLAW_PR_CACHE_COLLECTION_PID === String(process.ppid);
@@ -1379,10 +1379,12 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
     encoding: "utf8", timeout: 300_000, maxBuffer: 32 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   }).trimEnd();
+  let configured = false;
   const config = (root, key, type = "--path") => {
     const result = spawnSync(gitBinary, ["-C", root, "config", type, "--get", key], {
       encoding: "utf8", timeout: 300_000,
     });
+    if (key === "openclaw.pr.toolingRoot") configured = result.status === 0;
     if (result.status === 1) return "";
     if (result.status !== 0) throw new Error(`Cannot read Git setting ${key} in ${root}.`);
     return result.stdout.trim();
@@ -1419,7 +1421,8 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   };
   // Supervised reentry inherits pins, not the creator's FD9. Let the selected
   // helper validate those pins before considering any external private donor.
-  if (existsSync(destination)) {
+  const inherited = Boolean(lstatSync(destination, { throwIfNoEntry: false }));
+  if (inherited) {
     preflight(dirname(destination));
     if (materialize(dirname(destination), destination)) { collect(); return; }
   }
@@ -1433,11 +1436,40 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   // inventory. Recheck ancestry and manifest identity before executing install hooks.
   if (!/^[a-f0-9]{40}$/.test(revision ?? "")) throw new Error("Missing verified dependency anchor.");
   git(canonical, ["merge-base", "--is-ancestor", revision, "refs/remotes/origin/main"]);
+  const verifiedManifests = [];
   for (const name of ["package.json", "packages/markdown-core/package.json"]) {
     const path = join(dirname(destination), name);
     if (name !== "package.json" && !existsSync(path)) continue;
-    if (readFileSync(path, "utf8").trimEnd() !== git(canonical, ["show", `${revision}:${name}`])) {
+    const source = git(canonical, ["show", `${revision}:${name}`]);
+    if (readFileSync(path, "utf8").trimEnd() !== source) {
       throw new Error(`Dependency manifest differs from verified anchor: ${name}`);
+    }
+    verifiedManifests.push(source);
+  }
+  if (!inherited && !privateDonor && !requested && !configured &&
+      !Object.hasOwn(process.env, "OPENCLAW_PR_TOOLING_ROOT") && typeof findPublishedTooling === "function") {
+    // Older frozen sources may omit a lock; discovery must not replace their private path.
+    const lockEntry = git(canonical, ["--no-lazy-fetch", "ls-tree", "-z", revision, "--", "pnpm-lock.yaml"]);
+    if (/^(100644|100755) blob [a-f0-9]{40}\tpnpm-lock\.yaml\0$/.test(lockEntry)) {
+      const workspaces = verifiedManifests.flatMap((source) => {
+        const manifest = JSON.parse(source);
+        return [manifest.name, ...Object.entries({ ...manifest.dependencies, ...manifest.devDependencies })
+          .filter(([, specifier]) => typeof specifier === "string" && specifier.startsWith("workspace:"))
+          .map(([name]) => name)].filter((name) => typeof name === "string");
+      });
+      const sourceLock = execFileSync(gitBinary, ["--no-lazy-fetch", "-C", canonical, "show", `${revision}:pnpm-lock.yaml`], {
+        timeout: 30_000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+      });
+      const published = findPublishedTooling({ canonical, sourceLock, workspaces, git: (cwd, args) =>
+        spawnSync(gitBinary, ["-C", cwd, ...args], {
+          encoding: "utf8", timeout: 10_000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
+        }),
+      });
+      if (published && !lstatSync(destination, { throwIfNoEntry: false }) &&
+          !preflight(published) && materialize(published, destination)) {
+        collect();
+        return;
+      }
     }
   }
   const tree = git(canonical, ["rev-parse", `${revision}^{tree}`]);

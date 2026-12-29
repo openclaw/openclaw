@@ -110,6 +110,16 @@ function fixture(t) {
     join(bin, "pnpm"),
     `#!${process.execPath}
 const fs = require('node:fs'), path = require('node:path');
+if (process.argv[2] === 'exec') {
+  if (process.env.PR_TEST_RUNTIME_PROBE === 'unavailable') process.exit(1);
+  if (process.env.PR_TEST_RUNTIME_PROBE === 'warning') process.stderr.write('fixture pnpm diagnostic\\n');
+  if (process.env.PR_TEST_RUNTIME_PROBE === 'wrong-output') { process.stdout.write('{}\\n'); process.exit(0); }
+  const child = require('node:child_process').spawnSync(process.argv[3], process.argv.slice(4), {
+    stdio:'inherit', env:{...process.env, PATH:path.join(process.cwd(), 'node_modules/.bin') + path.delimiter + process.env.PATH},
+  });
+  if (process.env.PR_TEST_RUNTIME_PROBE === 'extra-output') process.stdout.write('extra\\n');
+  process.exit(process.env.PR_TEST_RUNTIME_PROBE === 'nonzero' ? 1 : (child.status ?? 1));
+}
 const root = process.argv[2] === '-C' ? process.argv[3] : process.cwd();
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
 for (const [name, version] of Object.entries({...manifest.devDependencies, ...manifest.dependencies})) {
@@ -120,6 +130,10 @@ for (const [name, version] of Object.entries({...manifest.devDependencies, ...ma
 fs.mkdirSync(path.join(root, 'node_modules/.pnpm'), {recursive:true});
 fs.copyFileSync(path.join(root, 'pnpm-lock.yaml'), path.join(root, 'node_modules/.pnpm/lock.yaml'));
 fs.appendFileSync(${JSON.stringify(join(root, "installed"))}, 'install\\n');
+if (process.env.PR_TEST_RUNTIME_PROBE === 'shadow') {
+  fs.mkdirSync(path.join(root, 'node_modules/.bin'), {recursive:true});
+  fs.writeFileSync(path.join(root, 'node_modules/.bin/node'), '#!/bin/sh\\nexit 99\\n', {mode:0o700});
+}
 `,
     { mode: 0o700 },
   );
@@ -167,23 +181,46 @@ const publishPeer = (probe) => {
   }
 };
 const git = (args) => {
+  if (args[2] === '--no-lazy-fetch') args = args.filter((_, index) => index !== 2);
   const [option, cwd, command, ...rest] = args;
   assert.equal(option, '-C');
   if (command === 'config' && rest.includes('--get')) return '';
   if (command === 'remote') return 'file://' + repo;
   if (command === 'merge-base') return revision;
-  if (command === 'show') return fs.readFileSync(join(repo, rest[0].split(':')[1]), 'utf8');
-  if (command === 'ls-tree') return ${JSON.stringify(listing)};
+  if (command === 'show') {
+    if (rest[0].endsWith(':pnpm-lock.yaml')) {
+      if (process.env.PR_TEST_LOCK_ENTRY === 'missing-object') throw new Error('fixture lock object missing');
+      assert.ok(!['missing', 'symlink', 'tree'].includes(process.env.PR_TEST_LOCK_ENTRY), 'ineligible lock blob read');
+    }
+    return fs.readFileSync(join(repo, rest[0].split(':')[1]), 'utf8');
+  }
+  if (command === 'ls-files' || command === 'ls-tree' && rest.includes('HEAD')) return '';
+  if (command === 'ls-tree') {
+    const rows = ${JSON.stringify(listing)}.split('\\0').filter(Boolean);
+    const entry = process.env.PR_TEST_LOCK_ENTRY;
+    const selected = rest.includes('--');
+    if (selected) {
+      assert.deepEqual(rest, ['-z', revision, '--', 'pnpm-lock.yaml']);
+      if (entry === 'git-error') throw new Error('fixture lock metadata failed');
+    }
+    return rows.filter(row => (!selected || row.endsWith('\\tpnpm-lock.yaml')) &&
+      !(entry === 'missing' && row.endsWith('\\tpnpm-lock.yaml')))
+      .map(row => row.endsWith('\\tpnpm-lock.yaml') && ['symlink', 'tree'].includes(entry)
+        ? row.replace('100644 blob', entry === 'symlink' ? '120000 blob' : '040000 tree') : row)
+      .map(row => row + '\\0').join('');
+  }
   if (command === 'rev-parse') {
     if (rest.includes('--git-common-dir')) {
       if (cwd === stage) publishPeer(0);
       return join(repo, '.git');
     }
+    if (rest.includes('--absolute-git-dir')) return join(repo, '.git/worktrees', cwd.split('/').at(-1));
     if (rest.includes('--is-inside-work-tree')) return 'true';
     if (rest.includes('--show-toplevel')) return cwd;
     return revision;
   }
   if (command === 'worktree' && rest[0] === 'list') {
+    assert.ok(!process.env.PR_TEST_LOCK_ENTRY, 'ineligible lock executed donor discovery');
     return fs.readdirSync(${JSON.stringify(root)}).filter(name => name.startsWith('shared-pr-tooling-'))
       .map(name => 'worktree ' + join(${JSON.stringify(root)}, name) + '\\0\\0').join('');
   }
@@ -225,13 +262,17 @@ cp.spawnSync = (command, args, options) => {
       return {status:1, stdout:'', stderr:'fixture removal refused'};
     }
     const stdout = git(args);
-    return {status:args[2] === 'config' ? 1 : 0, stdout, stderr:''};
+    return {status:args[2] === 'config' && !(args.includes('openclaw.pr.toolingRoot') && process.env.PR_TEST_CONFIGURED_EMPTY === '1') ? 1 : 0, stdout, stderr:''};
   }
   if (command === process.execPath && args[0] === ${JSON.stringify(owner)}) {
     const [, modules, target] = args;
     assert.ok(modules.startsWith(${JSON.stringify(root + "/")}));
     assert.ok(target.startsWith(${JSON.stringify(root + "/")}));
     if (!fs.existsSync(modules)) return {status:78, stderr:''};
+    const expected = JSON.parse(fs.readFileSync(join(repo, 'package.json'))).dependencies;
+    if (Object.entries(expected).some(([name, version]) =>
+      !fs.existsSync(join(modules, name, 'package.json')) ||
+      JSON.parse(fs.readFileSync(join(modules, name, 'package.json'))).version !== version)) return {status:78, stderr:''};
     if (!fs.existsSync(target)) {
       fs.mkdirSync(target);
       for (const name of fs.readdirSync(modules)) fs.symlinkSync(join(modules, name), join(target, name), 'dir');
@@ -241,11 +282,12 @@ cp.spawnSync = (command, args, options) => {
   return spawn(command, args, options);
 };
 cp.execFileSync = (command, args, options) => {
-  if (command === 'git' || command === '/usr/bin/git') return git(args);
+  if (command === 'git' || command === '/usr/bin/git') return git(args[0] === '--no-lazy-fetch' ? args.slice(1) : args);
   assert.equal(command, 'bash');
   assert.equal(args[0], '-p');
   assert.equal(args[1], ${JSON.stringify(exporter)});
   stage = args[5];
+  fs.appendFileSync(${JSON.stringify(join(root, "exported"))}, 'export\\n');
   for (const name of ${JSON.stringify(files)}) fs.copyFileSync(join(repo, name), join(stage, name));
   return '';
 };
@@ -294,6 +336,387 @@ process.on('exit', () => console.error('capacity-probes=' + calls));
     );
   return { root, repo, env, run, runFrozen, revision, preload };
 }
+
+function publishedWrapperFixture(t) {
+  const f = fixture(t);
+  f.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION = "1";
+  const digest = (value) => createHash("sha256").update(value).digest("hex");
+  const name = "shared-pr-tooling-" + digest(`${f.repo}\0${lock}`).slice(0, 16);
+  const published = join(f.root, name);
+  for (const [root, version] of [
+    [f.repo, "0.0.0-stale"],
+    [published, "1.0.0"],
+  ]) {
+    mkdirSync(join(root, "node_modules/tsx"), { recursive: true });
+    writeFileSync(
+      join(root, "node_modules/tsx/package.json"),
+      JSON.stringify({ name: "tsx", version }),
+    );
+  }
+  mkdirSync(join(published, "node_modules/.pnpm"));
+  const installed = join(published, "node_modules/.pnpm/tsx");
+  renameSync(join(published, "node_modules/tsx"), installed);
+  symlinkSync(installed, join(published, "node_modules/tsx"), "dir");
+  const admin = join(f.repo, ".git/worktrees", name);
+  mkdirSync(admin, { recursive: true });
+  writeFileSync(join(admin, "gitdir"), join(published, ".git") + "\n");
+  writeFileSync(join(published, ".git"), "gitdir: " + admin + "\n");
+  writeFileSync(join(published, "pnpm-lock.yaml"), lock);
+  writeFileSync(join(published, "node_modules/.pnpm/lock.yaml"), lock);
+  writeFileSync(
+    join(published, ".openclaw-shared-tooling"),
+    JSON.stringify({
+      version: 1,
+      key: name,
+      sourceLock: digest(lock),
+      installedLock: digest(lock),
+      runtime: {
+        platform: process.platform,
+        arch: process.arch,
+        modules: process.versions.modules,
+        node: process.version,
+      },
+    }),
+  );
+  const anchor = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.published`);
+  mkdirSync(anchor, { mode: 0o700 });
+  writeFileSync(join(anchor, "package.json"), readFileSync(join(f.repo, "package.json")));
+  return { f, published, anchor };
+}
+
+test(
+  "frozen wrappers reuse a runtime-qualified published sibling after canonical drift",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const { f, published, anchor } = publishedWrapperFixture(t);
+    const fd = openSync(anchor, "r");
+    try {
+      const started = performance.now();
+      const result = f.runFrozen(anchor, fd, [floor, floor], lifetime);
+      t.diagnostic(`wrapper_ms=${(performance.now() - started).toFixed(3)}`);
+      succeeded(result);
+      const projected = realpathSync(join(anchor, "node_modules/tsx"));
+      assert.equal(JSON.parse(readFileSync(join(projected, "package.json"))).version, "1.0.0");
+      assert.equal(
+        JSON.parse(readFileSync(join(f.repo, "node_modules/tsx/package.json"))).version,
+        "0.0.0-stale",
+      );
+      assert.deepEqual(
+        {
+          published: projected === realpathSync(join(published, "node_modules/tsx")),
+          exports: existsSync(join(f.root, "exported"))
+            ? readFileSync(join(f.root, "exported"), "utf8").trim().split("\n").length
+            : 0,
+          installs: existsSync(join(f.root, "installed"))
+            ? readFileSync(join(f.root, "installed"), "utf8").trim().split("\n").length
+            : 0,
+          privatePublications: existsSync(join(f.root, ".cache/openclaw/pr-dependencies/v3"))
+            ? readdirSync(join(f.root, ".cache/openclaw/pr-dependencies/v3")).filter((name) =>
+                /^[a-f0-9]{64}$/.test(name),
+              ).length
+            : 0,
+        },
+        { published: true, exports: 0, installs: 0, privatePublications: 0 },
+      );
+    } finally {
+      closeSync(fd);
+    }
+  },
+);
+
+test(
+  "published wrapper lookup skips absent or nonregular source locks without hiding Git failures",
+  { skip: process.platform === "win32" },
+  (t) => {
+    for (const entry of ["missing", "symlink", "tree", "git-error", "missing-object"]) {
+      const { f, published, anchor } = publishedWrapperFixture(t);
+      f.env.PR_TEST_LOCK_ENTRY = entry;
+      const failedGit = entry === "git-error" || entry === "missing-object";
+      const before = identity(published);
+      const fd = openSync(anchor, "r");
+      try {
+        const result = f.runFrozen(anchor, fd, failedGit ? [] : [floor - 1], lifetime);
+        assert.equal(result.status, 1);
+        assert.match(
+          result.stderr,
+          failedGit ? /fixture lock (?:metadata failed|object missing)/ : /Insufficient disk space/,
+        );
+        assert.doesNotMatch(result.stderr, /ineligible lock/);
+        assert.equal(existsSync(join(f.root, "exported")), false);
+        assert.equal(existsSync(join(f.root, "installed")), false);
+        assert.equal(existsSync(join(anchor, "node_modules")), false);
+        assert.deepEqual(identity(published), before);
+      } finally {
+        closeSync(fd);
+      }
+    }
+  },
+);
+
+test(
+  "published wrapper reuse preserves explicit selectors and inherited projections",
+  { skip: process.platform === "win32" },
+  (t) => {
+    for (const scenario of [
+      "environment-empty",
+      "configured-empty",
+      "explicit-stale",
+      "inherited",
+    ]) {
+      const { f, published, anchor } = publishedWrapperFixture(t);
+      if (scenario === "environment-empty") {
+        f.env.OPENCLAW_PR_TOOLING_ROOT = "";
+      }
+      if (scenario === "configured-empty") {
+        f.env.PR_TEST_CONFIGURED_EMPTY = "1";
+      }
+      if (scenario === "explicit-stale") {
+        f.env.OPENCLAW_PR_TOOLING_ROOT = f.repo;
+      }
+      if (scenario === "inherited") {
+        mkdirSync(join(anchor, "node_modules"));
+        symlinkSync(join(published, "node_modules/tsx"), join(anchor, "node_modules/tsx"), "dir");
+        writeFileSync(join(published, ".openclaw-shared-tooling"), "");
+      }
+      const fd = openSync(anchor, "r");
+      try {
+        const result = f.runFrozen(
+          anchor,
+          fd,
+          scenario === "inherited" ? [] : [floor, floor],
+          lifetime,
+        );
+        succeeded(result, scenario);
+        assert.equal(existsSync(join(f.root, "installed")), scenario !== "inherited");
+        assert.equal(
+          realpathSync(join(anchor, "node_modules/tsx")) ===
+            realpathSync(join(published, "node_modules/tsx")),
+          scenario === "inherited",
+        );
+      } finally {
+        closeSync(fd);
+      }
+    }
+  },
+);
+
+test(
+  "published tooling lookup rejects unqualified native worktrees without effects",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const f = fixture(t);
+    rmSync(join(f.repo, ".git"), { recursive: true });
+    const git = (cwd, args) => f.run("git", ["--no-lazy-fetch", "-C", cwd, ...args]);
+    for (const args of [
+      ["init", "-q"],
+      ["config", "user.name", "Fixture"],
+      ["config", "user.email", "fixture@example.invalid"],
+      ["config", "core.hooksPath", "/dev/null"],
+      ["add", "package.json", "pnpm-lock.yaml"],
+      ["-c", "commit.gpgSign=false", "commit", "-qm", "fixture"],
+    ]) {
+      succeeded(git(f.repo, args));
+    }
+    const digest = (value) => createHash("sha256").update(value).digest("hex");
+    const name = "shared-pr-tooling-" + digest(`${f.repo}\0${lock}`).slice(0, 16);
+    const published = join(f.root, name);
+    succeeded(git(f.repo, ["worktree", "add", "--detach", published, "HEAD"]));
+    const marker = join(published, ".openclaw-shared-tooling");
+    const modules = join(published, "node_modules");
+    mkdirSync(join(modules, ".pnpm"), { recursive: true });
+    writeFileSync(join(modules, ".pnpm/lock.yaml"), lock);
+    const receipt = {
+      version: 1,
+      key: name,
+      sourceLock: digest(lock),
+      installedLock: digest(lock),
+      runtime: {
+        platform: process.platform,
+        arch: process.arch,
+        modules: process.versions.modules,
+        node: process.version,
+      },
+    };
+    const reset = () => writeFileSync(marker, JSON.stringify(receipt));
+    reset();
+    const { findPublishedTooling } = await import(pathToFileURL(owner));
+    const lookup = (sourceLock = lock, workspaces = []) =>
+      findPublishedTooling({ canonical: f.repo, sourceLock, workspaces, git });
+    assert.equal(lookup(), published);
+    const unrelated = join(f.root, "shared-pr-tooling-0000000000000000");
+    const originalStat = fs.lstatSync;
+    let unrelatedReads = 0;
+    fs.lstatSync = (path, ...args) => {
+      if (String(path).startsWith(unrelated)) {
+        unrelatedReads++;
+      }
+      return originalStat(path, ...args);
+    };
+    syncBuiltinESMExports();
+    try {
+      assert.equal(
+        findPublishedTooling({
+          canonical: f.repo,
+          sourceLock: lock,
+          git: (cwd, args) =>
+            args[0] === "worktree" && args[1] === "list"
+              ? { status: 0, stdout: `worktree ${unrelated}\0worktree ${published}\0` }
+              : git(cwd, args),
+        }),
+        published,
+      );
+      assert.equal(unrelatedReads, 0);
+    } finally {
+      fs.lstatSync = originalStat;
+      syncBuiltinESMExports();
+    }
+    for (const sourceLock of [
+      "",
+      "\uFEFF" + lock,
+      lock.replaceAll("\n", "\r\n"),
+      "---\n" + lock,
+      "---\n---\n" + lock,
+      "settings: {}\n---\n" + lock,
+      "---\nsettings: {}\n---\n",
+      "---\nsettings: {}\n---\n" + lock + "---\nother: {}\n",
+    ]) {
+      assert.equal(
+        findPublishedTooling({
+          canonical: f.repo,
+          sourceLock,
+          git: () => assert.fail("Noncanonical source must stop before donor discovery"),
+        }),
+        undefined,
+      );
+    }
+    const before = identity(published);
+    const twoDocuments = "---\nsettings: {}\n---\n" + lock;
+    writeFileSync(join(published, "pnpm-lock.yaml"), twoDocuments);
+    writeFileSync(marker, JSON.stringify({ ...receipt, sourceLock: digest(twoDocuments) }));
+    assert.equal(lookup(twoDocuments), published);
+    assert.equal(lookup(Buffer.from(twoDocuments)), published);
+    const mismatchedSource = "lockfileVersion: '10.0'\n";
+    writeFileSync(join(published, "pnpm-lock.yaml"), mismatchedSource);
+    writeFileSync(marker, JSON.stringify({ ...receipt, sourceLock: digest(mismatchedSource) }));
+    assert.equal(lookup(mismatchedSource), undefined);
+    writeFileSync(join(published, "pnpm-lock.yaml"), lock);
+    reset();
+    const secondLink = join(published, "marker-hardlink");
+    fs.linkSync(marker, secondLink);
+    assert.equal(lookup(), undefined);
+    rmSync(secondLink);
+    const admin = git(published, ["rev-parse", "--absolute-git-dir"]).stdout.trim();
+    const back = join(admin, "gitdir");
+    const originalBack = readFileSync(back);
+    writeFileSync(back, join(f.repo, ".git") + "\n");
+    assert.equal(lookup(), undefined);
+    writeFileSync(back, originalBack);
+    for (const changed of [
+      "",
+      "{}",
+      JSON.stringify({ ...receipt, key: "shared-pr-tooling-0000000000000000" }),
+      JSON.stringify({ ...receipt, sourceLock: digest("other") }),
+      JSON.stringify({ ...receipt, installedLock: digest("other") }),
+      ...["platform", "arch", "modules", "node"].map((field) =>
+        JSON.stringify({ ...receipt, runtime: { ...receipt.runtime, [field]: "other" } }),
+      ),
+    ]) {
+      writeFileSync(marker, changed);
+      assert.equal(lookup(), undefined);
+    }
+    reset();
+    writeFileSync(join(modules, ".pnpm/lock.yaml"), "other");
+    assert.equal(lookup(), undefined);
+    writeFileSync(join(modules, ".pnpm/lock.yaml"), lock);
+    writeFileSync(join(published, "pnpm-lock.yaml"), "other");
+    assert.equal(lookup(), undefined);
+    writeFileSync(join(published, "pnpm-lock.yaml"), lock);
+    succeeded(git(published, ["config", "core.sparseCheckout", "true"]));
+    assert.equal(lookup(), undefined);
+    succeeded(git(published, ["config", "core.sparseCheckout", "false"]));
+    succeeded(git(published, ["add", ".openclaw-shared-tooling"]));
+    assert.equal(lookup(), undefined);
+    succeeded(git(published, ["-c", "commit.gpgSign=false", "commit", "-qm", "tracked marker"]));
+    succeeded(git(published, ["rm", "--cached", ".openclaw-shared-tooling"]));
+    assert.equal(lookup(), undefined);
+    succeeded(git(published, ["reset", "--mixed", "HEAD~"]));
+    const markerBlob = git(published, [
+      "hash-object",
+      "-w",
+      ".openclaw-shared-tooling",
+    ]).stdout.trim();
+    succeeded(
+      git(published, [
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        `100644,${markerBlob},.OPENCLAW-SHARED-TOOLING`,
+      ]),
+    );
+    assert.equal(lookup(), undefined);
+    succeeded(git(published, ["reset", "-q", "HEAD", "--", ".OPENCLAW-SHARED-TOOLING"]));
+    const saved = join(published, "saved-marker");
+    renameSync(marker, saved);
+    symlinkSync(saved, marker);
+    assert.equal(lookup(), undefined);
+    rmSync(marker);
+    renameSync(saved, marker);
+    mkdirSync(join(modules, "@fixture"));
+    symlinkSync(f.repo, join(modules, "@fixture/escape"), "dir");
+    assert.equal(lookup(), undefined);
+    rmSync(join(modules, "@fixture/escape"));
+    const workspace = join(published, "packages/local");
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(workspace, "package.json"), JSON.stringify({ name: "@fixture/local" }));
+    symlinkSync(workspace, join(modules, "@fixture/local"), "dir");
+    assert.equal(lookup(), undefined);
+    assert.equal(lookup(lock, ["@fixture/local"]), published);
+    writeFileSync(join(workspace, "package.json"), JSON.stringify({ name: "tsx" }));
+    assert.equal(lookup(lock, ["@fixture/local"]), undefined);
+    rmSync(join(modules, "@fixture/local"));
+    symlinkSync(workspace, join(modules, "tsx"), "dir");
+    assert.equal(lookup(lock, ["@fixture/local"]), undefined);
+    rmSync(join(modules, "tsx"));
+    symlinkSync(f.repo, join(modules, "escape"), "dir");
+    assert.equal(lookup(), undefined);
+    rmSync(join(modules, "escape"));
+    const markdown = join(published, "packages/markdown-core/node_modules");
+    mkdirSync(markdown, { recursive: true });
+    symlinkSync(f.repo, join(markdown, "escape"), "dir");
+    assert.equal(lookup(), undefined);
+    rmSync(join(markdown, "escape"));
+    assert.equal(lookup(), published);
+    const savedModules = join(published, "saved-modules");
+    renameSync(modules, savedModules);
+    symlinkSync(savedModules, modules, "dir");
+    assert.equal(lookup(), undefined);
+    rmSync(modules);
+    renameSync(savedModules, modules);
+    const savedRoot = join(f.root, "saved-worktree");
+    renameSync(published, savedRoot);
+    symlinkSync(savedRoot, published, "dir");
+    assert.equal(lookup(), undefined);
+    rmSync(published);
+    renameSync(savedRoot, published);
+    assert.equal(
+      findPublishedTooling({
+        canonical: f.repo,
+        sourceLock: lock,
+        git: () => ({ status: 0, stdout: "", stderr: "" }),
+      }),
+      undefined,
+    );
+    writeFileSync(marker, "");
+    fs.chmodSync(marker, 0o664);
+    assert.equal(
+      findPublishedTooling({ canonical: f.repo, key: published, matches: () => true, git }),
+      published,
+    );
+    assert.deepEqual(identity(published), before);
+    assert.equal(existsSync(join(f.root, "installed")), false);
+    assert.equal(existsSync(join(f.root, "exported")), false);
+  },
+);
 
 test(
   "frozen installs reuse a competing publication after export even below the install floor",
@@ -1518,6 +1941,88 @@ test(
 );
 
 test(
+  "shared tooling reuses a collided publication before native worktree repair",
+  { skip: process.platform === "win32" },
+  (t) => {
+    for (const numbered of [false, true]) {
+      const f = fixture(t);
+      rmSync(join(f.repo, ".git"), { recursive: true });
+      const git = (...args) => f.run("git", ["--no-lazy-fetch", "-C", f.repo, ...args]);
+      for (const args of [
+        ["init", "-q"],
+        ["config", "user.name", "Fixture"],
+        ["config", "user.email", "fixture@example.invalid"],
+        ["config", "core.hooksPath", "/dev/null"],
+        ["remote", "add", "origin", "https://example.invalid/project.git"],
+        ["add", "package.json", "pnpm-lock.yaml"],
+        ["-c", "commit.gpgSign=false", "commit", "-qm", "fixture"],
+        ["update-ref", "refs/remotes/origin/main", "HEAD"],
+      ]) {
+        succeeded(git(...args));
+      }
+      const checkout = join(f.root, "consumer");
+      const peer = join(f.root, "ready-peer");
+      const keyed = join(
+        f.root,
+        "shared-pr-tooling-" +
+          createHash("sha256").update(`${f.repo}\0${lock}`).digest("hex").slice(0, 16),
+      );
+      const target = numbered ? keyed + "-1" : keyed;
+      for (const path of [checkout, peer, ...(numbered ? [keyed] : [])]) {
+        succeeded(git("worktree", "add", "--detach", path, "HEAD"));
+      }
+      for (const path of [f.repo, peer, ...(numbered ? [keyed] : [])]) {
+        mkdirSync(join(path, "node_modules/.pnpm"), { recursive: true });
+        writeFileSync(
+          join(path, "node_modules/.pnpm/lock.yaml"),
+          path === peer ? lock : "lockfileVersion: '6.0'\n",
+        );
+        writeFileSync(join(path, ".openclaw-shared-tooling"), "");
+      }
+      const barrier =
+        "data:text/javascript," +
+        encodeURIComponent(`
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const rename = fs.renameSync;
+let fired = false;
+fs.renameSync = (from, to) => {
+  if (!fired && from.startsWith(${JSON.stringify(join(f.root, "shared-pr-tooling-staging-"))}) && to === ${JSON.stringify(target)}) {
+    fired = true;
+    rename(${JSON.stringify(peer)}, to);
+    const roster = spawnSync('git', ['--no-lazy-fetch', '-C', ${JSON.stringify(f.repo)}, 'worktree', 'list', '--porcelain', '-z'], {encoding:'utf8'});
+    assert.equal(roster.status, 0, roster.stderr);
+    assert.ok(!roster.stdout.includes('worktree ' + to + '\0'));
+    fs.writeFileSync(${JSON.stringify(join(f.root, "rename-barrier"))}, 'renamed-before-repair');
+  }
+  return rename(from, to);
+};
+syncBuiltinESMExports();
+`);
+      const result = f.run(process.execPath, [
+        "--import",
+        barrier,
+        "--input-type=module",
+        "-e",
+        `
+import { toolingDependencyOptions } from ${JSON.stringify(pathToFileURL(resolve("scripts/lib/tooling-dependencies.mjs")).href)};
+toolingDependencyOptions(${JSON.stringify(checkout)}, 'fixture');
+`,
+      ]);
+      succeeded(result);
+      assert.equal(readFileSync(join(f.root, "rename-barrier"), "utf8"), "renamed-before-repair");
+      assert.ok(result.stderr.includes("tooling root " + target + "\n"), result.stderr);
+      assert.equal(existsSync(numbered ? keyed + "-2" : keyed + "-1"), false);
+      assert.ok(
+        !git("worktree", "list", "--porcelain", "-z").stdout.includes("worktree " + target + "\0"),
+      );
+    }
+  },
+);
+
+test(
   "shared tooling checks replacement allocation and install without blocking existing donors",
   { skip: process.platform === "win32" },
   (t) => {
@@ -1615,6 +2120,20 @@ catch (error) { console.error(error.message); process.exitCode = 1; }`,
     );
     assert.equal(ready.length, 1);
     const published = join(f.root, ready[0]);
+    assert.equal(lstatSync(join(published, ".openclaw-shared-tooling")).mode & 0o777, 0o600);
+    const receipt = JSON.parse(readFileSync(join(published, ".openclaw-shared-tooling"), "utf8"));
+    assert.deepEqual(receipt, {
+      version: 1,
+      key: ready[0],
+      sourceLock: createHash("sha256").update(lock).digest("hex"),
+      installedLock: createHash("sha256").update(lock).digest("hex"),
+      runtime: {
+        platform: process.platform,
+        arch: process.arch,
+        modules: process.versions.modules,
+        node: process.version,
+      },
+    });
     publishDuringSetup(published, [floor, floor - 1]);
     publishDuringSetup(published, [floor - 1], 1);
     for (const requested of [published, donor, ""]) {
@@ -1644,6 +2163,29 @@ catch (error) { console.error(error.message); process.exitCode = 1; }`,
         readFileSync(join(directory, "node_modules/.pnpm/lock.yaml"), "utf8"),
         "lockfileVersion: '6.0'\n",
       );
+    }
+    let previous = numbered;
+    for (const [index, probe] of [
+      "warning",
+      "wrong-output",
+      "extra-output",
+      "nonzero",
+      "unavailable",
+      "shadow",
+    ].entries()) {
+      rmSync(join(previous, "node_modules/.pnpm/lock.yaml"));
+      f.env.PR_TEST_RUNTIME_PROBE = probe;
+      const result = run([floor, floor], "");
+      succeeded(result, "publication with runtime probe " + probe);
+      previous = published + "-" + (index + 2);
+      const marker = readFileSync(join(previous, ".openclaw-shared-tooling"), "utf8");
+      if (probe === "warning") {
+        assert.match(result.stderr, /fixture pnpm diagnostic/);
+        assert.deepEqual(JSON.parse(marker), receipt);
+      } else {
+        assert.equal(marker, "");
+      }
+      succeeded(run([], ""), "existing publication remains reusable");
     }
   },
 );

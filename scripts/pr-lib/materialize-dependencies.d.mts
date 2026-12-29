@@ -12,6 +12,25 @@ export type DependencyInputAudit = {
 
 export function assertDependencyInstallSpace(directory: string): void;
 
+export function findPublishedTooling(options: {
+  canonical: string;
+  git: (
+    directory: string,
+    args: string[],
+  ) => {
+    status: number | null;
+    stdout: string;
+    stderr?: string;
+    error?: unknown;
+    signal?: string | null;
+  };
+  key?: string;
+  direct?: string;
+  matches?: (directory: string) => boolean;
+  sourceLock?: string | Buffer;
+  workspaces?: readonly string[];
+}): string | undefined;
+
 export function projectDependencyInputs(
   rows: readonly string[],
   audit: DependencyInputAudit,
