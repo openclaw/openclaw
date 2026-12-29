@@ -199,6 +199,53 @@ it("classifies reply media under the run's sandbox key when a direct chat shares
   expect(getReplyPayloadMetadata(result.payload)?.assistantMediaFailures).toHaveLength(1);
 });
 
+it("keeps a preserved external requester policy for owner WebChat reply media", async () => {
+  const config = {
+    tools: { allow: ["read"], toolsBySender: { "*": { deny: ["read"] } } },
+  };
+  const origin = {
+    sessionKey: "agent:main:requestchat:group:ops",
+    messageProvider: "requestchat",
+    senderId: "owner",
+  };
+  const deniedCaps = await mediaHost({
+    config,
+    senderIsOwner: true,
+    messageChannel: "webchat",
+    requesterOrigin: origin,
+  });
+  const deniedRead = vi.fn(async () => Buffer.from("workspace bytes"));
+  const denied = await deniedCaps.prepareReplyMedia!({
+    kind: "payload",
+    payload: { text: "MEDIA:./notes.txt" },
+    workspaceRoot: "/remote-workspace",
+    readWorkspaceFile: deniedRead,
+  });
+  assert(denied.kind === "payload");
+  expect(denied.payload.mediaUrls ?? []).toEqual([]);
+  expect(deniedRead).not.toHaveBeenCalled();
+  expect(getReplyPayloadMetadata(denied.payload)?.assistantMediaFailures).toHaveLength(1);
+
+  const allowedCaps = await mediaHost({
+    config,
+    senderIsOwner: true,
+    messageChannel: "webchat",
+    requesterOrigin: {
+      sessionKey: "agent:main:webchat:owner",
+      messageProvider: "webchat",
+      senderId: "owner",
+    },
+  });
+  const allowed = await allowedCaps.prepareReplyMedia!({
+    kind: "payload",
+    payload: { text: "MEDIA:./notes.txt" },
+    workspaceRoot: "/remote-workspace",
+    readWorkspaceFile: vi.fn(async () => Buffer.from("workspace bytes")),
+  });
+  assert(allowed.kind === "payload");
+  expect(allowed.payload.mediaUrls?.length ?? 0).toBeGreaterThan(0);
+});
+
 it("discards staged media if its host closes during MIME detection", async () => {
   const caps = await mediaHost();
   const mediaDir = state.statePath("media", "outbound");

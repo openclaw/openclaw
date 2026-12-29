@@ -80,6 +80,10 @@ export function dispatchAgentRunWithMedia(
       },
       requesterContext: {
         ...caller,
+        ...(ingressOpts.operatorAuthority?.grant
+          ? { TurnGrant: ingressOpts.operatorAuthority.grant }
+          : {}),
+        requesterOrigin: ingressOpts.requesterOrigin,
         SenderId: runContext?.senderId ?? caller?.SenderId,
         SenderName: runContext?.senderName ?? caller?.SenderName,
         SenderUsername: runContext?.senderUsername ?? caller?.SenderUsername,
