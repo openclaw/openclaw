@@ -22,6 +22,7 @@ final class OnboardingDesktopSetup {
         let target: String
         let selection: String
         let approval: String
+        let availability: String
         let actions: [String]
         let lastTest: TestResult?
 
@@ -85,6 +86,12 @@ final class OnboardingDesktopSetup {
             timeoutMs: 5000,
             ifCurrentServerLease: self.lease)
         return try JSONDecoder().decode(Status.self, from: data).desktop
+    }
+
+    var offConfirmed: Bool {
+        guard let desktop = self.desktop else { return false }
+        return desktop.selection == "off" && desktop.target == "none" &&
+            desktop.availability == "unavailable" && !desktop.actions.contains("off")
     }
 
     var canTurnOff: Bool {
@@ -312,7 +319,18 @@ struct OnboardingDesktopSetupView: View {
             } else {
                 Text("Desktop control has not been verified.")
             }
-        case "off": Text("Gateway computer control is off. macOS permissions are unchanged.")
+        case "off" where self.model.offConfirmed:
+            Text("Gateway computer control is off. macOS permissions are unchanged.")
+        case "off" where self.model.canTurnOff:
+            Text("Off was saved, but the previous approval still needs to be cleared.")
+        case "off" where self.model.desktop?.target == "managed":
+            Text("Off was saved. This desktop is managed separately and may still be active.")
+        case "off":
+            if let desktop = self.model.desktop, desktop.selection == "off", desktop.target != "none" {
+                Text("Off was saved, but access may still be active. Restart the Gateway to finish turning off control.")
+            } else {
+                Text("Off was saved. Couldn’t confirm that control stopped. Check access in Settings → Gateway → Computer Control.")
+            }
         case "unchanged": Text("Computer settings are unchanged.")
         default:
             Text("Could not confirm computer access. Check Settings → Gateway → Computer Control before trying again.")

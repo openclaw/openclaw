@@ -285,6 +285,18 @@ async function readDesktopTarget(
   };
 }
 
+function desktopOffNotice(saved: OpenClawConfig, retryOff = false) {
+  return [
+    retryOff
+      ? "Cleared the previous desktop approval. The saved setting is Off."
+      : "Saved Gateway desktop control as Off.",
+    saved.gateway?.reload?.mode === "off"
+      ? "Automatic reload is off. Restart the Gateway to stop desktop control."
+      : "A running Gateway may still have access until it reloads these settings.",
+    "Cloud and paired computers are unchanged. OS permissions are unchanged.",
+  ].join(" ");
+}
+
 export async function setupGatewayDesktop(params: {
   config: OpenClawConfig;
   configPath: string;
@@ -429,18 +441,7 @@ export async function setupGatewayDesktop(params: {
       );
       return saved;
     }
-    await prompter.note(
-      [
-        retryOff
-          ? "Cleared the previous desktop approval. Gateway desktop control remains Off."
-          : "Saved Gateway desktop control as Off.",
-        saved.gateway?.reload?.mode === "off"
-          ? "Automatic reload is off. Restart the Gateway to stop desktop control."
-          : "A running Gateway may still have access until it reloads these settings.",
-        "Cloud and paired computers are unchanged. OS permissions are unchanged.",
-      ].join(" "),
-      title,
-    );
+    await prompter.note(desktopOffNotice(saved, retryOff), title);
     return saved;
   }
   if (hasManagedComputerOverride(current) || process.env.OPENCLAW_CUA_DRIVER_ENDPOINT) {
@@ -690,10 +691,7 @@ export async function setupGatewayDesktop(params: {
             throw new Error(`Gateway settings changed. Run ${resume} to review desktop access.`);
           }
           const disabled = await updated.save(updated.current, null);
-          await prompter.note(
-            "Saved Gateway desktop control as Off. OS permissions are unchanged.",
-            title,
-          );
+          await prompter.note(desktopOffNotice(disabled), title);
           return disabled;
         }
       }

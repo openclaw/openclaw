@@ -49,13 +49,16 @@ private actor DesktopWizardFixture {
                 }
             }
             if self.selection == "off", scenario == "off-unavailable" { return #"{"desktop":{}}"# }
+            if self.selection == "off", scenario == "off-stale" { visible = "on" }
             var actions = visible == "on" ? #"["test","repair","off"]"# : #"["setup"]"#
             if visible == "off", scenario == "off-incomplete" { actions = #"["setup","off"]"# }
-            let target = visible == "on" ? "interactive" : "none"
+            let pending = visible == "off" && scenario == "off-manual"
+            let target = pending ? "manual" : (visible == "on" ? "interactive" : "none")
+            let availability = pending ? "available" : "unavailable"
             let approval = visible == "on" ? "valid" : "missing"
             return """
             {"desktop":{"hostName":"Fixture Mac","platform":"darwin","target":"\(target)",
-            "selection":"\(visible)","approval":"\(approval)","actions":\(actions),"lastTest":null}}
+            "availability":"\(availability)","selection":"\(visible)","approval":"\(approval)","actions":\(actions),"lastTest":null}}
             """
         case "wizard.start":
             #expect(params["flow"] as? String == "desktop")
@@ -340,6 +343,7 @@ struct OnboardingDashboardHandoffTests {
         "skip", "cancel", "off", "remote", "returning", "close", "read-only",
         "cancel-stale", "cancel-unavailable", "continue-stale", "newer-off", "inline-off",
         "grant-error", "repair-error", "inline-off-error", "off-incomplete", "off-unavailable",
+        "off-stale", "off-manual",
     ])
     func `desktop wizard preserves the verified destination`(scenario: String) async throws {
         try await self.freshActivation(utility: scenario == "cancel", scenario: scenario)
@@ -354,7 +358,7 @@ struct OnboardingDashboardHandoffTests {
         {
             OnboardingDesktopSetup.Desktop(
                 hostName: "Fixture Mac", platform: "darwin", target: target, selection: selection,
-                approval: approval, actions: actions, lastTest: nil).canOffer
+                approval: approval, availability: "unavailable", actions: actions, lastTest: nil).canOffer
         }
         #expect(eligible())
         #expect(eligible(target: "none"))
@@ -585,6 +589,8 @@ struct OnboardingDashboardHandoffTests {
                     }
                 }
                 #expect(setup.outcome == "off")
+                let uncertain = ["off-stale", "off-manual", "off-incomplete", "off-unavailable"]
+                #expect(setup.offConfirmed == !uncertain.contains(scenario))
                 #expect(setup.operationFailed == (scenario == "off-incomplete"))
                 #expect(setup.canTurnOff == (scenario == "off-incomplete"))
                 if scenario == "off" {
