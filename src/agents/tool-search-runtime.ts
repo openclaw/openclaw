@@ -801,14 +801,15 @@ export class ToolSearchRuntime {
       } else {
         frameDelivery?.(parentToolCallId, acceptedResult.content);
       }
-      const mcpConnect =
-        delivery === "dispatch" && entry.source === "mcp"
-          ? readMcpConnectAction(acceptedResult)
-          : undefined;
+      const dispatchedMcp =
+        delivery === "dispatch" && entry.source === "mcp" ? acceptedResult : undefined;
+      const mcpConnect = readMcpConnectAction(dispatchedMcp);
+      const mcpAppPreview = asOptionalRecord(dispatchedMcp?.details)?.mcpAppPreview;
       return {
         tool: compactToolSearchCatalogEntry(entry),
         result: acceptedResult,
         ...(mcpConnect ? { mcpConnect } : {}),
+        ...(isRecord(mcpAppPreview) ? { mcpAppPreview } : {}),
         ...(delivery === "value" ? { input: executedInput ?? normalizedInput } : {}),
         ...(delivery === "dispatch" && pluginMeta?.sideEffecting
           ? { sideEffectPluginId: pluginMeta.pluginId }

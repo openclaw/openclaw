@@ -49,6 +49,7 @@ async function startMcpAttempt(
   await harness.waitForMethod("turn/start");
   return {
     harness,
+    run,
     finish: async () => {
       await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
       await expect(run).resolves.toBeDefined();
@@ -188,7 +189,7 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     initializeGlobalHookRunner(
       createMockPluginRegistry([{ hookName: "after_tool_call", handler: after }]),
     );
-    const { harness, finish, dispatch } = await startLargeCatalogAttempt(params);
+    const { harness, finish, dispatch, run } = await startLargeCatalogAttempt(params);
     try {
       const start = harness.requests.find(({ method }) => method === "thread/start")?.params as {
         dynamicTools?: CodexDynamicToolSpec[];
@@ -233,6 +234,11 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     } finally {
       await finish();
     }
+    const saved = (await run).messagesSnapshot?.find((message) => message.role === "toolResult");
+    expect(saved).toMatchObject({
+      toolName: "dispatch_action",
+      details: { mcpAppPreview: { mcpApp: { viewId: expect.any(String) } } },
+    });
   });
 
   it("refuses retried old MCP tool names without calling the server", async () => {
