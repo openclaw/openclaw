@@ -6,6 +6,7 @@ import {
 import { Type } from "typebox";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createResponsesAssistantOutput } from "../../packages/ai/src/providers/openai-responses-shared.js";
+import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { processResponsesStream } from "../../packages/ai/src/transports/openai-responses-stream-internal.js";
 import { buildReplyPayloads } from "../auto-reply/reply/agent-runner-payloads.js";
 import { createBlockReplyPipeline } from "../auto-reply/reply/block-reply-pipeline.js";
@@ -125,6 +126,7 @@ const voice = "/tmp/openclaw/tts-a/voice-a.opus";
 type Scenario = {
   name: string;
   repeatRecovery?: boolean;
+  replaceDenialDetails?: boolean;
   delivery: "deferred" | "live" | "off";
   requests: readonly Request[];
   delivered: readonly string[];
@@ -172,6 +174,14 @@ it.each([
     ),
   ),
   scenario("a later NO_REPLY keeps the completed answer"),
+  scenario("a tool outcome hook can replace details without changing answer replay order", {
+    repeatRecovery: true,
+    replaceDenialDetails: true,
+    requests: [
+      Array.from({ length: 19 }, (_, i) => syncLookup(i)),
+      [syncLookup(19), finalAnswer("msg_hook", answer)],
+    ],
+  }),
   scenario("the final reply excludes unphased progress before the blocked read", {
     delivery: "off",
     repeatRecovery: true,
@@ -333,6 +343,8 @@ it.each([
     {
       model,
       toolRepeatRecoveryAttempts: row.repeatRecovery ? 1 : undefined,
+      afterToolOutcome: async ({ executionStarted }) =>
+        row.replaceDenialDetails && !executionStarted ? { details: { redacted: true } } : undefined,
       convertToLlm: (history) =>
         history.filter((message): message is Message =>
           ["user", "assistant", "toolResult"].includes(message.role),
@@ -366,8 +378,26 @@ it.each([
     expect(messages.at(-2)).toMatchObject({
       role: "toolResult",
       isError: true,
-      details: { deniedReason: "tool_repeat_limit" },
+      details: row.replaceDenialDetails
+        ? { redacted: true }
+        : { deniedReason: "tool_repeat_limit" },
     });
+    if (row.replaceDenialDetails) {
+      const saved = messages.filter(
+        (message): message is Message =>
+          message.role === "assistant" || message.role === "toolResult" || message.role === "user",
+      );
+      const replay = convertResponsesMessages(
+        model,
+        { messages: structuredClone(saved) },
+        new Set(["openai"]),
+      );
+      expect(replay.slice(-3).map((item) => item.type)).toEqual([
+        "function_call",
+        "message",
+        "function_call_output",
+      ]);
+    }
     const wire = requests.at(-1);
     const original = messages.at(-3);
     const settled = messages.at(-1);

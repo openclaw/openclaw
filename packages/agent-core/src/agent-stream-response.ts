@@ -591,6 +591,7 @@ export async function streamAgentResponse(
                 ...original,
                 content: original.content.slice(boundary),
                 stopReason: "stop",
+                openclawSplitAnswer: true,
               };
             });
             await executions;

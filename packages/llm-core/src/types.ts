@@ -242,7 +242,6 @@ export type StopReason = "stop" | "length" | "toolUse" | "error" | "aborted";
 export const PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE = "PROVIDER_POST_DISPATCH_AMBIGUITY";
 export const PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE = "PROVIDER_FAILURE_WITH_OUTPUT";
 export const REPETITIVE_OUTPUT_ERROR_CODE = "openclaw_repetitive_output";
-export const TOOL_REPEAT_LIMIT_CODE = "tool_repeat_limit";
 export const DEGENERATE_OUTPUT_ERROR_CODE = "degenerate_output";
 export const MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE = "malformed_tool_call_arguments";
 export const OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE = "oversized_tool_call_arguments";
@@ -389,6 +388,7 @@ export type AssistantDeliveryTtsFacts = {
 export interface AssistantMessage {
   role: "assistant";
   content: (TextContent | ThinkingContent | ToolCall)[];
+  openclawSplitAnswer?: true;
   openclawDelivery?: {
     audioAsVoice?: true;
     mediaUrls?: string[];

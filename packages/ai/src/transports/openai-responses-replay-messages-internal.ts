@@ -1,7 +1,6 @@
 import {
   isRuntimeContextMessage,
   runtimeContextContentToText,
-  TOOL_REPEAT_LIMIT_CODE,
   type Api,
   type AssistantHistoryMessage,
   type Context,
@@ -186,15 +185,8 @@ function orderResponsesTurnResults(source: Context["messages"]): Context["messag
           message.stopReason === "toolUse" &&
           tail?.role === "assistant" &&
           tail.stopReason === "stop" &&
-          source
-            .slice(index + 1, end)
-            .every(
-              (item) =>
-                item.role === "toolResult" &&
-                item.isError &&
-                isRecord(item.details) &&
-                item.details.deniedReason === TOOL_REPEAT_LIMIT_CODE,
-            );
+          tail.openclawSplitAnswer === true &&
+          source.slice(index + 1, end).every((item) => item.role === "toolResult");
         for (const block of message.content) {
           if (block.type === "toolCall" && (block.async || splitAnswer)) {
             owners.set(block.id, key);

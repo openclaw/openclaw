@@ -368,16 +368,15 @@ it.each([
       responseId: "resp_block",
       stopReason: "toolUse",
     });
-    const result = {
-      ...makeTextToolResult(call.id, call.name, "Not executed", true, 2),
-      details: { status: "blocked", deniedReason: "tool_repeat_limit" },
-    };
+    const result = makeTextToolResult(call.id, call.name, "Not executed", true, 2);
     const tail = answer("Use counter B.", "resp_block", "msg_answer");
+    tail.openclawSplitAnswer = true;
     const context: Context = { messages: [user("question"), prefix, result, tail] };
     const replay = convert(model, context, new Set(["openai"]));
     expectTypes(replay, ["message", "function_call", "message", "function_call_output"]);
     expect(replay[1]).not.toHaveProperty("async");
     expect(replay[3]).toMatchObject({ call_id: "call_read", output: "Not executed" });
+    expect(JSON.stringify(replay)).not.toContain("openclawSplitAnswer");
     for (const target of [
       { ...model, id: "different" },
       { ...model, provider: "other-responses" },
