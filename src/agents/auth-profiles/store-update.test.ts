@@ -307,9 +307,13 @@ it.each([
       save(own, agentDir);
       setSnapshot(loadStore());
       setSnapshot(loadStore(agentDir), agentDir);
-      const events: Array<{ agentDir?: string; oauthRenewal?: string }> = [];
+      const events: Array<{ agentDir?: string; oauthRenewal?: string; retires: boolean }> = [];
       const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
-        events.push({ agentDir: event.agentDir, oauthRenewal: event.oauthRenewal });
+        events.push({
+          agentDir: event.agentDir,
+          oauthRenewal: event.oauthRenewal,
+          retires: !event.availabilityOnly && !event.oauthRenewal,
+        });
       });
       try {
         await updateStore({
@@ -333,8 +337,9 @@ it.each([
       expect(events.filter((event) => !event.agentDir)).toContainEqual({
         agentDir: undefined,
         oauthRenewal,
+        retires: oauthRenewal === undefined,
       });
-      expect(events.some((event) => event.agentDir === agentDir)).toBe(oauthRenewal === undefined);
+      expect(events.some((event) => event.retires)).toBe(oauthRenewal === undefined);
     });
   },
 );
