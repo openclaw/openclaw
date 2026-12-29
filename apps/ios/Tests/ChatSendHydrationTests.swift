@@ -17,7 +17,20 @@ private actor ChatSendHydrationGateway {
     }
 
     enum OpeningHistory: CaseIterable {
-        case bundled, unavailable, unsupported, legacy, offsetOnly, active, oversized
+        case bundled, unavailable, unsupported, legacy, offsetOnly, active, activeWithoutCursor, oversized
+    }
+
+    private static var openingToolItem: [String: Any] {
+        ["runId": "active-opening-run", "seq": 1, "stream": "item", "ts": 1, "data": [
+            "itemId": "tool:call", "toolCallId": "call", "kind": "tool", "phase": "start",
+            "name": "exec", "title": "Exec", "status": "running",
+        ]]
+    }
+
+    static var openingToolStart: [String: Any] {
+        ["runId": "active-opening-run", "seq": 2, "stream": "tool", "ts": 1, "data": [
+            "phase": "start", "name": "exec", "toolCallId": "call", "args": ["command": "make"],
+        ] as [String: Any]]
     }
 
     private let openingHistory: OpeningHistory?
@@ -253,7 +266,7 @@ private actor ChatSendHydrationGateway {
             payload["initialHistory"] = ["ok": true, "payload": history] as [String: Any]
         } else if let openingHistory, params["initialHistory"] != nil {
             switch openingHistory {
-            case .bundled, .active:
+            case .bundled, .active, .activeWithoutCursor:
                 let key = try XCTUnwrap(params["key"] as? String)
                 payload["key"] = key
                 var history: [String: Any] = [
@@ -261,10 +274,13 @@ private actor ChatSendHydrationGateway {
                     "hasMore": true, "olderCursor": "opening-older",
                     "messages": self.historyMessages(sessionKey: "agent:main:main"),
                 ]
-                if openingHistory == .active {
+                if openingHistory != .bundled {
+                    if openingHistory == .activeWithoutCursor { history.removeValue(forKey: "deltaCursor") }
                     history["hasMore"] = false
                     history.removeValue(forKey: "olderCursor")
-                    history["inFlightRun"] = ["runId": "active-opening-run", "text": ""]
+                    history["inFlightRun"] = [
+                        "runId": "active-opening-run", "text": "", "events": [Self.openingToolStart],
+                    ] as [String: Any]
                 }
                 payload["initialHistory"] = ["ok": true, "payload": history] as [String: Any]
             case .offsetOnly, .oversized:
@@ -326,10 +342,16 @@ private actor ChatSendHydrationGateway {
                 "agentId": OpenClawChatSessionKey.agentID(from: Self.sessionKey(params)) ?? "main",
             ]
         }
-        if self.openingHistory == .active {
+        if self.openingHistory == .active || self.openingHistory == .activeWithoutCursor {
+            payload["deltaCursor"] = "opening-tip"
+            if params["cursor"] != nil {
+                payload["kind"] = "delta"
+                payload["messages"] = []
+            }
             payload["inFlightRun"] = [
                 "runId": "active-opening-run", "text": params["maxBytes"] == nil ? "Buffered reply" : "",
-            ]
+                "events": [Self.openingToolItem, Self.openingToolStart],
+            ] as [String: Any]
         }
         if self.acknowledgesStartedRun, let message = self.messages.last {
             var info = payload["sessionInfo"] as? [String: Any] ?? [:]
@@ -465,6 +487,60 @@ final class ChatSendHydrationTests: XCTestCase {
         }
     }
 
+    func testOpeningARunningChatShowsItsMessagesBeforeTheWholeReplyArrives() async throws {
+        let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: .active)
+        let gateway = try await self.connectOpeningChat(fixture, approvals: false)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: IOSGatewayChatTransport(gateway: gateway))
+        defer { model.detachTransport() }
+        model.pendingRunRefreshDelaysMs = [60000]
+        await fixture.armHistory()
+        model.load()
+        await fixture.waitForHeldHistory()
+        XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
+        XCTAssertEqual(model.pendingRuns, [])
+        XCTAssertEqual(model.pendingToolCalls.map(\.id), [])
+        try model.handleTransportEvent(.agent(JSONDecoder().decode(
+            OpenClawAgentEventPayload.self,
+            from: JSONSerialization.data(withJSONObject: ChatSendHydrationGateway.openingToolStart))))
+        try await fixture.releaseHistory()
+        await model.bootstrapTask?.value
+        XCTAssertEqual(model.pendingToolCalls.map(\.activity?.status), ["running"])
+        XCTAssertEqual(
+            model.pendingToolCalls.first?.args?.dictionaryValue?["command"]?.stringValue, "make")
+        XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
+        XCTAssertEqual(model.streamingAssistantText, "Buffered reply")
+        await gateway.disconnect()
+    }
+
+    func testOpeningARunningChatRetriesTheRestOfItsReply() async throws {
+        let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: .active)
+        let gateway = try await self.connectOpeningChat(fixture, approvals: false)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: IOSGatewayChatTransport(gateway: gateway))
+        defer { model.detachTransport() }
+        model.pendingRunRefreshDelaysMs = [60000]
+        await fixture.refuseHistoryReads(1)
+        model.load()
+        await model.bootstrapTask?.value
+        XCTAssertEqual(model.streamingAssistantText, "Buffered reply")
+        let reads = await fixture.historyReads
+        XCTAssertEqual(reads, 2)
+        await gateway.disconnect()
+    }
+
+    func testOpeningARunningChatReportsAReplyItCannotComplete() async throws {
+        let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: .active)
+        let gateway = try await self.connectOpeningChat(fixture, approvals: false)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: IOSGatewayChatTransport(gateway: gateway))
+        defer { model.detachTransport() }
+        model.pendingRunRefreshDelaysMs = [60000]
+        await fixture.refuseHistoryReads(10)
+        model.load()
+        await model.bootstrapTask?.value
+        XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
+        XCTAssertNotNil(model.chatLoadFailure)
+        await gateway.disconnect()
+    }
+
     func testFollowUpDoesNotWaitForReconnectReceiptHistory() async throws {
         let fixture = ChatSendHydrationGateway()
         let gatewayID = "chat-receipt-\(UUID().uuidString)"
@@ -557,13 +633,14 @@ final class ChatSendHydrationTests: XCTestCase {
         }
         defer { observer.cancel() }
         let model = OpenClawChatViewModel(sessionKey: "main", transport: IOSGatewayChatTransport(gateway: gateway))
-        if outcome == .active { model.pendingRunRefreshDelaysMs = [60000] }
+        let active = outcome == .active || outcome == .activeWithoutCursor
+        if active { model.pendingRunRefreshDelaysMs = [60000] }
         model.load()
         await model.bootstrapTask?.value
         let subscriptions = await fixture.subscriptionReads
         let standalone = await fixture.historyReads
         let legacy = outcome == .legacy
-        let retriesHistory = legacy || outcome == .offsetOnly || outcome == .active || outcome == .oversized
+        let retriesHistory = [.legacy, .offsetOnly, .activeWithoutCursor, .oversized].contains(outcome)
         XCTAssertEqual(subscriptions, outcome == .unsupported || legacy ? 2 : 1, "subscription frames: \(outcome)")
         XCTAssertEqual(standalone, outcome == .bundled ? 0 : (retriesHistory ? 2 : 1), "history frames: \(outcome)")
         let openingBudgets = await fixture.bundledHistoryMaxBytes
@@ -573,7 +650,7 @@ final class ChatSendHydrationTests: XCTestCase {
             XCTAssertEqual(historyBudgets, [256 * 1024, nil])
         }
         XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
-        if outcome == .active {
+        if active {
             XCTAssertEqual(model.streamingAssistantText, "Buffered reply")
         }
         if approvals { await self.fulfillment(of: [replayed], timeout: 2) }
@@ -585,8 +662,10 @@ final class ChatSendHydrationTests: XCTestCase {
         let repeatedReads = await fixture.historyReads
         let cursors = await fixture.historyCursors
         XCTAssertEqual(repeatedSubscriptions, subscriptions)
-        XCTAssertEqual(repeatedReads, standalone + (retriesHistory ? 2 : 1), "Reload must read fresh history")
-        XCTAssertEqual(cursors, outcome == .bundled ? ["opening-tip"] : [])
+        let reloads = retriesHistory && !active ? 2 : 1
+        XCTAssertEqual(repeatedReads, standalone + reloads, "Reload must read fresh history")
+        let cursorReads = outcome == .active ? 2 : (outcome == .bundled || active ? 1 : 0)
+        XCTAssertEqual(cursors, Array(repeating: "opening-tip", count: cursorReads))
         model.detachTransport()
         await gateway.disconnect()
     }
