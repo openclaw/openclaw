@@ -452,6 +452,79 @@ function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boole
   );
 }
 
+// tree-sitter-bash right-nests a 3+-stage pipeline under a following && / || list,
+// swallowing the newline into the last pipeline command (`head\ntrue && echo` parses
+// `head` with argument `true`). A bare newline cannot separate tokens of one simple
+// command, so replace it with `;` (same length, offsets unchanged) and reparse. Null
+// = unrewritable shape (newline ends a comment): keep the original tree, fail closed.
+function swallowedPipelineNewlines(root: TreeSitterNode, source: string): number[] | null {
+  if (!source.includes("|") || !source.includes("\n") || !/&&|\|\|/u.test(source)) {
+    return [];
+  }
+  const points: number[] = [];
+  for (const command of root.descendantsOfType("command")) {
+    if (command.parent?.type !== "pipeline") {
+      continue;
+    }
+    let previous: TreeSitterNode | undefined;
+    for (const child of command.children) {
+      const gapStart = previous?.endIndex ?? command.startIndex;
+      const gap = source.slice(gapStart, child.startIndex);
+      // First bare (not line-continuation-escaped) newline in the gap, if any.
+      const bare = [...gap.matchAll(/\n/gu)].find(
+        (match) => (gap.slice(0, match.index).match(/\\+$/u)?.[0].length ?? 0) % 2 === 0,
+      );
+      if (bare) {
+        if (previous?.type === "comment") {
+          return null;
+        }
+        points.push(gapStart + bare.index);
+      }
+      previous = child;
+    }
+  }
+  return points;
+}
+
+function parseShellSource(
+  source: string,
+  parse: BashCommandParser,
+  base: SpanBase,
+): { source: string; tree: ReturnType<BashCommandParser>; spanBase: SpanBase } {
+  const tree = parse(source);
+  const points = swallowedPipelineNewlines(tree.rootNode, source);
+  if (!points?.length) {
+    return { source, tree, spanBase: base };
+  }
+  const corrected = points.reduce(
+    (text, point) => `${text.slice(0, point)};${text.slice(point + 1)}`,
+    source,
+  );
+  const correctedTree = parse(corrected);
+  const remaining = swallowedPipelineNewlines(correctedTree.rootNode, corrected);
+  if (correctedTree.rootNode.hasError || remaining === null || remaining.length > 0) {
+    correctedTree.delete();
+    return { source, tree, spanBase: base };
+  }
+  tree.delete();
+  // Offsets are unchanged; only row/column need recomputing from the original.
+  const lineStarts = [0, ...[...source.matchAll(/\n/gu)].map((match) => match.index + 1)];
+  return {
+    source: corrected,
+    tree: correctedTree,
+    spanBase: {
+      joined: base.joined,
+      mapOffset(offset, edge) {
+        if (base.mapOffset) {
+          return base.mapOffset(offset, edge);
+        }
+        const row = lineStarts.findLastIndex((start) => start <= offset);
+        return { index: offset, position: { row, column: offset - lineStarts[row]! } };
+      },
+    },
+  };
+}
+
 function isCommandLikeNode(node: TreeSitterNode): boolean {
   return (
     node.type === "command" || node.type === "declaration_command" || node.type === "test_command"
@@ -1468,8 +1541,8 @@ function visitNode(
           );
         }
         if (wrapperPayload) {
-          const wrapperTree = state.parse(wrapperPayload.command);
-          const wrapperSpanBase = wrapperPayload.spanBase;
+          const { source: wrapperSource, tree: wrapperTree, spanBase: wrapperSpanBase } =
+            parseShellSource(wrapperPayload.command, state.parse, wrapperPayload.spanBase);
           try {
             output.operatorSources.push({
               context: "wrapper-payload",
@@ -1495,7 +1568,7 @@ function visitNode(
                 },
               });
             }
-            walk(wrapperPayload.command, wrapperTree.rootNode, output, "wrapper-payload", {
+            walk(wrapperSource, wrapperTree.rootNode, output, "wrapper-payload", {
               ...state,
               actions,
               inFunction: Boolean(trapBody) || state.inFunction,
@@ -1926,7 +1999,8 @@ export async function explainShellCommand(
 ): Promise<CommandExplanation> {
   assertExplainableShellSource(source);
   const parse = await getBashParserForCommandExplanation();
-  const tree = parse(source);
+  const parsed = parseShellSource(source, parse, ROOT_SPAN_BASE);
+  const tree = parsed.tree;
   try {
     const output: MutableExplanation = {
       shapes: new Set(),
@@ -1939,7 +2013,7 @@ export async function explainShellCommand(
       assignmentScopes: new Set(),
     };
     const actions: FunctionAction[] = [];
-    walk(source, tree.rootNode, output, "top-level", {
+    walk(parsed.source, tree.rootNode, output, "top-level", {
       actions,
       allowLiteralControlArguments,
       parse,
@@ -1947,12 +2021,12 @@ export async function explainShellCommand(
       env,
       unknownInheritedEnv,
       wrapperPayloadDepth: 0,
-      spanBase: ROOT_SPAN_BASE,
+      spanBase: parsed.spanBase,
     });
     if (output.spanSeparatorDetected) {
       output.risks.push({
         kind: "ambiguous-token-separator",
-        span: spanFromNode(tree.rootNode),
+        span: spanFromNode(tree.rootNode, parsed.spanBase),
       });
     }
     applyShellActions(actions, output, resolvePosixShellOptions(shellArgv));

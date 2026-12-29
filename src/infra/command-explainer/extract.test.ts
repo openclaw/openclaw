@@ -116,6 +116,34 @@ describe("command explainer tree-sitter runtime", () => {
     expectExecutables(explanation.topLevelCommands, executables);
   });
 
+  it.each(["&&", "||"])(
+    "extracts a pipeline followed by a %s command on the next line",
+    async (operator) => {
+      const source = `echo one | cat | head\ntrue ${operator} echo ok`;
+      const explanation = await explainShellCommand(source);
+      expect(explanation.ok).toBe(true);
+      expect(explanation.risks).not.toContainEqual(
+        expect.objectContaining({ kind: "ambiguous-token-separator" }),
+      );
+      expect(explanation.topLevelCommands.map((step) => step.argv)).toEqual([
+        ["echo", "one"],
+        ["cat"],
+        ["head"],
+        ["true"],
+        ["echo", "ok"],
+      ]);
+      for (const step of explanation.topLevelCommands) {
+        expect(source.slice(step.span.startIndex, step.span.endIndex)).toBe(step.text);
+      }
+      expect(explanation.operators.map((entry) => entry.kind)).toEqual([
+        "pipe",
+        "pipe",
+        "newline-sequence",
+        operator === "&&" ? "and" : "or",
+      ]);
+    },
+  );
+
   it.each(["[", "[["])("extracts %s test arguments", async (bracket) => {
     const source = `${bracket} -f package.json ${bracket === "[" ? "]" : "]]"}`;
     const explanation = await explainShellCommand(source);
