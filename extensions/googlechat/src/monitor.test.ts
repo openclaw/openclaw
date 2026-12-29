@@ -352,7 +352,49 @@ it.each([
   expect(buildContext).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       supplemental: expect.objectContaining({
-        quote: { body: "move order 42", sender: "Bea", isQuote: true, senderAllowed },
+        quote: {
+          id: "spaces/fixture/messages/original",
+          body: "move order 42",
+          sender: "Bea",
+          isQuote: true,
+          senderAllowed,
+        },
+      }),
+    }),
+  );
+});
+
+it.each([
+  { quoteType: "REPLY", quoted: true },
+  { quoteType: "FORWARD", quoted: false },
+] as const)("treats only replies as quotes: $quoteType", async ({ quoteType, quoted }) => {
+  const { buildContext, dispatch } = createHarness();
+  const thread = "spaces/fixture/threads/topic";
+  await dispatch({
+    type: "MESSAGE",
+    space: { name: "spaces/fixture", type: "ROOM" },
+    message: {
+      name: "spaces/fixture/messages/quoting",
+      thread: { name: thread },
+      sender: { name: "users/fixture", type: "HUMAN" },
+      text: "can you do this now?",
+      quotedMessageMetadata: {
+        name: "spaces/fixture/messages/original",
+        quoteType,
+        quotedMessageSnapshot: { sender: "Bea", text: "move order 42" },
+      },
+    },
+  });
+
+  expect(buildContext).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      reply: expect.objectContaining({
+        replyToId: quoted ? undefined : thread,
+        replyToIdFull: thread,
+        messageThreadId: quoted ? thread : undefined,
+      }),
+      supplemental: expect.objectContaining({
+        quote: quoted ? expect.objectContaining({ body: "move order 42" }) : undefined,
       }),
     }),
   );

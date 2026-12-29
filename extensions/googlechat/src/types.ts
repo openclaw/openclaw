@@ -55,6 +55,8 @@ export type GoogleChatMessage = {
   annotations?: GoogleChatAnnotation[];
   quotedMessageMetadata?: {
     name?: string;
+    /** Unset means REPLY. */
+    quoteType?: "QUOTE_TYPE_UNSPECIFIED" | "REPLY" | "FORWARD";
     quotedMessageSnapshot?: {
       /** Author display name; the snapshot carries no user resource name. */
       sender?: string;

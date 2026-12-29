@@ -244,7 +244,13 @@ async function processGoogleChatEvent(
   });
 
   const replyThreadName = isGroup ? message.thread?.name : undefined;
-  const quoted = message.quotedMessageMetadata?.quotedMessageSnapshot;
+  // FORWARD uses the same field to carry text from another space or thread, so only
+  // replies (the API default) count as quote context.
+  const quoteType = message.quotedMessageMetadata?.quoteType;
+  const quoted =
+    !quoteType || quoteType === "REPLY"
+      ? message.quotedMessageMetadata?.quotedMessageSnapshot
+      : undefined;
   const quotedBody = quoted?.text?.trim();
   const ctxPayload = core.channel.inbound.buildContext({
     channelIngress: access.channelIngress,
@@ -274,8 +280,11 @@ async function processGoogleChatEvent(
     reply: {
       to: `googlechat:${spaceId}`,
       originatingTo: `googlechat:${spaceId}`,
-      replyToId: replyThreadName,
+      // ReplyToId is shown to the agent as the quoted message's id, so a quote reply
+      // must not put the thread there. The thread stays in the two routing fields.
+      replyToId: quotedBody ? undefined : replyThreadName,
       replyToIdFull: replyThreadName,
+      messageThreadId: quotedBody ? replyThreadName : undefined,
     },
     message: {
       body,
@@ -286,10 +295,11 @@ async function processGoogleChatEvent(
     media: media.length > 0 ? media : undefined,
     supplemental: {
       groupSystemPrompt: isGroup ? groupSystemPrompt : undefined,
-      // No `id`: ReplyToId carries the thread name here. The snapshot names its
-      // author only by display name, so the sender cannot be allowlist-checked.
+      // The snapshot names its author only by display name, so a group sender
+      // cannot be allowlist-checked.
       quote: quotedBody
         ? {
+            id: message.quotedMessageMetadata?.name,
             body: quotedBody,
             sender: quoted?.sender,
             isQuote: true,
