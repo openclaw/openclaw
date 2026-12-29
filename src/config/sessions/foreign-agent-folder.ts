@@ -42,9 +42,8 @@ async function moveFolderBack(env: NodeJS.ProcessEnv, log: (message: string) => 
   const statePath = resolveOpenClawStateSqlitePath(env);
   using state = openNodeSqliteDatabase(statePath, { readOnly: true });
   const rows = readAgentDatabasePreflightTargets(state, statePath);
-  const lost = rows
-    .map((row) => row.agentId)
-    .filter((id) => !fs.existsSync(path.dirname(dirOf(id))));
+  const ids = rows.map((row) => row.agentId);
+  const lost = ids.filter((id) => !fs.existsSync(path.dirname(dirOf(id))));
   if (agentEngineInput() || lost.length === 0) {
     return false;
   }
@@ -66,12 +65,12 @@ async function moveFolderBack(env: NodeJS.ProcessEnv, log: (message: string) => 
   }
   const { agentId, db, folder } = moved;
   const { createConfigIO } = await import("../io.js");
-  const snapshot = await createConfigIO({ env, observe: false }).readConfigFileSnapshot();
-  const cfg = snapshot.config;
+  const io = createConfigIO({ env, observe: false });
+  const { config: cfg, valid } = await io.readConfigFileSnapshot();
   const name = path.basename(folder);
   const leases = await readActiveOpenClawAgentDatabaseLeasesReadOnly({ env });
   if (
-    !snapshot.valid ||
+    !valid ||
     cfg.session?.store ||
     !listAgentIds(cfg).includes(agentId) ||
     listGatewayOwnedAgentIds(cfg).includes(normalizeAgentId(name)) ||
@@ -85,9 +84,7 @@ async function moveFolderBack(env: NodeJS.ProcessEnv, log: (message: string) => 
   }
   const target = path.dirname(dirOf(agentId));
   fs.renameSync(folder, target);
-  log(
-    `Moved agent folder ${folder} back to ${target}, where the chats of agent "${agentId}" belong.`,
-  );
+  log(`Moved agent folder ${folder} to ${target}, where agent "${agentId}" keeps its chats.`);
   return true;
 }
 
