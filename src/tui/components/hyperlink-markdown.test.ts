@@ -418,6 +418,11 @@ describe("HyperlinkMarkdown", () => {
       link(url),
       link(ending),
     ]);
+    expect(renderLinks(`Open \`${url}\` now`, 30, true)).toEqual([link(url)]);
+  });
+
+  it("links two addresses in code without a space between them", () => {
+    expect(renderLinks(`\`${list}\`**\`${item}\`**`, 120, true)).toEqual([link(list), link(item)]);
   });
 
   it.each([
@@ -468,8 +473,10 @@ describe("HyperlinkMarkdown", () => {
   });
 
   it("still links an address when the reply contains every variation selector", () => {
-    const text = `\u845b${selectors.join("")} ${fence(item)}\n\n${fence(item)}`;
-    expect(renderLinks(text, 120, true).at(-1)).toEqual(link(item));
+    const text = `\u845b${selectors.join("")}\n\n${fence(item)}`;
+    for (const hyperlinks of [true, false]) {
+      expect(renderLinks(text, 120, hyperlinks)).toEqual([link(item)]);
+    }
   });
 
   it("renders code with thousands of nested quotes", () => {
