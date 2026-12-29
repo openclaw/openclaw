@@ -855,7 +855,7 @@ it("pauses a saved Goal when strict collaborative steering refuses its objective
         dispatched.resolve(result);
         return result;
       },
-      (error) => {
+      (error: unknown) => {
         dispatched.reject(error);
         throw error;
       },
