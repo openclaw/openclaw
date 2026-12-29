@@ -667,6 +667,37 @@ it.each([undefined, true, false])(
   },
 );
 
+it.each(["temporary", "lasting"] as const)(
+  "keeps %s lifetime instead of adding cleanup when editing or copying a recurring job as Once",
+  async (lifetime) => {
+    const job = makeJob({ lifetime, schedule: { kind: "every", everyMs: 60_000 } });
+    for (const action of [editJob, cloneJob]) {
+      const { state, submit } = action(job);
+      Object.assign(state.cronForm, scheduleKindPatch(state.cronForm, "at"), {
+        scheduleAt: "2030-01-02T03:04",
+      });
+      const call = await submit();
+      const saved = action === editJob ? patchOf(call) : call;
+      expect(saved.schedule).toMatchObject({ kind: "at" });
+      expect(saved).not.toHaveProperty("deleteAfterRun");
+      if (action === cloneJob) {
+        expect(saved.lifetime).toBe(lifetime);
+      }
+    }
+  },
+);
+
+it("submits explicit one-shot deletion with the copied lifetime for conflict validation", async () => {
+  const { state, submit } = cloneJob(
+    makeJob({ lifetime: "lasting", schedule: { kind: "every", everyMs: 60_000 } }),
+  );
+  Object.assign(state.cronForm, scheduleKindPatch(state.cronForm, "at"), {
+    scheduleAt: "2030-01-02T03:04",
+    deleteAfterRun: true,
+  });
+  expect(await submit()).toMatchObject({ lifetime: "lasting", deleteAfterRun: true });
+});
+
 it("keeps the new one-shot cleanup default", async () => {
   const { state, submit } = newJob("new-one-shot", {
     scheduleAt: "2030-01-02T03:04",
