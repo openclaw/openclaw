@@ -53,6 +53,36 @@ The selected sandbox's backend must be reachable. If `sandbox list` fails becaus
 restore the original connection, or use `recreate --session` with the exact key. Do not guess a key or fall back
 to `--all`.
 
+#### Recreate while the Gateway runs
+
+Admins can remove Docker sandboxes without stopping the Gateway. Call `sandbox.recreate` with exactly one of
+`sessionKey`, `agent`, or `all`.
+
+`--port` makes sure the call reaches the Gateway on this computer. Without it, the call goes to the Gateway your CLI
+is set up for, which can be a remote one.
+
+```bash
+openclaw gateway call sandbox.recreate --port 18789 --admin --timeout 180000 --params '{"sessionKey":"agent:main:main"}'
+```
+
+`sessionKey` is the chat's key or the full key from `openclaw sandbox list`. The chat's key covers its sandboxes in
+every workspace. An empty list means no sandbox was found under this key and nothing was removed. For chats that use
+skills from the skill library, use the full key. For a sandbox shared by all chats of one agent, use
+`agent`, `all`, or the full key. For one shared by all agents, use `all` or the full key, `shared`.
+
+The result lists each sandbox as `removed`, `in-use`, or `failed`. Background commands still running in a removed
+sandbox are stopped.
+
+- `in-use`: a turn or a stream automation is using the sandbox. Wait for the turn to finish, or disable the automation,
+  then try again. A chat cannot recreate its own sandbox.
+- `failed`: the removal is not confirmed, and the sandbox may already be gone. Read `error`, fix the cause, and call it
+  again with the `sessionKey` from this entry. That removes every idle Docker sandbox stored under this key. Until it
+  succeeds, new messages for that sandbox may be refused.
+
+If you use Docker over TCP or SSH, remove old sandboxes before switching to another Docker.
+
+For browser containers and other backends, stop the Gateway and use `openclaw sandbox recreate`.
+
 ### `openclaw sandbox recover`
 
 New or changed files larger than 64 MiB stay in the sandbox and are not copied to your workspace. The session

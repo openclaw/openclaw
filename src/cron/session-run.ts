@@ -6,7 +6,10 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-loaded.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveSessionStoreIdentity } from "../gateway/session-store-key.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { scheduledNoticeBatches, scheduledNoticePreparations } from "../infra/scheduled-notice.js";
@@ -29,6 +32,7 @@ import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { CronOperatorSourceError } from "./operator-source-error.js";
 import { resolveCronAgentErrorClassification } from "./run-error-reason.js";
 import { appendCronJobScratchPrompt, buildCronCommandBody } from "./run-prompt.js";
+import { normalizeCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
 import { isCronScratchEffectivelyEmpty } from "./scratch-contract.js";
 import { readCronScratchSnapshot } from "./scratch-read.js";
 import type { CronServiceDeps } from "./service/state.js";
@@ -129,6 +133,7 @@ export async function runCronSessionTurn(
     const delivery =
       job.payload.kind === "agentTurn" ? await resolveCronDeliveryContext(params) : undefined;
     assertCurrent();
+    const policy = normalizeCronScheduledToolPolicy(job.scheduledToolPolicy);
     const expectedTarget = await captureSessionEventTarget(params.agentId, params.sessionKey, {
       assertCurrent,
     });
@@ -272,6 +277,26 @@ export async function runCronSessionTurn(
       abortSignal: params.abortSignal,
       scheduledAutomation: {
         job,
+        readOwnerReadOnly:
+          policy?.mode === "account"
+            ? async () => {
+                // The saved scheduling address survives retargeting and session scope changes.
+                const { agentId, canonicalKey: sessionKey } = resolveSessionStoreIdentity({
+                  cfg: params.cfg,
+                  agentId: job.owner?.agentId,
+                  sessionKey: policy.ownerSessionKey,
+                  preserveQualifiedAddress: true,
+                });
+                const owner = await readSessionEntryInWorker({
+                  agentId,
+                  sessionKey,
+                  storePath: resolveSessionStorePathCore(params.cfg.session?.store, { agentId }),
+                  projection: "list",
+                  readConsistency: "latest",
+                });
+                return owner?.permissionMode === "read-only";
+              }
+            : undefined,
         occurrence: params.occurrence,
         ...admission,
         readmitOperator: admission ? restoreOperator : undefined,

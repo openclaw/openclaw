@@ -101,6 +101,17 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 - An agent-turn job needs `operator.write` authority to run. If it is missing, save or enable the job while signed in as its owner with that scope.
 - Owner status is checked again before each change. If access is denied or expires, ask again as an owner or administrator, or use the **Automations** page.
 
+### When plans change
+
+- **Purpose.** When the agent creates an automation, it records in the job's **Description** why you want it and what would make it pointless. Your private chats see that text. It does not end the automation: to make one end by itself, say when in its message, and keep `automations` allowed if you limit its tools.
+- **You change your mind.** Say so in any private chat. The agent there knows your active automations by name and Description. In the same reply it updates or turns off the one your message affects, and OpenClaw posts a note in that chat naming the automation that changed, turned off or was deleted.
+- **Shared chats.** Group chats never get this list. A private chat stops getting it for good once a second person has written in it. A side question from someone else is answered without it. By default all direct messages share one chat, so set [`session.dmScope`](/concepts/session) if several people message your bot.
+- **Several people on one OpenClaw.** Each person's private chats know only the automations that belong to them. Automations with no recorded owner show up only for the shared owner, not for people who sign in by name. If you sign in by name, [connect your chat accounts](/concepts/user-model#connect-your-own-channel-account) so that OpenClaw knows they are you.
+- **The goal is met.** The automation turns itself off after that run and tells you. Its last run in **Automations** says why. Ongoing work, such as a daily brief, keeps running. A quiet check does not count as finished.
+- **Turn it back on.** Ask the agent, or use **Automations**.
+
+The list is part of the chat's instructions. After sending it once, OpenClaw sends only the automations that changed. It sends the whole list again after a compaction or a model change. Chats that run on Codex, Claude CLI, Copilot, or Gemini CLI do not get the list. Chats with a restricted tool list do not get it either.
+
 ### CLI management
 
 An automation created with the CLI for a conversation can be listed, enabled, disabled, rescheduled, run, or removed from that chat. Other chats cannot manage it, but its owner or creator can edit it anywhere. Changing what it runs from a chat can narrow its permissions to that chat's account.

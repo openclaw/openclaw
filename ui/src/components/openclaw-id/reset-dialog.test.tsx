@@ -8,6 +8,7 @@ import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-li
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import "../modal-dialog.tsx";
 import { showResetDialog } from "./reset-dialog.tsx";
 
 let finish: () => void;

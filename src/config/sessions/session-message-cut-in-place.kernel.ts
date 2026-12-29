@@ -12,10 +12,7 @@ import { commitSqliteSessionDeletion } from "./session-accessor.sqlite-deletion.
 import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { getActiveTranscriptKysely } from "./session-accessor.sqlite-projection-read.js";
 import { getSessionKysely, type ResolvedSqliteScope } from "./session-accessor.sqlite-scope.js";
-import {
-  readNextTranscriptSeq,
-  rotateTranscriptGenerationInTransaction,
-} from "./session-accessor.sqlite-transcript-state.js";
+import { rotateTranscriptGenerationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import {
   isDegradedCompactionEvent,
@@ -28,10 +25,6 @@ import type {
   SessionMessageCutIntent,
   SessionMessageCutResult,
 } from "./session-message-cut.types.js";
-import {
-  applySessionTranscriptActivePathRepoint,
-  prepareSessionTranscriptActivePathRepoint,
-} from "./session-transcript-active-path-repoint.js";
 import {
   reconcileSessionTranscriptIndexInTransaction,
   sessionTranscriptIndexNeedsReconcile,
@@ -307,13 +300,7 @@ export function installInPlaceSessionMessageCut(
   }
   commitSqliteSessionDeletion(params.sourceKey, currentEntry);
   rotateTranscriptGenerationInTransaction(database, sessionId);
-  const repoint = prepareSessionTranscriptActivePathRepoint(
-    database.db,
-    sessionId,
-    plan.leafTargetId,
-    (leafEventId) => reader.canonicalBranchPathSeqs?.(leafEventId),
-  );
-  const appended = appendTranscriptEventsInTransaction(
+  appendTranscriptEventsInTransaction(
     database,
     {
       ...resolved,
@@ -321,16 +308,12 @@ export function installInPlaceSessionMessageCut(
       sessionKey: readTranscriptOwnerSessionKey(database, sessionId) ?? params.targetKey,
     },
     [plan.leafEvent],
-    projection,
+    {
+      ...projection,
+      readBranchPath: (leafEventId) => reader.canonicalBranchPathSeqs?.(leafEventId),
+    },
   );
-  if (repoint && appended > 0) {
-    applySessionTranscriptActivePathRepoint(
-      database.db,
-      sessionId,
-      repoint,
-      readNextTranscriptSeq(database, sessionId) - 1,
-    );
-  } else {
+  if (sessionTranscriptIndexNeedsReconcile(database.db, sessionId)) {
     projection?.onProjectionReconcileNeeded?.();
   }
   writeSessionEntry(database, params.targetKey, plan.result.entry);

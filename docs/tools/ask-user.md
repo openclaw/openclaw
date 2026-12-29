@@ -30,7 +30,7 @@ Never answer `ask_user` with a password or API key. For credentials, the agent u
 - **TUI:** use the arrow or number keys, **Other…**, or **Skip**. Press Esc to return to the message box, then `/question` to reopen the question.
 - **iOS, macOS, and Android:** questions appear as cards in the chat.
 - **Telegram, Discord, and Slack:** one question that takes one choice has buttons. For several questions, or a question that takes several choices, reply in text.
-- **Text reply on a channel:** send a number, an option label, or your own answer. Separate several choices with commas. This works only if you have the same permissions as the person who started the run.
+- **Text reply on a channel:** send a number, an option label (you can leave out `(Recommended)`), or your own answer. Separate several choices with commas. If any part is not one of the options, nothing is selected and the agent reads your whole message as your own answer. This works only if you have the same permissions as the person who started the run.
 
 **Skip** declines the whole prompt. An answer never gives the agent more permissions.
 

@@ -15,6 +15,8 @@ import type { CronAgentExecutionStarted, CronRunErrorClassification } from "../t
 
 const STARTUP_TIMEOUT_RECOVERY =
   "check this automation's run history for a later attempt before retrying.";
+const APPROVAL_WAIT_DETAIL =
+  "while waiting for command approval — have a reviewer available to respond to the new request on the next run";
 
 function formatCronTimeoutMessage(message: string, execution?: CronAgentExecutionStarted): string {
   const phase = formatEmbeddedAgentExecutionPhase(execution?.phase);
@@ -25,8 +27,12 @@ export function isCronTerminalAbortReasonText(error: string): boolean {
   return isCronTimeoutErrorText(error);
 }
 
-export function timeoutErrorMessage(execution?: CronAgentExecutionStarted): string {
-  return formatCronTimeoutMessage(CRON_JOB_EXECUTION_TIMEOUT_ERROR, execution);
+export function timeoutErrorMessage(
+  execution?: CronAgentExecutionStarted,
+  awaitingApproval = false,
+): string {
+  const message = formatCronTimeoutMessage(CRON_JOB_EXECUTION_TIMEOUT_ERROR, execution);
+  return awaitingApproval ? `${message} (${APPROVAL_WAIT_DETAIL})` : message;
 }
 
 export function setupTimeoutErrorMessage(execution?: CronAgentExecutionStarted): string {

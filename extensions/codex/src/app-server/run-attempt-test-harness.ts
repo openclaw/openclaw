@@ -397,6 +397,7 @@ export async function bindProductionHarnessHostCapabilitiesForTest(
   operatorSource?: Parameters<
     typeof createAgentHarnessHostCapabilitiesForTest
   >[0]["operatorSource"],
+  readAudio = false,
 ): Promise<() => void> {
   const factory = getCodexTestToolFactory(params);
   if (factory) {
@@ -407,6 +408,7 @@ export async function bindProductionHarnessHostCapabilitiesForTest(
     attempt,
     pluginId: "codex",
     nativeModelPolicySupport: "exact",
+    readAudio,
     operatorSource,
   });
   params.hostCapabilities = host.capabilities;

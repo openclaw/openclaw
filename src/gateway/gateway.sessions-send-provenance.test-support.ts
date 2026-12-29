@@ -41,7 +41,11 @@ import {
   writeSinkPlugin,
 } from "./gateway.sessions-send-provenance.transport.test-support.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
-import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
+import {
+  disconnectGatewayClient,
+  startGatewayWithClient,
+  waitForTestChatRun,
+} from "./test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -185,8 +189,11 @@ export async function settleProofScenario(
   await waitForGatewayActiveWork(30_000);
 }
 
-export function waitForProofRun(runId: unknown): Promise<RunResult> {
-  return gateway.client.request<RunResult>("agent.wait", { runId, timeoutMs: 30_000 });
+export async function waitForProofRun(runId: unknown, signal: AbortSignal): Promise<RunResult> {
+  if (typeof runId !== "string") {
+    throw new Error("Proof run was not accepted");
+  }
+  return waitForTestChatRun(gateway.client, runId, signal);
 }
 
 export async function expectProofIdle() {
@@ -380,13 +387,13 @@ export function enableProofSessionOrchestrator(agentId: string) {
   sessionOrchestrator = agentId;
 }
 
-export async function startProofTurn(sessionKey: string, message: string) {
+export async function startProofTurn(sessionKey: string, message: string, signal: AbortSignal) {
   const run = await gateway.client.request<{ runId: string }>("chat.send", {
     sessionKey,
     message,
     idempotencyKey: randomUUID(),
   });
-  const outcome = await waitForProofRun(run.runId);
+  const outcome = await waitForProofRun(run.runId, signal);
   expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
   await expectProofIdle();
 }
