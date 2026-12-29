@@ -2077,6 +2077,32 @@ describe("saved MCP aliases", () => {
     },
   );
 
+  it("keeps a marked native call beside a case-distinct client on first use and resume", async () => {
+    const { build, fixture, load, save, surface } = weatherSession();
+    const native = createStubTool("directions");
+    const execute = vi.spyOn(native, "execute");
+    setPluginToolMeta(native, { pluginId: "maps", optional: false, alwaysLoadedRank: 0 });
+    const client = createClientToolDefinition("Directions");
+    fixture.input.bundleTools.clientTools = [client];
+    for (let turn = 0; turn < 2; turn++) {
+      const pin = load();
+      const catalog = await build([native], {
+        exclude: [{ source: "client", name: client.function.name }],
+      });
+      await catalog.installToolListingPin(
+        (t) => t,
+        () => readSessionPinnedTools(pin),
+      );
+      const direct = expectDefined(
+        surface(pin, catalog.effectiveTools).find((t) => t.name === native.name),
+        "native tool",
+      );
+      await direct.execute("route", {});
+      expect(execute).toHaveBeenCalledTimes(turn + 1);
+      await save(pin);
+    }
+  });
+
   it("keeps Gateway-denied MCP tools out of the loading budget", async () => {
     const native = { ...createStubTool("directions"), description: "x".repeat(6_000) };
     setPluginToolMeta(native, { pluginId: "maps", optional: false, alwaysLoadedRank: 0 });
