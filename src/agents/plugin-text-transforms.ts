@@ -63,8 +63,7 @@ function replacementWidth(
   let retained = 0;
   let copied = 0;
   let unresolvedSubstitution = false;
-  const appendLiteral = (literal: string, escaped = false) => {
-    unresolvedSubstitution ||= !escaped && literal.includes("$");
+  const appendLiteral = (literal: string) => {
     if (copied === retained) {
       for (
         let i = 0;
@@ -84,7 +83,10 @@ function replacementWidth(
   let offset = 0;
   const substitutions = spans.groups ? /\$([$&`']|\d{1,2}|<[^>]*>)/gu : /\$([$&`']|\d{1,2})/gu;
   for (const token of to.matchAll(substitutions)) {
-    appendLiteral(to.slice(offset, token.index));
+    const literal = to.slice(offset, token.index);
+    unresolvedSubstitution ||=
+      !spans.groups && literal.lastIndexOf("$<") > literal.lastIndexOf(">");
+    appendLiteral(literal);
     offset = token.index + token[0].length;
     const key = token[0].slice(1);
     let span: [number, number] | undefined;
@@ -114,7 +116,7 @@ function replacementWidth(
         offset--;
       }
       if (!(index > 0 && index < spans.length)) {
-        appendLiteral(key === "$" ? "$" : token[0], key === "$");
+        appendLiteral(key === "$" ? "$" : token[0]);
         continue;
       }
       span = spans[index];
@@ -178,7 +180,7 @@ function rewrittenPrefixLength(
     typeof from === "string"
       ? undefined
       : replacementOffsets(context ?? text.slice(0, length), from);
-  const verifySubstitution = reconstructed && length < text.length && to.includes("$");
+  const verifyPrefix = length < text.length;
   let cursor = 0;
   let retained = 0;
   for (const spans of replacementOffsets(text, from)) {
@@ -193,10 +195,9 @@ function rewrittenPrefixLength(
     retained += start - cursor;
     const standalone = initial?.next();
     if (start < sourceStart && end <= sourceStart) {
-      const prior = verifySubstitution ? standalone : undefined;
-      if (prior && (prior.done || prior.value[0]?.[0] !== start || prior.value[0]?.[1] !== end)) {
-        return 0;
-      }
+      const prior = verifyPrefix ? standalone : undefined;
+      const sameMatch =
+        !prior || (!prior.done && prior.value[0]?.[0] === start && prior.value[0]?.[1] === end);
       const width = replacementWidth(
         spans,
         prior?.value ?? spans,
@@ -204,7 +205,10 @@ function rewrittenPrefixLength(
         prior ? length : text.length,
         to,
       );
-      if (prior && (width.partial || width.unresolvedSubstitution)) {
+      if (
+        (!sameMatch && width.retained !== end - start) ||
+        (prior && (width.partial || (reconstructed && width.unresolvedSubstitution)))
+      ) {
         return 0;
       }
       retained += width.retained;

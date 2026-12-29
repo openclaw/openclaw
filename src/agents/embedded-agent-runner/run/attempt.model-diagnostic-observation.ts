@@ -468,6 +468,18 @@ function observeModelResponse(
         ? arrival
         : Math.max(state.lastStreamActivityAtMs ?? startedAt, arrival);
     state.delivery++;
+    if (
+      timing?.pendingSnapshotAt !== undefined &&
+      timing.pendingSnapshotAt >= startedAt &&
+      timing.pendingSnapshotAt <= timing.first
+    ) {
+      state.pendingOutput = earlierOutput(state.pendingOutput, {
+        elapsed: timing.pendingSnapshotAt - startedAt,
+        buffered: true,
+        order: timing.order,
+        delivery: state.delivery,
+      });
+    }
     if (toolIndex === undefined && snapshotAt !== undefined && snapshotAt >= startedAt) {
       state.chunkSnapshot = earlierOutput(state.chunkSnapshot, {
         elapsed: snapshotAt - startedAt,

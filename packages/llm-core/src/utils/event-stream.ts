@@ -186,15 +186,18 @@ function replayTiming(times: AssistantEventTiming): AssistantEventTiming {
   };
 }
 
-export function getAssistantEventTimes(event: object) {
+export function getAssistantEventTimes(
+  event: object,
+): (AssistantEventTiming & { pendingSnapshotAt?: number }) | undefined {
   const times = assistantEventTimes.get(event);
   if (!times?.replayGroup || !times.textAppends) {
+    if (times?.pendingOutput === "text" && times.snapshotAt !== undefined && !times.provisional) {
+      return { ...times, pendingSnapshotAt: times.snapshotAt, snapshotAt: undefined };
+    }
     return times;
   }
-  let origin: TextArrival | undefined =
-    times.firstTextLength && times.snapshotAt !== undefined && !times.unverifiedText
-      ? times
-      : undefined;
+  let pendingSnapshotAt: number | undefined;
+  let origin: TextArrival | undefined;
   for (let part: TextAppend | undefined = times.textAppends; part; part = part.previous) {
     if (
       part.replayGroup !== times.replayGroup ||
@@ -214,10 +217,15 @@ export function getAssistantEventTimes(event: object) {
     if (part.project && part.project().end <= (part.previous?.end ?? times.firstTextLength ?? 0)) {
       continue;
     }
-    origin = part;
+    if (part.pendingOutput === "text" && !part.provisional) {
+      pendingSnapshotAt = Math.min(pendingSnapshotAt ?? part.snapshotAt, part.snapshotAt);
+    } else {
+      origin = part;
+    }
   }
   return {
     ...times,
+    pendingSnapshotAt,
     snapshotAt: origin?.snapshotAt,
     snapshotsSeen: origin?.snapshotsSeen ?? times.snapshotsSeen,
     provisional: origin?.provisional,
@@ -801,15 +809,16 @@ export class AssistantMessageEventStream
               };
             }
           }
+          const latest = start.last > end.last ? start : end;
           assistantEventTimes.set(combined, {
             ...textArrival(start, first.buffered),
-            lastOrder: end.lastOrder ?? end.order,
-            last: end.last,
+            lastOrder: latest.lastOrder ?? latest.order,
+            last: latest.last,
             trackTextAppends: start.trackTextAppends || end.trackTextAppends,
             tail: textAppends
               ? undefined
               : start.firstTextLength !== undefined || end.firstTextLength !== undefined
-                ? unverifiedArrival(end, event.buffered)
+                ? unverifiedArrival(latest, event.buffered)
                 : textArrival(end, event.buffered),
             firstTextLength: textAppends ? 0 : (start.firstTextLength ?? first.delta.length),
             textAppends,
