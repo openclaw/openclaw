@@ -7,7 +7,12 @@ export type OpenClawIdStatus =
   | { state: "unconfigured"; missing: Array<keyof GatewayOpenClawIdConfig> }
   | { state: "on"; tunnel: TunnelSupervisorStatus }
   | { state: "keys_refused"; key: "endpoint" | "gateway"; reason: BoundKeyRefusal }
-  | { state: "failed"; reason: string }
+  | {
+      state: "failed";
+      reason: string;
+      /** The unlink ended access. The claw's record stays until stopping its work is confirmed. */
+      unlinkPending?: true;
+    }
   /**
    * V2 only: remote access waits for this claw's registration. `held_elsewhere`: another copy holds it.
    * `stale`: this copy is older than Discovery's state. `unreachable`: Discovery did not answer.
