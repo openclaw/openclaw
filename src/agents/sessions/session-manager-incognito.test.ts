@@ -28,6 +28,7 @@ import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { withSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
 import { SessionTranscriptMessageCommittedError } from "./session-manager-message-error.js";
+import { keepPendingResults } from "./session-manager-view-types.js";
 import {
   appendSessionTranscriptNote,
   withSessionManagerWrite,
@@ -169,6 +170,7 @@ it("keeps a pending background result between trimmed replies", async () => {
   expect(
     await manager.removeTrailingEntriesAsync(
       (entry) => entry.type === "message" && entry.message.role === "assistant",
+      { [keepPendingResults]: true },
     ),
   ).toBe(2);
 

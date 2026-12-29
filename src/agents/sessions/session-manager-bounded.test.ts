@@ -43,6 +43,7 @@ import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
 import * as reloads from "./session-manager-reload.js";
 import type { SessionEntry } from "./session-manager-types.js";
+import { keepPendingResults } from "./session-manager-view-types.js";
 import {
   withSessionManagerWrite,
   withSessionManagerWriteAssertion,
@@ -632,8 +633,9 @@ it("trims a bounded reply when the row before the window is a pending result", a
   await reconcile(scope);
 
   expect(
-    openWindow(1).removeTrailingEntries(
+    await openWindow(1).removeTrailingEntriesAsync(
       (entry) => entry.type === "message" && entry.message.role === "assistant",
+      { [keepPendingResults]: true },
     ),
   ).toBe(1);
   const reopened = SessionManager.open(scope, dir);
@@ -643,7 +645,7 @@ it("trims a bounded reply when the row before the window is a pending result", a
 
 it.each(
   (["behind", "between"] as const).flatMap((older) =>
-    (["sync", "async"] as const).map((mode) => ({ older, mode })),
+    (["sync", "async", "keep results"] as const).map((mode) => ({ older, mode })),
   ),
 )(
   "refuses a bounded trim with an unloaded matching reply $older the pending result ($mode)",
@@ -677,9 +679,10 @@ it.each(
     const outcome = await (async () =>
       mode === "sync"
         ? manager.removeTrailingEntries(matches)
-        : await manager.removeTrailingEntriesAsync(matches))().catch((error: unknown) =>
-      String(error),
-    );
+        : await manager.removeTrailingEntriesAsync(
+            matches,
+            mode === "keep results" ? { [keepPendingResults]: true } : undefined,
+          ))().catch((error: unknown) => String(error));
     const stored = SessionManager.open(scope, dir)
       .getBranch()
       .map((entry) => names.get(entry.id) ?? entry.type);
@@ -694,6 +697,36 @@ it.each(
     });
   },
 );
+
+it.each(
+  (["reply", "result"] as const).flatMap((matched) =>
+    (["sync", "async"] as const).map((mode) => ({ matched, mode })),
+  ),
+)("follows a plugin filter that matches only the $matched ($mode)", async ({ matched, mode }) => {
+  const { dir, scope } = await createSessionScope(`plugin-filter-${matched}-${mode}`);
+  const manager = SessionManager.open(scope, dir);
+  const user = await manager.appendMessageAsync(makeUserMessage("Continue", 1));
+  const reply = await manager.appendMessageAsync(buildAssistantMessage("Reply"));
+  const result = await manager.appendMessageAsync(
+    Object.assign(buildAssistantMessage("Finding"), {
+      provider: "openclaw",
+      model: "automation-result",
+      excludeFromContext: true as const,
+      openclawModelPlacement: "pending" as const,
+    }),
+  );
+  const matches = (entry: SessionEntry) => entry.id === (matched === "reply" ? reply : result);
+  const removed =
+    mode === "sync"
+      ? manager.removeTrailingEntries(matches)
+      : await manager.removeTrailingEntriesAsync(matches);
+  expect(removed).toBe(matched === "reply" ? 0 : 1);
+  expect(
+    SessionManager.open(scope, dir)
+      .getBranch()
+      .map((entry) => entry.id),
+  ).toEqual(matched === "reply" ? [user, reply, result] : [user, reply]);
+});
 
 it("ignores inactive matching rows before the bounded active cleanup window", async () => {
   const { dir, scope, openWindow, appendText } = await createSessionScope(

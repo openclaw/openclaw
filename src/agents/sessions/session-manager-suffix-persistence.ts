@@ -39,7 +39,10 @@ import { prepareSessionManagerHydration } from "./session-manager-incognito.js";
 import { receiveSessionManagerCommit } from "./session-manager-persistence-error.js";
 import { SessionManagerPersistence } from "./session-manager-persistence.js";
 import type { SessionEntry } from "./session-manager-types.js";
-import type { SessionManagerPersistenceTarget } from "./session-manager-view-types.js";
+import {
+  keepPendingResults,
+  type SessionManagerPersistenceTarget,
+} from "./session-manager-view-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
 import {
   runSessionPersistenceAsync,
@@ -50,6 +53,8 @@ import {
 
 const isPendingResultEntry = (entry: SessionEntry) =>
   entry.type === "message" && isPendingBackgroundResultMessage(entry.message);
+
+type TrimOptions = { preserveTrailing?(entry: SessionEntry): boolean; [keepPendingResults]?: true };
 
 export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
   /** @deprecated Await removeTrailingEntriesAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
@@ -63,7 +68,7 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
 
   async removeTrailingEntriesAsync(
     predicate: (entry: SessionEntry) => boolean,
-    options?: { preserveTrailing?: (entry: SessionEntry) => boolean },
+    options?: TrimOptions,
   ): Promise<number> {
     return withSessionManagerWrite(this, async (admission) => {
       if (!admission) {
@@ -144,7 +149,7 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
 
   private *prepareTrailingEntriesRemoval(
     predicate: (entry: SessionEntry) => boolean,
-    options?: { preserveTrailing?: (entry: SessionEntry) => boolean },
+    options?: TrimOptions,
     worker?: {
       read(request: SessionTranscriptMaintenanceRead): Promise<SessionTranscriptMaintenanceFacts>;
       replace(
@@ -167,11 +172,12 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
     let candidateRemoveStart = candidatePreservedStart;
     while (scanStart > 0) {
       const entry = activeBranch[scanStart - 1];
-      if (!entry || (!isPendingResultEntry(entry) && !predicate(entry))) {
+      const kept = entry && options?.[keepPendingResults] && isPendingResultEntry(entry);
+      if (!entry || (!kept && !predicate(entry))) {
         break;
       }
       scanStart -= 1;
-      if (!isPendingResultEntry(entry)) {
+      if (!kept) {
         removableEntryIds.add(entry.id);
         candidateRemoveStart = scanStart;
       }
@@ -197,7 +203,8 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
       target && isIndexedSessionEntry(candidate) ? yield* readSeq(target, candidate.id) : undefined;
     const persistedSuffixStartSeq = candidateSeq ?? this.persistedSuffixStartSeq;
     if (this.boundedContextIncomplete && scanStart === 0 && target) {
-      let nextSeq = persistedSuffixStartSeq;
+      const oldest = activeBranch.find((entry) => !isPendingResultEntry(entry)) ?? candidate;
+      let nextSeq = (oldest && (yield* readSeq(target, oldest.id))) ?? persistedSuffixStartSeq;
       while (nextSeq !== undefined) {
         const beforeSeq = nextSeq;
         const previous = yield* sessionPersistenceStep(
