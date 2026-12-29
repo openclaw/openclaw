@@ -1,4 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getSqliteRuntimeCapabilities } from "../infra/bun-sqlite-library.js";
+import * as admissionScope from "../infra/database-engine/admission-scope.js";
+import { createSqliteFamilyEngines } from "../infra/database-engine/selection-fixture.test-support.js";
+import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
+import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { claimsSharedHostSlot } from "../infra/shared-worker-host.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
 const fixture = vi.hoisted(() => ({ open: vi.fn(), close: vi.fn() }));
@@ -72,6 +79,26 @@ describe("worker policy owner comparisons", () => {
       close: fixture.close,
     }));
     fixture.close.mockResolvedValue(undefined);
+  });
+  it("keeps a detached PostgreSQL open off the CLI's shared SQLite host", async () => {
+    using _ = vi.spyOn(admissionScope, "getDatabaseProcessRole").mockReturnValue("cli-oneshot");
+    const worker = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.sqliteStore);
+    const caller = new AsyncLocalStorage<boolean>();
+    const captured = context(undefined);
+    captured.databaseEngineSelection = {
+      effectiveEngines: createSqliteFamilyEngines({ state: "postgres" }),
+      postgres: { connection: "postgres://fixture.invalid/state", schemaPrefix: "test" },
+    };
+    fixture.open.mockImplementationOnce(async () => {
+      expect(caller.getStore()).toBeUndefined();
+      expect(claimsSharedHostSlot(worker)).toBe(false);
+    });
+    const owner = getOpenClawStateWorkerOwner();
+    await caller.run(true, () => owner.open(captured, { existingOnly: true }));
+    expect(fixture.open).toHaveBeenCalledTimes(1);
+    expect(claimsSharedHostSlot(worker)).toBe(
+      getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources,
+    );
   });
   it("reuses a live actor for equivalent cloned installation facts", async () => {
     const owner = getOpenClawStateWorkerOwner();
