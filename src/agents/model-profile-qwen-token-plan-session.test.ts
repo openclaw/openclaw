@@ -441,7 +441,7 @@ it.each([
 it.each(["extra_body", "chat_template_kwargs"])(
   "isolates a provider-installed hook after an explicit clear via %s",
   async (source) => {
-    const model = makeProviderModelFixture<"openai-completions">({
+    const fixture = makeProviderModelFixture<"openai-completions">({
       provider: "qwen",
       id: "qwen4-max",
       api: "openai-completions",
@@ -449,7 +449,7 @@ it.each(["extra_body", "chat_template_kwargs"])(
       baseUrl: "https://example.invalid/v1",
       compat: binaryTemplate,
     });
-    const template = { enable_thinking: true };
+    const template = { enable_thinking: true, options: { language: "en" } };
     const settings =
       source === "extra_body"
         ? { extra_body: { ...clearEffort, chat_template_kwargs: template } }
@@ -465,22 +465,24 @@ it.each(["extra_body", "chat_template_kwargs"])(
           const current = payload.chat_template_kwargs;
           assert(current && typeof current === "object");
           if (edit) {
+            assert("options" in current && current.options && typeof current.options === "object");
+            Object.assign(current.options, { language: "fr" });
             Object.assign(current, { enable_thinking: false });
           }
           return payload;
         },
       });
     const stream = createOpenAICompletionsPayloadPolicyWrapper(providerStream, [settings]);
-    const completion = captureCompletion(model, "high");
+    const completion = captureCompletion(fixture, "high");
     expect(await completion.send(stream)).toMatchObject({
       ...clearEffort,
-      chat_template_kwargs: { enable_thinking: false },
+      chat_template_kwargs: { enable_thinking: false, options: { language: "fr" } },
     });
     edit = false;
-    expect(template.enable_thinking).toBe(true);
+    expect(template).toEqual({ enable_thinking: true, options: { language: "en" } });
     expect(await completion.send(stream)).toMatchObject({
       ...clearEffort,
-      chat_template_kwargs: { enable_thinking: true },
+      chat_template_kwargs: { enable_thinking: true, options: { language: "en" } },
     });
   },
 );
