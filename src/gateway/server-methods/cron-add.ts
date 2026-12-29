@@ -7,10 +7,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
-import {
-  sessionCreatorProfileId,
-  sessionIsolationProfileId,
-} from "../../config/sessions/session-entry-provenance.js";
+import { sessionCreatorProfileId } from "../../config/sessions/session-entry-provenance.js";
 import {
   resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
@@ -23,7 +20,7 @@ import { readPluginCommandCreation } from "../../cron/plugin-command-creation.js
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
 import { cronCreateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
-import type { CronDeliveryPreview, CronJobCreate, CronStoredJob } from "../../cron/types.js";
+import type { CronDeliveryPreview, CronJobCreate } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -275,29 +272,6 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   const previewContext = { cfg, defaultAgentId: context.cron.getDefaultAgentId() };
   const setupSession = creator.session;
   const creatorProfileId = sessionCreatorProfileId(creatorOptions.createdActor);
-  const declarationEditor =
-    callerScope?.personalProfileId ??
-    creatorProfileId ??
-    sessionIsolationProfileId(creatorOptions.createdActor);
-  const declarationReplacementRefusal = (existing: CronStoredJob) => {
-    if (
-      isAnotherPersonsCronJob(existing, declarationEditor) &&
-      (declarationEditor !== undefined || (callerScope && !callerScope.manageAll))
-    ) {
-      const admin =
-        declarationEditor !== undefined &&
-        (!callerScope || creatorAuthority?.grant.automations === "manage");
-      return !admin
-        ? "owner"
-        : canTakeCronJobOwnership(existing)
-          ? "takeOwnership"
-          : "ownAuthorization";
-    }
-    if (existing.scheduledToolPolicy?.mode === "trusted" && callerScope && !callerScope.manageAll) {
-      return "controlUi";
-    }
-    return undefined;
-  };
   const keepDeclarationFor =
     !commandCreation.creation &&
     setupSession &&
@@ -349,13 +323,17 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
         context.cron.add(jobCreate, {
           deliveryChannel,
           streamExecApproval,
-          checkDeclarationMatch: (existing) => {
-            const refusal = declarationReplacementRefusal(existing);
-            if (refusal) {
-              beforeMutation = !streamExecApproval;
-              throw new AutomationEditError(refusal);
-            }
-          },
+          checkDeclarationMatch:
+            callerScope || !creatorProfileId
+              ? undefined
+              : (existing) => {
+                  if (isAnotherPersonsCronJob(existing, creatorProfileId)) {
+                    beforeMutation = !streamExecApproval;
+                    throw new AutomationEditError(
+                      canTakeCronJobOwnership(existing) ? "takeOwnership" : "ownAuthorization",
+                    );
+                  }
+                },
           validateJob: (job) => {
             if (job.enabled && job.payload.kind === "command" && creatorAuthority) {
               assertScheduledAutomationHostAllowed(creatorAuthority, "create this automation");

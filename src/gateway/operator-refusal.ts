@@ -284,7 +284,6 @@ const automationEditMessages = {
     "This automation changed after its owner approved it. Ask the owner to review and save it again.",
   ownAuthorization:
     "This automation has its own script, app or process authorization, so only its owner can change what it does. Make your own copy instead.",
-  controlUi: "This automation was set up in Control UI. Change it there.",
   device:
     "You can’t save this automation on this device. Open it on a device signed in to the owner’s account.",
 };
