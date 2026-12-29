@@ -10,6 +10,7 @@ import {
 } from "../config/sessions/session-accessor.sqlite-visible-cursor.js";
 import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
 import { isRebuildingSessionTranscript } from "../config/sessions/session-transcript-projection-unavailable.js";
+import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
 import {
   AGENT_HOOK_HISTORY_LIMITS,
   agentHookHistorySourceField,
@@ -139,8 +140,7 @@ export function harnessHookHistoryContextField(
   if (
     !binding ||
     binding.lifetime.aborted ||
-    binding.target.sessionKey !== context.sessionKey ||
-    binding.target.sessionId !== context.sessionId
+    !matchesSessionTranscriptRef(context, binding.target.sessionKey, binding.target.sessionId)
   ) {
     return {};
   }
