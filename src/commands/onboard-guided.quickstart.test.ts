@@ -63,7 +63,8 @@ describe("runGuidedOnboarding quick start", () => {
   );
 
   it("quick start restores stdin before foreground launch", async () => {
-    const prompter = createWizardPrompter(undefined, { selectValues: ["quick", "one"] });
+    const plain = vi.fn(async () => {});
+    const prompter = createWizardPrompter({ plain }, { selectValues: ["quick", "one"] });
     const deps = setupDeps({
       prompter,
       applySetup: vi.fn(async () => ({
@@ -103,6 +104,7 @@ describe("runGuidedOnboarding quick start", () => {
       "No: Keeps the Gateway in this terminal until you press Ctrl+C. You can install the background service later.",
     );
     expect(backgroundServiceNote).not.toContain("gateway install");
+    expect(plain).not.toHaveBeenCalled();
     expect(
       vi.mocked(prompter.note).mock.invocationCallOrder[backgroundServiceNoteIndex]!,
     ).toBeLessThan(vi.mocked(prompter.confirm).mock.invocationCallOrder[0]!);
@@ -185,7 +187,8 @@ describe("runGuidedOnboarding quick start", () => {
 
   it("stays in the foreground without asking on hosts that cannot run the service", async () => {
     canOfferGatewayService.mockResolvedValue(false);
-    const prompter = createWizardPrompter(undefined, { selectValues: ["quick", "one"] });
+    const plain = vi.fn(async () => {});
+    const prompter = createWizardPrompter({ plain }, { selectValues: ["quick", "one"] });
     const deps = setupDeps({
       prompter,
       applySetup: vi.fn(async () => ({
@@ -197,6 +200,7 @@ describe("runGuidedOnboarding quick start", () => {
     await runGuidedOnboardingImpl({}, makeRuntime(), deps);
 
     expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Background service");
+    expect(plain).not.toHaveBeenCalled();
     expect(prompter.confirm).not.toHaveBeenCalled();
     expect(deps.applySetup).toHaveBeenCalledWith(
       expect.objectContaining({ installDaemon: false }),

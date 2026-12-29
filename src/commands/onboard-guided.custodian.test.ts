@@ -1,12 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { wrapNoteMessage } from "../../packages/terminal-core/src/note.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { VERSION } from "../version.js";
+import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { setEntrypoint } from "./onboard-entrypoint.test-support.js";
 import type { GuidedOrchestrationFixture as GuidedOnboardingDeps } from "./onboard-guided-runtime.test-support.js";
 import { setupGuidedCustodianTestSuite } from "./onboard-guided.custodian.test-support.js";
@@ -121,15 +121,43 @@ describe("runGuidedOnboarding", () => {
     [
       "skip-ui",
       "skipUi",
+      "durable",
+      "customer-production-observability-eu-west",
+      "openclaw --profile customer-production-observability-eu-west gateway install",
+    ],
+    [
+      "skip-ui",
+      "skipUi",
       "npx",
       "default",
       `npx openclaw@${VERSION} --profile default gateway install`,
+    ],
+    [
+      "skip-ui",
+      "skipUi",
+      "npx",
+      "customer-production-observability-eu-west",
+      `npx openclaw@${VERSION} --profile customer-production-observability-eu-west gateway install`,
     ],
     ["tui", "tui", "durable", undefined, "openclaw gateway install"],
   ] as const)(
     "keeps --%s after declining the background service (%s, profile=%s)",
     async (_flag, option, entrypointKind, profile, expectedInstallCommand) => {
-      const prompter = createWizardPrompter();
+      const chunks: string[] = [];
+      const output = {
+        columns: 80,
+        isTTY: false,
+        write: vi.fn((chunk: string) => {
+          chunks.push(chunk);
+          return true;
+        }),
+      } as unknown as NodeJS.WriteStream;
+      const rendered = createClackPrompter(output);
+      const plain = vi.fn(rendered.plain!);
+      const prompter = createWizardPrompter({
+        note: vi.fn(rendered.note),
+        plain,
+      });
       const deps: GuidedOnboardingDeps = setupDeps({
         prompter,
         applySetup: vi.fn(async () => ({
@@ -164,12 +192,12 @@ describe("runGuidedOnboarding", () => {
       expect(backgroundServiceNote).toContain(
         "Yes: Installs and starts the Gateway as a background service",
       );
-      expect(backgroundServiceNote).toContain("No: Skips installing the background service.");
-      expect(backgroundServiceNote.split("\n")).toContain(expectedInstallCommand);
-      expect(wrapNoteMessage(backgroundServiceNote, { columns: 80 }).split("\n")).toContain(
-        expectedInstallCommand,
+      expect(backgroundServiceNote).toContain(
+        "No: Skips installing the background service. Install it later with the command below.",
       );
+      expect(backgroundServiceNote).not.toContain("gateway install");
       expect(backgroundServiceNote).not.toContain("until you press Ctrl+C");
+      expect(plain).toHaveBeenCalledExactlyOnceWith(expectedInstallCommand);
       const confirmIndex = vi
         .mocked(prompter.confirm)
         .mock.calls.findIndex(
@@ -178,7 +206,13 @@ describe("runGuidedOnboarding", () => {
       expect(confirmIndex).toBeGreaterThanOrEqual(0);
       expect(
         vi.mocked(prompter.note).mock.invocationCallOrder[backgroundServiceNoteIndex]!,
-      ).toBeLessThan(vi.mocked(prompter.confirm).mock.invocationCallOrder[confirmIndex]!);
+      ).toBeLessThan(plain.mock.invocationCallOrder[0]!);
+      expect(plain.mock.invocationCallOrder[0]!).toBeLessThan(
+        vi.mocked(prompter.confirm).mock.invocationCallOrder[confirmIndex]!,
+      );
+      expect(chunks.join("").replaceAll("\r\n", "\n").split("\n")).toContain(
+        expectedInstallCommand,
+      );
       expect(prompter.confirm).toHaveBeenCalledWith({
         message: "Keep OpenClaw running in the background?",
         initialValue: true,

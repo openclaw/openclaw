@@ -342,7 +342,7 @@ export const en = {
       quickstartKeepRunningDetailsForeground:
         "Yes: Installs and starts the Gateway as a background service so your apps and browser stay connected.\nNo: Keeps the Gateway in this terminal until you press Ctrl+C. You can install the background service later.",
       quickstartKeepRunningDetails:
-        "Yes: Installs and starts the Gateway as a background service so your apps and browser stay connected.\nNo: Skips installing the background service. Install it later with:\n{installCommand}",
+        "Yes: Installs and starts the Gateway as a background service so your apps and browser stay connected.\nNo: Skips installing the background service. Install it later with the command below.",
       quickstartDashboard: "Dashboard: {url}",
       quickstartForeground: "Gateway is running in the foreground. Press Ctrl+C to stop.",
       quickstartBackground: "To keep the Gateway running in the background later: {command}",
