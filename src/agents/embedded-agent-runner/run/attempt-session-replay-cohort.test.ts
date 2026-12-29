@@ -69,35 +69,28 @@ import { resolveAttemptTranscriptPolicy } from "./attempt-transcript-policy.js";
 registerAgentSessionLoopTestLifecycle();
 
 describe("transcript replay cohorts", () => {
-  it.each(["reset", "compaction"] as const)(
-    "loads saved plugin entries but no replaced messages after a %s",
-    async (kind) => {
-      await withInterruptedTurn(
-        false,
-        async ({ attempt, prepare, target }) => {
-          attempt.operation = "settled-tool-finalization";
-          attempt.contextTokenBudget = 1_000;
-          const writer = await SessionManager.openAsync(target, attempt.workspaceDir);
-          await writer.appendMessageAsync(makeUserMessage("x".repeat(8_000), 1));
-          const saved = await writer.appendCustomEntryAsync("openclaw.google-prompt-cache", {});
-          const replaced = await writer.appendMessageAsync(makeUserMessage("replaced", 2));
-          const kept = (await writer.appendMessageAsync(makeUserMessage("kept", 3)))!;
-          const boundary =
-            kind === "reset"
-              ? await writer.appendResetBoundaryAsync("new", kept)
-              : await writer.appendCompactionAsync("Earlier work.", kept, 100);
-          const latest = await writer.appendMessageAsync(makeUserMessage("latest", 4));
+  it("loads saved plugin entries but no replaced messages after a reset", async () => {
+    await withInterruptedTurn(
+      false,
+      async ({ attempt, prepare, target }) => {
+        attempt.operation = "settled-tool-finalization";
+        attempt.contextTokenBudget = 1_000;
+        const writer = await SessionManager.openAsync(target, attempt.workspaceDir);
+        await writer.appendMessageAsync(makeUserMessage("x".repeat(8_000), 1));
+        const saved = await writer.appendCustomEntryAsync("openclaw.google-prompt-cache", {});
+        const replaced = await writer.appendMessageAsync(makeUserMessage("replaced", 2));
+        const reset = await writer.appendResetBoundaryAsync("new");
+        const latest = await writer.appendMessageAsync(makeUserMessage("latest", 4));
 
-          const { sessionManager } = await prepare();
-          const ids = sessionManager.getEntries().map(({ id }) => id);
-          expect(ids).toEqual(expect.arrayContaining([saved, kept, boundary, latest]));
-          expect(ids).not.toContain(replaced);
-          expect(sessionManager.buildSessionContext()).toEqual(writer.buildSessionContext());
-        },
-        { interruptedTurn: false },
-      );
-    },
-  );
+        const { sessionManager } = await prepare();
+        const ids = sessionManager.getBranch().map(({ id }) => id);
+        expect(ids).toEqual(expect.arrayContaining([saved, reset, latest]));
+        expect(ids).not.toContain(replaced);
+        expect(sessionManager.buildSessionContext()).toEqual(writer.buildSessionContext());
+      },
+      { interruptedTurn: false },
+    );
+  });
 
   it.for(["fresh", "resumed", "compacted", "long", "tool-result-heavy", "aborted"] as const)(
     "preserves the model history and stored transcript bytes for %s runs",

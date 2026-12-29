@@ -31,7 +31,10 @@ import {
 import { SessionEntryCommittedError } from "./session-manager-persistence-error.js";
 import { consumeSessionManagerReload } from "./session-manager-reload.js";
 import type { CompactionEntry } from "./session-manager-types.js";
-import { sessionManagerReadPersistedCompaction } from "./session-manager-view-types.js";
+import {
+  sessionManagerLoadRewriteHistory,
+  sessionManagerReadPersistedCompaction,
+} from "./session-manager-view-types.js";
 import type {
   PreparedSessionTranscriptReload,
   SessionManagerTranscriptCohort,
@@ -289,10 +292,9 @@ export class SessionManagerHydration extends SessionManagerCore {
     }
   }
 
-  async loadRewriteHistory(): Promise<void> {
+  async [sessionManagerLoadRewriteHistory](): Promise<void> {
     const target = this.persistenceTarget;
-    const omitsReplaced = "omitReplacedMessages" in (this.boundedContextLimits ?? {});
-    if (target && this.boundedHistoryTruncated && omitsReplaced) {
+    if (target && this.replacedMessagesOmitted) {
       await withoutSessionTranscriptReadFence(() => this.hydrateSessionTarget(target, "rewrite"));
     }
   }

@@ -25,7 +25,6 @@ export function normalizeBoundedContextLimits(selection: SessionTranscriptContex
           MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
           "maxEvents",
         ),
-        omitReplacedMessages: selection.omitReplacedMessages,
       };
 }
 
@@ -34,12 +33,8 @@ export function selectBoundedContextRows<
 >(
   rows: Iterable<T>,
   headerBytes: number,
-  limits?: { maxBytes: number; maxEvents: number; omitReplacedMessages?: true },
-  boundary?: {
-    serialized_bytes: number;
-    matches: (row: T) => boolean;
-    replaces: (row: T) => boolean;
-  },
+  limits?: { maxBytes: number; maxEvents: number },
+  boundary?: { serialized_bytes: number; matches: (row: T) => boolean },
 ): {
   selectedRows: T[];
   /** Superseded prompt checkpoints left out on purpose; every other omission sets truncated. */
@@ -47,7 +42,6 @@ export function selectBoundedContextRows<
   serializedBytes: number;
   truncated: boolean;
   omittedRow?: T;
-  replacedCount: number;
   boundaryReserved: boolean;
 } {
   if (limits && headerBytes > limits.maxBytes) {
@@ -57,7 +51,7 @@ export function selectBoundedContextRows<
     limits && boundary && headerBytes + boundary.serialized_bytes <= limits.maxBytes
       ? boundary
       : undefined;
-  let selectedRows: T[] = [];
+  const selectedRows: T[] = [];
   const skippedRows: T[] = [];
   let serializedBytes = headerBytes + (reserved?.serialized_bytes ?? 0);
   let truncated = false;
@@ -86,23 +80,12 @@ export function selectBoundedContextRows<
     selectedRows.push(row);
     serializedBytes += bytes;
   }
-  let replacedCount = 0;
-  if (truncated && limits?.omitReplacedMessages && boundary) {
-    const replaced = selectedRows.filter(boundary.replaces);
-    if (replaced.length > 0) {
-      omittedRow = replaced[0];
-      replacedCount = replaced.length;
-      serializedBytes -= replaced.reduce((bytes, row) => bytes + row.serialized_bytes, 0);
-      selectedRows = selectedRows.filter((row) => !boundary.replaces(row));
-    }
-  }
   return {
     selectedRows,
     skippedRows,
     serializedBytes,
     truncated,
     omittedRow,
-    replacedCount,
     boundaryReserved: reserved !== undefined,
   };
 }

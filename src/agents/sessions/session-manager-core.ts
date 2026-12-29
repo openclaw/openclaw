@@ -129,6 +129,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
   protected boundedContextLimits: SessionManagerBoundedContextLimits | undefined;
   protected boundedContextIncomplete = false;
   protected boundedHistoryTruncated = false;
+  protected replacedMessagesOmitted = false;
   protected historyGuardDropped = false;
   private historyGuardSnapshot?: {
     entries: FileEntry[];
@@ -237,6 +238,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.assertTranscriptViewAvailable();
     this.transcriptVersion = version ?? bounded?.version;
     this.boundedHistoryTruncated = bounded?.truncated === true;
+    this.replacedMessagesOmitted = bounded?.omittedReplacedMessages === true;
     this.historyGuardDropped = bounded?.omittedAfterBoundary === true;
     this.historyGuardSnapshot = undefined;
     this.reusableTranscriptVersion = undefined;
@@ -336,6 +338,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
       cacheTtlProjectionPrefixes: this.cacheTtlProjectionPrefixes,
       boundedContextIncomplete: this.boundedContextIncomplete,
       boundedHistoryTruncated: this.boundedHistoryTruncated,
+      replacedMessagesOmitted: this.replacedMessagesOmitted,
       historyGuardDropped: this.historyGuardDropped,
       historyGuardSnapshot: this.historyGuardSnapshot,
       boundedContextLimits: this.boundedContextLimits,

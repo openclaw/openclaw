@@ -76,6 +76,7 @@ export type SessionTranscriptBoundedActiveContext = {
   transcriptMutationAt: number | null;
   truncated: boolean;
   omittedAfterBoundary?: true;
+  omittedReplacedMessages?: true;
   /** The read omitted nothing except `skippedPromptCheckpoints`. */
   completeActivePath?: true;
   requiresFullFork?: true;

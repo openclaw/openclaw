@@ -640,10 +640,8 @@ export function readSessionActorTranscriptContext(
     return undefined;
   }
   if (!context.rows) {
-    if (
-      context.limits.omitReplacedMessages !== limits.omitReplacedMessages ||
-      JSON.stringify(context.admission) !== JSON.stringify(admission)
-    ) {
+    const held = JSON.stringify([context.limits.omitReplacedMessages, context.admission]);
+    if (held !== JSON.stringify([limits.omitReplacedMessages, admission])) {
       return undefined;
     }
     return context.exact;

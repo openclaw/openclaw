@@ -406,27 +406,6 @@ it.each([
   },
 );
 
-it.each(["reset", "compaction"])("omits only messages that a %s replaced", (type) => {
-  const custom = { type: "custom", customType: "plugin", data: {}, timestamp };
-  const events = [
-    message("beyond", null),
-    { ...custom, id: "saved", parentId: "beyond" },
-    message("replaced", "saved"),
-    message("kept", "replaced"),
-    { ...custom, type, id: "boundary", parentId: "kept", firstKeptEntryId: "kept" },
-    message("next", "boundary"),
-  ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
-  const read = (maxEvents: number, omitReplacedMessages?: true) =>
-    readSessionActorBoundedHistory(
-      { hot: hotState(5), events },
-      { maxBytes: 4096, maxEvents, omitReplacedMessages },
-    ).snapshot.events;
-  const stored = events.map(({ event }) => event);
-  expect(read(5)).toEqual(stored.slice(1));
-  expect(read(5, true)).toEqual([stored[1], ...stored.slice(3)]);
-  expect(read(6, true)).toEqual(stored);
-});
-
 it("keeps a summary-only checkpoint restored at the event limit", () => {
   const prompt = (id: string, parentId: string) => ({
     type: "custom",

@@ -16,7 +16,6 @@ import type {
 } from "./session-history-read.types.js";
 import { projectSessionModelContextNavigation } from "./session-model-context-navigation.js";
 import {
-  hasTranscriptMessage,
   shouldProjectActiveEvent,
   transcriptEventContextEligibility,
 } from "./session-transcript-projection-append.js";
@@ -58,7 +57,7 @@ export function readSessionActorBoundedHistory(
     ({ event }) => isRecord(event) && (event.type === "reset" || event.type === "compaction"),
   );
   const boundary = boundaries.at(-1);
-  const boundaryEvent = boundary?.event;
+  const boundaryEvent = !boundedLimits && boundary?.event;
   const firstKept = isRecord(boundaryEvent)
     ? active.find((row) => row.node.id === boundaryEvent.firstKeptEntryId)
     : undefined;
@@ -67,7 +66,7 @@ export function readSessionActorBoundedHistory(
       ? firstKept.activePosition
       : (boundary?.activePosition ?? 0);
   const resetKept =
-    !boundedLimits && boundary && isRecord(boundaryEvent) && boundaryEvent.type === "reset"
+    boundary && isRecord(boundaryEvent) && boundaryEvent.type === "reset"
       ? new Set<unknown>(
           selectResetKeptEntries(
             active
@@ -93,11 +92,7 @@ export function readSessionActorBoundedHistory(
     eligible.toReversed(),
     headerBytes,
     boundedLimits,
-    boundary && {
-      serialized_bytes: boundary.serialized_bytes,
-      matches: (row) => row === boundary,
-      replaces: (row) => hasTranscriptMessage(row.event) && row.activePosition < contextStart,
-    },
+    boundary && { serialized_bytes: boundary.serialized_bytes, matches: (row) => row === boundary },
   );
   const { selectedRows, skippedRows, boundaryReserved } = selection;
   let { truncated } = selection;

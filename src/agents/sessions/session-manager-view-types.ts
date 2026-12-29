@@ -26,6 +26,9 @@ export const sessionManagerReadCacheTtlTimestamp = Symbol.for(
 export const sessionManagerReadToolResultProjectionEntries = Symbol.for(
   "openclaw.session-manager.read-tool-result-projection-entries",
 );
+export const sessionManagerLoadRewriteHistory = Symbol.for(
+  "openclaw.session-manager.load-rewrite-history",
+);
 
 export type CacheTtlContext = { provider?: string; modelId?: string };
 export type SessionManagerPersistenceTarget = SessionTranscriptTargetBinding;
@@ -46,6 +49,7 @@ export type SessionManagerBoundedView = Pick<
   | "firstKeptRanges"
   | "cacheTtlProjectionPrefixes"
   | "omittedAfterBoundary"
+  | "omittedReplacedMessages"
   | "completeActivePath"
 > & { truncated?: boolean; serializedBytes?: number };
 export type SessionManagerBoundedContext = SessionManagerBoundedView &
