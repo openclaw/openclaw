@@ -416,7 +416,7 @@ export class PluginPageOwner {
         }
         this.externalAuthProbeAbortController = null;
         if (available) {
-          if (this.reloadFrameAfterRenewal) {
+          if (this.reloadFrameAfterRenewal && this.gatewayConnected) {
             this.reloadFrameAfterRenewal = false;
             this.pluginFrameGeneration = {};
           }

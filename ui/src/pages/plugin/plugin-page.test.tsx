@@ -321,6 +321,27 @@ it("keeps a plugin frame through a second drop during its access check, then rel
   expect(page.querySelector("iframe")).not.toBe(frame);
 });
 
+it("keeps a frame whose access check succeeds during a second drop", async () => {
+  vi.useFakeTimers({ now: 0 });
+  const { page, snapshot, notify } = createExternalPluginPage();
+  await vi.advanceTimersByTimeAsync(0);
+  flush();
+  const frame = page.querySelector("iframe");
+  expect(frame).not.toBeNull();
+  const check = createDeferred<boolean>();
+  probeResults = [check.promise];
+  for (const phase of ["reconnecting", "connected", "reconnecting"] as const) {
+    snapshot.phase = phase;
+    notify();
+    await vi.advanceTimersByTimeAsync(1_000);
+    flush();
+  }
+  check.resolve(true);
+  await vi.advanceTimersByTimeAsync(1_000);
+  flush();
+  expect(page.querySelector("iframe")).toBe(frame);
+});
+
 it("keeps a plugin frame past its grant expiry while disconnected, then reloads it", async () => {
   vi.useFakeTimers({ now: 0 });
   const { page, snapshot, notify } = createExternalPluginPage();
