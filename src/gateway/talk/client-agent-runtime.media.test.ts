@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import {
@@ -126,6 +127,10 @@ async function runMediaOnlyTalkConsult(
     incognitoEntry?: true;
     store?: string;
     progressImagePath?: string;
+    progressText?: string;
+    toolSplit?: boolean;
+    repeatProgress?: boolean;
+    end?: "Stop" | "timeout" | "restart" | "message-free final" | "message-free final replay";
     sameRowCommentary?: string;
   } = {},
 ) {
@@ -155,6 +160,7 @@ async function runMediaOnlyTalkConsult(
   await replaceSessionEntry(scope, sessionEntry);
   expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
 
+  let replayProgress: (() => Promise<unknown>) | undefined;
   model.run.mockImplementationOnce(async (options) => {
     const lifecycle = createEmbeddedAttemptTranscriptLifecycle({ runId, sessionId });
     try {
@@ -172,9 +178,24 @@ async function runMediaOnlyTalkConsult(
                   content: [
                     {
                       type: "text",
-                      text: `Drawing it now\nMEDIA:${caller.progressImagePath}`,
+                      text:
+                        caller.progressText ?? `Drawing it now\nMEDIA:${caller.progressImagePath}`,
                       textSignature: JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
                     },
+                    ...(caller.toolSplit
+                      ? [
+                          { type: "toolCall" as const, id: "draw", name: "draw", arguments: {} },
+                          {
+                            type: "text" as const,
+                            text: `Drawing it now\nMEDIA:${caller.progressImagePath}\nDone`,
+                            textSignature: JSON.stringify({
+                              v: 1,
+                              id: "continued",
+                              phase: "commentary",
+                            }),
+                          },
+                        ]
+                      : []),
                   ],
                 }),
                 runId,
@@ -185,11 +206,19 @@ async function runMediaOnlyTalkConsult(
             expect(
               appendTranscriptMessageSync(scope, { eventId: "progress", message: progress }),
             ).toMatchObject({ ok: true });
-            await publishTranscriptUpdate(scope, {
-              message: progress,
-              messageId: "progress",
-              runId,
-            });
+            replayProgress = () =>
+              publishTranscriptUpdate(scope, {
+                message: progress,
+                messageId: "progress",
+                runId,
+              });
+            await replayProgress();
+            if (caller.repeatProgress) {
+              await replayProgress();
+            }
+          }
+          if (caller.end) {
+            return;
           }
           const message = runAgentHarnessBeforeMessageWriteHook({
             message: attachSessionTranscriptRunId(
@@ -231,6 +260,13 @@ async function runMediaOnlyTalkConsult(
     } finally {
       await lifecycle.dispose();
     }
+    if (caller.end) {
+      await options.beforeTerminalDelivery?.(undefined);
+      if (caller.end === "Stop" || caller.end === "timeout" || caller.end === "restart") {
+        throw new Error(caller.end);
+      }
+      return { payloads: [], meta: { durationMs: 0 } };
+    }
     const built = media.map((entry, index) => {
       const payload = { text: index === 0 ? (caller.caption ?? "") : "", mediaUrls: [entry.path] };
       return entry.precedingInputAnswer
@@ -269,7 +305,7 @@ async function runMediaOnlyTalkConsult(
     getPreparedSessionEntry: () => sessionEntry,
     onChatMediaDelivered: (deliveredRunId, delivery) => deliveries.set(deliveredRunId, delivery),
   });
-  const result = await runtime.runEmbeddedAgent({
+  const run = runtime.runEmbeddedAgent({
     runId,
     sessionId,
     sessionKey,
@@ -285,6 +321,16 @@ async function runMediaOnlyTalkConsult(
     abortSignal: caller.abortSignal,
   });
 
+  const result = await run.catch((error: unknown) => {
+    if (caller.end && error instanceof Error && error.message === caller.end) {
+      return { payloads: [] };
+    }
+    throw error;
+  });
+  if (caller.end && caller.end !== "message-free final") {
+    assert(replayProgress);
+    await replayProgress();
+  }
   expect(model.run).toHaveBeenCalledOnce();
   const readMessage = (id: string) =>
     asOptionalRecord(
@@ -329,32 +375,72 @@ it.each(["default", "custom"] as const)(
     }),
 );
 
-it("attaches a progress image of a Talk consult on an ordinary chat as a managed image", () =>
+it.each([
+  "saved first",
+  "write failure",
+  "custom store",
+  "file URL",
+  "empty",
+  "blank",
+  "tool split",
+  "retry",
+] as const)("manages only the final Talk image after progress (%s)", (scenario) =>
   withOpenClawTestState({ label: "talk-consult-media-progress" }, async (state) => {
     const imagePath = path.join(state.workspaceDir, "chart.png");
-    const progressImagePath = path.join(state.workspaceDir, "draft.png");
+    const draft = path.join(state.workspaceDir, "draft.png");
     await fs.mkdir(state.workspaceDir, { recursive: true });
     await fs.writeFile(imagePath, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
-    await fs.writeFile(progressImagePath, createSolidPngBuffer(1, 1, { r: 200, g: 32, b: 32 }));
-
-    const { chatMediaDelivery, progressDisplayContent, managedImages } =
-      await runMediaOnlyTalkConsult(state, [{ path: imagePath }], { progressImagePath });
-
-    expect(progressDisplayContent).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          type: "image",
-          url: expect.stringContaining("/api/chat/media/outgoing/"),
-        }),
-      ]),
+    await fs.writeFile(draft, createSolidPngBuffer(1, 1, { r: 200, g: 32, b: 32 }));
+    const writes: string[] = [];
+    managedRecords.fail = (params, attach) => {
+      writes.push(params.messageId);
+      if (scenario === "write failure" && params.messageId === "progress") {
+        throw new Error("progress ownership write failed");
+      }
+      return attach(params);
+    };
+    const { chatMediaDelivery, progressDisplayContent, managedImages, displayContent } =
+      await runMediaOnlyTalkConsult(state, [{ path: imagePath }], {
+        progressImagePath:
+          scenario === "file URL"
+            ? `  ${pathToFileURL(draft).href}  `
+            : scenario === "custom store"
+              ? "./draft.png"
+              : draft,
+        progressText: scenario === "empty" ? "" : scenario === "blank" ? "   " : undefined,
+        store:
+          scenario === "custom store" ? path.join(state.stateDir, "custom-talk.sqlite") : undefined,
+        toolSplit: scenario === "tool split",
+        repeatProgress: scenario === "retry",
+      });
+    expect(progressDisplayContent).toBeUndefined();
+    expect(writes).toEqual(["final"]);
+    expect(managedImages.map((entry) => entry.record.messageId)).toEqual(["final"]);
+    expect(await listManagedOriginals(state.stateDir)).toHaveLength(1);
+    expect(displayContent).toContainEqual(
+      expect.objectContaining({
+        type: "image",
+        url: expect.stringContaining("/api/chat/media/outgoing/"),
+      }),
     );
-    expect(managedImages.map((entry) => entry.record.messageId).toSorted()).toEqual([
-      "final",
-      "progress",
-    ]);
-    expect(await listManagedOriginals(state.stateDir)).toHaveLength(2);
     expect(chatMediaDelivery).toBe("complete");
-  }));
+  }),
+);
+
+it.each(["Stop", "timeout", "restart", "message-free final", "message-free final replay"] as const)(
+  "leaves no managed Talk progress after %s",
+  (end) =>
+    withOpenClawTestState({ label: "talk-progress-end" }, async (state) => {
+      const progressImagePath = path.join(state.workspaceDir, "draft.png");
+      await fs.mkdir(state.workspaceDir, { recursive: true });
+      await fs.writeFile(progressImagePath, createSolidPngBuffer(1, 1, { r: 200, g: 32, b: 32 }));
+      const result = await runMediaOnlyTalkConsult(state, [], { progressImagePath, end });
+      expect(result.progressDisplayContent).toBeUndefined();
+      expect(result.managedImages).toEqual([]);
+      expect(result.chatMediaDelivery).toBeUndefined();
+      expect(await listManagedOriginals(state.stateDir)).toEqual([]);
+    }),
+);
 
 it("keeps progress and final images of a Talk consult on a chat marked incognito out of managed media storage", () =>
   withOpenClawTestState({ label: "talk-consult-media-incognito-entry" }, async (state) => {

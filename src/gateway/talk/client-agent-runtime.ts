@@ -293,8 +293,6 @@ export function createTalkClientAgentRuntime(params: {
               ? undefined
               : await execution.createAgentRunMediaCustody({
                   options: commandOptions,
-                  prepareAssistantTranscriptMessage:
-                    commandOptions.prepareAssistantTranscriptMessage,
                   incognito: false,
                   session: {
                     agentId,
@@ -340,23 +338,15 @@ export function createTalkClientAgentRuntime(params: {
                 workspaceDir: runParams.workspaceDir,
                 abortSignal: runParams.abortSignal,
               },
-              (runtimeContext) => {
-                const runCommand = () =>
-                  execution.agentCommandFromGatewayIngress(
-                    media
-                      ? {
-                          ...commandOptions,
-                          prepareAssistantTranscriptMessage:
-                            media.prepareAssistantTranscriptMessage,
-                          beforeTerminalDelivery: finalizeMedia,
-                        }
-                      : commandOptions,
-                    execution.defaultRuntime,
-                    undefined,
-                    runtimeContext,
-                  );
-                return media ? media.run(runCommand) : runCommand();
-              },
+              (runtimeContext) =>
+                execution.agentCommandFromGatewayIngress(
+                  media
+                    ? { ...commandOptions, beforeTerminalDelivery: finalizeMedia }
+                    : commandOptions,
+                  execution.defaultRuntime,
+                  undefined,
+                  runtimeContext,
+                ),
             );
             if (!result) {
               throw new Error("Talk consult produced no agent result");
