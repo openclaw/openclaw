@@ -12,7 +12,9 @@ import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-ent
 import { matchesSessionTranscriptAddress } from "../../config/sessions/transcript-store-identity.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isThinTitleOpening } from "../../shared/session-title-opening.js";
 import {
   buildDashboardSessionTitleSource,
@@ -200,6 +202,11 @@ export function scheduleChatDashboardSessionTitle(
           sessionId,
           agentId: params.agentId,
         }),
+    }).catch((error: unknown) => {
+      const signal = getAsyncWorkSignal();
+      if (!signal?.aborted || (error !== signal.reason && !isAbortError(error))) {
+        throw error;
+      }
     });
   }, "chat-send:background").catch((err: unknown) => {
     params.context.logGateway.warn(
