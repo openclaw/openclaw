@@ -137,7 +137,6 @@ it.runIf(process.platform === "linux").each([
   { move: "an unchanged", holder: "the replacement", host: "127.0.0.1", healthy: true },
   { move: "an unchanged", holder: "another process", host: "127.0.0.1", healthy: false },
   { move: "a changed", holder: "the replacement", host: "0.0.0.0", healthy: true },
-  { move: "a changed", holder: "the replacement", host: "::", healthy: false },
   { move: "a changed", holder: "another process", host: "127.0.0.1", healthy: false },
 ])("checks $move port through /proc when $holder holds $host", async (scenario) => {
   const server = createServer().listen(0, scenario.host);
@@ -159,6 +158,36 @@ it.runIf(process.platform === "linux").each([
     server.close();
   }
 });
+
+it.runIf(process.platform === "linux")(
+  "refuses an IPv6-only listener on the new port (the Gateway serves IPv4 loopback)",
+  async () => {
+    const server = createServer();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen({ host: "::", port: 0, ipv6Only: true }, resolve);
+      });
+    } catch {
+      server.close();
+      return; // IPv6 unavailable on this host; nothing to assert.
+    }
+    try {
+      const { port } = server.address() as AddressInfo;
+      inspectPortUsage.mockResolvedValue(
+        portUsage([], { port, status: "busy", errors: ["ENOENT"] }),
+      );
+      const previousLockIdentity = mockGatewayLockReplacement({ pid: process.pid, port });
+
+      const snapshot = await waitForListener({ previousLockIdentity });
+
+      expect(snapshot.healthy).toBe(false);
+      expect(callGateway).not.toHaveBeenCalled();
+    } finally {
+      server.close();
+    }
+  },
+);
 
 it.runIf(process.platform === "linux")(
   "ignores another process on the same port of another address",
