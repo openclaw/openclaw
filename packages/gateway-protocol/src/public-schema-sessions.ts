@@ -176,6 +176,7 @@ export {
   SessionsGroupsMutationResultSchema,
   SessionsCompactParamsSchema,
   SessionsForceKillParamsSchema,
+  SandboxRecreateParamsSchema,
   SessionsUsageParamsSchema,
   SessionDiscussionStateSchema,
   SessionDiscussionInfoSchema,

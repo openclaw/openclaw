@@ -229,9 +229,10 @@ private actor TalkReplyWire {
         case "talk.speak":
             self.speechVoices.append(params["voiceId"] as? String)
             self.speechModels.append(params["modelId"] as? String)
-            if params["modelId"] as? String == "retiredModel" {
+            if params["modelId"] as? String == "retiredModel" || params["voiceId"] as? String == "nova" {
+                let provider = self.scenario == .voiceOverrides ? "openai" : "elevenlabs"
                 let audio = Data(repeating: 0, count: 4800).base64EncodedString()
-                return #"{"provider":"elevenlabs","audioBase64":"\#(audio)","outputFormat":"pcm_24000"}"#
+                return #"{"provider":"\#(provider)","audioBase64":"\#(audio)","outputFormat":"pcm_24000"}"#
             }
             if params["voiceId"] as? String == "emptyVoice" {
                 return #"{"provider":"elevenlabs","audioBase64":"AQID","outputFormat":"mp3_44100"}"#
@@ -527,7 +528,7 @@ private func makeTalkReplyFixture(
         stopSystem: { await sink.recordSystemVoice() },
         stopMLX: {})
     let preview: AppState? = switch scenario {
-    case .gatewayPCM, .elevenLabs: await AppState(preview: true)
+    case .gatewayPCM, .elevenLabs, .voiceOverrides: await AppState(preview: true)
     default: nil
     }
     let runtime = TalkModeRuntime(
@@ -563,7 +564,7 @@ extension TalkModeRuntime {
 
     fileprivate func _test_setSpeechConfig(provider: String, voice: String?, model: String?) {
         let snapshot = TalkConfigSnapshot(
-            ["resolved": AnyCodable([
+            ["interruptOnSpeech": AnyCodable(false), "resolved": AnyCodable([
                 "provider": provider,
                 "config": ["voiceAliases": ["preferred": "nova", "single": "echo"]],
             ])],
@@ -984,6 +985,10 @@ struct TalkModeRuntimeReplyTests {
             try await wire.setReplyText(
                 #"{"voice":"single","model":"tts-1-hd","once":true}"# + "\nOne reply only")
             await runtime.sendAndSpeak("once")
+            try await wire.setReplyText(#"{"voice":"coral","once":true}"# + "\nNamed voice")
+            await runtime.sendAndSpeak("named voice")
+            try await wire.setReplyText(#"{"voice":"unknown"}"# + "\nRejected voice")
+            await runtime.sendAndSpeak("reject")
             try await wire.setReplyText("Persistent overrides resume")
             await runtime.sendAndSpeak("resume")
 
@@ -993,9 +998,12 @@ struct TalkModeRuntimeReplyTests {
             await runtime.sendAndSpeak("switch back")
 
             let requests = await wire.speechOverrides()
-            #expect(requests.voices == ["alloy", "nova", "nova", "nova", "echo", "nova", nil, "alloy"])
+            #expect(requests.voices == [
+                "alloy", "nova", "nova", "nova", "echo", "coral", "unknown", "nova", nil, "alloy",
+            ])
             #expect(requests.models == [
-                "gpt-4o-mini-tts", "tts-1", "tts-1", "tts-1", "tts-1-hd", "tts-1", nil, "gpt-4o-mini-tts",
+                "gpt-4o-mini-tts", "tts-1", "tts-1", "tts-1", "tts-1-hd", "tts-1", "tts-1", "tts-1", nil,
+                "gpt-4o-mini-tts",
             ])
         }
     }

@@ -529,6 +529,11 @@ function AttachmentContent(
         <AssistantAttachmentStatusCard
           label={attachment().label}
           mimeType={attachment().mimeType}
+          caption={
+            model().resolved?.status === "unavailable" && props.item.nativeAudio
+              ? props.item.audioCaption
+              : undefined
+          }
           badge={
             model().resolved?.status === "unavailable" ? t("chat.attachments.unavailable") : ""
           }

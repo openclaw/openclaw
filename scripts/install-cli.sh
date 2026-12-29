@@ -322,7 +322,7 @@ prepare_tmpdir() {
 require_bin() {
   local name="$1"
   if ! command -v "$name" >/dev/null 2>&1; then
-    fail "Missing required binary: $name"
+    fail "Missing required binary: $name. Install it with your system package manager, then rerun the installer."
   fi
 }
 

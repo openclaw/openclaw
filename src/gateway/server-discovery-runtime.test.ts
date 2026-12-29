@@ -1,4 +1,4 @@
-import { symlinkSync } from "node:fs";
+import { readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -330,6 +330,41 @@ describe("startGatewayDiscovery", () => {
     expect(logs.warn).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining("set discovery.wideArea.domain"),
     );
+  });
+
+  it("publishes a complete display name and explains omitted hints with mDNS off", async () => {
+    const widearea = await vi.importActual<typeof import("../infra/widearea-dns.js")>(
+      "../infra/widearea-dns.js",
+    );
+    const utils = await import("../utils.js");
+    const original = utils.CONFIG_DIR;
+    const stateDir = tempDirs.make("widearea-discovery-");
+    const domain = "openclaw.internal.";
+    const machineDisplayName = "🚀".repeat(60);
+    process.env.OPENCLAW_TAILNET_DNS = `${("a".repeat(60) + ".").repeat(4)}x`;
+    utils.pinConfigDir({ ...process.env, OPENCLAW_STATE_DIR: stateDir });
+    try {
+      mocks.writeWideAreaGatewayZone
+        .mockImplementationOnce(widearea.writeWideAreaGatewayZone)
+        .mockImplementationOnce(widearea.writeWideAreaGatewayZone);
+      const discovery = await startDiscovery([], {
+        machineDisplayName,
+        discovery: { mdns: { mode: "off" }, wideArea: { domain } },
+      });
+      const zone = readFileSync(widearea.getWideAreaZonePath(domain), "utf8");
+      expect(zone).toContain(`"displayName=${machineDisplayName}"`);
+      expect(zone).not.toContain("tailnetDns=");
+      const warning = "wide-area DNS-SD: omitting tailnetDns, TXT entry exceeds 255 bytes";
+      expect(logs.warn).toHaveBeenCalledExactlyOnceWith(warning);
+      logs.warn.mockClear();
+      await discovery.update({ gatewayDiscoveryServices: [] });
+      expect(logs.info).toHaveBeenLastCalledWith(
+        expect.stringContaining("wide-area DNS-SD unchanged"),
+      );
+      expect(logs.warn).toHaveBeenCalledExactlyOnceWith(warning);
+    } finally {
+      utils.pinConfigDir({ ...process.env, OPENCLAW_STATE_DIR: original });
+    }
   });
 
   it("replaces advertisements and wide-area metadata across live mode and registry changes", async () => {

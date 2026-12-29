@@ -43,7 +43,6 @@ export function bindChatSendPreparedSession(params: {
       input.phase === "consumed" ||
       input.retirementRequested ||
       input.custody.cancellationRetired ||
-      input.withdrawalHolds > 0 ||
       operation?.abortFrozen ||
       operation?.result ||
       sourceRef.adapter.projectSessionTerminalPending ||

@@ -4,6 +4,7 @@ import type { GatewaySessionRow } from "../../../api/types.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
@@ -13,10 +14,10 @@ import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { isSessionRunStateActive } from "../../../lib/session-run-state.ts";
 import { endedWithoutFinishing, isUnfinishedSubagent } from "../chat-spawned-subagent.ts";
 import type { ChildView } from "../subagents-panel-children.ts";
-import type { SubagentsPanelData, SubagentsPanelRow } from "../subagents-panel-data.ts";
 import "../../../styles/session-panel-rail.css";
 import "./chat-subagents-working.css";
 import "./chat-subagents-panel-desktop.css";
+import type { SubagentsPanelData, SubagentsPanelRow } from "../subagents-panel-data.ts";
 import { SubagentDesktopAvatar } from "./chat-subagent-avatar.tsx";
 import { SubagentListName } from "./chat-subagent-list-name.tsx";
 import { SubagentModel } from "./chat-subagent-model.tsx";
@@ -167,6 +168,7 @@ function DesktopRow(props: {
                   >
                     <span class="subagents-desktop__working text-shimmer">
                       {t("chat.subagentsPanel.desktopWorking")}
+                      <ShimmerLight active text={t("chat.subagentsPanel.desktopWorking")} />
                     </span>{" "}
                     <Show
                       when={

@@ -98,6 +98,7 @@ export async function loadVisibleApproval(params: {
       requestedByProfileId?: string | null;
     },
     reviewerDeviceIds: () => readonly string[] | null | undefined,
+    approvalId: string,
     invitationOnly = false,
   ) =>
     participationAccess() ??
@@ -107,13 +108,17 @@ export async function loadVisibleApproval(params: {
       canAccessOperatorApproval({
         client: params.client,
         allowApprovalRuntime: params.allowApprovalRuntime,
-        binding: { reviewerDeviceIds: reviewerDeviceIds() },
+        binding: {
+          reviewerDeviceIds: reviewerDeviceIds(),
+          id: approvalId,
+        },
       }));
   if (
     liveRecord &&
     !canAccess(
       () => readApprovalRequestSource(liveRecord),
       () => liveRecord.approvalReviewerDeviceIds,
+      liveRecord.id,
     )
   ) {
     return null;
@@ -216,6 +221,7 @@ export async function loadVisibleApproval(params: {
       !canAccess(
         () => readOperatorApprovalRequestSource(found.record),
         () => found.record.reviewerDeviceIds,
+        found.record.id,
       )
     ) {
       return null;
@@ -237,6 +243,7 @@ export async function loadVisibleApproval(params: {
           !canAccess(
             () => readApprovalRequestSource(current),
             () => current.approvalReviewerDeviceIds,
+            current.id,
             true,
           )
         ) {
@@ -266,6 +273,7 @@ export async function loadVisibleApproval(params: {
         canAccess(
           () => readOperatorApprovalRequestSource(reconciled),
           () => reconciled.reviewerDeviceIds,
+          reconciled.id,
         )
           ? reconciled
           : null,
