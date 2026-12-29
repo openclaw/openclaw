@@ -18,9 +18,8 @@ const ENCRYPTION = { algorithm: "m.megolm.v1.aes-sha2", rotation_period_msgs: 1 
 const RETIRED = "cron delivery owner retired";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => afterEach(cleanup));
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks();
-  await resetMatrixTestStores();
 });
 
 class BackupMatrixClient extends MatrixClient {
@@ -212,50 +211,56 @@ async function withBackupClient(
     } finally {
       homeserver.releaseFirstUpload();
       await client.stopWithoutPersist();
+      await resetMatrixTestStores();
     }
   });
 }
 
 it("keeps backing up room keys after the send that started the backup retires", async () => {
-  await withBackupClient(async (client, homeserver) => {
-    await client.start();
-    await client.enableNewKeyBackup();
-    let current = true;
-    const job = {
-      client,
-      cfg: {},
-      assertDirectAdapterHandoff: () => {
-        if (!current) {
-          throw new Error(RETIRED);
-        }
-      },
-    };
-    await sendMessageMatrix(ROOM_ID, "scheduled report", job);
-    await expect(
-      sendMessageMatrix(ROOM_ID, "late report", {
-        ...job,
-        onPlatformSendDispatch: async () => {
-          current = false;
+  // The SDK can start the backup loop outside the send that made the key, where the bug can't show.
+  const ranInsideSend: Array<boolean | undefined> = [];
+  while (!ranInsideSend.includes(true) && ranInsideSend.length < 10) {
+    await withBackupClient(async (client, homeserver) => {
+      await client.start();
+      await client.enableNewKeyBackup();
+      let current = true;
+      const job = {
+        client,
+        cfg: {},
+        assertDirectAdapterHandoff: () => {
+          if (!current) {
+            throw new Error(RETIRED);
+          }
         },
-      }),
-    ).rejects.toThrow(RETIRED);
-    await sendMessageMatrix(ROOM_ID, "later reply", { client, cfg: {} });
-    expect(homeserver.events).toHaveLength(2);
-    expect(homeserver.uploads).toEqual([{ version: "1", sessions: 1 }]);
+      };
+      await sendMessageMatrix(ROOM_ID, "scheduled report", job);
+      await expect(
+        sendMessageMatrix(ROOM_ID, "late report", {
+          ...job,
+          onPlatformSendDispatch: async () => {
+            current = false;
+          },
+        }),
+      ).rejects.toThrow(RETIRED);
+      await sendMessageMatrix(ROOM_ID, "later reply", { client, cfg: {} });
+      expect(homeserver.events).toHaveLength(2);
+      expect(homeserver.uploads).toEqual([{ version: "1", sessions: 1 }]);
 
-    homeserver.releaseFirstUpload();
+      homeserver.releaseFirstUpload();
 
-    await vi.waitFor(
-      () =>
-        expect(homeserver.uploads).toEqual([
-          { version: "1", sessions: 1 },
-          { version: "1", sessions: 2 },
-          { version: "2", sessions: 3 },
-        ]),
-      { timeout: 10_000 },
-    );
-    expect(client.backupRanInsideSend).toBe(true);
-  });
+      await vi.waitFor(
+        () =>
+          expect(homeserver.uploads).toEqual([
+            { version: "1", sessions: 1 },
+            { version: "1", sessions: 2 },
+            { version: "2", sessions: 3 },
+          ]),
+        { timeout: 10_000 },
+      );
+      ranInsideSend.push(client.backupRanInsideSend);
+    });
+  }
+  expect(ranInsideSend).toContain(true);
 });
 
 it("stops a running room key backup when the client generation retires", async () => {
