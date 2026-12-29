@@ -21,16 +21,22 @@ import {
 } from "./pr-workflow-successor.test-support.js";
 
 const proofBaseFixture = reuseBaselineFixture((root) => createBaselineFixture(root, 1));
+const refreshedProofBaseFixture = reuseBaselineFixture((root) => {
+  const f = createBaselineFixture(root, 1);
+  f.pass("prepare-baseline-refresh", f.manifest(f.advanceMain("proof baseline")));
+  f.approve();
+  return f;
+});
 const blockerProofBaseFixture = reuseBaselineFixture((root) =>
   createBaselineFixture(root, 1, "BLOCKER"),
 );
 
 function proofFixture(successor = false, baseline = false, resolvedBlocker = false) {
-  const f = resolvedBlocker ? blockerProofBaseFixture() : proofBaseFixture();
-  if (baseline) {
-    f.pass("prepare-baseline-refresh", f.manifest(f.advanceMain("proof baseline")));
-    f.approve();
-  }
+  const f = resolvedBlocker
+    ? blockerProofBaseFixture()
+    : baseline
+      ? refreshedProofBaseFixture()
+      : proofBaseFixture();
   const binding = f.git(f.repo, "rev-parse", bindingRef);
   const source = JSON.parse(f.git(f.repo, "show", `${binding}:binding.json`)).source as string;
   const head = f.prepGit("rev-parse", "HEAD");
@@ -107,6 +113,31 @@ function proofFixture(successor = false, baseline = false, resolvedBlocker = fal
     reviewOid,
     writeReview,
     args,
+  };
+}
+
+function observePushes(f: ReturnType<typeof proofFixture>) {
+  const backend = spawnSync("sh", ["-c", "command -v git"], { env: f.env, encoding: "utf8" });
+  expectExit(backend, 0);
+  const git = join(f.root, "observe-push");
+  writeFileSync(
+    git,
+    `#!/bin/sh
+set -eu
+if [ ! -f "$0.pushes" ]; then : >> "$0.pushes"; fi
+for arg do
+  if [ "$arg" = push ]; then
+    echo push >> "$0.pushes"
+    break
+  fi
+done
+exec "$FIXTURE_GIT" "$@"
+`,
+    { mode: 0o700 },
+  );
+  return {
+    env: { OPENCLAW_PR_GIT: git, FIXTURE_GIT: backend.stdout.trim() },
+    attempts: () => readFileSync(git + ".pushes", "utf8"),
   };
 }
 
@@ -642,25 +673,8 @@ os.execv(${JSON.stringify(realGit)},[${JSON.stringify(realGit)},*args])
       const hosted = published ? f.head : f.incoming;
       const review = f.readLocal("correction-review.json").toString();
       const outcomeRef = "refs/openclaw/pr-merge-outcomes/42";
-      const backend = spawnSync("sh", ["-c", "command -v git"], { env: f.env, encoding: "utf8" });
-      expectExit(backend, 0);
-      const git = join(f.root, "observe-push");
+      const pushes = observePushes(f);
       const gh = join(f.root, "observe-hosted");
-      writeFileSync(
-        git,
-        `#!/bin/sh
-set -eu
-if [ ! -f "$0.pushes" ]; then : >> "$0.pushes"; fi
-for arg do
-  if [ "$arg" = push ]; then
-    echo push >> "$0.pushes"
-    break
-  fi
-done
-exec "$FIXTURE_GIT" "$@"
-`,
-        { mode: 0o700 },
-      );
       writeFileSync(
         gh,
         String.raw`#!/bin/sh
@@ -697,9 +711,8 @@ printf '%s\n' "$response"
         { mode: 0o700 },
       );
       const result = f.run("prepare-publish-for-proof", [], {
-        OPENCLAW_PR_GIT: git,
+        ...pushes.env,
         OPENCLAW_GH_BIN: gh,
-        FIXTURE_GIT: backend.stdout.trim(),
         FIXTURE_GH: f.env.OPENCLAW_GH_BIN,
         FIXTURE_PREP: f.worktree,
         FIXTURE_HEAD: hosted,
@@ -718,7 +731,7 @@ printf '%s\n' "$response"
         .split(" ");
       expect(injected).toBe(fault);
       expect(observed).toBe(hosted);
-      expect(readFileSync(git + ".pushes", "utf8")).toBe(published ? "push\n" : "");
+      expect(pushes.attempts()).toBe(published ? "push\n" : "");
       expect(f.git(f.repo, "rev-parse", "refs/heads/topic")).toBe(hosted);
       f.expectAbsent("prepare-push-result.env", "prep.env", "gates.env");
       if (fault === "review") {
@@ -758,47 +771,69 @@ printf '%s\n' "$response"
     "reconciles an externally published correction range, baseline=$baseline, signed=$signed",
     ({ baseline, signed }) => {
       const f = proofFixture(false, baseline);
+      expect(existsSync(f.local("prepare-baseline.json"))).toBe(baseline);
+      if (baseline) {
+        expect(f.readLocal("prep-context.env").toString()).toContain(
+          `PREP_BASELINE_REFRESH_HEAD=${f.head}\n`,
+        );
+      }
       f.prepGit(
-        "-c",
-        `commit.gpgsign=${signed}`,
         "commit",
         "--allow-empty",
+        signed ? "-S" : "--no-gpg-sign",
         "-qm",
-        "Intermediate correction",
+        "First correction",
       );
-      f.prepGit("commit", "--allow-empty", "-qm", "Signed correction tip");
+      f.prepGit("commit", "--allow-empty", "-S", "-qm", "Final correction");
       const head = f.prepGit("rev-parse", "HEAD");
       f.prepGit("verify-commit", head);
+      expect(f.prepGit("log", "-1", "--format=%G?", "HEAD^")).toBe(signed ? "G" : "N");
       f.review.pr.headSha = head;
       f.review.simplification.head = head;
       f.review.correction.proofPublication.headSha = head;
       f.writeReview();
-      f.git(f.repo, "update-ref", "refs/heads/topic", head);
       const before = f.snapshot([
         "review.json",
         "correction-review.json",
         "correction-incoming-review.json",
       ]);
-      const result = f.run("prepare-publish-for-proof");
+      const reviewOid = f.reviewOid();
+      f.git(f.repo, "update-ref", "refs/heads/topic", head, f.incoming);
+      f.expectAbsent("prepare-push-result.env");
+      const pushes = observePushes(f);
+
+      const result = f.run("prepare-publish-for-proof", [], pushes.env);
       expect(result.error).toBeUndefined();
       expect(result.signal).toBeNull();
       expectExit(result, signed ? 0 : 1);
+      expect(pushes.attempts()).toBe("");
+      expect(f.git(f.repo, "rev-parse", "refs/heads/topic")).toBe(head);
       f.expectSnapshot(before);
-      expect(f.git(f.repo, "rev-parse", "topic")).toBe(head);
       f.expectAbsent("prep.env", "gates.env");
-      if (signed) {
-        expect(result.stdout).toContain("Remote branch already at local prep HEAD; skipping push.");
-        const receipt = f.readLocal("prepare-push-result.env").toString();
-        expect(receipt).toContain(`PUSHED_FROM_SHA=${f.incoming}\n`);
-        expect(receipt).toContain(`PUSH_PREP_HEAD_SHA=${head}\n`);
-        expect(receipt).toContain("PUSH_PURPOSE=proof\n");
-      } else {
-        expect(result.stderr).toContain("requires a signed correction range");
+      if (!signed) {
+        expect(result.stderr).toContain(
+          "Proof publication requires a signed correction range from the reviewed hosted head.",
+        );
         expect(result.stderr).toContain(
           "its process group and every notification-pipe holder exited.",
         );
         f.expectAbsent("prepare-push-result.env");
+        return;
       }
+      expect(result.stdout).toContain("Remote branch already at local prep HEAD; skipping push.");
+      const receipt = f.readLocal("prepare-push-result.env").toString().trimEnd().split("\n");
+      expect(receipt.toSorted()).toEqual(
+        [
+          `PUSH_PREP_HEAD_SHA=${head}`,
+          `PUSH_LOCAL_PREP_HEAD_SHA=${head}`,
+          `PUSHED_FROM_SHA=${f.incoming}`,
+          "PUSH_REPLACED_HOSTED_ANCESTRY=false",
+          `PR_HEAD_SHA_AFTER_PUSH=${head}`,
+          "PUSH_PURPOSE=proof",
+          `PUSH_REVIEW_OID=${reviewOid}`,
+          "PUSH_PENDING_FINDINGS=I1",
+        ].toSorted(),
+      );
     },
   );
 

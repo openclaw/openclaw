@@ -895,6 +895,11 @@ describe("workflow cost admission", () => {
     for (const { eventName, filename, changed } of [
       { eventName: "pull_request", filename: "docs/intro.md", changed: false },
       { eventName: "pull_request", filename: ".github/actions/example/action.yml", changed: true },
+      {
+        eventName: "pull_request",
+        filename: "scripts/check-composite-action-input-interpolation.mjs",
+        changed: true,
+      },
       { eventName: "pull_request", filename: null, changed: true },
       { eventName: "push", filename: null, changed: true },
     ]) {

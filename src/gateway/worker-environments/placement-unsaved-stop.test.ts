@@ -66,12 +66,6 @@ async function pairedDevice(options: { offline?: boolean } = {}) {
   if (active.state !== "active") {
     throw new Error("Expected active placement");
   }
-  const stop = vi.fn(async () => {
-    if (options.offline) {
-      throw new WorkerTunnelOwnerDisconnectedError();
-    }
-  });
-  const warn = vi.fn();
   const service = support.createService(
     support.createProvider({
       id: "device",
@@ -79,13 +73,17 @@ async function pairedDevice(options: { offline?: boolean } = {}) {
       inspect: async () => ({ status: "active", sharedHost: true }),
     }),
     {
-      logger: { warn },
+      logger: { warn: () => {} },
       placementStore: createWorkerSessionPlacementGate(placements),
       tunnelManager: {
         status: () => "stopped",
-        start: vi.fn(),
-        stop,
-        stopAll: vi.fn(async () => {}),
+        start: () => {},
+        stop: async () => {
+          if (options.offline) {
+            throw new WorkerTunnelOwnerDisconnectedError();
+          }
+        },
+        stopAll: async () => {},
       } as unknown as WorkerTunnelManager,
     },
   );
@@ -115,6 +113,15 @@ function expectFilesStay({ service, environmentId }: PairedDevice) {
 
 type PairedDevice = Awaited<ReturnType<typeof pairedDevice>>;
 
+function expectRunningWithUnsavedFiles(device: PairedDevice) {
+  expect(device.harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
+    expect.objectContaining({
+      unsaved: { directory: device.active.remoteWorkspaceDir, chat: "running" },
+    }),
+  );
+  expectFilesStay(device);
+}
+
 function confirmedStop(generation: number) {
   return { ...REQUEST, discardUnsaved: { expectedGeneration: generation } };
 }
@@ -139,18 +146,13 @@ it("stops a chat whose device files cannot be saved and discards them", async ()
 
 it("keeps the chat running with its files when a cleanup stops it without the person confirming", async () => {
   const device = await pairedDevice();
-  const { harness, placements, active } = device;
+  const { harness, placements } = device;
 
   await expect(harness.service.reclaim(REQUEST)).rejects.toThrow();
 
   expect(placements.get(REQUEST.sessionId)).toMatchObject({ state: "active", turnClaim: null });
   expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
-  expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
-    expect.objectContaining({
-      unsaved: { directory: active.remoteWorkspaceDir, chat: "running" },
-    }),
-  );
-  expectFilesStay(device);
+  expectRunningWithUnsavedFiles(device);
 });
 
 it("keeps the files of a placement that replaced the one the person confirmed", async () => {
@@ -160,12 +162,7 @@ it("keeps the files of a placement that replaced the one the person confirmed", 
   await expect(harness.service.reclaim(confirmedStop(active.generation - 1))).rejects.toThrow();
 
   expect(placements.get(REQUEST.sessionId)).toMatchObject({ state: "active", turnClaim: null });
-  expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
-    expect.objectContaining({
-      unsaved: { directory: active.remoteWorkspaceDir, chat: "running" },
-    }),
-  );
-  expectFilesStay(device);
+  expectRunningWithUnsavedFiles(device);
 });
 
 it("keeps the device files when the device is offline during Stop", async () => {
@@ -231,8 +228,8 @@ it("keeps an idle chat that cannot be saved running with its files until someone
     getConfig: () => ({
       cloudWorkers: { profiles: { "device:node-1": { provider: "device", suspendAfter: "1m" } } },
     }),
-    info: vi.fn(),
-    warn: vi.fn(),
+    info: () => {},
+    warn: () => {},
   });
   vi.spyOn(Date, "now").mockReturnValue(active.updatedAtMs + 60_000);
 

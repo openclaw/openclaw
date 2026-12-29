@@ -353,6 +353,9 @@ export function registerGatewayCli(program: Command) {
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(opts, command);
           const days = parseDaysOption(opts.days);
           const agentId = typeof opts.agent === "string" ? opts.agent.trim() : undefined;
+          if (agentId === "") {
+            throw new Error("--agent must not be blank");
+          }
           if (agentId && opts.allAgents) {
             throw new Error("Use --agent or --all-agents, not both");
           }

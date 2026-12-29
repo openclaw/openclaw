@@ -126,6 +126,7 @@ function sameMessageGroup(previous: MessageGroup, next: MessageGroup): boolean {
     previous.role === next.role &&
     previous.senderLabel === next.senderLabel &&
     sameFields(previous.senderSession, next.senderSession, CHAT_ITEM_FIELDS.senderSession) &&
+    sameFields(previous.recipientSession, next.recipientSession, CHAT_ITEM_FIELDS.senderSession) &&
     messageClientSourcesKey(previous.sourceClients ?? []) ===
       messageClientSourcesKey(next.sourceClients ?? []) &&
     JSON.stringify(previous.sender) === JSON.stringify(next.sender) &&
@@ -138,6 +139,7 @@ function sameMessageGroup(previous: MessageGroup, next: MessageGroup): boolean {
     previous.isStreaming === next.isStreaming &&
     previous.visibleContent === next.visibleContent &&
     previous.startsActivityGroup === next.startsActivityGroup &&
+    previous.continuesTurn === next.continuesTurn &&
     previous.runId === next.runId &&
     sameFields(previous.compaction, next.compaction, CHAT_ITEM_FIELDS.compaction) &&
     previous.messages.length === next.messages.length &&
@@ -165,6 +167,7 @@ const CHAT_ITEM_FIELDS = {
     "failure",
     "files",
     "handoffBoundary",
+    "continuationSource",
     "activityBoundary",
     "startsTurn",
     "boundaryId",
@@ -227,8 +230,7 @@ function sameChatItem(previous: RenderChatItem, next: RenderChatItem): boolean {
         JSON.stringify(previous.replyToSender) === JSON.stringify(next.replyToSender) &&
         sameReplySource(previous.replyToMessage, next.replyToMessage) &&
         previous.replyPreviousMessageId === next.replyPreviousMessageId &&
-        previous.runId === next.runId &&
-        previous.boundaryId === next.boundaryId
+        previous.runId === next.runId
       );
     case "reading-indicator":
       return (
@@ -237,8 +239,7 @@ function sameChatItem(previous: RenderChatItem, next: RenderChatItem): boolean {
         previous.waitingOn === next.waitingOn &&
         previous.request?.askedAt === next.request?.askedAt &&
         previous.request?.runIds.join("\n") === next.request?.runIds.join("\n") &&
-        previous.runId === next.runId &&
-        previous.boundaryId === next.boundaryId
+        previous.runId === next.runId
       );
     case "question":
       return previous.kind === "question" && sameFields(previous, next, CHAT_ITEM_FIELDS.question);

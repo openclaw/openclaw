@@ -371,8 +371,13 @@ replacing process-wide console functions. The published JavaScript, declarations
 and source maps were regenerated from the upstream v1.3.12 TypeScript source.
 
 Track the [proposal for a separate Ciao entry point and per-responder logging](https://github.com/homebridge/ciao/issues/87).
-Remove the patch and its registration when an upstream release supports both
-and passes `extensions/bonjour/src/ciao-runtime.test.ts` and `advertiser.test.ts`
+[Ciao 1.4.1](https://github.com/homebridge/ciao/releases/tag/v1.4.1) enforces the
+255-byte TXT entry limit when creating a service. Version 1.3.12 checks it
+when encoding the probe. Test entries at and above the limit on upgrades.
+
+Remove the patch and its registration when an upstream release provides both
+the native entry point and per-responder logging and passes
+`extensions/bonjour/src/ciao-runtime.test.ts` and `advertiser.test.ts`
 without the patch. The root and Bonjour packages bundle the patched dependency
 so npm installs and installed plugin artifacts retain the same entry and logger
 behavior as source installs.

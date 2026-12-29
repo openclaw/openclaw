@@ -45,6 +45,7 @@ import {
   prepareWebPushNotificationSender,
   registerWebPushSubscription,
   resolveVapidKeys,
+  deleteWebPushSubscriptionsOfPeers,
 } from "./push-web.js";
 import { runSqliteReadOperationSync } from "./sqlite-schema-facts.js";
 import { createSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
@@ -552,6 +553,25 @@ describe("subscription CRUD", () => {
     });
     await registerSubscription(endpoint, { binding: browserBinding });
     expect(await findBound(endpoint)).not.toHaveProperty("openclawIdPrincipal");
+  });
+
+  it("deletes only the subscriptions of the OpenClaw ID devices that ended", async () => {
+    const principalOf = (key: string) => ({
+      kind: "owner" as const,
+      peerKey: `iroh:${key.repeat(32)}`,
+      authority: { v: 2 as const, clawId: "studio", generation: "g1", grantId: "owner-1" },
+    });
+    const register = (name: string, key?: string) =>
+      registerSubscription(pushUrl(name), {
+        binding: { ...browserBinding, ...(key ? { openclawIdPrincipal: principalOf(key) } : {}) },
+      });
+    await register("ended", "ab");
+    await register("kept", "cd");
+    await register("local");
+    await deleteWebPushSubscriptionsOfPeers([principalOf("ab").peerKey], tmpDir);
+    expect((await listSubscriptions()).map((entry) => entry.endpoint).toSorted()).toEqual(
+      ["kept", "local"].map(pushUrl).toSorted(),
+    );
   });
 
   it("preserves unrelated concurrent registrations", async () => {

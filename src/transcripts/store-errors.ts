@@ -4,6 +4,15 @@ export class TranscriptsSummaryChangedError extends Error {
   }
 }
 
+export class TranscriptSessionAmbiguousError extends Error {
+  constructor(
+    query: string,
+    readonly selectors: readonly string[],
+  ) {
+    super(`multiple transcripts sessions match ${query}; use one of: ${selectors.join(", ")}`);
+  }
+}
+
 export class TranscriptSessionConflictError extends Error {
   constructor() {
     super("Transcript session ID conflicts with another capture on this date; use a new ID.");

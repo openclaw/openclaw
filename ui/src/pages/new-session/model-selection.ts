@@ -154,7 +154,7 @@ export abstract class NewSessionModelSelection {
     this.restoringPreference = false;
     this.fastModeSelected = true;
     this.fastMode = normalizeChatFastModeInput(value);
-    this.persistSelection();
+    this.onSelectionChange({ fastMode: this.fastMode });
     this.notify();
   };
 

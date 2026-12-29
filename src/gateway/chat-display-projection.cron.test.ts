@@ -197,6 +197,14 @@ it("batches automation names across history reads after rename and deletion with
         }),
       );
       expect(projected.payload?.message).toMatchObject(expected[0]!);
+      const { agentId, sessionKey, label } = expected[0]!.senderSession;
+      const reply = { role: "assistant", __openclaw: { replyRecipient: { agentId, sessionKey } } };
+      expect(
+        projectForwardedMessages(
+          [reply],
+          await prepareForwardedMessageCronJobNameResolver([reply]),
+        ),
+      ).toMatchObject([{ __openclaw: { replyRecipient: { agentId, sessionKey, label } } }]);
     }
     await measure(() => {
       expect(() => projectSessionMessagePayload({ message, sessionKey: scope.sessionKey })).toThrow(

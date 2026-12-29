@@ -20,6 +20,7 @@ import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
 import { buildScheduledExecutionContext } from "../execution-context.js";
+import { CronTokenBudgetReachedError } from "../isolated-agent/run-token-budget.js";
 import { CronOperatorSourceError } from "../operator-source-error.js";
 import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
@@ -1168,6 +1169,38 @@ it.each([
     scheduleChanged: false,
   });
   expect(nextJob.state.nextRunAtMs).toBe(now);
+});
+
+it.each<{ name: string; overrides: Partial<CronStoredJob> }>([
+  {
+    name: "an operator-owned event subscription",
+    overrides: {
+      schedule: { kind: "event", source: "mcp-events", options: {} },
+      operatorSource: { source: operatorSource, executionRevision: "fixture-revision" },
+    },
+  },
+  {
+    name: "a conversation scribe after its third stopped run",
+    overrides: {
+      declarationKey: "knowledge:scribe:conversations",
+      schedule: { kind: "cron", expr: "0 12 * * *", tz: "UTC" },
+      payload: {
+        kind: "agentTurn",
+        message:
+          "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+      },
+      state: { consecutiveErrors: 2 },
+    },
+  },
+])("keeps $name on after a token budget stops one run", ({ overrides }) => {
+  const { job, apply } = outcomeFixture(startedAt, overrides);
+  apply({
+    status: "error",
+    error: "This run used at least 6,000 tokens and reached its token budget of 5,000.",
+    errorClassification: new CronTokenBudgetReachedError(5_000, 6_000).errorClassification,
+  });
+  expect(job.enabled).toBe(true);
+  expect(job.state.lastRunStatus).toBe("error");
 });
 
 it("keeps a future occurrence out of History when an early manual run is permanently refused", () => {
