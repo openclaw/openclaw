@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import OpenClawKit
+import OpenClawProtocol
 import SwiftUI
 import Testing
 @testable import OpenClaw
@@ -14,6 +15,68 @@ private actor OnboardingMethodRecorder {
 
     func snapshot() -> [String] {
         self.methods
+    }
+}
+
+private actor DesktopWizardFixture {
+    private var selection = "unset"
+
+    func reply(_ method: String, message: URLSessionWebSocketTask.Message) throws -> String {
+        let data: Data? = switch message {
+        case let .data(data): data
+        case let .string(string): string.data(using: .utf8)
+        @unknown default: nil
+        }
+        let request = try JSONSerialization.jsonObject(with: #require(data)) as? [String: Any]
+        let params = try #require(request?["params"] as? [String: Any])
+        switch method {
+        case "computer.status":
+            #expect(params["probe"] as? Bool == false)
+            #expect(params["includeDesktop"] as? Bool == true)
+            let action = self.selection == "on" ? "off" : "setup"
+            let approval = self.selection == "on" ? "valid" : "missing"
+            return """
+            {"desktop":{"hostName":"Fixture Mac","platform":"darwin","target":"interactive",
+            "selection":"\(self.selection)","approval":"\(approval)","actions":["\(action)"],"lastTest":null}}
+            """
+        case "wizard.start":
+            #expect(params["flow"] as? String == "desktop")
+            if self.selection == "on" {
+                #expect(params["desktopAction"] as? String == "off")
+                return #"{"sessionId":"disable","done":false,"step":{"id":"off","executor":"client","type":"confirm"}}"#
+            }
+            #expect(params["desktopAction"] as? String == "setup")
+            return """
+            {"sessionId":"setup","done":false,"step":{"id":"consent","type":"select","executor":"client",
+            "initialValue":"skip","options":[{"value":"skip","label":"Skip"},{"value":"allow","label":"Allow"}]}}
+            """
+        case "wizard.cancel":
+            #expect(params["sessionId"] as? String == "setup")
+            return #"{"status":"cancelled"}"#
+        default:
+            if self.selection == "testing" {
+                #expect(params["answer"] == nil)
+                self.selection = "on"
+                return #"{"done":true,"desktopOutcome":"saved"}"#
+            }
+            let answer = try #require(params["answer"] as? [String: Any])
+            if self.selection == "on" {
+                #expect(params["sessionId"] as? String == "disable")
+                #expect(answer["stepId"] as? String == "off")
+                #expect(answer["value"] as? Bool == true)
+                self.selection = "off"
+                return #"{"done":true,"desktopOutcome":"off"}"#
+            }
+            #expect(params["sessionId"] as? String == "setup")
+            #expect(answer["stepId"] as? String == "consent")
+            if answer["value"] as? String == "skip" { return #"{"done":true,"desktopOutcome":"unchanged"}"# }
+            #expect(answer["value"] as? String == "allow")
+            self.selection = "testing"
+            return """
+            {"done":false,"status":"running","step":{"id":"permissions","executor":"gateway",
+            "type":"progress","message":"Allow Screen Recording on Fixture Mac."}}
+            """
+        }
     }
 }
 
@@ -201,11 +264,43 @@ struct OnboardingDashboardHandoffTests {
     func `fresh activation finishes once and opens its role destination`(
         utility: Bool) async throws
     {
+        try await self.freshActivation(utility: utility, scenario: "legacy")
+    }
+
+    @Test(arguments: ["skip", "cancel", "off", "remote", "returning", "close", "read-only"])
+    func `desktop wizard preserves the verified destination`(scenario: String) async throws {
+        try await self.freshActivation(utility: scenario == "cancel", scenario: scenario)
+    }
+
+    @Test func `first run only offers an unset signed-in desktop with a server setup action`() {
+        func eligible(
+            target: String = "interactive",
+            selection: String = "unset",
+            approval: String = "missing",
+            actions: [String] = ["setup"]) -> Bool
+        {
+            OnboardingDesktopSetup.Desktop(
+                hostName: "Fixture Mac", platform: "darwin", target: target, selection: selection,
+                approval: approval, actions: actions, lastTest: nil).canOffer
+        }
+        #expect(eligible())
+        #expect(!eligible(target: "managed"))
+        #expect(!eligible(target: "manual"))
+        #expect(!eligible(selection: "off"))
+        #expect(!eligible(selection: "on"))
+        #expect(!eligible(approval: "valid"))
+        #expect(!eligible(actions: ["test", "off"]))
+    }
+
+    private func freshActivation(utility: Bool, scenario: String) async throws {
         let suiteName = "OnboardingFreshActivationHandoffTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let targetField = utility ? ",\"modelTarget\":\"utility\"" : ""
         let methods = OnboardingMethodRecorder()
+        let desktop = DesktopWizardFixture()
+        let cancelled = OnboardingRequestGate()
+        let capabilities = ["openclaw-setup-model-ref"] + (scenario == "legacy" ? [] : ["computer-desktop-setup-v1"])
         let session = GatewayTestWebSocketSession(taskFactory: {
             GatewayTestWebSocketTask(sendHook: { task, message, sendIndex in
                 guard sendIndex > 0,
@@ -226,6 +321,10 @@ struct OnboardingDashboardHandoffTests {
                     """.utf8)))
                 case "openclaw.setup.activate":
                     task.emitReceiveSuccess(.data(verifiedInferenceResponse(id: id, utility: utility)))
+                case "computer.status", "wizard.start", "wizard.next", "wizard.cancel":
+                    let payload = try await desktop.reply(method, message: message)
+                    if method == "wizard.cancel" { await cancelled.release() }
+                    task.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id, payload: payload)))
                 default:
                     break
                 }
@@ -235,7 +334,8 @@ struct OnboardingDashboardHandoffTests {
                 }
                 return .data(GatewayWebSocketTestSupport.connectOkData(
                     id: task.snapshotConnectRequestID() ?? "connect",
-                    capabilities: ["openclaw-setup-model-ref"]))
+                    capabilities: capabilities,
+                    scopes: scenario == "read-only" ? ["operator.read"] : ["operator.admin"]))
             })
         })
         let url = try #require(URL(string: "ws://localhost:18789"))
@@ -243,8 +343,8 @@ struct OnboardingDashboardHandoffTests {
             configProvider: { (url: url, token: nil, password: nil) },
             sessionBox: WebSocketSessionBox(session: session))
         let state = AppState(preview: true)
-        state.connectionMode = .local
-        state.onboardingSeen = false
+        state.connectionMode = scenario == "remote" ? .remote : .local
+        state.onboardingSeen = scenario == "returning"
         var handoffs: [OnboardingDashboardHandoff] = []
         let view = OnboardingView(
             state: state,
@@ -258,18 +358,63 @@ struct OnboardingDashboardHandoffTests {
         await view.aiSetup.activate(kind: "claude-cli")
 
         #expect(view.aiSetup.connected)
+        var expectedMethods = ["openclaw.setup.detect", "openclaw.setup.activate"]
+        if !["legacy", "remote", "returning", "read-only"].contains(scenario) {
+            try await TestWait.observed("desktop choice follows verification") {
+                view.finishState.desktopSetup?.step?.id == "consent"
+            }
+            let setup = try #require(view.finishState.desktopSetup)
+            let step = try #require(setup.step)
+            #expect(handoffs.isEmpty)
+            #expect(!view.finish())
+            #expect(setup.desktop?.hostName == "Fixture Mac")
+            expectedMethods += ["computer.status", "wizard.start"]
+            #expect(await methods.snapshot().filter { $0 != "health" } == expectedMethods)
+            if scenario == "close" {
+                view.onboardingDidDisappear()
+                await cancelled.wait()
+                await setup.answer(step, value: AnyCodable("allow"))
+                #expect(await methods.snapshot().filter { $0 != "health" } == expectedMethods + ["wizard.cancel"])
+                #expect(view.finishState.desktopSetup == nil)
+                #expect(handoffs.isEmpty)
+                #expect(OnboardingSystemAgentResumeStore.pendingState(for: "local", defaults: defaults) == .completed)
+                await gateway.shutdown()
+                return
+            }
+            if scenario == "cancel" {
+                await setup.cancel()
+                #expect(setup.outcome == "unchanged")
+                expectedMethods += ["wizard.cancel", "computer.status"]
+            } else if scenario == "skip" {
+                await setup.answer(step, value: AnyCodable("skip"))
+                #expect(setup.finished)
+                expectedMethods += ["wizard.next", "computer.status"]
+            } else {
+                await setup.answer(step, value: AnyCodable("allow"))
+                #expect(setup.outcome == "saved")
+                #expect(setup.desktop?.lastTest == nil)
+                await setup.start("off")
+                let confirmation = try #require(setup.step)
+                await setup.answer(confirmation, value: AnyCodable(true))
+                #expect(setup.outcome == "off")
+                expectedMethods += [
+                    "wizard.next", "wizard.next", "computer.status",
+                    "wizard.start", "wizard.next", "computer.status",
+                ]
+            }
+            view.completeDesktopSetup(setup)
+        }
         try await TestWait.observed("verified AI finishes onboarding") { view.finishState.didFinish }
         // A primary model opens its agent chat; a utility-only model cannot run the
         // agent, so OpenClaw help opens instead.
-        let expected: OnboardingDashboardHandoff = utility ? .custodianOnboarding : .welcome
+        let expected: OnboardingDashboardHandoff = utility ? .custodianOnboarding :
+            (scenario == "returning" ? .chat : .welcome)
         #expect(handoffs == [expected])
         #expect(!view.finish())
         #expect(handoffs == [expected])
         // Completion retires the activation receipt; reopening chat never re-activates.
         #expect(OnboardingSystemAgentResumeStore.pendingState(for: "local", defaults: defaults) == .none)
-        #expect(await methods.snapshot().filter { $0 != "health" } == [
-            "openclaw.setup.detect", "openclaw.setup.activate",
-        ])
+        #expect(await methods.snapshot().filter { $0 != "health" } == expectedMethods)
         await gateway.shutdown()
     }
 

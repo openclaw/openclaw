@@ -11,7 +11,7 @@ extension OnboardingView {
             animates: self.activePageIndex != self.welcomePageIndex)
     }
 
-    var body: some View {
+    private var onboardingPages: some View {
         GeometryReader { windowGeometry in
             let contentHeight = Self.contentHeight(for: windowGeometry.size.height)
             VStack(spacing: 0) {
@@ -39,6 +39,16 @@ extension OnboardingView {
                 self.navigationBar
             }
             .frame(maxHeight: .infinity)
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            if let setup = self.finishState.desktopSetup {
+                OnboardingDesktopSetupView(model: setup) { self.completeDesktopSetup(setup) }
+            } else {
+                self.onboardingPages
+            }
         }
         .frame(
             minWidth: pageWidth,
@@ -125,6 +135,8 @@ extension OnboardingView {
     }
 
     func resetGatewayBoundAIState() {
+        self.finishState.desktopSetup?.close()
+        self.finishState.desktopSetup = nil
         self.openClawID.cancel()
         self.showOpenClawID = false
         configuredGatewayProbe.invalidate()
@@ -141,7 +153,7 @@ extension OnboardingView {
     {
         // onAppear itself is authoritative even before SwiftUI commits the
         // @State write; probe invalidation still rejects post-disappear results.
-        guard knownVisible || onboardingVisible else { return nil }
+        guard self.finishState.desktopSetup == nil, knownVisible || onboardingVisible else { return nil }
         // `Check connection` temporarily borrows remote mode without selecting
         // that Gateway. Its successful handshake must never complete onboarding.
         guard !configuredGatewayProbe.isSuppressedForTemporaryConnectionCheck else { return nil }

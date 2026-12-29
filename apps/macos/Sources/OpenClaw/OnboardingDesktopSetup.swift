@@ -1,0 +1,312 @@
+import Foundation
+import Observation
+import OpenClawKit
+import OpenClawProtocol
+import SwiftUI
+
+extension GatewayConnection {
+    func supportsDesktopSetup(on lease: ServerLease) async -> Bool {
+        guard await self.isCurrentServerLease(lease), self.grantsScope("operator.admin"),
+              let capabilities = self.lastSnapshot?.features["capabilities"]?.value as? [AnyCodable]
+        else { return false }
+        return capabilities.contains { ($0.value as? String) == "computer-desktop-setup-v1" }
+    }
+}
+
+@MainActor
+@Observable
+final class OnboardingDesktopSetup {
+    struct Desktop: Decodable {
+        let hostName: String
+        let platform: String
+        let target: String
+        let selection: String
+        let approval: String
+        let actions: [String]
+        let lastTest: TestResult?
+
+        struct TestResult: Decodable {
+            let outcome: String
+        }
+
+        var canOffer: Bool {
+            self.platform == "darwin" && !self.hostName.isEmpty && self.selection == "unset" &&
+                self.approval != "valid" && ["interactive", "none"].contains(self.target) &&
+                self.actions.contains("setup")
+        }
+    }
+
+    private struct Status: Decodable {
+        let desktop: Desktop?
+    }
+
+    private struct Reply: Decodable {
+        let sessionId: String?
+        let done: Bool
+        let status: String?
+        let step: WizardStep?
+        let desktopOutcome: String?
+    }
+
+    private let gateway: GatewayConnection
+    private var lease: GatewayConnection.ServerLease
+    private var sessionID: String?
+    private var generation = 0
+    private var closed = false
+    private(set) var desktop: Desktop?
+    private(set) var step: WizardStep?
+    private(set) var busy = true
+    private(set) var cancelling = false
+    private(set) var introductoryNote = false
+    private(set) var outcome: String?
+    private(set) var finished = false
+
+    init(gateway: GatewayConnection, lease: GatewayConnection.ServerLease) {
+        self.gateway = gateway
+        self.lease = lease
+    }
+
+    func begin() async -> Bool {
+        guard let desktop = try? await self.readStatus(), desktop.canOffer, !self.closed,
+              self.generation == 0, self.desktop == nil else { return false }
+        self.desktop = desktop
+        self.busy = false
+        await self.start("setup")
+        return true
+    }
+
+    private func readStatus() async throws -> Desktop? {
+        guard !self.closed, await self.gateway.supportsDesktopSetup(on: self.lease), !self.closed else { return nil }
+        let data = try await self.gateway.request(
+            method: "computer.status",
+            params: ["probe": AnyCodable(false), "includeDesktop": AnyCodable(true)],
+            timeoutMs: 5000,
+            ifCurrentServerLease: self.lease)
+        return try JSONDecoder().decode(Status.self, from: data).desktop
+    }
+
+    func start(_ action: String) async {
+        guard !self.closed, !self.busy, self.sessionID == nil,
+              self.desktop?.actions.contains(action) == true else { return }
+        self.outcome = nil
+        self.introductoryNote = action == "setup"
+        await self.run(
+            method: "wizard.start",
+            params: ["flow": AnyCodable("desktop"), "desktopAction": AnyCodable(action)])
+    }
+
+    func answer(_ step: WizardStep, value: AnyCodable? = nil) async {
+        guard !self.closed, !self.busy, self.step?.id == step.id, let sessionID = self.sessionID else { return }
+        self.introductoryNote = false
+        var answer = ["stepId": AnyCodable(step.id)]
+        answer["value"] = value
+        await self.run(
+            method: "wizard.next",
+            params: ["sessionId": AnyCodable(sessionID), "answer": AnyCodable(answer)])
+        if self.outcome == "unchanged", anyCodableString(value) == "skip" { self.finished = true }
+    }
+
+    private func run(method: String, params: [String: AnyCodable]) async {
+        let attempt = self.generation
+        self.busy = true
+        self.step = nil
+        var method = method
+        var params = params
+        do {
+            while !self.closed, self.generation == attempt {
+                let data = try await self.gateway.request(
+                    method: method,
+                    params: params,
+                    timeoutMs: OnboardingAISetupModel.providerAuthRequestTimeoutMs,
+                    ifCurrentServerLease: self.lease)
+                let reply = try JSONDecoder().decode(Reply.self, from: data)
+                guard !self.closed, self.generation == attempt else {
+                    if method == "wizard.start", !reply.done, let id = reply.sessionId {
+                        await self.gateway.cancelWizardSession(id, on: self.lease)
+                    }
+                    return
+                }
+                if reply.done {
+                    self.sessionID = nil
+                    await self.reconcile(reply.desktopOutcome)
+                    return
+                }
+                guard let id = self.sessionID ?? reply.sessionId, !id.isEmpty else { throw CancellationError() }
+                self.sessionID = id
+                self.step = reply.step
+                if let step = reply.step, wizardStepExecutor(step) != "gateway", wizardStepType(step) != "progress" {
+                    self.introductoryNote = self.introductoryNote && wizardStepType(step) == "note"
+                    self.busy = false
+                    return
+                }
+                guard reply.step != nil || reply.status == "running" else { throw CancellationError() }
+                method = "wizard.next"
+                params = ["sessionId": AnyCodable(id)]
+            }
+        } catch {
+            guard !self.closed, self.generation == attempt else { return }
+            await self.cancel()
+        }
+    }
+
+    func cancel() async {
+        guard !self.closed, !self.cancelling else { return }
+        self.cancelling = true
+        defer { self.cancelling = false }
+        self.generation += 1
+        self.busy = true
+        self.step = nil
+        if let id = self.sessionID {
+            self.sessionID = nil
+            let result = await self.gateway.cancelWizardSession(id, on: self.lease)
+            await self.reconcile(result == .cancelled ? "unchanged" : nil)
+        } else {
+            await self.reconcile(nil)
+        }
+    }
+
+    private func reconcile(_ receipt: String?) async {
+        let attempt = self.generation
+        if !self.closed, await !(self.gateway.isCurrentServerLease(self.lease)),
+           let replacement = try? await self.gateway.acquireServerLease(ifSameRouteAs: self.lease, timeoutMs: 5000)
+        {
+            self.lease = replacement
+        }
+        let current = try? await self.readStatus()
+        guard !self.closed, attempt == self.generation else { return }
+        self.desktop = current
+        self.step = nil
+        self.busy = false
+        switch current?.selection {
+        case "on" where current?.approval == "valid": self.outcome = "saved"
+        case "off": self.outcome = "off"
+        case "unset" where receipt == "unchanged": self.outcome = "unchanged"
+        default: self.outcome = current == nil ? receipt ?? "unknown" : "unknown"
+        }
+    }
+
+    var routeMatches: Bool {
+        self.gateway.serverLeaseMatchesCurrentRoute(self.lease)
+    }
+
+    func close() {
+        self.closed = true
+        if let id = self.sessionID {
+            self.sessionID = nil
+            Task { await self.gateway.cancelWizardSession(id, on: self.lease) }
+        }
+    }
+}
+
+struct OnboardingDesktopSetupView: View {
+    let model: OnboardingDesktopSetup
+    let complete: () -> Void
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: 44))
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            Text("Gateway computer control")
+                .font(.largeTitle.weight(.semibold))
+            if let desktop = self.model.desktop {
+                Text(verbatim: desktop.hostName).font(.headline)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let step = self.model.step {
+                        if let title = step.title { Text(verbatim: title).font(.headline) }
+                        if let message = step.message { Text(verbatim: message).textSelection(.enabled) }
+                        if !self.model.busy { self.controls(step) }
+                    } else if let outcome = self.model.outcome {
+                        self.result(outcome)
+                    }
+                    if self.model.busy { ProgressView().controlSize(.small) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(18)
+                .background(OnboardingSurface(cornerRadius: 12))
+            }
+            Text("You can change this later in Settings → Connection → Computer control.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            if self.model.outcome != nil {
+                Button("Continue", action: self.complete).keyboardShortcut(.defaultAction)
+            } else if self.model.introductoryNote, !self.model.busy {
+                Button("Skip for now") {
+                    Task {
+                        await self.model.cancel()
+                        if self.model.outcome == "unchanged" { self.complete() }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+            } else if self.model.desktop != nil {
+                Button("Cancel") { Task { await self.model.cancel() } }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(self.model.cancelling)
+            }
+        }
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: self.model.finished) { _, finished in
+            if finished { self.complete() }
+        }
+    }
+
+    @ViewBuilder
+    private func controls(_ step: WizardStep) -> some View {
+        switch wizardStepType(step) {
+        case "note":
+            Button("Continue") { Task { await self.model.answer(step) } }
+        case "select":
+            let choices = parseWizardOptions(step.options)
+            if choices.contains(where: { anyCodableString($0.value) == "allow" }) {
+                Text("Agents can see private content on this Mac, open apps, click and type from another device.")
+                Text("Stay here to approve macOS prompts and watch the temporary test.")
+            }
+            ForEach(Array(choices.enumerated()), id: \.offset) { _, choice in
+                Button(choice.label) { Task { await self.model.answer(step, value: choice.value) } }
+                    .keyboardShortcut(anyCodableString(choice.value) == "skip" ? .defaultAction : nil)
+                if let hint = choice.hint { Text(verbatim: hint).foregroundStyle(.secondary) }
+            }
+        case "confirm":
+            HStack {
+                Button("Not now") { Task { await self.model.answer(step, value: AnyCodable(false)) } }
+                    .keyboardShortcut(.defaultAction)
+                Button("Confirm") { Task { await self.model.answer(step, value: AnyCodable(true)) } }
+            }
+        default:
+            Text("Finish computer setup in Settings → Connection.")
+        }
+    }
+
+    @ViewBuilder
+    private func result(_ outcome: String) -> some View {
+        switch outcome {
+        case "saved":
+            Text("Gateway computer access was saved.").font(.headline)
+            if self.model.desktop?.lastTest?.outcome == "passed" {
+                Text("The desktop test passed.")
+            } else {
+                Text("Desktop control has not been verified.")
+            }
+        case "off": Text("Gateway computer control is off. macOS permissions are unchanged.")
+        case "unchanged": Text("Computer settings are unchanged.")
+        default: Text("Could not confirm computer access. Check Settings → Connection before trying again.")
+        }
+        if let desktop = self.model.desktop {
+            if desktop.actions.contains("test") {
+                Button("Test again") { Task { await self.model.start("test") } }
+            } else if desktop.canOffer {
+                Button("Retry") { Task { await self.model.start("setup") } }
+            }
+            if desktop.actions.contains("repair") {
+                Button("Repair and test") { Task { await self.model.start("repair") } }
+            }
+            if desktop.actions.contains("off") {
+                Button("Turn off Gateway computer control") { Task { await self.model.start("off") } }
+            }
+        }
+    }
+}

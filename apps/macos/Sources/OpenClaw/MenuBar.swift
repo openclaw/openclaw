@@ -122,6 +122,9 @@ struct OpenClawApp: App {
                 Button("Connection…") {
                     AppNavigationActions.openConnection()
                 }
+                Button("Gateway computer control…") {
+                    AppNavigationActions.openSelectedWebRoute("/settings/connection", fragment: "#computer-control")
+                }
             }
             CommandGroup(replacing: .appInfo) {
                 Button("About OpenClaw") {

@@ -31,6 +31,7 @@ final class OnboardingFinishState {
         case node(String)
     }
 
+    var desktopSetup: OnboardingDesktopSetup?
     var didFinish = false
     /// A completed setup outcome, not authority for an ongoing connection.
     var connectionCompletion: ConnectionCompletion?

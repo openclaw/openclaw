@@ -88,11 +88,38 @@ extension OnboardingView {
         }
     }
 
-    /// A verified AI connection completes setup: there is no tour or confirmation
-    /// page. OpenClaw ID builds first offer optional reachability for this Mac.
     func advanceAfterInference() {
-        guard self.activePageIndex != self.reachabilityPageIndex,
+        guard !self.finishState.didFinish, self.finishState.desktopSetup == nil,
+              self.activePageIndex != self.reachabilityPageIndex,
               self.activePageIndex != self.readyPageIndex else { return }
+        if !self.state.onboardingSeen, self.state.connectionMode == .local, !self.remoteSetupSelected,
+           !self.primaryIsJoinedClaw, self.finishState.connectionCompletion == nil,
+           let setup = self.aiSetup.desktopSetupForFirstRun()
+        {
+            self.finishState.desktopSetup = setup
+            self.configuredGatewayProbe.invalidate()
+            Task { @MainActor in
+                if await !(setup.begin()) { self.completeDesktopSetup(setup) }
+            }
+            return
+        }
+        self.continueAfterInference()
+    }
+
+    func completeDesktopSetup(_ setup: OnboardingDesktopSetup) {
+        guard self.finishState.desktopSetup === setup, self.aiSetup.connected,
+              self.state.connectionMode == .local else { return }
+        guard setup.routeMatches else {
+            self.resetGatewayBoundAIState()
+            self.probeConfiguredGatewayForDashboard()
+            return
+        }
+        setup.close()
+        self.finishState.desktopSetup = nil
+        self.continueAfterInference()
+    }
+
+    private func continueAfterInference() {
         if self.state.connectionMode == .local, MacOpenClawIDFeature.isEnabled,
            let cursor = self.pageOrder.firstIndex(of: self.reachabilityPageIndex)
         {
@@ -109,7 +136,7 @@ extension OnboardingView {
 
     @discardableResult
     func finish(openPrimaryDashboard: Bool = true) -> Bool {
-        guard !finishState.didFinish else { return false }
+        guard !finishState.didFinish, finishState.desktopSetup == nil else { return false }
         finishState.didFinish = true
         let firstArrival = !state.onboardingSeen
         aiSetup.clearCompletedHandoffIfOwned()

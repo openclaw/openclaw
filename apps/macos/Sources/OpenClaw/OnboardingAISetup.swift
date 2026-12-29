@@ -1180,6 +1180,7 @@ extension OnboardingAISetupModel {
                 let result = try? JSONDecoder().decode(ActivateResult.self, from: verifyData),
                 result.verifies(modelRef: expectedModel, modelTarget: modelTarget)
             else { return false }
+            self.serverLease = serverLease
             self.finishConnected(
                 kind: kind,
                 activationOwner: activationOwner,
@@ -1200,7 +1201,6 @@ extension OnboardingAISetupModel {
                await verifyPersistedActivation(serverLease: replacementLease)
             {
                 guard self.isCurrentAttempt(context), !Task.isCancelled else { return false }
-                self.serverLease = replacementLease
                 return true
             }
             let sleepMs = deadline.remainingMilliseconds(cappedAt: delayMs)
@@ -1867,6 +1867,13 @@ extension OnboardingAISetupModel {
         self.resetForGatewayChange()
         self.phase = .ready
         self.detectError = failure
+    }
+
+    func desktopSetupForFirstRun() -> OnboardingDesktopSetup? {
+        guard self.connected, self.selectedKind != "existing-model", let serverLease = self.serverLease,
+              !serverLease.route.isOpenClawIDTunnel, serverLease.route.browserSession == nil,
+              serverLease.route.url.host.map(LoopbackHost.isLoopbackHost) == true else { return nil }
+        return OnboardingDesktopSetup(gateway: self.gateway, lease: serverLease)
     }
 
     private func finishConnected(

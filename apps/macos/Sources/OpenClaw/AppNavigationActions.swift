@@ -56,9 +56,9 @@ enum AppNavigationActions {
         }
     }
 
-    static func openSelectedWebRoute(_ path: String, search: String? = nil) {
+    static func openSelectedWebRoute(_ path: String, search: String? = nil, fragment: String? = nil) {
         let target = self.selectedGatewayTarget ?? MacGatewaySelectionPreferences.shared.target
-        Task { await DashboardManager.shared.show(atPath: path, search: search, target: target) }
+        Task { await DashboardManager.shared.show(atPath: path, search: search, fragment: fragment, target: target) }
     }
 
     /// Gateway-owned onboarding has no native equivalent.
