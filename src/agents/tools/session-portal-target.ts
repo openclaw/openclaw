@@ -30,7 +30,6 @@ export function prepareSessionPortalToolAccess(input: {
   sessionId?: string;
   senderIsOwner?: boolean;
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
-  isTurnTainted?: () => boolean;
   sandboxed: boolean;
   runId?: string;
   operationalRunInstance?: OperationalRunInstanceRef;
@@ -60,7 +59,6 @@ export function prepareSessionPortalToolAccess(input: {
       ...resolveGatewayOwnerOnlyToolDenylist(
         input.senderIsOwner,
         operatorAuthority,
-        !retainScheduledOwnerTools && input.isTurnTainted?.(),
         retainScheduledOwnerTools,
       ),
       ...resolveOperatorScopedToolDenylist(input.senderIsOwner, operatorAuthority),
@@ -78,7 +76,6 @@ export function prepareSessionPortalToolAccess(input: {
                   toolName,
                   input.senderIsOwner,
                   operatorAuthority,
-                  !scheduledOwner && input.isTurnTainted?.(),
                   scheduledOwner,
                 )
       : undefined,

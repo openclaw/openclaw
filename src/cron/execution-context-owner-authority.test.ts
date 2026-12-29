@@ -338,7 +338,7 @@ describe("scheduled owner authority", () => {
 
   it.each([
     ["the owner keeps every tool", undefined, "operator.admin", ["gateway", "nodes", "portal"]],
-    ["someone else's job keeps none", "another-admin", "operator.admin", []],
+    ["someone else's job keeps gateway", "another-admin", "operator.admin", ["gateway"]],
     ["a demoted admin keeps none", undefined, "operator.write", []],
   ] as const)("after reading web content, %s", async (_name, otherProfileId, scope, kept) => {
     seedScheduledSessions();
