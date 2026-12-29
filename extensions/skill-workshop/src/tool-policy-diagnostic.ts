@@ -23,9 +23,8 @@ type SkillWorkshopToolPolicyDiagnostic = {
   agentId: string;
   source: string;
   detail: string;
-  fix: string;
+  fix?: string;
   severity: "info" | "warning";
-  requirement?: string;
 };
 
 function explainSkillWorkshopAvailability(
@@ -85,14 +84,11 @@ function describeReviewHarness(
   agentId: string,
   { harness, modelSource }: AgentCliRuntime,
 ): SkillWorkshopToolPolicyDiagnostic {
-  const agentPath = `agents.entries.${agentId}`;
   return {
     agentId,
     source: modelSource,
-    detail: `Agent ${JSON.stringify(agentId)} gets no background skill review while its model runs on the ${JSON.stringify(harness)} harness.`,
-    fix: `Set ${agentPath}.model to a model that runs on the embedded OpenClaw harness or the Codex app-server harness. To turn off all skill learning for this agent instead, add "skill_workshop" to ${agentPath}.tools.deny.`,
-    severity: "warning",
-    requirement: "Background skill review needs a harness that reports its model.",
+    detail: `Agent ${JSON.stringify(agentId)} gets no background skill review while its model runs on the ${JSON.stringify(harness)} harness. Reviews need the embedded OpenClaw harness or the Codex app-server harness.`,
+    severity: "info",
   };
 }
 

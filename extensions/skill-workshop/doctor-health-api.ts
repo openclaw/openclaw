@@ -41,25 +41,22 @@ function createSkillWorkshopToolPolicyCheck(host: {
           ),
         )
       ).flat();
-      return diagnostics.map<HealthFinding>(
-        ({ agentId, detail, fix, requirement, severity, source }) => {
-          const warning = severity === "warning";
-          return {
-            checkId: SKILL_WORKSHOP_TOOL_POLICY_CHECK_ID,
-            docsUrl: "https://docs.openclaw.ai/tools/skill-workshop",
-            severity,
-            message: detail,
-            path: source,
-            target: agentId,
-            category: warning ? "fix-now" : undefined,
-            requirement: warning
-              ? (requirement ??
-                "Autonomous Skill Workshop review requires the skill_workshop tool.")
-              : undefined,
-            fixHint: warning ? fix : undefined,
-          };
-        },
-      );
+      return diagnostics.map<HealthFinding>(({ agentId, detail, fix, severity, source }) => {
+        const warning = severity === "warning";
+        return {
+          checkId: SKILL_WORKSHOP_TOOL_POLICY_CHECK_ID,
+          docsUrl: "https://docs.openclaw.ai/tools/skill-workshop",
+          severity,
+          message: detail,
+          path: source,
+          target: agentId,
+          category: warning ? "fix-now" : undefined,
+          requirement: warning
+            ? "Autonomous Skill Workshop review requires the skill_workshop tool."
+            : undefined,
+          fixHint: warning ? fix : undefined,
+        };
+      });
     },
   };
 }

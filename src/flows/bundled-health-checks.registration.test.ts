@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerBundledHealthChecks } from "./bundled-health-checks.js";
 import {
@@ -48,6 +49,30 @@ function authConfig(order: string[]): OpenClawConfig["auth"] {
   };
 }
 
+function resetSharedAuthStoreOwnership() {
+  resolveGlobalSingleton(
+    Symbol.for("openclaw.sharedAuthStoreOwnershipByDatabasePath"),
+    () => new Map<string, unknown>(),
+  ).clear();
+}
+
+function savedAuthStore(order: string[]) {
+  return {
+    version: 1,
+    profiles: {
+      "anthropic:claude-cli": {
+        type: "oauth",
+        provider: "claude-cli",
+        access: "test-access",
+        refresh: "test-refresh",
+        expires: Date.now() + 3_600_000,
+      },
+      "anthropic:api": { type: "api_key", provider: "anthropic", key: "test-key" },
+    },
+    order: { anthropic: order },
+  };
+}
+
 async function detectWorkshopFindings(cfg: OpenClawConfig) {
   clearHealthChecksForTest();
   registerBundledHealthChecks({ cfg });
@@ -85,10 +110,10 @@ it.each([{ order: API_FIRST }, { order: CLI_FIRST }])(
           { target: "fallbacks-only", path: "agents.defaults.model" },
         ].map(({ target, path }) =>
           expect.objectContaining({
-            severity: "warning",
+            severity: "info",
             target,
             path,
-            message: `Agent "${target}" gets no background skill review while its model runs on the "claude-cli" harness.`,
+            message: `Agent "${target}" gets no background skill review while its model runs on the "claude-cli" harness. Reviews need the embedded OpenClaw harness or the Codex app-server harness.`,
           }),
         ),
       );
@@ -111,28 +136,33 @@ it.each([
           entries: { research: {}, writer: {} },
         },
       };
-      await state.writeAuthProfiles(
-        {
-          version: 1,
-          profiles: {
-            "anthropic:claude-cli": {
-              type: "oauth",
-              provider: "claude-cli",
-              access: "test-access",
-              refresh: "test-refresh",
-              expires: Date.now() + 3_600_000,
-            },
-            "anthropic:api": { type: "api_key", provider: "anthropic", key: "test-key" },
-          },
-          order: { anthropic: saved },
-        },
-        "research",
-      );
+      await state.writeAuthProfiles(savedAuthStore(saved), "research");
       const findings = await detectWorkshopFindings(cfg);
       expect(findings.map(({ target }) => target)).toEqual(targets);
     });
   },
 );
+
+it("follows the auth order an agent inherits from the configured legacy owner", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      auth: authConfig(API_FIRST),
+      agents: {
+        ownership: "explicit",
+        defaults: {
+          model: { primary: "anthropic/claude-sonnet-5" },
+          authInheritance: { agentId: "archive" },
+        },
+        entries: { archive: {}, research: {}, writer: {} },
+      },
+    };
+    await state.writeAuthProfiles(savedAuthStore(CLI_FIRST), "archive");
+    await state.writeAuthProfiles(savedAuthStore(API_FIRST), "writer");
+    resetSharedAuthStoreOwnership();
+    const findings = await detectWorkshopFindings(cfg);
+    expect(findings.map(({ target }) => target)).toEqual(["archive", "research"]);
+  });
+});
 
 it("expects no CLI harness where a worker profile is required", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {

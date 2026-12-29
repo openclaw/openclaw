@@ -6,10 +6,12 @@ import {
   resolveAgentDir,
   resolveAgentNativeModelPrimary,
 } from "./agent-scope-config.js";
+import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { loadAuthProfileStoreForSecretsRuntimeAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveRunEntryCliRuntime } from "./embedded-agent-runner/run-entry-runtime.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
+import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveSessionModelRef } from "./session-model-ref.js";
 import { resolveConfiguredPrimaryModelForAgent } from "./utility-model.js";
@@ -19,8 +21,10 @@ async function loadSavedAuthStore(
   agentId: string,
 ): Promise<AuthProfileStore | undefined> {
   try {
+    await prepareSharedAuthStoreOwnership();
     return await loadAuthProfileStoreForSecretsRuntimeAsync(resolveAgentDir(config, agentId), {
       config,
+      inheritedAuthDir: resolveLegacyInheritedAuthDir(config),
     });
   } catch (error) {
     if (

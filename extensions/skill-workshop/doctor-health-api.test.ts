@@ -140,15 +140,13 @@ describe("skill-workshop/tool-policy", () => {
     });
     const lint = (cfg: OpenClawConfig, check = registeredCheck(cliAgentIds)) =>
       runDoctorLintChecks(context(cfg, "lint"), { checks: [check] });
-    const harnessWarning = (target: string) =>
+    const harnessNotice = (target: string) =>
       expect.objectContaining({
-        severity: "warning",
+        severity: "info",
         target,
         path: "agents.defaults.model",
-        category: "fix-now",
-        message: `Agent "${target}" gets no background skill review while its model runs on the "claude-cli" harness.`,
-        requirement: "Background skill review needs a harness that reports its model.",
-        fixHint: `Set agents.entries.${target}.model to a model that runs on the embedded OpenClaw harness or the Codex app-server harness. To turn off all skill learning for this agent instead, add "skill_workshop" to agents.entries.${target}.tools.deny.`,
+        message: `Agent "${target}" gets no background skill review while its model runs on the "claude-cli" harness. Reviews need the embedded OpenClaw harness or the Codex app-server harness.`,
+        fixHint: undefined,
       });
 
     it("names each agent whose model runs on a CLI harness", async () => {
@@ -160,9 +158,18 @@ describe("skill-workshop/tool-policy", () => {
         }),
       );
       expect(findings).toEqual([
-        harnessWarning("cli"),
-        harnessWarning("sandboxed"),
+        harnessNotice("cli"),
+        harnessNotice("sandboxed"),
         expect.objectContaining({ severity: "info", target: "sandboxed" }),
+      ]);
+      expect(exitCodeFromFindings(findings)).toBe(0);
+    });
+
+    it("keeps warning about a hidden tool on a CLI harness", async () => {
+      const { findings } = await lint(cliDefault({ cli: { tools: { profile: "messaging" } } }));
+      expect(findings).toEqual([
+        expect.objectContaining({ severity: "warning", path: "agents.entries.cli.tools.profile" }),
+        harnessNotice("cli"),
       ]);
       expect(exitCodeFromFindings(findings)).toBe(1);
     });
@@ -192,7 +199,7 @@ describe("skill-workshop/tool-policy", () => {
         const { findings } = await lint(
           cliDefault({ "opted-out": { tools: { deny: [deny] } }, cli: {} }),
         );
-        expect(findings).toEqual([harnessWarning("cli")]);
+        expect(findings).toEqual([harnessNotice("cli")]);
       },
     );
 
