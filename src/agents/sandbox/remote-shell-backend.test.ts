@@ -800,6 +800,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       await fs.mkdir(path.join(outside, "retired-old"), { recursive: true });
       await fs.rm(fixture.staging, { recursive: true });
       await fs.symlink(outside, fixture.staging);
+      await fs.truncate(fixture.skillFile, 1024 * 1024);
       await expect(run(fixture.backend)).rejects.toThrow("unsafe remote directory symlink");
       await fs.rm(fixture.skillsWorkspaceDir, { recursive: true });
       await expect(run(fixture.backend)).rejects.toThrow("unsafe remote directory symlink");

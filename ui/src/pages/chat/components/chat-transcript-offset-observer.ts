@@ -38,6 +38,7 @@ export class TranscriptOffsetState {
   inputAwaitingScroll = false;
   renderedTouchActive = false;
   maintenanceScrollOffset: number | null = null;
+  hiddenOffset: number | null = null;
   syncNativeOffset: ((measurement?: boolean) => void) | null = null;
   readNativeOffset: (() => number | null) | null = null;
   measuringOffset = false;
@@ -372,7 +373,12 @@ export function observeTranscriptOffset(
     }
   };
   const syncOffset = (measurement = false) => {
-    if (!element || element !== owner.getScrollElement() || instance.scrollElement !== element) {
+    if (
+      !element?.clientHeight ||
+      owner.state.hiddenOffset !== null ||
+      element !== owner.getScrollElement() ||
+      instance.scrollElement !== element
+    ) {
       return;
     }
     const offset = element.scrollTop;
@@ -547,9 +553,11 @@ export function observeTranscriptOffset(
       return;
     }
     const command = owner.state.scrollCommand;
-    publishOffset(offset, scrolling);
+    const lostOffset = offset === 0 && !element?.clientHeight ? nativeOffset : null;
+    const hiddenOffset = owner.state.hiddenOffset ?? lostOffset;
+    publishOffset(hiddenOffset ?? offset, scrolling);
     settleMessageReveal();
-    if (event?.currentTarget === element) {
+    if (event?.currentTarget === element && hiddenOffset === null) {
       owner.onNativeScroll?.(event);
     }
     if (scrolling && owner.state.maintenanceScrollOffset !== null) {
@@ -593,6 +601,7 @@ export function observeTranscriptOffset(
     if (owner.state.syncNativeOffset === syncOffset) {
       owner.state.syncNativeOffset = null;
       owner.state.readNativeOffset = null;
+      owner.state.hiddenOffset = null;
     }
     if (owner.state.recordProgrammaticScroll === recordVirtualizerScroll) {
       owner.state.recordProgrammaticScroll = null;

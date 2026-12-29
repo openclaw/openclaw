@@ -16,6 +16,7 @@ const agentPayload = {
   fallbacks: ["provider/fallback"],
   thinking: "high",
   timeoutSeconds: 30,
+  tokenBudget: 50_000,
   lightContext: true,
   allowUnsafeExternalContent: false,
 } satisfies CronPayload;
@@ -61,6 +62,12 @@ const mergeCases = [
     { kind: "command", argv: ["echo", "before"] },
     { kind: "script", script: "return {};", timeoutSeconds: 30, toolBudget: 5 },
     { kind: "script", script: "return {};", timeoutSeconds: 30, toolBudget: 5 },
+  ],
+  [
+    "clears an agentTurn token budget",
+    { ...agent, tokenBudget: 50_000 },
+    { kind: "agentTurn", tokenBudget: null },
+    agent,
   ],
   [
     "installs a newly stamped default marker on command",

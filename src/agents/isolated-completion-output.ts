@@ -26,7 +26,10 @@ export function requireIsolatedAssistantText(assistant: AssistantMessage): strin
         `Isolated completion failed with stop reason ${assistant.stopReason}.`,
       (assistant.stopReason === "error" && !isTerminalAssistantError(assistant)) ||
         assistant.stopReason === "aborted"
-        ? { cause: buildAssistantFailoverSignal(assistant) }
+        ? {
+            cause: buildAssistantFailoverSignal(assistant),
+            retryableRateLimit: resolveRetryableQuotaReason(assistant) === "rate_limit",
+          }
         : undefined,
     );
     if (isTerminalAssistantError(assistant)) {
@@ -51,10 +54,16 @@ export function requireIsolatedAssistantText(assistant: AssistantMessage): strin
   return textParts.join("").trim();
 }
 
-export function isRetryableIsolatedQuotaFailure(assistant: AssistantMessage): boolean {
+function resolveRetryableQuotaReason(
+  assistant: AssistantMessage,
+): "rate_limit" | "billing" | undefined {
   const reason = classifyAssistantFailoverReason(assistant);
-  return (
-    (reason === "rate_limit" || reason === "billing") &&
+  return (reason === "rate_limit" || reason === "billing") &&
     assistant.content.every((block) => block.type === "text" || block.type === "thinking")
-  );
+    ? reason
+    : undefined;
+}
+
+export function isRetryableIsolatedQuotaFailure(assistant: AssistantMessage): boolean {
+  return resolveRetryableQuotaReason(assistant) !== undefined;
 }

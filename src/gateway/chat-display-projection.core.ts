@@ -89,6 +89,8 @@ export type ChatDisplayProjectionOptions = {
   resolveCurrentUserProfileDisplay?: CurrentUserProfileDisplayResolver;
   stripEnvelope?: boolean;
   keepActivityFor?: ReadonlySet<string>;
+  /** Runs that answer a session message on an older page, with the tools they started since. */
+  sessionSendRuns?: ReadonlyMap<string, ReadonlySet<string>>;
   turnBoundaryPending?: PendingTurnBoundary;
   assistantErrorPending?: boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;
@@ -647,7 +649,14 @@ export function projectChatDisplayMessagesWithState(
   options?.subagentCoordination?.assertCurrent?.();
   const recovery = createChatHistoryRecoveryProjection(options);
   const catalogDisplay = messages.flatMap(projectPreservedCatalogMessageForDisplay);
-  recovery.append(markSilentTurnActivity(catalogDisplay, options?.keepActivityFor));
+  recovery.append(
+    markSilentTurnActivity(
+      catalogDisplay,
+      options?.keepActivityFor,
+      options?.sessionSendRuns,
+      options?.subagentCoordination?.isSubagentSession,
+    ),
+  );
   const recoveredErrors = recovery.result();
   const activity =
     options?.activity === false

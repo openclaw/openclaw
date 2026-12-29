@@ -93,6 +93,12 @@ export const vitestDeclaredInputs = [
     "src/agents/cli-output-reasoning.test.ts",
     "test/fixtures/cli/claude-2.1-thinking-progress.jsonl",
   ],
+  ...[
+    ".github/actions/prepare-posix-git-owner/action.yml",
+    ".github/actions/prepare-posix-git-owner/owner.mts",
+    ".github/actions/prepare-posix-git-owner/stage.sh",
+    "test/scripts/fixtures/posix-git-owner.sh",
+  ].map((input) => ["test/scripts/bounded-git-bootstrap.test.ts", input] as const),
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime-modules.ts"],
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime.ts"],
   ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
