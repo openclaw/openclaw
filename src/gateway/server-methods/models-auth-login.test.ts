@@ -18,6 +18,7 @@ import { modelsAuthLoginHandlers } from "./models-auth-login.js";
 import { expectRpcResult } from "./rpc-response.test-support.js";
 import { whenAdmittedWizardSessionSettled } from "./setup-admission.js";
 import type * as SetupExecution from "./system-agent-execution.js";
+import { systemAgentHandlers } from "./system-agent.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 import { wizardHandlers } from "./wizard.js";
 
@@ -142,7 +143,7 @@ function harness(config: OpenClawConfig = {}) {
   const invoke = async (method: string, params: Record<string, unknown>, caller = client) => {
     const respond = vi.fn<RespondFn>();
     const handler = expectDefined(
-      modelsAuthLoginHandlers[method] ?? wizardHandlers[method],
+      modelsAuthLoginHandlers[method] ?? wizardHandlers[method] ?? systemAgentHandlers[method],
       method,
     );
     await handler({
@@ -452,6 +453,58 @@ describe("models.authLogin ownership", () => {
       expect(hooks.login).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["checks the free account it saved", "saved", "fixture-device", true],
+    ["signs in to a different account when asked to", "new", "fixture-device", true],
+    ["signs in the first time next to an ordinary account", undefined, "fixture-key", true],
+    ["asks nothing for an ordinary sign-in", undefined, "fixture-device", false],
+  ])("terminal setup of a remote Gateway %s", async (_case, answer, authChoice, free) => {
+    hooks.store.mockResolvedValue({
+      version: 1,
+      profiles: {
+        "fixture:setup-1": {
+          type: "api_key",
+          provider: "fixture",
+          key: "fixture-key",
+          setup: {
+            replacement: false,
+            modelRef: "fixture/free",
+            configJson: "{}",
+            authChoice,
+            pluginId: "fixture",
+          },
+        },
+      },
+    });
+    hooks.choices.mockReturnValue([{ ...choice, ...(free ? { onboardingFree: true } : {}) }]);
+    hooks.activate.mockResolvedValue({
+      ok: true,
+      modelRef: "fixture/free",
+      latencyMs: 1,
+      lines: [],
+    });
+    const h = harness();
+    await h.invoke("openclaw.setup.auth.start", {
+      sessionId: "login",
+      authChoice: "fixture-device",
+      workspace: "/fixture/workspace",
+    });
+    if (answer) {
+      const { step } = await h.next();
+      expect(step).toMatchObject({ type: "select", initialValue: "saved" });
+      expect(hooks.activate).not.toHaveBeenCalled();
+      await h.session().answer(step!.id, answer);
+    }
+    expect(await h.next()).toMatchObject({ done: true, status: "done" });
+    const activation = hooks.activate.mock.calls[0]?.[0];
+    expect(activation).toMatchObject({ workspace: "/fixture/workspace" });
+    expect([activation?.kind, activation?.authChoice]).toEqual(
+      answer === "saved"
+        ? ["saved-auth:fixture%3Asetup-1", undefined]
+        : ["provider-auth", "fixture-device"],
+    );
+  });
 
   it.each([
     ["checks the account saved for that agent", false],

@@ -235,6 +235,7 @@ suite.define(() => {
       expect(await dialog.getByRole("button", { name: "Start sign-in again" }).count()).toBe(0);
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       await dialog.waitFor({ state: "detached" });
+      await page.getByRole("heading", { name: "Providers", exact: true }).waitFor();
     });
   });
 });

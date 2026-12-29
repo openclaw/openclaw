@@ -117,6 +117,8 @@ export async function startSetupActivationWizard(params: {
   isLocalClient?: boolean;
   assertCurrent?: () => void;
   activation: SetupActivation;
+  /** Lets a repeated sign-in check an account that is already saved. */
+  askForSaved?: (prompter: WizardPrompter) => Promise<SetupActivation["kind"] | undefined>;
   timeoutMs: number;
 }) {
   const { context, client } = params.request;
@@ -138,8 +140,10 @@ export async function startSetupActivationWizard(params: {
     createSession: (assertCurrent) =>
       new WizardSession(
         async (prompter, signal, runnerSession) => {
+          const savedKind = await params.askForSaved?.(prompter);
+          const { authChoice: _authChoice, ...saved } = params.activation;
           await runSetupActivation({
-            activation: params.activation,
+            activation: savedKind ? { ...saved, kind: savedKind } : params.activation,
             isLocalClient: params.isLocalClient,
             prompter,
             signal,
