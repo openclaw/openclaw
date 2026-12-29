@@ -155,7 +155,8 @@ const IDLE_COMPACTION_PINGS = 2;
 const MAX_EARLY_SUMMARIES = 4;
 const KEEP_WARM_OWNER = "core:prompt-cache-keep-warm";
 // Summaries take minutes and pings must be on time, so they never share a queue.
-const SUMMARY_OWNER = "core:early-compaction-summary";
+const EARLY_SUMMARY_OWNER = "core:early-compaction-summary";
+const IDLE_SUMMARY_OWNER = "core:idle-compaction-summary";
 const EARLY_SUMMARY_RECHECK_MS = 15_000;
 
 const NOTED_SKIPS = new Set([
@@ -876,6 +877,7 @@ async function summarizeIdleSession(params: {
   expiresAt: number;
   series: Pick<Series, "promptTokens" | "ttlMs" | "nextView" | "windowCovers">;
   signal: AbortSignal;
+  owner?: string;
   /** Runs when an attempt is queued, and again with its history size once its model call starts. */
   onAttempt?: (tokensBefore?: number) => void;
   onProgress?: () => void;
@@ -974,7 +976,7 @@ async function summarizeIdleSession(params: {
           prompt: instruction,
           tools: [],
           runId: `prompt-cache-keep-warm-${randomUUID()}`,
-          owner: SUMMARY_OWNER,
+          owner: params.owner ?? IDLE_SUMMARY_OWNER,
           model,
           workspaceDir: params.workspaceDir,
           requester: params.requester,
@@ -1272,12 +1274,15 @@ async function processCandidate(
     return now + EARLY_SUMMARY_RECHECK_MS;
   }
   // Looks at the chat again instead of queueing, so a summary never starts from a stale plan.
-  if (summarize && state.summaries.size > (early ? 1 : 0)) {
+  if (summarize && [...state.summaries.values()].some(({ idle }) => idle !== undefined)) {
+    const planned = JSON.stringify([source.entryId, series.route]);
     const read =
+      candidate.waitsWith !== planned &&
       series.interactive &&
       !series.copiedChat &&
       (await readSummarySource(source, summarize, series, signal));
     if (!read || !read.refusal || !("refusedOnSource" in read.refusal)) {
+      candidate.waitsWith = planned;
       const lastLookAt = dueAt + leadMs / 2 - 2_000;
       return Math.max(now + 1_000, Math.min(now + EARLY_SUMMARY_RECHECK_MS, lastLookAt));
     }
@@ -1653,6 +1658,7 @@ async function writeEarlySummary(
     series,
     expiresAt: touchAt + series.ttlMs,
     signal,
+    owner: EARLY_SUMMARY_OWNER,
     onAttempt: (tokensBefore) => tracked.onAttempt(source.entryId, tokensBefore),
     onProgress: tracked.onProgress,
     onUsage,
@@ -1875,14 +1881,6 @@ export async function takeCompactionSummary(params: {
       coversCompactionTrigger(summary.sent.tokensBefore, promptTokens))
       ? summary
       : undefined;
-  // Another chat's idle summary can hold the queue for minutes.
-  if (
-    !summary?.sent &&
-    [...state.summaries].some(([other, { idle }]) => other !== key && Boolean(idle))
-  ) {
-    summary?.cancel();
-    return undefined;
-  }
   if (!running && !params.write) {
     return undefined;
   }

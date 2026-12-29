@@ -23,6 +23,7 @@ export type PromptCacheKeepWarmCandidate = {
   storePath: string;
   dueAtMs: number;
   forgetAtMs?: number;
+  waitsWith?: string;
 };
 
 type SummarizedPrefix = {
