@@ -47,6 +47,56 @@ function containsAll(script: string | undefined, fragments: string[]) {
   }
 }
 
+const prereleaseEnvironment =
+  "${{ !contains(fromJSON('[\"alpha\",\"beta\"]'), inputs.npm_dist_tag) && 'npm-release' || '' }}";
+
+it("requires npm-release only for stable publication and activation", () => {
+  for (const [workflow, id] of [
+    ["openclaw-release-publish", "publish"],
+    ["openclaw-release-publish", "approve_github_release"],
+    ["openclaw-release-publish", "approve_github_release_before_docker"],
+    ["openclaw-npm-release", "approve_openclaw_npm_release"],
+    ["plugin-npm-release", "approve_plugins_npm_release"],
+  ]) {
+    const expression = requireJob(workflow!, id!).environment!;
+    for (const [npm_dist_tag, expected] of [
+      ["alpha", ""],
+      ["beta", ""],
+      ["latest", "npm-release"],
+      ["extended-stable", "npm-release"],
+      ["", "npm-release"],
+    ]) {
+      expect(
+        runInNewContext(expression.replace(/^\$\{\{|\}\}$/gu, ""), {
+          inputs: { npm_dist_tag },
+          fromJSON: JSON.parse,
+          contains: (values: string[], value: string) => values.includes(value),
+        }),
+      ).toBe(expected);
+    }
+  }
+});
+
+it("keeps Windows asset promotion approval for stable tags only", () => {
+  const expression = requireJob(
+    "windows-node-release",
+    "promote_signed_windows_installers",
+  ).environment!;
+  for (const [tag, expected] of [
+    ["v2026.12.29-alpha.1", ""],
+    ["v2026.12.29-beta.1", ""],
+    ["v2026.12.29", "npm-release"],
+    ["v2026.12.29-1", "npm-release"],
+  ]) {
+    expect(
+      runInNewContext(expression.replace(/^\$\{\{|\}\}$/gu, ""), {
+        inputs: { tag },
+        contains: (value: string, part: string) => value.includes(part),
+      }),
+    ).toBe(expected);
+  }
+});
+
 const core = "openclaw-npm-release";
 const plugin = "plugin-npm-release";
 const clawhub = "plugin-clawhub-release";
@@ -281,7 +331,7 @@ it.each([
 
 it("attests and uploads the gated parent receipt before dispatching children", () => {
   const publish = requireJob("openclaw-release-publish", "publish");
-  expect(publish.environment).toBe("npm-release");
+  expect(publish.environment).toBe(prereleaseEnvironment);
   const names = publish.steps.map((step) => step.name);
   const initializeIndex = names.indexOf("Initialize postpublish diagnostics");
   expect(initializeIndex).toBeGreaterThanOrEqual(0);
@@ -462,7 +512,7 @@ it.each([
 });
 
 it.each([coreFlow, pluginFlow])(
-  "%s requires human approval or a verified receipt before publication",
+  "%s retains stable approval or a verified parent receipt before publication",
   (workflow, validationId, owner) => {
     const approvalId = `approve_${owner}_npm_release`;
     const mutationName = owner === "openclaw" ? "Publish" : "Publish with trusted publisher";
@@ -470,7 +520,7 @@ it.each([coreFlow, pluginFlow])(
     const publish = requireJob(workflow, `publish_${owner}_npm`);
     expect(requireJob(workflow, validationId).outputs?.parent_approval).toBe(receiptOutput);
     expect(approval).toMatchObject({
-      environment: "npm-release",
+      environment: prereleaseEnvironment,
       steps: [{ run: expect.stringMatching(/^echo /) }],
     });
     expect(approval.permissions).toEqual({ contents: "read" });

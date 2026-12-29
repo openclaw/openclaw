@@ -1463,7 +1463,7 @@ jobs:
     needs: [preview_plugins_npm, validate_release_publish_approval]
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.preflight_only && needs.preview_plugins_npm.outputs.has_candidates == 'true' && needs.validate_release_publish_approval.result == 'success' && needs.validate_release_publish_approval.outputs.parent_approval != 'receipt' }}
     runs-on: *linux_runner_ubuntu_latest
-    environment: npm-release
+    environment: ${{ !contains(fromJSON('["alpha","beta"]'), inputs.npm_dist_tag) && 'npm-release' || '' }}
     permissions:
       contents: read
     steps:

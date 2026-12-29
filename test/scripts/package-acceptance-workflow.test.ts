@@ -16253,7 +16253,9 @@ promote_windows_release_assets
     expect(authorizeIndex).toBeGreaterThan(dispatchIndexForReceipt);
     expect(receiptIndex).toBeGreaterThan(authorizeIndex);
     expect(completionIndex).toBeGreaterThan(receiptIndex);
-    expect(releasePublishJob.environment).toBe("npm-release");
+    expect(releasePublishJob.environment).toBe(
+      "${{ !contains(fromJSON('[\"alpha\",\"beta\"]'), inputs.npm_dist_tag) && 'npm-release' || '' }}",
+    );
     expect(releasePublishJob.name).toBe("Publish plugins, then OpenClaw");
     for (const clawhubOnly of [false, true]) {
       const context = {

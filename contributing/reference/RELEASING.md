@@ -199,8 +199,12 @@ children by exact parent run, attempt, and tooling identity. They stop for pendi
 parent/child approvals or failed runs/jobs (including `continue-on-error` Windows
 notification); otherwise wait for tree success. GitHub reads only: no approval,
 rerun, cancel, dispatch, or publication. A pending gate prints the next action:
-approve it now, except a fast-track run's initial `npm-release` gate, which a
-human release manager approves. Rate limits trigger extended backoff.
+approve it now, except a stable fast-track run's initial `npm-release` gate, which a
+human release manager approves. Alpha/beta channels do not enter `npm-release`;
+core/plugin npm publication, GitHub activation, and Windows asset promotion retain
+that approval only for stable channels. Beta publication receipts still bind the
+parent run, source, and artifacts but do not require a human approver. Existing
+alpha retirement checks are unchanged. Rate limits trigger extended backoff.
 
 | Exit | Meaning                                                                  |
 | ---- | ------------------------------------------------------------------------ |

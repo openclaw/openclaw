@@ -8137,7 +8137,11 @@ it.each(["publish", "promote"])(
     const finalize = workflow.jobs[owner === "publish" ? "finalize_github_release" : "finalize"];
     expect(finalize.needs).not.toContain("publish_linux");
     const approvalId = owner === "publish" ? "approve_github_release" : "approve_activation";
-    expect(workflow.jobs[approvalId].environment).toBe("npm-release");
+    expect(workflow.jobs[approvalId].environment).toBe(
+      owner === "publish"
+        ? "${{ !contains(fromJSON('[\"alpha\",\"beta\"]'), inputs.npm_dist_tag) && 'npm-release' || '' }}"
+        : "npm-release",
+    );
     expect(workflow.jobs[approvalId].permissions).toEqual({});
     expect(workflow.jobs[approvalId].concurrency).toBeUndefined();
     expect(finalize.environment).toBeUndefined();

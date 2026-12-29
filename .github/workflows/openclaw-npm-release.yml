@@ -361,7 +361,7 @@ jobs:
     needs: validate_publish_request
     if: ${{ !inputs.preflight_only && needs.validate_publish_request.result == 'success' && needs.validate_publish_request.outputs.parent_approval != 'receipt' }}
     runs-on: ubuntu-latest
-    environment: npm-release
+    environment: ${{ !contains(fromJSON('["alpha","beta"]'), inputs.npm_dist_tag) && 'npm-release' || '' }}
     permissions:
       contents: read
     steps:

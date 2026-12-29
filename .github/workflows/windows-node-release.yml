@@ -226,7 +226,7 @@ jobs:
   promote_signed_windows_installers:
     name: Promote signed Windows installers
     needs: validate_signed_windows_installers
-    environment: npm-release
+    environment: ${{ !(contains(inputs.tag, '-alpha.') || contains(inputs.tag, '-beta.')) && 'npm-release' || '' }}
     permissions:
       actions: read
       attestations: read

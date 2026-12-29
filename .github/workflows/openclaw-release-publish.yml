@@ -1126,11 +1126,17 @@ jobs:
           exit 1
 
       - name: Initial fast-track approval expires ${{ fromJSON(inputs.fast_track_request || '{}').request.expiresAt }}
+        env:
+          RELEASE_NPM_DIST_TAG: ${{ inputs.npm_dist_tag }}
         if: inputs.fast_track_request != '' && github.run_attempt == '1' && !inputs.publish_docker_only && inputs.openclaw_npm_resume_run_id == '' && inputs.release_profile != 'clawhub-only'
         run: |
           set -euo pipefail
           expiry="$(jq -er '.request.expiresAt | strings | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$"))' <<< "$FAST_TRACK_REQUEST_JSON")"
-          echo "- [Initial npm-release approval](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) expires at ${expiry} (UTC). A human release manager must review before admission. Do not approve a stale gate." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$RELEASE_NPM_DIST_TAG" == beta || "$RELEASE_NPM_DIST_TAG" == alpha ]]; then
+            echo "- Prerelease admission does not require release-manager approval. Request expires at ${expiry} (UTC)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- [Initial npm-release approval](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) expires at ${expiry} (UTC). A human release manager must review before admission. Do not approve a stale gate." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Summarize release target
         env:
@@ -1438,7 +1444,7 @@ jobs:
     runs-on: ubuntu-latest
     # Child waits plus up to one hour each of core visibility and final npm readback.
     timeout-minutes: 270
-    environment: npm-release
+    environment: ${{ !contains(fromJSON('["alpha","beta"]'), inputs.npm_dist_tag) && 'npm-release' || '' }}
     steps:
       - name: Checkout release SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2762,7 +2768,7 @@ jobs:
     if: ${{ always() && !inputs.finalize_release_before_docker && needs.resolve_release_target.outputs.prepared_plugins == '' && inputs.publish_openclaw_npm && needs.publish.result == 'success' && needs.publish_docker.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: npm-release
+    environment: ${{ !contains(fromJSON('["alpha","beta"]'), inputs.npm_dist_tag) && 'npm-release' || '' }}
     permissions: {}
     steps:
       - name: Approve activation
@@ -2936,7 +2942,7 @@ jobs:
     if: ${{ inputs.finalize_release_before_docker && needs.resolve_release_target.outputs.prepared_plugins == '' && inputs.publish_openclaw_npm && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: npm-release
+    environment: ${{ !contains(fromJSON('["alpha","beta"]'), inputs.npm_dist_tag) && 'npm-release' || '' }}
     permissions: {}
     steps:
       - run: echo "Approved the explicitly requested GitHub activation before Docker"

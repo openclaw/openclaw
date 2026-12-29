@@ -89,7 +89,8 @@ main intake window before freeze.
 
 Once publication is authorized, approve every pending release environment gate
 as soon as it appears (`pnpm release:approve` or the `pending_deployments` API).
-Only the initial `npm-release` gate on the core publisher authorizing fast-track
+Alpha/beta publication does not require a release-manager approval gate. Stable
+publication retains its gates. Only the initial `npm-release` gate on the stable core publisher authorizing fast-track
 publication requires a human release manager. An eligible release-manager bot
 such as `tideclaw-bot` can approve other eligible gates, including the detached ClawHub
 publisher's own gate, even when it carries the same fast-track request.
@@ -102,7 +103,7 @@ and [ledger cleanup](references/backport-ledger.md#final-closeout-integrity-chec
 
 ## Fast-track publication uses GitHub approval
 
-Use only the normal GitHub Actions `npm-release` environment approval by an
+Stable releases use only the normal GitHub Actions `npm-release` environment approval by an
 eligible npm release manager. No separate chat approval, group conversation,
 Firebase service, approval URL or manually supplied decision is required.
 Agents may prepare the request and artifacts within task authority, but never

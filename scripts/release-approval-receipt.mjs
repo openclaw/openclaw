@@ -42,6 +42,13 @@ const RECEIPT_KEYS =
     " ",
   );
 
+function approvalFreePrerelease(releaseTag, npmDistTag) {
+  return (
+    npmDistTag === "beta" &&
+    /^v[0-9]{4}\.[1-9][0-9]*\.[1-9][0-9]*-beta\.[1-9][0-9]*$/u.test(releaseTag)
+  );
+}
+
 function fastTrackPacketDigest(value) {
   const packet = typeof value === "string" ? JSON.parse(value) : value;
   return `sha256:${createHash("sha256")
@@ -164,7 +171,10 @@ export function validateReleaseApprovalReceipt(value) {
     kind: "openclaw-release-approval",
     repository: REPOSITORY,
     parentWorkflow: PARENT_WORKFLOW,
-    environment: APPROVAL_ENVIRONMENT,
+    environment:
+      value.environment === "" && approvalFreePrerelease(value.releaseTag, value.npmDistTag)
+        ? ""
+        : APPROVAL_ENVIRONMENT,
     approvalJob: PARENT_APPROVAL_JOB,
   })) {
     if (value[key] !== expected) {
@@ -202,10 +212,14 @@ export function validateReleaseApprovalReceipt(value) {
   if (!["latest", "beta", "extended-stable"].includes(value.npmDistTag)) {
     throw new Error("Release approval npm dist-tag is invalid.");
   }
+  if (value.environment === "" && value.approver !== "") {
+    throw new Error("Approval-free prerelease receipts must not claim a human approver.");
+  }
   if (
-    typeof value.approver !== "string" ||
-    !value.approver.trim() ||
-    /\[bot\]$/iu.test(value.approver)
+    value.environment !== "" &&
+    (typeof value.approver !== "string" ||
+      !value.approver.trim() ||
+      /\[bot\]$/iu.test(value.approver))
   ) {
     throw new Error("Release approval approver must be a human login.");
   }
@@ -241,8 +255,11 @@ export function createReleaseApprovalReceipt(env, runGhJson = api) {
     throw new Error("Release approval workflow ref does not match the executing parent.");
   }
   const parentRunId = pattern(env.GITHUB_RUN_ID, ID, "Parent run id");
-  const approvals = npmApprovals(runGhJson(`actions/runs/${parentRunId}/approvals`));
-  if (approvals.length === 0) {
+  const approvalFree = approvalFreePrerelease(env.RELEASE_TAG, env.RELEASE_NPM_DIST_TAG);
+  const approvals = approvalFree
+    ? []
+    : npmApprovals(runGhJson(`actions/runs/${parentRunId}/approvals`));
+  if (!approvalFree && approvals.length === 0) {
     throw new Error("Release approval requires an approved npm-release environment entry.");
   }
   if (env.FAST_TRACK_REQUEST_JSON) {
@@ -282,9 +299,9 @@ export function createReleaseApprovalReceipt(env, runGhJson = api) {
     releaseTag: env.RELEASE_TAG,
     targetSha: env.TARGET_SHA,
     npmDistTag: env.RELEASE_NPM_DIST_TAG,
-    environment: APPROVAL_ENVIRONMENT,
+    environment: approvalFree ? "" : APPROVAL_ENVIRONMENT,
     approvalJob: PARENT_APPROVAL_JOB,
-    approver: approvals.at(-1).user?.login,
+    approver: approvalFree ? "" : approvals.at(-1).user?.login,
   });
 }
 
@@ -362,6 +379,7 @@ export function verifyReleaseApprovalReceipt({
   }
   const receiptAttempt = Number(receipt.parentRunAttempt);
   if (
+    receipt.environment !== "" &&
     !npmApprovals(approvals).some((entry) => entry.user?.login === receipt.approver) &&
     (readLatestRunAttempt() ?? receiptAttempt) === receiptAttempt
   ) {
@@ -654,7 +672,7 @@ async function main() {
     });
     bytes = receiptBytes;
     output = "parent_approval=receipt\n";
-    message = `Verified release approval receipt ${artifact.name} approved by ${receipt.approver}`;
+    message = `Verified release approval receipt ${artifact.name}${receipt.approver ? ` approved by ${receipt.approver}` : " (approval-free beta)"}`;
   } else {
     throw new Error("Expected create or verify.");
   }

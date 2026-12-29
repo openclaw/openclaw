@@ -110,6 +110,25 @@ function fixture() {
 }
 
 describe("release approval receipt", () => {
+  it("creates and verifies beta receipts without release-manager approval", () => {
+    const receipt = createReleaseApprovalReceipt(env, () => {
+      throw new Error("Beta must not read approval history");
+    });
+    expect(receipt).toMatchObject({ environment: "", approver: "" });
+    expect(verifyReleaseApprovalReceipt({ ...fixture(), receipt, approvals: [] })).toBe(receipt);
+    for (const override of [
+      { releaseTag: "v2026.9.24", npmDistTag: "latest" },
+      { releaseTag: "v2026.9.24-1", npmDistTag: "latest" },
+      { releaseTag: "v2026.9.33", npmDistTag: "extended-stable" },
+      { npmDistTag: "latest" },
+    ]) {
+      expect(() => validateReleaseApprovalReceipt({ ...receipt, ...override })).toThrow();
+    }
+    expect(() => validateReleaseApprovalReceipt({ ...receipt, approver: "octocat" })).toThrow(
+      /must not claim/u,
+    );
+  });
+
   it("binds explicit beta deferrals to source, version, package and failure job", () => {
     const deferred = {
       packageName: "@openclaw/demo",
@@ -197,14 +216,21 @@ describe("release approval receipt", () => {
     "creates receipts only with valid authority: %j",
     (override, error, approvals = [approved()]) => {
       const create = () =>
-        createReleaseApprovalReceipt({ ...env, ...override }, (path: string) => {
-          expect(path).toBe("actions/runs/10/approvals");
-          return approvals;
-        });
+        createReleaseApprovalReceipt(
+          { ...env, RELEASE_TAG: "v2026.9.24", RELEASE_NPM_DIST_TAG: "latest", ...override },
+          (path: string) => {
+            expect(path).toBe("actions/runs/10/approvals");
+            return approvals;
+          },
+        );
       if (error) {
         expect(create).toThrow(error);
       } else {
-        expect(create()).toEqual(fixture().receipt);
+        expect(create()).toEqual({
+          ...fixture().receipt,
+          releaseTag: "v2026.9.24",
+          npmDistTag: "latest",
+        });
       }
     },
   );
@@ -313,7 +339,9 @@ console.log(${JSON.stringify(JSON.stringify([approved()]))});
       );
     const result = create();
     expect(result.status, result.stderr).toBe(0);
-    expect(readFileSync(output, "utf8")).toBe(`${JSON.stringify(fixture().receipt)}\n`);
+    expect(readFileSync(output, "utf8")).toBe(
+      `${JSON.stringify({ ...fixture().receipt, environment: "", approver: "" })}\n`,
+    );
     expect(readFileSync(githubOutput, "utf8")).toBe(expectedOutput);
     const second = create();
     expect(second.status).toBe(1);
