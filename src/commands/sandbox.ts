@@ -223,7 +223,7 @@ export async function sandboxRecreateCommand(
         ? (item: Pick<SandboxContainerInfo, "containerName">) =>
             item.containerName === selected.runtime
         : createSandboxScopeMatcher({ sessionKey: selected.session, agent: selected.agent });
-      const selection = { matches, requireLiveStatus: true };
+      const selection = { matches, liveStatus: selected.runtime ? "skip" : "required" } as const;
       const containers = selected.browser
         ? await listSandboxBrowsers(selection)
         : await listSandboxContainers(selection);
@@ -242,7 +242,9 @@ export async function sandboxRecreateCommand(
         const label = selected.browser
           ? container.containerName
           : formatRecreateRuntimeLabel(container);
-        runtime.log(`  - ${label} (${container.running ? "running" : "stopped"})`);
+        const status =
+          container.running === null ? "registered" : container.running ? "running" : "stopped";
+        runtime.log(`  - ${label} (${status})`);
       }
       runtime.log(`\nTotal: ${containers.length} runtime(s)`);
 

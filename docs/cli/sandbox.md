@@ -56,7 +56,8 @@ For `ssh` and OpenShell `remote`, this deletes the remote workspace. Changes tha
 next run copies your local workspace again.
 </Warning>
 
-The selected sandbox's backend must be reachable. If `sandbox list` fails because a Podman connection changed,
+Named recreation shows the registered runtime before confirmation. It checks the native engine during
+removal. The selected sandbox's backend must be reachable. If `sandbox list` fails because a Podman connection changed,
 restore the original connection, or use `recreate --session` with the exact key. Do not guess a key or fall back
 to `--all`.
 

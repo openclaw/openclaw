@@ -39,7 +39,7 @@ export type SandboxBrowserInfo = ListedRuntime<SandboxBrowserRegistryEntry>;
 
 type ListOptions = {
   matches?: (entry: SandboxRegistryEntry) => boolean;
-  requireLiveStatus?: boolean;
+  liveStatus?: "required" | "skip";
 };
 type NamedRecovery = { signal?: AbortSignal; originalDockerDaemon?: string };
 type RegisteredRuntime =
@@ -64,13 +64,17 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
     manager: SandboxBackendManager | null;
     entry: SandboxRegistryEntry;
   },
-  { matches, requireLiveStatus }: ListOptions,
+  { matches, liveStatus }: ListOptions,
 ): Promise<ListedRuntime<T>[]> {
   const config = getRuntimeConfig();
   const registry = await read();
   const results: ListedRuntime<T>[] = [];
   for (const entry of registry.entries) {
     if (matches && !matches(entry)) {
+      continue;
+    }
+    if (liveStatus === "skip") {
+      results.push({ ...entry, running: null, imageMatch: null });
       continue;
     }
     const selected = resolveRuntime(entry);
@@ -85,7 +89,7 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
         : { running: false, configLabelMatch: true };
     } catch (error) {
       if (
-        requireLiveStatus ||
+        liveStatus === "required" ||
         !(error instanceof SandboxContainerEngineNotFoundError) ||
         error.engineId !== "docker"
       ) {

@@ -1,4 +1,4 @@
-import type { Stats } from "node:fs";
+import type { BigIntStats, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -12,7 +12,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { hasErrnoCode, isMissingPathError } from "../../infra/errno.js";
-import { root as openFsSafeRoot } from "../../infra/fs-safe.js";
+import { resolveAbsolutePathForRead, root as openFsSafeRoot } from "../../infra/fs-safe.js";
 import { resolveUserPath } from "../../infra/home-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -56,6 +56,10 @@ function containsReservedSharedWorkspace(pathname: string): boolean {
     .some((part) =>
       sharedWorkspaceNamePattern.test(part.replace(/\p{Default_Ignorable_Code_Point}/gu, "")),
     );
+}
+
+async function canonicalPath(pathname: string): Promise<string> {
+  return (await resolveAbsolutePathForRead(pathname, { symlinks: "follow" })).canonicalPath;
 }
 
 async function directoryIdentity(pathname: string, skipInaccessible = false) {
@@ -149,7 +153,7 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
           configuredRoots,
         ])
       : "";
-    const assertAccount = async (existing?: Stats) => {
+    const assertAccount = async (existing?: Stats | BigIntStats) => {
       const sandbox = params.shared?.sandbox;
       if (
         params.create !== false &&
@@ -160,8 +164,10 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
         const workspace = existing ?? (await fs.lstat(params.workspaceDir));
         const parent = await fs.stat(params.rootDir);
         if (
-          sandboxDockerUserForWorkspaceOwner(sandbox.backend, workspace) !==
-          sandboxDockerUserForWorkspaceOwner(sandbox.backend, parent)
+          sandboxDockerUserForWorkspaceOwner(sandbox.backend, {
+            uid: Number(workspace.uid),
+            gid: Number(workspace.gid),
+          }) !== sandboxDockerUserForWorkspaceOwner(sandbox.backend, parent)
         ) {
           throw new Error(
             `Shared sandbox workspace ${params.workspaceDir} would change the container user. Set its owner and group to match ${params.rootDir}, or set agents.defaults.sandbox.docker.user and give that account access to the workspace.`,
@@ -171,13 +177,25 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
     };
     const prepared = directories?.get(params.workspaceDir);
     if (params.fileAccess === "reuse" && prepared?.geometry === geometry) {
+      let workspace: BigIntStats | undefined;
       try {
-        assertDirectoryIdentitySync(params.workspaceDir, prepared.identity);
+        workspace = await fs.lstat(params.workspaceDir, { bigint: true });
+        if (
+          !workspace.isDirectory() ||
+          workspace.isSymbolicLink() ||
+          !sameFileIdentity(prepared.identity, workspace)
+        ) {
+          workspace = undefined;
+        } else if (process.platform === "win32" && (workspace.dev === 0n || workspace.ino === 0n)) {
+          assertDirectoryIdentitySync(params.workspaceDir, prepared.identity);
+        } else if ((await canonicalPath(params.workspaceDir)) !== prepared.identity.realPath) {
+          workspace = undefined;
+        }
       } catch {
-        directories?.delete(params.workspaceDir);
+        workspace = undefined;
       }
-      if (directories?.peek(params.workspaceDir) === prepared) {
-        await assertAccount();
+      if (workspace && directories?.peek(params.workspaceDir) === prepared) {
+        await assertAccount(workspace);
         assertCurrent();
         return;
       }
@@ -194,8 +212,8 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
         );
       }
     };
-    const existingRoot = await fs.realpath(params.rootDir).catch((error: unknown) => {
-      if (hasErrnoCode(error, "ENOENT")) {
+    const existingRoot = await canonicalPath(params.rootDir).catch((error: unknown) => {
+      if (hasErrnoCode(error, "not-found")) {
         return undefined;
       }
       throw error;
@@ -260,7 +278,7 @@ export async function prepareManagedSandboxWorkspaceDirectory(params: {
       await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: params.rootDir }, params.guard);
       assertCurrent();
       if (!existingRoot) {
-        await assertRoot(await fs.realpath(params.rootDir));
+        await assertRoot(await canonicalPath(params.rootDir));
       }
       const root = await openFsSafeRoot(params.rootDir, {
         mutationSymlinks: "reject",

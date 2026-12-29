@@ -1,3 +1,4 @@
+import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -118,7 +119,7 @@ it("keeps real guest file requests in their session's private sandbox", async ()
       });
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
       const request = async (
-        operation: "list" | "get" | "download" | "assets" | "diff",
+        operation: "list" | "get" | "download" | "assets" | "diff" | "stat",
         params: Record<string, unknown> = {},
         client = owner,
         onHandlerStart?: () => void,
@@ -520,6 +521,23 @@ it("keeps real guest file requests in their session's private sandbox", async ()
             expect(layoutRead.mock.calls.filter(([file]) => file === reservedSibling)).toHaveLength(
               0,
             );
+            {
+              using syncLstat = vi.spyOn(syncFs, "lstatSync");
+              using syncRealpath = vi.spyOn(syncFs.realpathSync, "native");
+              const availability = await ok(
+                "stat",
+                { sessionKey: adminKey, files: [{ path: "shared.txt" }] },
+                admin,
+              );
+              expect(availability.files).toEqual([{ path: "shared.txt", status: "file" }]);
+              if (process.platform !== "win32") {
+                for (const calls of [syncLstat.mock.calls, syncRealpath.mock.calls]) {
+                  expect(
+                    calls.filter(([file]) => file === shared.sandboxWorkspaceDir),
+                  ).toHaveLength(0);
+                }
+              }
+            }
             const saved = `${shared.sandboxWorkspaceDir}-saved`;
             await fs.rename(shared.sandboxWorkspaceDir, saved);
             await fs.symlink(state.workspaceDir, shared.sandboxWorkspaceDir, "dir");

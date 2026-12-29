@@ -780,7 +780,14 @@ it("keeps a replacement container and its registration during named recovery", a
   });
   const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
   await sandboxRecreateCommand({ all: false, browser: false, force: true, runtime: name }, runtime);
+  expect(runtime.log).toHaveBeenCalledWith(`  - ${name} [docker] (registered)`);
   expect(removed).toEqual([id]);
+  expect(
+    vi
+      .mocked(execContainer)
+      .mock.calls.filter(([, args, options]) => args[0] === "inspect" && !options?.signal)
+      .map(([, args]) => args),
+  ).toEqual([]);
   expect(timeout).toHaveBeenCalledWith(60_000);
   expect(timeout).toHaveBeenCalledWith(180_000);
   expect(timeout).not.toHaveBeenCalledWith(30_000);
