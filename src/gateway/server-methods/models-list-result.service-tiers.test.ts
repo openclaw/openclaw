@@ -1,10 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
-import {
-  publishChangedFastModeSupport,
-  trackServedFastModeSupport,
-} from "../../agents/fast-mode-support.js";
 import {
   dualRoutes,
   platformRoute,
@@ -544,49 +540,4 @@ it("asks speed policy about the implicit OpenClaw runtime a row will use", async
     });
     expect(row?.supportsFastMode).toBe(supportsFastMode);
   }
-});
-
-it("publishes a settled Fast answer from an already prepared catalog", async () => {
-  const provider = "example-router";
-  const ids = ["synthetic-supported-model", "synthetic-refused-model"];
-  const answers = new Map<string, boolean>();
-  const resolveFastModeSupport = ({ modelId }: { modelId: string }) => answers.get(modelId);
-  const registered = {
-    id: provider,
-    label: "Example router",
-    auth: [],
-    resolveFastModeSupport,
-  };
-  const pluginRegistry = createEmptyPluginRegistry();
-  pluginRegistry.providers.push({ pluginId: provider, source: "test", provider: registered });
-  const { served, release } = trackServedFastModeSupport(provider);
-  onTestFinished(() => void release());
-  const result = await preparePublic(
-    createModelsListTestContext({
-      pluginRegistry,
-      cfg: { agents: { defaults: { model: `${provider}/${ids[0]}` } } },
-      catalog: ids.map((id) => providerCatalogEntry(provider, id)),
-      preparedAuthStore: {
-        version: 1,
-        profiles: {
-          [`${provider}:fixture`]: { type: "api_key", provider, key: "synthetic-api-key" },
-        },
-      },
-    }),
-  );
-  const support = () => {
-    const { models } = result.read();
-    return ids.map((id) => models.find((row) => row.id === id)?.supportsFastMode);
-  };
-
-  expect(support()).toEqual([undefined, undefined]);
-  answers.set(ids[0]!, true).set(ids[1]!, true);
-  publishChangedFastModeSupport({ pluginId: "other-plugin", questions: new Map() });
-  expect(support()).toEqual([undefined, undefined]);
-  publishChangedFastModeSupport(served);
-  expect(support()).toEqual([true, true]);
-  answers.set(ids[1]!, false);
-  publishChangedFastModeSupport(served);
-  expect(support()).toEqual([true, false]);
-  expect([...served.questions.values()].map((question) => question.support)).toEqual([true, false]);
 });

@@ -13,7 +13,6 @@ type LearnedFastModeUnsupported = {
   live(): boolean;
   ready(): Promise<boolean>;
   saveUnsaved(): void;
-  settled(): boolean;
   has(modelId: string): boolean;
   record(modelId: string): void;
 };
@@ -127,16 +126,5 @@ export function resolveFastModeSupport(
   context: ProviderFastModePolicyContext,
 ): boolean | undefined {
   const plan = resolveAnthropicFastModePlan(context);
-  if (plan === undefined) {
-    return undefined;
-  }
-  const pendingRefusalCouldDisable =
-    plan === "native" &&
-    context.runtimeId !== CLAUDE_CLI_BACKEND_ID &&
-    learnedUnsupported?.settled() === false &&
-    !(
-      context.requestCapabilities.allowsAnthropicServiceTier &&
-      supportsAnthropicPriorityTier({ id: context.modelId, params: context.modelParams })
-    );
-  return pendingRefusalCouldDisable ? undefined : plan !== false;
+  return plan === undefined ? undefined : plan !== false;
 }

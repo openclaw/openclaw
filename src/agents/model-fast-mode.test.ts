@@ -225,7 +225,7 @@ describe("speed policy context preparation", () => {
       cfg,
       agentId: "main",
       catalog: [entry],
-      metadataSnapshot: metadata(["fixture"]),
+      metadataSnapshot: metadata([]),
     });
     const selectedRoute = {
       api: "openai-completions" as const,

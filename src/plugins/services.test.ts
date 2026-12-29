@@ -1,6 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginOrigin } from "./plugin-origin.types.js";
-import type { OpenClawPluginServiceContextV2 } from "./plugin-registration.types.js";
 import { createEmptyPluginRegistry, type PluginRegistry } from "./registry.js";
 import type { OpenClawPluginServiceContext } from "./types.js";
 
@@ -16,8 +15,6 @@ vi.mock("../logging/subsystem.js", () => ({
   createSubsystemLogger: () => mockedLogger,
 }));
 
-import { recordServedFastModeSupport, trackFastModeCatalog } from "../agents/fast-mode-support.js";
-import { registerPreparedModelRuntimePublicationListener } from "../agents/prepared-model-runtime.publication-events.js";
 import {
   emitTrustedDiagnosticEvent,
   resetDiagnosticEventsForTest,
@@ -257,98 +254,6 @@ describe("startPluginServices", () => {
     expect(received).not.toHaveBeenCalled();
     await handle.stop();
     expect(rollback).toHaveBeenCalledOnce();
-  });
-
-  it("publishes a changed Fast answer when a job of its plugin's service ends", async () => {
-    const published = vi.fn();
-    onTestFinished(registerPreparedModelRuntimePublicationListener(published));
-    let support: boolean | undefined;
-    const createCatalog = (current = true) => {
-      let shown = support;
-      return {
-        isCurrent: () => current,
-        refresh: vi.fn((_pluginId: string) => {
-          const changed = shown !== support;
-          shown = support;
-          return changed;
-        }),
-      };
-    };
-    const catalogs = [createCatalog(), createCatalog()];
-    const retired = createCatalog(false);
-    [...catalogs, retired].forEach(trackFastModeCatalog);
-    const provider = {
-      id: "fixture",
-      label: "Fixture",
-      auth: [],
-      resolveFastModeSupport: () => support,
-    };
-    let runJob: (job?: () => void) => Promise<void> = async () => {};
-    const registry = createRegistry([
-      {
-        id: "fast",
-        apiVersion: 2,
-        start: (ctx: OpenClawPluginServiceContextV2) => {
-          runJob = (job = () => {}) =>
-            new Promise((resolve) => {
-              ctx.scheduler.schedule({
-                id: "job",
-                delayMs: 0,
-                run: async () => {
-                  job();
-                  setTimeout(resolve, 0);
-                },
-              });
-            });
-        },
-      },
-    ]);
-    registry.providers.push({ pluginId: "plugin:test", source: "test", provider });
-    const handle = await start(registry);
-    let ownerIsCurrent = true;
-    const serve = () =>
-      recordServedFastModeSupport("plugin:test", "question", {
-        resolve: provider.resolveFastModeSupport,
-        context: {
-          provider: "fixture",
-          modelId: "model",
-          requestCapabilities: { endpointClass: "default", allowsAnthropicServiceTier: false },
-        },
-        support,
-        ownerIsCurrent: () => ownerIsCurrent,
-      });
-    await runJob();
-    expect(published).not.toHaveBeenCalled();
-
-    await runJob(() => {
-      support = true;
-    });
-    expect(published).toHaveBeenCalledExactlyOnceWith({
-      phase: "catalog-observation",
-      modelFactsChanged: false,
-    });
-    await runJob();
-    expect(published).toHaveBeenCalledOnce();
-    for (const { refresh } of catalogs) {
-      expect(refresh.mock.calls).toEqual([["plugin:test"], ["plugin:test"], ["plugin:test"]]);
-    }
-    expect(retired.refresh).not.toHaveBeenCalled();
-
-    published.mockClear();
-    serve();
-    catalogs.forEach(({ refresh }) => refresh.mockReturnValue(false));
-    await runJob();
-    expect(published).not.toHaveBeenCalled();
-    await runJob(() => {
-      support = false;
-    });
-    expect(published).toHaveBeenCalledOnce();
-    ownerIsCurrent = false;
-    await runJob(() => {
-      support = true;
-    });
-    expect(published).toHaveBeenCalledOnce();
-    await handle.stop();
   });
 
   it("logs throwing and rejecting sessions.changed handlers without blocking siblings", async () => {
