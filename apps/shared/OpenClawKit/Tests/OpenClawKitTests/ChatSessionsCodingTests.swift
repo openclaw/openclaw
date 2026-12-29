@@ -642,10 +642,20 @@ struct ChatSessionsCodingTests {
         #expect(items.map(\.id) == ["outer", "nested-call"])
         #expect(items.map(\.resultText) == ["Checked", "Nested success output"])
         #expect(items.allSatisfy { !$0.isPending && $0.displayState == .finished })
-        #expect(ChatCompletedWorkSummary.label(work: work) == "Read 1 file, ran 1 command")
-        #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: true) == rows)
-        #expect(ChatTranscriptRow.collapseCompletedWork(
-            raw, runWorking: false, activeRunIDs: ["nested-run"]) == rows)
+        #expect(!work.isActivityRun)
+        #expect(ChatCompletedWorkSummary.label(work: work) == "Worked")
+        for live in [
+            ChatTranscriptRow.collapseCompletedWork(raw, runWorking: true),
+            ChatTranscriptRow.collapseCompletedWork(raw, runWorking: false, activeRunIDs: ["nested-run"]),
+        ] {
+            guard live.count == 3, case let .completedWork(log) = live[1] else {
+                Issue.record("Expected a live activity group above the answer")
+                continue
+            }
+            #expect(log.isActivityRun)
+            #expect(log.messages.map(\.transcriptMessageID) == ["outer-row", "nested-row"])
+            #expect(ChatCompletedWorkSummary.label(work: log) == "Read 1 file, ran 1 command")
+        }
         let unanswered = ChatTranscriptRow.collapseCompletedWork(Array(raw.dropLast()), runWorking: false)
         guard unanswered.count == 2, case let .completedWork(log)? = unanswered.last else {
             Issue.record("Expected the unanswered turn to keep one activity group")
