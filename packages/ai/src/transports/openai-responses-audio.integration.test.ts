@@ -134,7 +134,8 @@ it.each([
     };
     const requestOptions = { ...options, [PROVIDER_CONTEXT_HANDOFF]: async () => projected };
     for (const compat of [undefined, { requiresAudioUrl: true }]) {
-      const result = await (await stream({ ...model, compat }, context, requestOptions)).result();
+      const custom = { ...model, baseUrl: server.baseUrl, compat };
+      const result = await (await stream(custom, context, requestOptions)).result();
       expect(result.stopReason).toBe("stop");
     }
     const audioParts = server.requests.map((request) =>

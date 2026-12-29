@@ -37,6 +37,24 @@ describe("catalog-owned model compat", () => {
     ).toEqual({ ...catalogCompat, defaultThinkingLevel: "low", adaptiveThinking: true });
   });
 
+  it.each([
+    ["enabled", { requiresAudioUrl: true }],
+    ["disabled", { requiresAudioUrl: false }],
+    [
+      "enabled beside a reasoning override",
+      { requiresAudioUrl: true, supportsReasoningEffort: true },
+    ],
+  ])("keeps the configured audio encoding %s on the catalog route", (_, audio) => {
+    expect(
+      resolveCatalogOwnedModelCompat({
+        catalogRoute,
+        catalogCompat: { ...catalogCompat, requiresAudioUrl: !audio.requiresAudioUrl },
+        configuredRoute: catalogRoute,
+        configuredCompat: { ...audio, supportsTools: false },
+      }),
+    ).toEqual({ ...catalogCompat, ...audio });
+  });
+
   it("uses configured capabilities only when config selects a custom route", () => {
     const configuredCompat = { supportsTools: false };
 

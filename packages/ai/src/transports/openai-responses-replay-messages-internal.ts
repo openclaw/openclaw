@@ -42,6 +42,7 @@ import { transformMessages as transformTranscriptMessages } from "../transcript-
 import { shortHash } from "../utils/hash.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import { parseOpenAIResponsesTextSignature } from "../utils/text-signature.js";
+import { toOpenAIResponsesAudioUrlPart } from "./openai-responses-audio-internal.js";
 import {
   isSafeResponsesReplayItemId,
   OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY,
@@ -251,10 +252,7 @@ function appendResponsesUserContent(
       if (!format || !block.data.trim()) {
         content.push({ type: "input_text", text: "(audio omitted: expected WAV or MP3 audio)" });
       } else if (audioUrl) {
-        content.push({
-          type: "input_audio",
-          audio_url: `data:${block.mimeType};base64,${block.data}`,
-        });
+        content.push(toOpenAIResponsesAudioUrlPart(block.data, format));
       } else {
         content.push({ type: "input_audio", input_audio: { data: block.data, format } });
       }
