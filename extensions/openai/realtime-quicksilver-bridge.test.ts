@@ -237,6 +237,23 @@ it("streams the public Live protocol and delegates from user context through gra
   expect(suppressedResult).toEqual(liveAppend("thinking", "Unspoken background."));
 });
 
+it("follows the carrier clock for public phone audio without inserting silence", async () => {
+  const harness = await connectHarness({ model: "gpt-live-1", audioFormat: "g711_ulaw" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    expect(harness.bridge.pacesInputAudio).toBe(false);
+    harness.bridge.sendAudio(Buffer.alloc(160, 0x80));
+    expect(eventsOf(harness.socket, "session.input_audio.append")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(eventsOf(harness.socket, "session.input_audio.append")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+    const closing = harness.bridge.close();
+    closed(harness.socket);
+    await closing;
+  }
+});
+
 it("keeps the public input clock running through silence and stops before transcript drain", async () => {
   const { connecting, ...harness } = await pendingHarness({ model: "gpt-live-1" });
   const capture = Buffer.alloc(960, 1);

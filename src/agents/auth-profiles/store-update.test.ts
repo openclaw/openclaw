@@ -344,6 +344,64 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "announces a shared renewal once, after agents with another own login are current (cooldown: %s)",
+  async (cooldown) => {
+    await withState(async (state) => {
+      const oauth = (account: string, access: string) => ({
+        type: "oauth" as const,
+        provider: "fixture",
+        accountId: account,
+        access,
+        refresh: `${access}-refresh`,
+        expires: Date.now() + 3_600_000,
+      });
+      const agentDir = state.agentDir("mixed-login");
+      const own = oauth("own-account", "own");
+      const renewed = oauth("shared-account", "renewed");
+      save({ version: 1, profiles: { "fixture:shared": oauth("shared-account", "shared") } });
+      save({ version: 1, profiles: { "fixture:own": own } }, agentDir);
+      setSnapshot(loadStore());
+      setSnapshot(loadStore(agentDir), agentDir);
+      const events: Array<{ agentDir?: string; oauthRenewal?: string; profiles: unknown }> = [];
+      const unregister = registerRuntimeAuthProfileStoreMutationListener((event) => {
+        if (!event.availabilityOnly) {
+          events.push({
+            agentDir: event.agentDir,
+            oauthRenewal: event.oauthRenewal,
+            profiles: snapshot(agentDir)?.profiles,
+          });
+        }
+      });
+      try {
+        await updateStore({
+          sharedStoreWrite: true,
+          saveOptions,
+          updater(current) {
+            current.profiles["fixture:shared"] = continueAuthProfileAuthorization(
+              current.profiles["fixture:shared"],
+              renewed,
+            );
+            if (cooldown) {
+              current.usageStats = { "fixture:shared": { cooldownUntil: Date.now() + 60_000 } };
+            }
+            return true;
+          },
+        });
+      } finally {
+        unregister();
+      }
+      expect(events).toEqual([
+        {
+          agentDir: undefined,
+          oauthRenewal: "settled",
+          profiles: { "fixture:shared": renewed, "fixture:own": own },
+        },
+      ]);
+    });
+  },
+);
+
 it("announces an agent's own renewal once, after its runtime store is current", async () => {
   await withState(async (state) => {
     const profileId = "fixture:default";

@@ -10,7 +10,10 @@ import {
   recentWorktreeTemplates,
 } from "./run-end-lifecycle.js";
 import { listTemplatesAsync } from "./template-registry-async.js";
-import { managedWorktreeTemplateCacheKey } from "./template-registry.js";
+import {
+  managedWorktreeTemplateCacheKey,
+  type RecentWorktreeTemplate,
+} from "./template-registry.js";
 
 const log = createSubsystemLogger("agents/worktrees");
 const restoredSourceTemplates = new WeakSet<ReturnType<typeof recentWorktreeTemplates>>();
@@ -62,16 +65,27 @@ async function restoreRecentSourceTemplates(
 
 function suspendRepositoryDiscovery(
   recipes: ReturnType<typeof recentWorktreeTemplates>,
-  repoRoot: string,
+  failed: RecentWorktreeTemplate,
+  pin: RecentWorktreeTemplate["discovery"]["pin"],
   reason: unknown,
 ) {
+  if (failed.discovery.pin !== pin) {
+    return;
+  }
+  const { repoRoot } = failed.request.template;
+  if (pin) {
+    pin.retryAt = Date.now() + RECENT_TEMPLATE_MAX_AGE_MS;
+  }
   for (const [key, recipe] of recipes) {
     if (recipe.request.template.repoRoot === repoRoot) {
       recipes.delete(key);
     }
   }
+  const scope = pin
+    ? "for repeated checkouts of the same commit"
+    : "until another successful create";
   log.warn(
-    `managed template background discovery suspended for ${repoRoot} until another successful create: ${String(reason)}`,
+    `managed template background discovery suspended for ${repoRoot} ${scope}: ${String(reason)}`,
   );
 }
 
@@ -128,10 +142,15 @@ export async function prewarmRecentManagedTemplates(params: {
       continue;
     }
     commitGuard();
+    const { pin } = recipe.discovery;
     let discovering = false;
     try {
       const now = Date.now();
-      if (recipe.preparedCommit && now >= recipe.discovery.nextFetchAt) {
+      if (
+        recipe.preparedCommit &&
+        now >= recipe.discovery.nextFetchAt &&
+        now >= (pin?.retryAt ?? 0)
+      ) {
         recipe.discovery.nextFetchAt = now + 120_000;
         discovering = true;
         const base = await resolveWorktreeBase(
@@ -147,7 +166,8 @@ export async function prewarmRecentManagedTemplates(params: {
           commitGuard();
           suspendRepositoryDiscovery(
             recipes,
-            repoRoot,
+            recipe,
+            pin,
             base.warning ?? "default-branch fetch failed",
           );
           continue;
@@ -203,7 +223,7 @@ export async function prewarmRecentManagedTemplates(params: {
     } catch (error) {
       commitGuard();
       if (discovering) {
-        suspendRepositoryDiscovery(recipes, repoRoot, error);
+        suspendRepositoryDiscovery(recipes, recipe, pin, error);
       } else {
         log.debug(`managed template background refresh unavailable: ${String(error)}`);
       }

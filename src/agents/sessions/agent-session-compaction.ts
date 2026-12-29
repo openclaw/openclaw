@@ -34,7 +34,7 @@ import {
   type PromptCacheIdleCompaction,
 } from "../prompt-cache-keep-warm-candidates.js";
 import { estimateContextTokens, type CompactionResult } from "../runtime/index.js";
-import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE, type UsageLike } from "../usage.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import {
   agentSessionAnnounceCompaction,
@@ -75,12 +75,50 @@ import { generateSessionEntryId } from "./session-manager-id.js";
 import type { CompactionEntry } from "./session-manager-types.js";
 import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
 import { withSessionManagerWrite } from "./session-manager-write-admission.js";
+import type { SessionManager } from "./session-manager.js";
 import { recordSessionModelUsage } from "./session-model-usage.js";
 import type { SettingsManager } from "./settings-manager.js";
 
 export type WarmCheckpointSummary = CheckpointRequest;
 
 const log = createSubsystemLogger("agents/session");
+
+export type BilledReply = {
+  usage: UsageLike;
+  provider: string;
+  model: string;
+  timestamp: number;
+};
+
+/**
+ * Records what each summary reply cost. A reply that ended early has incomplete token counts, so
+ * only its charge is kept, as a partial one unless the provider stated the total. A record that
+ * cannot be written does not stop the others.
+ */
+export async function recordBilledReplies(
+  manager: Pick<SessionManager, "appendCustomEntryAsync">,
+  billed: readonly BilledReply[],
+): Promise<void> {
+  for (const reply of billed) {
+    const { usage } = reply;
+    await manager
+      .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, {
+        ...reply,
+        usage:
+          usage.usageReport?.state !== "unavailable"
+            ? usage
+            : {
+                cost:
+                  usage.cost?.totalOrigin === "provider-billed"
+                    ? usage.cost
+                    : { ...usage.cost, status: "partial" },
+              },
+      })
+      .catch((error: unknown) =>
+        log.warn(`Compaction summary usage was not recorded: ${formatErrorMessage(error)}`),
+      );
+  }
+}
 
 function checkpointContextWindow(model: Model, requestWindow?: number) {
   return minPositiveContextTokens(
@@ -120,6 +158,7 @@ type CompactionWorkOptions = {
   minimumTail?: true;
   onSummaryReady?: () => void;
   onCheckpointFits?: () => void;
+  onExtensionCancel?: () => void;
   warmSummary?: WarmCheckpointSummary;
   transport?: CompactionTransportBudget;
   precomputed?: PromptCacheIdleCompaction;
@@ -401,11 +440,16 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     work: CompactionWorkOptions,
     precomputed: PromptCacheIdleCompaction,
   ): Promise<CompactionWorkOutcome | undefined> {
-    const isFinal = () => work.signal.aborted || precomputed.applicationAttempted === true;
+    let cancelled = false;
+    const isFinal = () =>
+      cancelled || work.signal.aborted || precomputed.applicationAttempted === true;
     try {
       const outcome = await this.runCompactionWork({
         ...work,
         precomputed,
+        onExtensionCancel: () => {
+          cancelled = true;
+        },
         // The budget under which the summary's own cut was chosen, so unchanged settings agree.
         requestBudget: work.requestBudget ?? this.modelWindowRequestBudget(),
         tokensBefore: estimateContextTokens(this.agent.state.messages).tokens,
@@ -421,23 +465,17 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   }
 
   private async runCompactionWork(options: CompactionWorkOptions): Promise<CompactionWorkOutcome> {
-    const billed: Record<string, unknown>[] = [];
+    const billed: BilledReply[] = [];
     try {
       return await this.summarizeAndCommit(options, billed);
     } finally {
-      for (const data of billed) {
-        await this.sessionManager
-          .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, data)
-          .catch((error: unknown) =>
-            log.warn(`Compaction summary usage was not recorded: ${formatErrorMessage(error)}`),
-          );
-      }
+      await recordBilledReplies(this.sessionManager, billed);
     }
   }
 
   private async summarizeAndCommit(
     options: CompactionWorkOptions,
-    billed: Record<string, unknown>[],
+    billed: BilledReply[],
   ): Promise<CompactionWorkOutcome> {
     const isManual = options.mode === "manual";
     const assertContextReplacementActive = this.assertContextReplacementActive;
@@ -545,6 +583,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           : {}),
       });
       if (extensionResult?.cancel) {
+        options.onExtensionCancel?.();
         return { status: "aborted" };
       }
       if (extensionResult?.compaction) {

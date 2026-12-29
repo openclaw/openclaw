@@ -366,6 +366,18 @@ async function runGuidedOnboardingFlow(
   const resultLines = await runManualStage({
     detection,
     freeStart,
+    ...(deps.activate
+      ? {}
+      : {
+          findSavedFreeStart: async (authChoice: string) => {
+            const { findSavedFreeStart } = await import("../system-agent/saved-free-start.js");
+            return await findSavedFreeStart({
+              config: existingConfig,
+              agentId: setupAgentId,
+              authChoice,
+            });
+          },
+        }),
     ...(wantsDiscovery
       ? {
           refreshSavedCandidates: async () =>

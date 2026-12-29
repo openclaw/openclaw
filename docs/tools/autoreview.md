@@ -6,10 +6,18 @@ read_when:
   - You are enabling the optional autoreview tool
 ---
 
-`autoreview` is an optional tool that lets a sandboxed agent run the
-[Auto Review skill](https://github.com/openclaw/agent-skills/tree/main/skills/autoreview)
-on its repository changes. The review runs on the Gateway, so provider credentials never
-enter the sandbox. The reviewer has no host tools and no access to your workspace.
+Choose the setup that matches where you run the review.
+
+- **Local Python skill.** Review a repository from your shell with the
+  [shared Auto Review skill](https://github.com/openclaw/agent-skills/tree/main/skills/autoreview).
+- **Native development CLI.** Build the standalone CLI and export its matching skill with the
+  [native Auto Review setup](https://github.com/openclaw/autoreview#install-the-matching-development-skill).
+- **OpenClaw sandbox.** Enable the bundled [Auto Review plugin](/plugins/reference/autoreview) and
+  install the shared Python skill or a native guest build. The plugin adds the optional
+  `autoreview` tool for sandboxed agents.
+
+For sandboxed reviews, the Gateway runs the reviewer and keeps provider credentials outside
+the sandbox. The reviewer has no host tools and no access to your workspace.
 
 ## Enable
 
@@ -24,7 +32,9 @@ deny rules still apply.
 }
 ```
 
-Install the Auto Review skill in one of these places:
+## Install a sandbox skill
+
+Install the shared Python skill or the complete native development skill in one of these places:
 
 - `~/.agents/skills/autoreview` for the Gateway user, if the Gateway uses its default state directory
 - A managed skill installation
@@ -38,6 +48,8 @@ The sandbox must:
 
 A skill named `autoreview` inside the repository does not count. If the tool is unavailable,
 check these points. Do not give the agent host shell access instead.
+
+### Native guest build
 
 Choose a native build for the **sandbox guest's OS and architecture**. Development build
 [`097c8b4`](https://github.com/openclaw/autoreview/blob/097c8b4082721a2fe5c25b5ddb0eb984925460af/skills/autoreview/SKILL.md)
