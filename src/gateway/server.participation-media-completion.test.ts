@@ -10,6 +10,7 @@ import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import { operatorRefusalText } from "./operator-refusal.js";
 import * as operatorAdmission from "./operator-run-recovery.js";
+import type { OperatorScope } from "./operator-scopes.js";
 import { disconnectGatewayClient } from "./test-helpers.e2e.js";
 
 const image = createSolidPngBuffer(4, 4, { r: 200, g: 10, b: 10 }).toString("base64");
@@ -72,6 +73,7 @@ async function prepareImages(
       name: "read",
       args: { path: elsewhere },
     },
+    direct = false,
   ) => {
     const { key } = await sender.request<{ key: string }>(
       "sessions.create",
@@ -88,7 +90,7 @@ async function prepareImages(
     Object.assign(globalThis, { [releaseImage]: generating.resolve });
     const started = createDeferred();
     const result = createDeferred<string>();
-    let step = 0;
+    let step = direct ? 2 : 0;
     providerReplies.reply = (body, response) => {
       step += 1;
       const id = `${label}-${step}`;
@@ -107,11 +109,17 @@ async function prepareImages(
         say("Here it is.");
       }
     };
-    await client.request(
-      "chat.send",
-      { ...target, message: "Draw a red square", idempotencyKey: label },
-      { signal },
-    );
+    if (direct) {
+      const call = { ...target, name: "image_generate", args: { prompt: "a red square" } };
+      expect(await client.request("tools.invoke", call, { signal })).toMatchObject({ ok: true });
+      started.resolve();
+    } else {
+      await client.request(
+        "chat.send",
+        { ...target, message: "Draw a red square", idempotencyKey: label },
+        { signal },
+      );
+    }
     const finish = await withinTest(generating.promise, signal);
     await withinTest(started.promise, signal);
     return { target, finish, result };
@@ -127,44 +135,48 @@ async function prepareImages(
   return { generate, filesIn };
 }
 
-it("replies to a finished image with the requester's current tools and folder", async ({
-  signal,
-}) => {
-  await withInvitedGuestGateway(
-    signal,
-    async (gateway) => {
-      const { sender, invited, carol, providerRequests } = gateway;
-      const { generate, filesIn } = await prepareImages(gateway, signal);
-      const own = await generate(sender, "Own image");
-      own.finish();
-      expect(await withinTest(own.result.promise, signal)).toContain("creator note");
+it.for<{ request: string; direct: boolean; scopes: OperatorScope[] }>([
+  { request: "a chat message", direct: false, scopes: ["operator.sessions.read"] },
+  { request: "a direct tool call", direct: true, scopes: ["operator.read", "operator.write"] },
+])(
+  "replies to an image from $request with the requester's current tools and folder",
+  async ({ direct, scopes }, { signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (gateway) => {
+        const { sender, invited, carol, providerRequests } = gateway;
+        const { generate, filesIn } = await prepareImages(gateway, signal);
+        const own = await generate(sender, "Own image", undefined, direct);
+        own.finish();
+        expect(await withinTest(own.result.promise, signal)).toContain("creator note");
 
-      const shared = await generate(invited, "Shared image");
-      shared.finish();
-      const refused = await withinTest(shared.result.promise, signal);
-      expect(refused).toContain("escapes sandbox root");
-      expect(refused).not.toContain("creator note");
+        const shared = await generate(invited, "Shared image", undefined, direct);
+        shared.finish();
+        const refused = await withinTest(shared.result.promise, signal);
+        expect(refused).toContain("escapes sandbox root");
+        expect(refused).not.toContain("creator note");
 
-      const left = await generate(invited, "Left image");
-      await sender.request(
-        "session.members.remove",
-        { ...left.target, identityId: carol.id },
-        { signal },
-      );
-      const requestsBefore = providerRequests.length;
-      left.finish();
-      const files = await filesIn(left.target);
-      expect(files).toHaveLength(1);
-      expect(JSON.stringify(files)).not.toContain("retained here");
-      expect(providerRequests).toHaveLength(requestsBefore);
-    },
-    {
-      ...imageGateway,
-      invitedScopes: ["operator.sessions.read"],
-      invitedTools: ["read", "image_generate"],
-    },
-  );
-});
+        const left = await generate(invited, "Left image", undefined, direct);
+        await sender.request(
+          "session.members.remove",
+          { ...left.target, identityId: carol.id },
+          { signal },
+        );
+        const requestsBefore = providerRequests.length;
+        left.finish();
+        const files = await filesIn(left.target);
+        expect(files).toHaveLength(1);
+        expect(JSON.stringify(files)).not.toContain("retained here");
+        expect(providerRequests).toHaveLength(requestsBefore);
+      },
+      {
+        ...imageGateway,
+        invitedScopes: scopes,
+        invitedTools: ["read", "image_generate"],
+      },
+    );
+  },
+);
 
 it("replies to a finished image after its owner disconnects", async ({ signal }) => {
   await withInvitedGuestGateway(

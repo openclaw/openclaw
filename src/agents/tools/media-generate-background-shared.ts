@@ -17,6 +17,7 @@ import {
   sameSessionTranscriptStorageEnvironment,
 } from "../../config/sessions/transcript-target-binding.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   clearAgentRunContext,
@@ -219,10 +220,11 @@ async function createMediaGenerationTaskRun(
   const assertCurrent = captureMediaGenerationAdmission(params.assertCurrent);
   const env = captureSessionTranscriptStorageEnvironment(process.env);
   assertCurrent();
-  const requester = caller?.operatorAuthority
+  const operatorAuthority = readOperatorToolRunAuthority();
+  const requester = operatorAuthority
     ? await captureOperatorToolGatewayContinuationContext(undefined, { retainRequester: true })
     : undefined;
-  if (caller?.operatorAuthority && !requester) {
+  if (operatorAuthority && !requester) {
     throw new Error("Generation did not start: the Gateway is unavailable. Try again.");
   }
   try {

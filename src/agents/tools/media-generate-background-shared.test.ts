@@ -709,7 +709,7 @@ describe("createMediaGenerationTaskLifecycle", () => {
   ])(
     "settles a refused reply turn as delivered only after its files were sent: $suffix",
     async ({ suffix, filesSent, refusals, runs }) => {
-      vi.useFakeTimers();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         const run = vi.fn(async (): Promise<SubagentAnnounceDeliveryResult> => ({
           delivered: false,
@@ -739,7 +739,14 @@ describe("createMediaGenerationTaskLifecycle", () => {
           result: "generated",
           mediaUrls: ["/tmp/proof.png"],
         });
-        await vi.runAllTimersAsync();
+        const settled = vi.fn();
+        void woken.finally(settled);
+        while (settled.mock.calls.length === 0) {
+          await vi.runAllTimersAsync();
+          await new Promise((resolve) => {
+            setImmediate(resolve);
+          });
+        }
         await expect(woken).resolves.toEqual({
           status: filesSent ? "delivered" : "permanent_failure",
         });
