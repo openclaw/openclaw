@@ -9,6 +9,7 @@ import {
   readCanvasContentPreview,
   normalizeRoleForGrouping,
 } from "../../lib/chat/message-normalizer.ts";
+import { needsDeliveryCheck } from "../../lib/chat/outbox-store-codec.ts";
 import { hasVisiblePreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import {
   extractToolCardsCached,
@@ -296,6 +297,7 @@ export function readPendingSendStatus(
   message: unknown,
   presentation?: "footer",
 ): {
+  checkDelivery?: true;
   reconciling?: true;
   error?: string;
   id: string;
@@ -327,6 +329,7 @@ export function readPendingSendStatus(
   return {
     id,
     state,
+    ...(metadata.checkDelivery === true ? { checkDelivery: true } : {}),
     ...(presentation === "footer" && metadata.reconciling === true ? { reconciling: true } : {}),
     ...(typeof metadata.error === "string" ? { error: metadata.error } : {}),
   };
@@ -372,6 +375,7 @@ export function queuedSendThreadMessage(item: ChatQueueItem) {
       id: item.id,
       state: item.sendState,
       error: item.sendError,
+      checkDelivery: needsDeliveryCheck(item),
       reconciling:
         (item.sendAttempts ?? 0) > 0 &&
         (item.sendState === "waiting-reconnect" || item.sendState === "submitting"),

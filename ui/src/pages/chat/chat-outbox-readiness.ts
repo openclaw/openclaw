@@ -7,6 +7,7 @@ import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   hasValidQueuedRoutingSessionKey,
+  isBranchBoundInput,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
@@ -123,6 +124,19 @@ export async function retryChatDelivery(
   const { id } = item;
   const userInitiated = intent.source === "user";
   const canDispatch = userInitiated ? undefined : intent.canDispatch;
+  if (
+    isBranchBoundInput(item) &&
+    item.sendState === "held" &&
+    (!userInitiated ||
+      item.sendAttempts ||
+      host.currentSessionId !== item.sessionId ||
+      resolveDisplayedLeafEntryId(host) !== item.expectedLeafEntryId)
+  ) {
+    if (userInitiated) {
+      setChatError(host, t("chat.sendErrors.activeLeafChanged"));
+    }
+    return;
+  }
   const retriesFailedDelivery = item.sendState === "failed" && !item.localCommandName;
   const retriesAttempted = hasAttemptedChatDelivery(item);
   const needsReviewedBinding =

@@ -35,6 +35,7 @@ type LocalUserMessageInput = {
   mentions?: readonly HumanMention[];
   createdAt: number;
   pending?: {
+    checkDelivery?: boolean;
     reconciling?: boolean;
     error?: string;
     id?: string;
@@ -144,6 +145,7 @@ export function buildLocalUserMessage(
             ...(pending.id ? { id: pending.id } : {}),
             ...(pending.state ? { state: pending.state } : {}),
             ...(pending.error ? { error: pending.error } : {}),
+            ...(pending.checkDelivery ? { checkDelivery: true } : {}),
             ...(pending.reconciling ? { reconciling: true } : {}),
             ...(isFollowUpQueueMode(input.queueMode) ? { followUp: true } : {}),
           }
