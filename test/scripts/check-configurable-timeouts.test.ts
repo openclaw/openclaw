@@ -1909,6 +1909,42 @@ it("compares shell deadlines independently and blocks direct PowerShell download
     ["scripts/literal.sh", "timeout 60 '$target'", 'timeout 1m "$target"', ["1 fixed timeout 1m"]],
     ["scripts/unchanged-expression.sh", 'timeout 60 "$target"', 'timeout 1m "$target"'],
     ["scripts/glob.sh", "timeout 60 './jobs/*'", "timeout 1m ./jobs/*", ["1 fixed timeout 1m"]],
+    ["scripts/remove-outer.sh", "timeout 120 timeout 60 fetch", "timeout 60 fetch"],
+    [
+      "scripts/shell-body-units.sh",
+      "timeout 120 sh -c 'timeout 60 fetch'",
+      "timeout 120 sh -c 'timeout 1m fetch'",
+    ],
+    [
+      "scripts/shell-body-changed.sh",
+      "timeout 120 sh -c 'timeout 60 fetch'",
+      "timeout 2m sh -c 'timeout 61 fetch'",
+      ["1 fixed timeout 61"],
+    ],
+    [
+      "scripts/shell-body-removed.sh",
+      "timeout 120 sh -c 'timeout 60 fetch'",
+      "timeout 2m sh -c 'fetch'",
+    ],
+    [
+      "scripts/shell-body-target.sh",
+      "timeout 120 sh -c 'timeout 60 fetch'",
+      "timeout 2m sh -c 'timeout 1m build'",
+      ["1 fixed timeout 2m", "1 fixed timeout 1m"],
+    ],
+    [
+      "scripts/ps-argument.ps1",
+      "",
+      [
+        "Invoke-WebRequest -Uri ($baseUri + '/index.json') -TimeoutSec 30",
+        "$r = Invoke-RestMethod -Headers @{Accept='application/json'} -TimeoutSec 31",
+        "Invoke-WebRequest -Body @{message='-TimeoutSec 32'} -TimeoutSec 33",
+        "Write-Output ('Invoke-WebRequest -TimeoutSec 34')",
+        "Invoke-WebRequest -Body (Format-Example -TimeoutSec 35)",
+      ].join("\n"),
+      ["1 fixed -TimeoutSec 30", "2 fixed -TimeoutSec 31", "3 fixed -TimeoutSec 33"],
+      ["3 fixed -TimeoutSec 32", "4 fixed -TimeoutSec 34", "5 fixed -TimeoutSec 35"],
+    ],
     ["scripts/nested.sh", "timeout 120 timeout 60 fetch", "timeout 2m timeout 1m fetch"],
     [
       "scripts/configured-inner.sh",

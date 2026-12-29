@@ -793,6 +793,7 @@ type ShellWord = {
   start: number;
   concatenated?: boolean;
   node?: ShellNode;
+  script?: string;
 };
 
 function shellOperationWord(node: ShellNode): string | [string] {
@@ -945,8 +946,8 @@ function shellDuration(literal: string) {
 type ShellDuration = NonNullable<ReturnType<typeof shellDuration>>;
 type ShellArguments = Map<number, (ShellDuration & { operation: string }) | undefined>;
 
-function shellWordIdentity({ value, node }: ShellWord) {
-  return node ? shellOperationWord(node) : value;
+function shellWordIdentity({ value, node, script }: ShellWord) {
+  return script ? { script } : node ? shellOperationWord(node) : value;
 }
 
 function shellOperation(owner: ShellWord, command: ShellWord[]) {
@@ -993,7 +994,12 @@ async function shellScanner(resources: DisposableStack) {
       tree.delete();
     }
   }
-  return function argumentsIn(text: string, argv?: ShellWord[], pathOnly = false): ShellArguments {
+  return function argumentsIn(
+    text: string,
+    argv?: ShellWord[],
+    pathOnly = false,
+    script?: ShellWord,
+  ): ShellArguments {
     const argumentsAt: ShellArguments = new Map();
     for (const words of argv ? [[...argv]] : commandsIn(text)) {
       const deadlines: {
@@ -1094,7 +1100,13 @@ async function shellScanner(resources: DisposableStack) {
           if (/^(?:a|ba|da|k|z)?sh$/u.test(executable)) {
             const command = shellCommandString(executable, words, index + 1);
             if (command) {
-              for (const [offset, duration] of argumentsIn(command.value)) {
+              const literal = shellWordIdentity(command) === command.value ? command : undefined;
+              for (const [offset, duration] of argumentsIn(
+                command.value,
+                undefined,
+                false,
+                literal,
+              )) {
                 argumentsAt.set(command.start + offset, duration);
               }
             }
@@ -1112,6 +1124,18 @@ async function shellScanner(resources: DisposableStack) {
             argumentsAt.set(start, undefined);
           }
           operand = takesValue?.test(value) ?? /^--[^=]+$/u.test(value);
+        }
+      }
+      const statement = script && words[0]?.node?.parent;
+      if (
+        script &&
+        statement?.type === "command" &&
+        statement.text === text &&
+        statement.namedChildCount === words.length
+      ) {
+        const [owner, ...command] = words.filter((word) => !timeoutOperands.has(word));
+        if (owner) {
+          script.script = shellOperation(owner, command);
         }
       }
       for (const { at, duration, owner, command } of deadlines) {
@@ -1276,10 +1300,9 @@ async function powerShellDownloadArguments(text: string) {
         blocks.push((blocks.at(-1) ?? true) && statement.test(line.slice(0, startIndex)));
       }
       const mask =
-        blocks.at(-1) === false ||
-        scopes.some((scope) => /^(?:comment\.|meta\.(?:group|hashtable)\.)/u.test(scope))
+        blocks.at(-1) === false || scopes.some((scope) => scope.startsWith("comment."))
           ? "#"
-          : scopes.some((scope) => scope.startsWith("string."))
+          : scopes.some((scope) => /^(?:string\.|meta\.(?:group|hashtable)\.)/u.test(scope))
             ? "~"
             : undefined;
       if (
