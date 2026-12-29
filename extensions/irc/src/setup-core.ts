@@ -130,6 +130,7 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
     };
     const { host, ...settings }: Partial<IrcAccountConfig> = Object.fromEntries(
       Object.entries(patch).filter(
+        // SAFETY: every patch key other than "enabled" is also a field of IrcSetupInput.
         ([key]) => key === "enabled" || setupInput[key as keyof IrcSetupInput] !== undefined,
       ),
     );
@@ -155,7 +156,7 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
       return {
         ...cfg,
         channels: { ...cfg.channels, irc: { ...irc, enabled: true, accounts } },
-      } as CoreConfig;
+      } as CoreConfig; // SAFETY: only replaces fields that IrcAccountConfig allows.
     }
     return patchScopedAccountConfig({
       cfg: namedConfig,
