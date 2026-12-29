@@ -68,9 +68,8 @@ export function retainMcpOAuthAuthorizationState(
   };
   return {
     assertSettled,
-    captureRevision({ untilSignedIn = false } = {}) {
+    captureRevision({ untilSignedIn = false, authorizationId = owner.fact.authorizationId } = {}) {
       const revision = owner.revision;
-      const { authorizationId } = owner.fact;
       let signedIn = false;
       return () => {
         if (signedIn) {
@@ -167,10 +166,14 @@ export function observeMcpOAuthStartupAuthorization(
   admission: OpenClawStateDatabaseReadAdmission,
   error: Error,
   kind: "required" | "scopeRefused",
+  authorizationId?: string,
 ): void {
   recordMcpStartupAuthorization(error, kind, () => {
     const owner = retainMcpOAuthAuthorizationState(admission, identity.storeKey);
-    const isCurrent = owner.captureRevision({ untilSignedIn: kind === "scopeRefused" });
+    const isCurrent = owner.captureRevision({
+      untilSignedIn: kind === "scopeRefused",
+      authorizationId,
+    });
     return { isCurrent, dispose: owner.release };
   });
 }

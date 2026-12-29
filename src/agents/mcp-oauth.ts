@@ -290,9 +290,18 @@ export async function resolveMcpOAuthAccessToken(
               scopeLimit,
             ),
           ),
-        });
-      } finally {
-        await boundary.finish();
+        }).finally(() => boundary.finish());
+      } catch (error) {
+        if (scopeLimit && error instanceof McpOAuthScopeLimitError) {
+          observeMcpOAuthStartupAuthorization(
+            params.identity,
+            context.admission,
+            error,
+            "scopeRefused",
+            store.authorizationId,
+          );
+        }
+        throw error;
       }
       await lease.assertOwned();
       const refreshedTokens = await provider.tokens();

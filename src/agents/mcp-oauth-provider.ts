@@ -173,6 +173,7 @@ export async function createMcpOAuthClientProvider(params: {
       limit,
       requested,
       tokens.scope ?? refresh?.requestedScope,
+      refresh ? "refresh" : "browser",
     );
   };
   return {

@@ -83,8 +83,11 @@ export function canReuseMcpOAuthRequest(
   limit: McpOAuthScopeLimit | undefined,
   requested: URLSearchParams,
 ): boolean {
+  if (isStrictMcpOAuthRequest(requested) !== (limit !== undefined)) {
+    return false;
+  }
   if (!limit) {
-    return !isStrictMcpOAuthRequest(requested);
+    return true;
   }
   const scope = requested.get("scope") ?? undefined;
   return isWithinMcpOAuthScopeLimit(limit, scope) && scopeNames(scope).length === limit.length;
@@ -137,6 +140,7 @@ export function confirmMcpOAuthGrantedScope(
   limit: McpOAuthScopeLimit,
   requested: string | undefined,
   returned: string | undefined,
+  source: "browser" | "refresh" = "browser",
 ): string {
   const asked = scopeNames(requested);
   const granted = scopeNames(returned);
@@ -146,7 +150,15 @@ export function confirmMcpOAuthGrantedScope(
     return granted.join(" ");
   }
   const service = `The sign-in service for MCP server "${identity.serverName}" granted`;
-  let summary = `The scope granted for MCP server "${identity.serverName}" could not be confirmed, which \`oauth.strictScope\` requires. The new token was not saved. ${nextStep(identity, "An operator needs to sign in again.", "Sign in again.")}`;
+  const unconfirmedStep =
+    source === "refresh"
+      ? nextStep(identity, "An operator needs to sign in again.", "Sign in again.")
+      : nextStep(
+          identity,
+          "An operator should check whether the provider reports granted scopes.",
+          "Contact your operator.",
+        );
+  let summary = `The scope granted for MCP server "${identity.serverName}" could not be confirmed, which \`oauth.strictScope\` requires. The new token was not saved. ${unconfirmedStep}`;
   if (refused.length > 0) {
     summary = `${service} an OAuth scope that \`oauth.strictScope\` does not allow. The new token was not saved. ${nextStep(identity, "An operator can add the scope to `oauth.scope`, or limit what the service grants, and then sign in again.", "Ask an operator to review this permission, then sign in again.")}`;
   } else if (unasked.length > 0) {

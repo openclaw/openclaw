@@ -37,11 +37,11 @@ export function withMcpOAuthBearer(params: {
 }): McpOAuthFetch {
   const resourceOrigin = new URL(params.identity.serverUrl).origin;
   const strictScope = resolveMcpOAuthScopeLimit(params.config) !== undefined;
-  const readRefusal = (response: Response, sentBearer: boolean) => {
+  const readRefusal = (response: Response) => {
     const challenge = extractWWWAuthenticateParams(response);
     const insufficientScope =
       challenge.error === "insufficient_scope" &&
-      (response.status === 403 || (response.status === 401 && strictScope && sentBearer));
+      (response.status === 403 || (response.status === 401 && strictScope));
     return { challenge, insufficientScope, refused: insufficientScope || response.status === 401 };
   };
   return async (input, init) => {
@@ -65,7 +65,7 @@ export function withMcpOAuthBearer(params: {
     const fetchInit = await toFetchInit(request);
     const firstInit = accessToken ? withBearerHeader(fetchInit, accessToken) : fetchInit;
     const response = await params.fetchFn(requestUrl, firstInit);
-    const { challenge, insufficientScope, refused } = readRefusal(response, Boolean(accessToken));
+    const { challenge, insufficientScope, refused } = readRefusal(response);
     if (!refused) {
       return response;
     }
@@ -85,7 +85,7 @@ export function withMcpOAuthBearer(params: {
     });
     const retryInit = withBearerHeader(fetchInit, nextAccessToken);
     const retryResponse = await params.fetchFn(requestUrl, retryInit);
-    const retry = readRefusal(retryResponse, true);
+    const retry = readRefusal(retryResponse);
     if (retry.refused) {
       const rejectedAccessToken = nextAccessToken;
       try {

@@ -224,11 +224,8 @@ it("treats a 401 scope refusal as a rejected token without strictScope", async (
   expect(await statusOf({ scope: "docs.read" })).toBe("requires-authorization");
 });
 
-it("asks for a sign-in when a 401 names a scope before any token was sent", async () => {
-  Object.assign(fixture.control, {
-    unauthorizedError: "insufficient_scope",
-    unauthorizedScope: "docs.write",
-  });
+it("asks for a first sign-in when a 401 supplies an ordinary scope hint", async () => {
+  fixture.control.unauthorizedScope = "docs.read";
   seedMcpOAuthStoreForTest(operator().storeKey, {});
   const fetchFn = withMcpOAuthBearer({
     fetchFn: fetch,
