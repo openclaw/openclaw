@@ -19,6 +19,26 @@ import org.junit.Test
 
 class ChatTimelineTest {
   @Test
+  fun finishedReplyFollowsSteeringAndItsWorkButPrecedesAnotherRun() {
+    val prompt = textMessage("a", "user", "Route").copy(runId = "run-a")
+    val messages =
+      listOf(
+        prompt,
+        textMessage("work", "assistant", "Checking the timetable").copy(phase = "commentary"),
+        textMessage("steer", "user", "Avoid ferries").copy(steerTargetRunId = "run-a"),
+        textMessage("continued", "assistant", "Checking trains").copy(phase = "commentary"),
+        textMessage("b", "user", "Tickets").copy(runId = "run-b"),
+        textMessage("other", "user", "Two adults").copy(steerTargetRunId = "run-b"),
+      )
+    val history = prepareChatHistory(messages, "agent:main:reader", mainSessionKey = "main")
+    val timeline = history.buildTimeline(1, emptyList(), "Take the train", activeRunId = "run-b", streamLive = false, replyPrompt = prompt, replyRunId = "run-a")
+    assertEquals(
+      listOf("message:a", "message:work", "message:steer", "message:continued", "stream", "message:b", "message:other", "thinking"),
+      timeline.items.asReversed().map(::chatTimelineItemKey),
+    )
+  }
+
+  @Test
   fun finishedReplyFollowsItsProgressAndPrecedesTheNextTurn() {
     val messages =
       listOf(

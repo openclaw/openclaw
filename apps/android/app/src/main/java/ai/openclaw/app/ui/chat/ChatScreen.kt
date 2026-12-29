@@ -1966,6 +1966,7 @@ private fun ChatMessageList(
       }
     }
   val streamLive = reply === streamingAssistant
+  val replyRunId = reply?.owner?.runId
   val subagentRunning = session?.hasActiveSubagentRun == true
   val indicatorVisible = activeRunCount > 0
   val workingRunTracker = remember(sessionKey) { ChatWorkingRunTracker(sessionKey) }
@@ -1991,7 +1992,7 @@ private fun ChatMessageList(
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
   ) { mutableStateOf(emptySet()) }
   val timeline =
-    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, streamLive, replyPrompt, outboxItems, recoveryOutboxItems) {
+    remember(history, turnRecap, expandedWorkKeys, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, streamLive, replyPrompt, replyRunId, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -1999,6 +2000,7 @@ private fun ChatMessageList(
           streamingAssistantText = streamingAssistantText,
           streamLive = streamLive,
           replyPrompt = replyPrompt,
+          replyRunId = replyRunId,
           outboxItems = outboxItems,
           recoveryOutboxItems = recoveryOutboxItems,
           questions = questions,

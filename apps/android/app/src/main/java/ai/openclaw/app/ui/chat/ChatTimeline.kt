@@ -184,6 +184,7 @@ internal fun PreparedChatHistory.buildTimeline(
   subagentRunning: Boolean = false,
   streamLive: Boolean = true,
   replyPrompt: ChatMessage? = null,
+  replyRunId: String? = null,
 ): ChatTimeline {
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || (stream != null && streamLive)
@@ -231,7 +232,9 @@ internal fun PreparedChatHistory.buildTimeline(
             val item = get(index)
             if (!item.startsTurn()) continue
             val message = (item as? ChatTimelineItem.Message)?.message
-            if (message?.role == "user" && (message.id == replyPrompt.id || (sendKey != null && message.idempotencyKey?.trim() == sendKey))) {
+            val steersReply = replyRunId != null && message?.steerTargetRunId == replyRunId
+            val sameSend = sendKey != null && message?.idempotencyKey?.trim() == sendKey
+            if (message?.role == "user" && (message.id == replyPrompt.id || sameSend || steersReply)) {
               add(endOfTurn, answer)
               break
             }
