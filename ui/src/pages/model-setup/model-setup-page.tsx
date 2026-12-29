@@ -1,4 +1,5 @@
-import { createMemo } from "solid-js";
+import { createMemo, Show } from "solid-js";
+import { ComputerControl } from "../../components/computer-control.tsx";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { createModelSetup, type ModelSetupPageProps } from "./model-setup-owner.ts";
 import { ModelSetupView } from "./view.tsx";
@@ -7,7 +8,19 @@ export function ModelSetupPageBody(props: ModelSetupPageProps & { host: HTMLElem
   const setup = createModelSetup(props, useApplication());
   const current = createMemo(setup.view);
   return (
-    <ModelSetupView {...current()} wizardBusy={setup.wizardSaving()} revision={setup.revision} />
+    <Show
+      when={setup.computerHandoff()}
+      keyed
+      fallback={
+        <ModelSetupView
+          {...current()}
+          wizardBusy={setup.wizardSaving()}
+          revision={setup.revision}
+        />
+      }
+    >
+      {(next) => <ComputerControl onContinue={next} />}
+    </Show>
   );
 }
 

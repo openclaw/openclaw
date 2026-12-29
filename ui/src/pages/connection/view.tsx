@@ -13,6 +13,7 @@ import {
 import type { SystemInfoResult } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
 import { isRemoteControlUiIngress } from "../../app/remote-ingress.ts";
+import { ComputerControl } from "../../components/computer-control.tsx";
 import type { GatewayStatusSnapshot } from "../../components/gateway-vitals.ts";
 import {
   GatewayCpuVital,
@@ -419,6 +420,7 @@ export function ConnectionView(props: ConnectionProps) {
       <Loading fallback={<SystemSection {...props} pending />}>
         <SystemSection {...props} pending={isPending(props.systemInfoReady)} />
       </Loading>
+      <ComputerControl />
     </SettingsPage>
   );
 }

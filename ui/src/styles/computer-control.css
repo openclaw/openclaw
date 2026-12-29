@@ -1,0 +1,21 @@
+.computer-control {
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.computer-control p {
+  margin: 0;
+  color: var(--muted);
+}
+.computer-control [role="alert"] {
+  color: var(--danger);
+}
+.settings-group > .computer-control {
+  padding: 16px 16px 0;
+}
+.computer-control__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 16px;
+}

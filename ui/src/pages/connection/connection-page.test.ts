@@ -16,7 +16,10 @@ import {
   createApplicationGateway,
 } from "../../test-helpers/application-context.ts";
 import { deviceSystemInfo } from "../../test-helpers/devices-fixtures.ts";
-import { missingReadScopeErrorFixture } from "../../test-helpers/gateway-client.ts";
+import {
+  createTestGatewayClient,
+  missingReadScopeErrorFixture,
+} from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import "../debug/debug-overlay-content.ts";
 import { settleLitElement } from "../../test-helpers/lit-settle.ts";
@@ -152,6 +155,54 @@ async function mount(
     },
   };
 }
+
+it("retires Computer Control consent when admin access is revoked on the same connection", async () => {
+  const request = vi.fn(async (method: string) => {
+    if (method === "computer.status") {
+      return {
+        desktop: {
+          hostName: "Studio",
+          selection: "unset",
+          target: "interactive",
+          availability: "unknown",
+          permissions: [],
+          actions: ["setup"],
+          lastTest: null,
+        },
+      };
+    }
+    if (method === "wizard.start") {
+      return {
+        sessionId: "desktop-check",
+        done: false,
+        step: { type: "confirm", id: "consent", message: "Allow control of Studio?" },
+      };
+    }
+    return deviceSystemInfo;
+  });
+  const current = source(createTestGatewayClient(request));
+  const hello = (scope: string) => {
+    const value = gatewayHelloForMethods(
+      ["computer.status", "wizard.start", "wizard.next", "wizard.cancel"],
+      [scope],
+    );
+    return {
+      ...value,
+      features: { ...value.features, capabilities: ["computer-desktop-setup-v1"] },
+    };
+  };
+  publish(current, { hello: hello("operator.admin") });
+  const { page } = await mount(current.gateway);
+  await waitForPage(() => expect(findButton(page, "Enable")).toBeDefined());
+  findButton(page, "Enable")!.click();
+  await waitForPage(() => expect(page.textContent).toContain("Allow control of Studio?"));
+  publish(current, { hello: hello("operator.read") });
+  await waitForPage(() => expect(page.textContent).toContain("Read only."));
+  expect(findButton(page, "Enable")).toBeUndefined();
+  expect(request).toHaveBeenCalledWith("wizard.cancel", { sessionId: "desktop-check" });
+  expect(request.mock.calls.filter(([method]) => method === "computer.status")).toHaveLength(2);
+  expect(request.mock.calls.some(([method]) => method === "wizard.next")).toBe(false);
+});
 
 function pageState(page: HTMLElement) {
   const host = page.querySelector("#settings-connection-host");

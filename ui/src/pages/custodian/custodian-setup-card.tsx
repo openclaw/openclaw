@@ -1,5 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 import { nativeSetupCapability } from "../../app/native-setup.ts";
+import { ComputerControl } from "../../components/computer-control.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { WizardStepControls } from "../../components/wizard-step-controls.tsx";
 import { formatUiExternalText } from "../../lib/format-error.ts";
@@ -129,6 +130,9 @@ export function CustodianSetupCard(props: {
   };
   return (
     <openclaw-custodian-setup-card>
+      <Show when={setup().computerOffer}>
+        <ComputerControl onContinue={() => setup().finishComputerOffer()} />
+      </Show>
       <Show when={setup().supported && !setup().dismissed}>
         <section class="custodian-setup" aria-label={t("custodian.autoSetup.title")}>
           <div class="custodian-setup__heading">

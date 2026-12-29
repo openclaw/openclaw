@@ -6,6 +6,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SystemAgentSetupActivateResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
+import { offerComputerControl } from "../../lib/computer-control.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
@@ -26,6 +27,8 @@ export class CustodianAutoSetup {
   pending = false;
   error: string | null = null;
   dismissed = false;
+  computerOffer = false;
+
   supported = false;
   wizardValue: unknown;
   wizardSecretVisible = false;
@@ -58,6 +61,11 @@ export class CustodianAutoSetup {
   });
 
   constructor(private readonly changed: () => void) {}
+
+  finishComputerOffer() {
+    this.computerOffer = false;
+    this.changed();
+  }
 
   get operationEpoch(): number {
     return this.epoch;
@@ -99,7 +107,7 @@ export class CustodianAutoSetup {
   }
 
   get blocksGreeting(): boolean {
-    return this.supported && (!this.ready || this.pending);
+    return this.supported && (!this.ready || this.pending || this.computerOffer);
   }
 
   synchronize(context: ApplicationContext, onboarding: boolean, ownerKey: string): void {
@@ -116,6 +124,7 @@ export class CustodianAutoSetup {
       this.wizardStepId = null;
       this.synchronizing = false;
       if (ownerChanged) {
+        this.computerOffer = false;
         this.result = null;
         this.error = null;
         this.started = false;
@@ -154,6 +163,14 @@ export class CustodianAutoSetup {
       const result = await task(client);
       if (epoch !== this.epoch || client !== this.client) {
         return;
+      }
+      if (
+        !this.ready &&
+        this.context &&
+        (result.status === "activated" ||
+          (result.status === "configured" && this.result?.status === "needs-sign-in"))
+      ) {
+        this.computerOffer = offerComputerControl(this.context);
       }
       this.result = result;
       if (this.ready) {

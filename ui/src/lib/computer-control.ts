@@ -1,0 +1,252 @@
+import type { GatewayBrowserClient } from "../api/gateway.ts";
+import type { WizardNextResult, WizardStep } from "../api/types.ts";
+import type { ApplicationContext, ApplicationGatewaySnapshot } from "../app/context.ts";
+import { nativeSetupCapability } from "../app/native-setup.ts";
+import { isSetupAdmissionBusyError, isWizardNotFoundError } from "./gateway-errors.ts";
+import { isLoopbackHostname } from "./gateway-locality.ts";
+import { canCallGatewayMethod, isGatewayCapabilityAdvertised } from "./gateway-methods.ts";
+
+type Action = "setup" | "test" | "repair" | "off";
+type Outcome = "unchanged" | "saved" | "off" | "unknown";
+type Result = WizardNextResult & { desktopOutcome?: Outcome };
+type Desktop = {
+  hostName: string;
+  target: "interactive" | "managed" | "manual" | "none";
+  selection: "unset" | "on" | "off";
+  approval: "valid" | "missing" | "unknown";
+  availability: "available" | "unavailable" | "unknown";
+  permissions: { id: string; state: "missing" | "granted" | "unknown" | "notApplicable" }[];
+  lastTest: { outcome: "passed" | "failed" | "cancelled"; step?: string; atMs: number } | null;
+  actions: Action[];
+};
+
+export function supportsComputerControl(snapshot: ApplicationGatewaySnapshot) {
+  return (
+    isGatewayCapabilityAdvertised(snapshot, "computer-desktop-setup-v1") === true &&
+    canCallGatewayMethod(snapshot, "computer.status", "operator.read", {
+      requireAdvertisement: false,
+    })
+  );
+}
+
+export function offerComputerControl(context: ApplicationContext) {
+  const snapshot = context.gateway.snapshot;
+  if (
+    !supportsComputerControl(snapshot) ||
+    !canCallGatewayMethod(snapshot, "wizard.start", "operator.admin", {
+      requireAdvertisement: false,
+    }) ||
+    context.nativeDeviceSettings?.snapshot?.device.platform === "macos"
+  ) {
+    return false;
+  }
+  const native = nativeSetupCapability(context)?.currentGateway;
+  return native
+    ? native.kind === "local"
+    : isLoopbackHostname(URL.parse(context.gateway.connection.gatewayUrl)?.hostname ?? "");
+}
+
+export class ComputerControlSession {
+  desktop?: Desktop;
+  step?: WizardStep;
+  busy = false;
+  reading = false;
+  message?: Outcome | "busy" | "expired" | "failed" | "cancelled";
+  private sessionId?: string;
+  private generation = 0;
+  private waiter?: AbortController;
+  private retired = false;
+  private cancelling = false;
+  constructor(
+    private readonly client: Pick<GatewayBrowserClient, "request">,
+    private readonly changed: () => void,
+  ) {}
+
+  async refresh() {
+    if (this.retired || this.reading || this.busy || this.step) {
+      return;
+    }
+    const generation = this.generation;
+    this.reading = true;
+    this.changed();
+    try {
+      const result = await this.client.request<{ desktop?: Desktop }>("computer.status", {
+        probe: false,
+        includeDesktop: true,
+      });
+      if (this.generation !== generation) {
+        return;
+      }
+      this.desktop = result.desktop;
+    } catch {
+      if (this.generation === generation) {
+        this.desktop = undefined;
+      }
+    } finally {
+      if (this.generation === generation) {
+        this.reading = false;
+        this.changed();
+      }
+    }
+  }
+
+  dismissReceipt() {
+    this.message = undefined;
+    this.changed();
+  }
+
+  get running() {
+    return this.busy || Boolean(this.step);
+  }
+  get canCancel() {
+    return this.running && !this.cancelling;
+  }
+  start(action: Action) {
+    if (this.retired || this.running || this.reading || !this.desktop?.actions.includes(action)) {
+      return;
+    }
+    return this.advance(action);
+  }
+  answer(step: WizardStep, value: unknown) {
+    if (this.retired || this.busy || step !== this.step || !this.sessionId) {
+      return;
+    }
+    return this.advance(undefined, { stepId: step.id, value });
+  }
+  private async advance(action?: Action, answer?: { stepId: string; value: unknown }) {
+    const generation = ++this.generation;
+    this.message = undefined;
+    this.busy = true;
+    this.changed();
+    try {
+      let result: Result;
+      if (action) {
+        const start = await this.client.request<Result & { sessionId: string }>("wizard.start", {
+          flow: "desktop",
+          desktopAction: action,
+        });
+        if (generation !== this.generation) {
+          if (!start.done) {
+            await this.stop(start.sessionId);
+          }
+          return;
+        }
+        this.sessionId = start.sessionId;
+        if (this.cancelling && !start.done) {
+          this.sessionId = undefined;
+          const outcome = await this.stop(start.sessionId);
+          if (generation === this.generation) {
+            this.message = outcome ?? "unknown";
+            await this.settle();
+          }
+          return;
+        }
+        result = start;
+      } else {
+        this.waiter = new AbortController();
+        result = await this.client.request<Result>(
+          "wizard.next",
+          { sessionId: this.sessionId, answer },
+          { signal: this.waiter.signal, timeoutMs: null },
+        );
+      }
+      while (generation === this.generation && !result.done) {
+        const step = result.step;
+        if (!step) {
+          throw new Error();
+        }
+        this.step = step;
+        if (step.type !== "progress" && step.executor !== "gateway") {
+          this.busy = false;
+          this.changed();
+          return;
+        }
+        this.changed();
+        this.waiter = new AbortController();
+        result = await this.client.request<Result>(
+          "wizard.next",
+          { sessionId: this.sessionId },
+          { signal: this.waiter.signal, timeoutMs: null },
+        );
+      }
+      if (generation !== this.generation) {
+        return;
+      }
+      this.message =
+        result.desktopOutcome === "saved" || result.desktopOutcome === "off"
+          ? result.desktopOutcome
+          : result.status === "error"
+            ? "failed"
+            : result.status === "cancelled"
+              ? "cancelled"
+              : result.desktopOutcome;
+    } catch (error) {
+      if (generation !== this.generation) {
+        return;
+      }
+      const id = this.sessionId;
+      this.sessionId = undefined;
+      const outcome = id && !isWizardNotFoundError(error) ? await this.stop(id) : undefined;
+      if (generation !== this.generation) {
+        return;
+      }
+      this.message =
+        outcome ??
+        (isSetupAdmissionBusyError(error)
+          ? "busy"
+          : isWizardNotFoundError(error)
+            ? "expired"
+            : "unknown");
+    }
+    if (generation === this.generation) {
+      await this.settle();
+    }
+  }
+  private async stop(sessionId: string) {
+    try {
+      return (
+        await this.client.request<{ desktopOutcome?: Outcome }>("wizard.cancel", { sessionId })
+      ).desktopOutcome;
+    } catch {
+      return "unknown";
+    }
+  }
+  async cancel() {
+    if (!this.canCancel || this.retired) {
+      return;
+    }
+    this.cancelling = true;
+    this.busy = true;
+    this.waiter?.abort();
+    const id = this.sessionId;
+    this.sessionId = undefined;
+    this.changed();
+    if (!id) {
+      return;
+    }
+    const generation = ++this.generation;
+    const outcome = await this.stop(id);
+    if (generation !== this.generation) {
+      return;
+    }
+    this.message = outcome ?? "unknown";
+    await this.settle();
+  }
+  private settle() {
+    this.sessionId = undefined;
+    this.waiter = undefined;
+    this.step = undefined;
+    this.busy = false;
+    this.cancelling = false;
+    return this.refresh();
+  }
+  dispose() {
+    this.retired = true;
+    this.generation++;
+    this.waiter?.abort();
+    if (this.sessionId) {
+      void this.stop(this.sessionId);
+    }
+    this.sessionId = undefined;
+  }
+}

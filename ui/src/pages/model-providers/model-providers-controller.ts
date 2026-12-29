@@ -5,6 +5,7 @@ import type { ModelsProbeResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
+import { offerComputerControl } from "../../lib/computer-control.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
@@ -269,6 +270,21 @@ export function createModelProviders(
     });
   }
 
+  const [computerHandoff, setComputerHandoff] = createSignal<() => void>();
+  function handoff(next: () => void) {
+    const connection = gateway.capture();
+    if (!connection || !offerComputerControl(context)) {
+      next();
+      return;
+    }
+    const selected = agentEpoch;
+    setComputerHandoff(() => () => {
+      setComputerHandoff(undefined);
+      if (gateway.isCurrent(connection) && selected === agentEpoch) {
+        next();
+      }
+    });
+  }
   const login = createModelProviderLogin({
     getScope: () => {
       projection.read();
@@ -280,6 +296,7 @@ export function createModelProviders(
         context,
         connectionEpoch: gateway.epoch,
         firstRun: inputs.routeData?.firstRun === true,
+        handoff,
         agentId: state.selectedAgentId,
         authStatus: state.data?.authStatus ?? null,
       };
@@ -500,6 +517,7 @@ export function createModelProviders(
   }
 
   function invalidateRequests() {
+    setComputerHandoff(undefined);
     profileActions.cancelLogout();
     state.profileNamePreviews = {};
     core.invalidate();
@@ -595,6 +613,7 @@ export function createModelProviders(
   const configActions = createModelProviderConfigActions({
     context,
     isFirstRun: () => inputs.routeData?.firstRun === true,
+    handoff,
     gateway,
     state,
     mutations,
@@ -800,6 +819,7 @@ export function createModelProviders(
   return {
     ModelPullSection: createModelPullSection(context.gateway),
     viewProps,
+    computerHandoff,
     installedAgents,
     discovery,
     login,

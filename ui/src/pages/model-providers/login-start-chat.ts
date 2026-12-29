@@ -12,11 +12,20 @@ export async function openModelProviderChat(params: {
   model: string;
   agentRuntime?: string;
   firstRun: boolean;
+  handoff?: (next: () => void) => void;
   isCurrent: () => boolean;
   onCreated?: () => void;
   signal?: AbortSignal;
 }): Promise<string | null> {
   const { context, agentId } = params;
+  const finish = (navigate: () => void) => {
+    params.onCreated?.();
+    if (params.firstRun && params.handoff) {
+      params.handoff(navigate);
+    } else {
+      navigate();
+    }
+  };
   const modelSelection = {
     model: params.model,
     ...(params.agentRuntime ? { agentRuntime: params.agentRuntime } : {}),
@@ -38,8 +47,7 @@ export async function openModelProviderChat(params: {
       if (!params.isCurrent()) {
         return null;
       }
-      params.onCreated?.();
-      context.navigate("chat", welcome.options);
+      finish(() => context.navigate("chat", welcome.options));
       return null;
     }
   }
@@ -51,8 +59,7 @@ export async function openModelProviderChat(params: {
     if (!key) {
       return context.sessions.state.error ?? t("modelProviders.requestFailed");
     }
-    params.onCreated?.();
-    openPreferredApplicationSession(context, key, agentId);
+    finish(() => openPreferredApplicationSession(context, key, agentId));
   }
   return null;
 }
@@ -63,6 +70,7 @@ export function createModelProviderStartChat(options: {
     agentId: string | null;
     connectionEpoch: number;
     firstRun: boolean;
+    handoff?: (next: () => void) => void;
   };
   getGeneration: () => number;
   getModel: () => ModelCatalogEntry | undefined;
@@ -114,6 +122,7 @@ export function createModelProviderStartChat(options: {
           model: `${selectedModel.provider}/${selectedModel.id}`,
           ...(agentRuntime ? { agentRuntime } : {}),
           firstRun: scope.firstRun,
+          handoff: scope.handoff,
           isCurrent,
           onCreated: options.onCreated,
           signal: request.signal,

@@ -255,6 +255,9 @@ export function createModelSetup(
       state.manualError = null;
     }
     const sameWizardOwner = previous && Boolean(connection.recoveryScope) && !ownerChanged;
+    if (sameWizardOwner && !setupAuthorityLost && firstRun.computerHandoff) {
+      return;
+    }
     if (sameWizardOwner && wizard.hasAdmittedSession) {
       retireWizardMutation();
       wizard.suspend(suspendedNotice);
@@ -686,6 +689,10 @@ export function createModelSetup(
   });
   return {
     view,
+    computerHandoff: () => {
+      projection.revision();
+      return firstRun.computerHandoff;
+    },
     wizardSaving: wizardSaving.saving,
     revision: projection.revision,
   };

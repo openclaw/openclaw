@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { WizardNextResult } from "../../api/types.ts";
+import { sourceConfigSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
   clearFirstRunActivationReceipt,
@@ -62,6 +63,64 @@ describe("ModelSetupPage first-run inference", () => {
     });
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       "openclaw.setup.verify",
+      "openclaw.setup.welcome",
+    ]);
+  });
+
+  it("offers optional computer control after verification and keeps the welcome target on Skip", async () => {
+    const { context, client, request, snapshot, publishGatewaySnapshot } = createFirstRunContext();
+    Object.assign(snapshot.hello.features, { capabilities: ["computer-desktop-setup-v1"] });
+    Object.assign(context.gateway.connection, { gatewayUrl: "ws://localhost:18789" });
+    mockRequests(request, {
+      "openclaw.setup.verify": () => ({ ok: true, modelRef: "openai/existing" }),
+      "config.get": () => sourceConfigSnapshot(),
+      "computer.status": () => ({
+        desktop: {
+          hostName: "Studio",
+          selection: "unset",
+          target: "interactive",
+          availability: "unknown",
+          permissions: [],
+          actions: ["setup"],
+          lastTest: null,
+        },
+      }),
+      "openclaw.setup.welcome": () => ({
+        sessionKey: "agent:main:dashboard:welcome",
+        agentId: "main",
+      }),
+    });
+    const { page } = await mountDetection(context, client, {
+      configuredModel: "openai/existing",
+      setupComplete: true,
+    });
+    const click = async (label: string) => {
+      await waitForFast(() => {
+        const button = [...page.querySelectorAll("button")].find(
+          (item) => item.textContent?.trim() === label,
+        );
+        expect(button).toBeDefined();
+        button?.click();
+      });
+    };
+    await click("Check model");
+    await click("Continue setup");
+    await waitForText(page, "Gateway computer: Studio");
+    expect(context.navigate).not.toHaveBeenCalled();
+    await reconnectGateway(page, snapshot, publishGatewaySnapshot);
+    await waitForText(page, "Gateway computer: Studio");
+    await click("Skip for now");
+    await waitForFast(() =>
+      expect(context.navigate).toHaveBeenCalledWith("chat", {
+        pathname: "/openclaw/chat/main/dashboard/welcome",
+        search: "?__openclawComposerFocus=1",
+      }),
+    );
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "openclaw.setup.verify",
+      "computer.status",
+      "config.get",
+      "computer.status",
       "openclaw.setup.welcome",
     ]);
   });

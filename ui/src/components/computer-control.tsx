@@ -1,0 +1,276 @@
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { registerSettingsEnglish } from "../i18n/locales/en-settings.ts";
+import { ComputerControlSession, supportsComputerControl } from "../lib/computer-control.ts";
+import { formatDateTimeMs } from "../lib/format.ts";
+import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import { useApplication } from "../lib/reactive/context.ts";
+import { useGatewayPage } from "../lib/reactive/gateway-page.ts";
+import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
+import { observeState } from "../lib/reactive/observe-state.ts";
+import "./modal-dialog.tsx";
+import { SettingsSection } from "./solid/settings-ui.tsx";
+import { WizardStepControls } from "./wizard-step-controls.tsx";
+import "../styles/computer-control.css";
+
+registerEnglishCatalog(registerSettingsEnglish);
+
+export function ComputerControl(props: { onContinue?: () => void }) {
+  const context = useApplication();
+  const holder = observeState<{ session?: ComputerControlSession }>({});
+  const current = () => holder.read().session;
+  let canManage = false;
+  let initial = true;
+  function retire() {
+    holder.state.session?.dispose();
+    holder.state.session = undefined;
+  }
+  useGatewayPage({
+    getGateway: () => context.gateway,
+    invalidateRequests: retire,
+    onSnapshot: ({ snapshot }) => {
+      if (!snapshot.client || !supportsComputerControl(snapshot)) {
+        retire();
+        return;
+      }
+      const admin = canCallGatewayMethod(snapshot, "wizard.start", "operator.admin", {
+        requireAdvertisement: false,
+      });
+      if (holder.state.session && canManage === admin) {
+        return;
+      }
+      retire();
+      canManage = admin;
+      const owner = new ComputerControlSession(snapshot.client, holder.invalidate);
+      holder.state.session = owner;
+      const firstRead = initial;
+      initial = false;
+      void owner.refresh().then(() => {
+        if (
+          firstRead &&
+          holder.state.session === owner &&
+          props.onContinue &&
+          owner.desktop &&
+          (owner.desktop.selection !== "unset" || !owner.desktop.actions.includes("setup"))
+        ) {
+          props.onContinue();
+        }
+      });
+    },
+  });
+  const admin = () => Boolean(current() && canManage);
+  const desktop = () => current()?.desktop;
+  const running = () => current()?.running;
+  const message = () => current()?.message;
+  const saved = () => message() === "saved";
+  const actions = createMemo(
+    () =>
+      desktop()?.actions.filter((action) =>
+        saved() ? action === "off" : !props.onContinue || action === "setup",
+      ) ?? [],
+  );
+  const missing = () =>
+    desktop()
+      ?.permissions.filter((p) => p.state === "missing")
+      .map((p) => t(`connection.computer.${p.id}`))
+      .join(", ");
+  let skip: HTMLButtonElement | undefined;
+  const controls = () => (
+    <div class="computer-control" id="computer-control">
+      <Show when={desktop()}>
+        {(status) => (
+          <>
+            <strong>{t("connection.computer.host", { host: status().hostName })}</strong>
+            <Show when={!props.onContinue || saved() || status().lastTest}>
+              <p>
+                {t(`connection.computer.selection.${status().selection}`)} ·{" "}
+                {t(`connection.computer.availability.${status().availability}`)}
+              </p>
+              <Show when={status().target !== "interactive"}>
+                <p>{t(`connection.computer.${status().target}`)}</p>
+              </Show>
+              <Show when={status().selection === "on" && status().approval !== "valid"}>
+                <p>
+                  {t(
+                    status().approval === "missing"
+                      ? "connection.computer.approvalMissing"
+                      : "connection.computer.approvalUnknown",
+                  )}
+                </p>
+              </Show>
+              <Show when={status().lastTest} fallback={<p>{t("connection.computer.untested")}</p>}>
+                {(test) => (
+                  <p>
+                    {t("connection.computer.last", {
+                      result: t(`connection.computer.${test().outcome}`),
+                      time: formatDateTimeMs(test().atMs),
+                    })}{" "}
+                    <Show when={test().outcome === "failed" && test().step === "capture"}>
+                      <br />
+                      {t("connection.computer.capture")}
+                    </Show>
+                  </p>
+                )}
+              </Show>
+            </Show>
+            <Show when={missing()}>
+              {(names) => (
+                <p role="alert">
+                  {t("connection.computer.missing", {
+                    permissions: names(),
+                    host: status().hostName,
+                  })}
+                </p>
+              )}
+            </Show>
+            <Show when={!running() && status().target === "interactive" && !saved()}>
+              <p>{t("connection.computer.disclosure", { host: status().hostName })}</p>
+              <Show when={props.onContinue && admin() && status().actions.includes("setup")}>
+                <p>{t("connection.computer.instructions", { host: status().hostName })}</p>
+              </Show>
+            </Show>
+            <Show when={!admin()}>
+              <p>{t("connection.computer.readonly")}</p>
+            </Show>
+            <Show when={admin() && !status().actions.length}>
+              <p>{t("connection.computer.unavailable")}</p>
+            </Show>
+          </>
+        )}
+      </Show>
+      <Show when={current() && !current()?.reading && !desktop()}>
+        <p role="alert">{t("connection.computer.result.readFailed")}</p>
+      </Show>
+      <Show when={message()}>
+        {(key) => <p role="status">{t(`connection.computer.result.${key()}`)}</p>}
+      </Show>
+      <Show when={current()?.step} keyed>
+        {(step) => {
+          const [value, setValue] = createSignal<unknown>();
+          return (
+            <>
+              <Show when={step.title}>
+                <strong>{step.title}</strong>
+              </Show>
+              <WizardStepControls
+                step={step}
+                value={value() ?? step.initialValue}
+                busy={Boolean(current()?.busy)}
+                inputId="computer-control-answer"
+                onValueChange={(v) => setValue(() => v)}
+                onAnswer={(v) => {
+                  setValue(undefined);
+                  void current()?.answer(step, v);
+                }}
+              />
+            </>
+          );
+        }}
+      </Show>
+      <Show when={!current() || current()?.reading || (current()?.busy && !current()?.step)}>
+        <p role="status">{t("connection.computer.working")}</p>
+      </Show>
+    </div>
+  );
+  const buttons = () => (
+    <>
+      <Show
+        when={running()}
+        fallback={
+          <>
+            <Show when={props.onContinue || saved()}>
+              <button
+                type="button"
+                class="btn"
+                ref={(el) => (skip = el)}
+                onClick={() => {
+                  if (props.onContinue) {
+                    props.onContinue();
+                  } else {
+                    current()?.dismissReceipt();
+                  }
+                }}
+              >
+                {t(
+                  saved() || message() === "off"
+                    ? "connection.computer.continue"
+                    : "connection.computer.skip",
+                )}
+              </button>
+            </Show>
+            <Show when={(!props.onContinue && !saved()) || !desktop()}>
+              <button
+                type="button"
+                class="btn btn--ghost"
+                disabled={!current() || current()?.reading}
+                onClick={() => void current()?.refresh()}
+              >
+                {t("connection.computer.refresh")}
+              </button>
+            </Show>
+            <Show when={admin()}>
+              <For each={actions()}>
+                {(action) => (
+                  <button
+                    type="button"
+                    class={["btn", { primary: action === "setup" }]}
+                    disabled={current()?.reading}
+                    onClick={() => void current()?.start(action)}
+                  >
+                    {t(
+                      action === "off" && saved()
+                        ? "connection.computer.revoke"
+                        : `connection.computer.${action}`,
+                    )}
+                  </button>
+                )}
+              </For>
+            </Show>
+          </>
+        }
+      >
+        <button
+          type="button"
+          class="btn"
+          disabled={!current()?.canCancel}
+          onClick={() => void current()?.cancel()}
+        >
+          {t("common.cancel")}
+        </button>
+      </Show>
+    </>
+  );
+  return (
+    <Show
+      when={props.onContinue}
+      fallback={
+        <Show when={current()}>
+          <SettingsSection title={t("connection.computer.title")}>
+            {controls()}
+            <div class="computer-control__actions">{buttons()}</div>
+          </SettingsSection>
+        </Show>
+      }
+    >
+      <openclaw-modal-dialog
+        label={t("connection.computer.title")}
+        prop:initialFocus={() => skip ?? null}
+        onModal-cancel={(event: Event) => {
+          event.preventDefault();
+          if (running()) {
+            void current()?.cancel();
+          } else {
+            props.onContinue?.();
+          }
+        }}
+      >
+        <section class="oc-dialog">
+          <div class="oc-dialog__header">
+            <h2 class="oc-dialog__title">{t("connection.computer.title")}</h2>
+          </div>
+          <div class="oc-dialog__body">{controls()}</div>
+          <openclaw-modal-actions class="oc-dialog__footer">{buttons()}</openclaw-modal-actions>
+        </section>
+      </openclaw-modal-dialog>
+    </Show>
+  );
+}

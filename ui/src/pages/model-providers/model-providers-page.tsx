@@ -1,6 +1,7 @@
 import { createMemo, createSignal, lazy, Loading, Show } from "solid-js";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
+import { ComputerControl } from "../../components/computer-control.tsx";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { modelCatalogRef } from "./data.ts";
@@ -184,7 +185,14 @@ function FirstRunModelProviders(props: ModelProvidersPageProps) {
     settingsAgentSelection: { value: context.agentSelection },
   });
   const controller = createModelProviders(firstRunContext, props);
-  return <ModelProvidersContent controller={controller} firstRun />;
+  return (
+    <>
+      <ModelProvidersContent controller={controller} firstRun />
+      <Show when={controller.computerHandoff()} keyed>
+        {(next) => <ComputerControl onContinue={next} />}
+      </Show>
+    </>
+  );
 }
 
 function ModelProvidersPageBody(props: ModelProvidersPageProps) {

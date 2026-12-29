@@ -8,6 +8,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerUpdateActionsEnglish } from "../../i18n/locales/en-update-actions.ts";
+import { offerComputerControl } from "../../lib/computer-control.ts";
 import { formatDateTimeMs } from "../../lib/format.ts";
 import { firstRunChatTarget } from "../../lib/sessions/first-run-welcome.ts";
 import {
@@ -155,6 +156,26 @@ type FirstRunSetupHost = {
 
 export class FirstRunSetup {
   private generation = 0;
+  computerHandoff: (() => void) | null = null;
+
+  private handoff(next: () => void) {
+    if (!this.host.routeData()?.firstRun || !offerComputerControl(this.host.context())) {
+      next();
+      return;
+    }
+    if (this.computerHandoff) {
+      return;
+    }
+    this.computerHandoff = () => {
+      if (!this.computerHandoff) {
+        return;
+      }
+      this.computerHandoff = null;
+      next();
+      this.host.notify();
+    };
+    this.host.notify();
+  }
   private started = false;
   private readyConnection: ModelSetupConnection | null = null;
   private pending: FirstRunActivation | null = null;
@@ -535,16 +556,18 @@ export class FirstRunSetup {
         (activation.phase === "success" && activation.modelTarget === "utility") ||
         (page.phase === "ready" && page.result.setupModel)
       ) {
-        this.host
-          .context()
-          .navigate(
-            "custodian",
-            page.phase === "ready" && !page.result.configuredModel
-              ? { search: "?onboarding=1" }
-              : {},
-          );
+        this.handoff(() =>
+          this.host
+            .context()
+            .navigate(
+              "custodian",
+              page.phase === "ready" && !page.result.configuredModel
+                ? { search: "?onboarding=1" }
+                : {},
+            ),
+        );
       } else {
-        void this.openChat(this.owner(true));
+        this.handoff(() => void this.openChat(this.owner(true)));
       }
     } else if (this.pending.outcome === "verified" && this.ownsActivation()) {
       this.completeNavigation();
@@ -563,7 +586,7 @@ export class FirstRunSetup {
     this.pending = null;
     clearFirstRunActivationReceipt();
     this.host.setRefreshWarning(null);
-    this.host.context().navigate("custodian", { search: "?onboarding=1" });
+    this.handoff(() => this.host.context().navigate("custodian", { search: "?onboarding=1" }));
   }
 
   private showUnresolved(): void {
@@ -576,6 +599,7 @@ export class FirstRunSetup {
   }
 
   private reset(): void {
+    this.computerHandoff = null;
     this.generation += 1;
     this.started = false;
   }

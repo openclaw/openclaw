@@ -137,6 +137,40 @@ it.each([true, false])("presents a held activation and its outcome (success=%s)"
   }
 });
 
+it("offers Computer Control once after local activation, before the greeting", async () => {
+  const request = setupRequest(() => result(), {
+    "computer.status": () => ({
+      desktop: {
+        hostName: "Studio",
+        selection: "unset",
+        target: "interactive",
+        availability: "unknown",
+        permissions: [],
+        actions: ["setup"],
+        lastTest: null,
+      },
+    }),
+    "openclaw.setup.activate": () => ({ ok: true }),
+  });
+  const { context } = createContext(request, methods, {
+    agentsList,
+    gatewayCapabilities: ["computer-desktop-setup-v1"],
+  });
+  window["__OPENCLAW_NATIVE_SETUP__"] = { currentGateway: { kind: "local", name: "Studio" } };
+  const { page } = await mountPage(context);
+  await waitForSolid(() => text(page).toContain("Gateway computer: Studio"));
+  expect(request.mock.calls.map(([method]) => method)).toEqual([
+    "openclaw.setup.auto",
+    "computer.status",
+  ]);
+  findButton(page, "Skip for now").click();
+  await waitForSolid(() => text(page).toContain(reply.reply));
+  await click(page, "Local model");
+  text(page).toContain("Using Local model");
+  expect(request.mock.calls.filter(([method]) => method === "computer.status")).toHaveLength(1);
+  expect(request.mock.calls.some(([method]) => method === "wizard.start")).toBe(false);
+});
+
 it("retires a held activation when the visible store is replaced", async () => {
   const activation = createDeferred<{ ok: boolean; error: string }>();
   const request = setupRequest(() => result(), {

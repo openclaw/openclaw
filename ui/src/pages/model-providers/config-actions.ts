@@ -26,6 +26,7 @@ export function createModelProviderConfigActions(deps: {
   mutations: ReturnType<typeof createModelProviderMutationPresentation>;
   getAgentEpoch: () => number;
   isFirstRun: () => boolean;
+  handoff?: (next: () => void) => void;
   canMutate: () => boolean;
   clearProbe: (provider: string) => () => boolean;
   setProbeResult: (provider: string, result: ModelsProbeResult) => void;
@@ -364,6 +365,7 @@ export function createModelProviderConfigActions(deps: {
           model: `${model.provider}/${model.id}`,
           ...(model.agentRuntime ? { agentRuntime: model.agentRuntime } : {}),
           firstRun: deps.isFirstRun(),
+          handoff: deps.handoff,
           isCurrent,
         });
         if (!isCurrent()) {
