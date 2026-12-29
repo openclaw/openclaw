@@ -49,10 +49,53 @@ function toMcpContentBlock(block: unknown): ContentBlock {
   return { type: "text", text: coerceChatContentText(block) };
 }
 
+// TypeBox adds symbol keys to property schemas. MCP validates nested properties as
+// string-keyed records, so remove only the library metadata before that check.
+const typeBoxMetadata = [
+  Symbol.for("TypeBox.Kind"),
+  Symbol.for("TypeBox.Optional"),
+  Symbol.for("TypeBox.Readonly"),
+  Symbol.for("TypeBox.Hint"),
+  Symbol.for("TypeBox.Transform"),
+  Symbol.for("TypeBox.Modifier"),
+];
+
+function withoutTypeBoxMetadata(value: unknown, seen = new WeakMap<object, object>()): unknown {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  const existing = seen.get(value);
+  if (existing) {
+    return existing;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (
+    proto !== Object.prototype &&
+    proto !== null &&
+    !(Array.isArray(value) && proto === Array.prototype)
+  ) {
+    return value;
+  }
+  // Preserve repeated references and cycles. Replacing a cycle with {} would
+  // turn an unserializable schema into an unconstrained property.
+  const copy: object = Array.isArray(value) ? [] : Object.create(proto);
+  seen.set(value, copy);
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  for (const key of typeBoxMetadata) {
+    Reflect.deleteProperty(descriptors, key);
+  }
+  for (const descriptor of Object.values(descriptors)) {
+    if (descriptor.enumerable && "value" in descriptor) {
+      descriptor.value = withoutTypeBoxMetadata(descriptor.value, seen);
+    }
+  }
+  return Object.defineProperties(copy, descriptors);
+}
+
 function resolveJsonSchemaForTool(tool: AnyAgentTool): Tool["inputSchema"] {
   const params = tool.parameters;
   if (params && typeof params === "object" && "type" in params) {
-    return ToolSchema.shape.inputSchema.parse(params);
+    return ToolSchema.shape.inputSchema.parse(withoutTypeBoxMetadata(params));
   }
   return { type: "object", properties: {} };
 }
