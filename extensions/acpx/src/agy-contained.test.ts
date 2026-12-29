@@ -14,8 +14,10 @@ vi.mock("node:child_process", async (importOriginal) => {
   const { promisify: toPromise } = await import("node:util");
   const run = toPromise(actual.execFile);
   const pinned = Object.defineProperty(actual.execFile.bind(null), toPromise.custom, {
-    value: async (...args: Parameters<typeof run>) =>
-      agyVersion.fixed ? { stdout: agyVersion.fixed, stderr: "" } : await run(...args),
+    value: (...args: Parameters<typeof run>) =>
+      agyVersion.fixed && args[1]?.[0] === "--version"
+        ? Promise.resolve({ stdout: agyVersion.fixed, stderr: "" })
+        : run(...args),
   });
   return { ...actual, execFile: pinned };
 });
