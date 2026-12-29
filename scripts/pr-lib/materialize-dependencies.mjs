@@ -54,17 +54,17 @@ function installManifest(readBlob, oid, field) {
     bytes.length > limit ||
     createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") !== oid
   ) {
-    return;
+    return undefined;
   }
   const manifest = JSON.parse(bytes.toString("utf8"));
   if (!bytes.equals(Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`))) {
-    return;
+    return undefined;
   }
   if (field === "testCommands") {
     for (const [name, command] of Object.entries(manifest.scripts)) {
       if (/^test(?::|$)/u.test(name)) {
         if (typeof command !== "string") {
-          return;
+          return undefined;
         }
         manifest.scripts[name] = "";
       }
@@ -80,11 +80,11 @@ function installManifest(readBlob, oid, field) {
           Object.keys(entry).length === 2,
       )
     ) {
-      return;
+      return undefined;
     }
     manifest.openclaw.build.staticAssets = [];
   } else {
-    return;
+    return undefined;
   }
   return JSON.stringify(manifest);
 }

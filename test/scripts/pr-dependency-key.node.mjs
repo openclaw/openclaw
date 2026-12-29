@@ -35,7 +35,7 @@ function decide(
   input = rows,
   tree = "first-tree",
   policy = audit,
-  readBlob,
+  readBlob = undefined,
   project = projectDependencyInputs,
 ) {
   const context = {
@@ -171,8 +171,8 @@ test("a new test command or asset list changes the install once and keeps recove
   for (const reader of [undefined, wrongBlob, missing]) {
     assert.equal(decide(changed, "no-blob", policy, reader).scope, "full-tree");
   }
-  const retained = (source, rules) => {
-    const { inputs, presence, hasDist } = projectDependencyInputs(source, rules);
+  const retained = (records, rules) => {
+    const { inputs, presence, hasDist } = projectDependencyInputs(records, rules);
     return { inputs, presence, hasDist };
   };
   assert.equal(decide(base, "old", policy, read, retained).key, expectedKey([base, [false]]));
