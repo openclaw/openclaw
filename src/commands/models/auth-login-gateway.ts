@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { GatewayClientRequestTimeoutError } from "../../../packages/gateway-client/src/request-error.js";
 import type {
   SystemAgentSetupAuthStartParams,
   WizardNextResult,
@@ -178,8 +179,16 @@ export async function runGatewayLoginWizard(
               createClackPrompter(process.stderr, promptSignal),
               promptSignal,
             ),
-          poll: async () =>
-            await request<WizardNextResult>("wizard.next", { sessionId }, { signal }),
+          poll: async () => {
+            try {
+              return await request<WizardNextResult>("wizard.next", { sessionId }, { signal });
+            } catch (error) {
+              if (error instanceof GatewayClientRequestTimeoutError) {
+                return undefined;
+              }
+              throw error;
+            }
+          },
           submit: next,
         });
         continue;

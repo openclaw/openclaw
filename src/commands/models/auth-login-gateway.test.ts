@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import {
+  GatewayClientRequestError,
+  GatewayClientRequestTimeoutError,
+} from "../../../packages/gateway-client/src/request-error.js";
 import type { WizardNextResult, WizardStep } from "../../../packages/gateway-protocol/src/index.js";
 import {
   GatewayLocalBackendSharedAuthUnavailableError,
@@ -420,6 +423,29 @@ it("observes browser completion while manual input remains open and retires the 
   await finished;
   expect(promptSignal?.aborted).toBe(true);
   expect(h.calls).toEqual([next(), next()]);
+  expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("confirmed"));
+});
+
+it("keeps the browser sign-in open when one status check gets no reply", async () => {
+  vi.useFakeTimers();
+  prompts.text.mockImplementationOnce((_options, signal: AbortSignal) => {
+    const { promise, reject } = Promise.withResolvers<string>();
+    signal.addEventListener("abort", () => reject(new WizardCancelledError()), { once: true });
+    return promise;
+  });
+  const h = gateway([
+    browserStep,
+    new GatewayClientRequestTimeoutError({
+      method: "wizard.next",
+      timeoutMs: 30_000,
+      requestSent: true,
+    }),
+    done,
+  ]);
+  const finished = h.run();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await finished;
+  expect(h.calls).toEqual([next(), next(), next()]);
   expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("confirmed"));
 });
 
