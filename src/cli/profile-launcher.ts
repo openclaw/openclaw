@@ -2,6 +2,8 @@ import { existsSync, lstatSync } from "node:fs";
 import path from "node:path";
 import { resolveNewStateDir } from "../config/state-dir.js";
 import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
+import { resolveCliArgvInvocation } from "./argv-invocation.js";
+import { rewriteUpdateFlagArgv } from "./argv.js";
 import { normalizeProfileName } from "./profile-name.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 
@@ -29,13 +31,21 @@ export async function resolveProfileLauncher(marker: string | null) {
       return null;
     }
   }
-  if (
-    marker !== launcher &&
-    (custom || lstatSync(state).isSymbolicLink() || lstatSync(prefix).isSymbolicLink())
-  ) {
-    const { usesProfileLauncher } = await import("../update/attach-launcher.js");
-    if (!(await usesProfileLauncher(launcher, env))) {
+  if (marker !== launcher) {
+    const argv = rewriteUpdateFlagArgv(parsed.argv);
+    const [command, action] = resolveCliArgvInvocation(argv).commandPath;
+    if (
+      command === "update" ||
+      ((command === "gateway" || command === "daemon") &&
+        ["run", "status", "install", "start", "restart"].includes(action ?? "run"))
+    ) {
       return null;
+    }
+    if (custom || lstatSync(state).isSymbolicLink() || lstatSync(prefix).isSymbolicLink()) {
+      const { usesProfileLauncher } = await import("../update/attach-launcher.js");
+      if (!(await usesProfileLauncher(launcher, env))) {
+        return null;
+      }
     }
   }
   const { isManagedReleaseLauncher } = await import("../update/launcher.js");
