@@ -1658,6 +1658,15 @@ describe("formatAssistantErrorText", () => {
       [
         {
           ...error,
+          body: { message, status: "RESOURCE_EXHAUSTED" },
+          error: { message, statusCode: 503, ...status },
+        },
+        2000,
+      ],
+      [{ ...error, body: message, error: { message, statusCode: 503, ...status } }, 2000],
+      [
+        {
+          ...error,
           body: { message, status: "RESOURCE_EXHAUSTED", statusCode: 429 },
           error: { message, status: 503, ...status },
         },

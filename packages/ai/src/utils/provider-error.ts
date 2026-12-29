@@ -149,10 +149,9 @@ export function providerTimingBody(snapshot: unknown) {
   if (!sdk || sdk === bodyValue || typeof sdk.message !== "string" || !Array.isArray(sdk.details)) {
     return body;
   }
-  if (!preview) {
-    return sdk.message === bodyValue ? [body, sdk.details] : body;
-  }
-  const { record, payload, selectedAttempt } = selectedTimingRecord(preview);
+  const { record, payload, selectedAttempt } = selectedTimingRecord(
+    preview ?? { message: bodyValue },
+  );
   const identity = (...keys: string[]) => {
     for (const source of [record, payload, selectedAttempt]) {
       for (const key of keys) {
@@ -167,13 +166,7 @@ export function providerTimingBody(snapshot: unknown) {
   if (identity("message") !== sdk.message) {
     return body;
   }
-  for (const keys of [
-    ["param"],
-    ["code"],
-    ["type"],
-
-    ["requestId", "request_id"],
-  ]) {
+  for (const keys of [["param"], ["code"], ["type"], ["requestId", "request_id"]]) {
     const value = identity(...keys);
     const other = keys.map((key) => readProviderErrorField(sdk, key)).find(Boolean);
     if (value && other && value !== other) {
@@ -192,7 +185,10 @@ export function providerTimingBody(snapshot: unknown) {
   const other = statuses([sdk]);
   for (const numeric of [true, false]) {
     const sameKind = (value: string) => /^[1-5]\d{2}$/u.test(value) === numeric;
-    const left = selected.find(sameKind);
+    // Only a direct response owns the transport status. A proxy can wrap a different upstream status.
+    const left =
+      selected.find(sameKind) ??
+      (numeric && !selectedAttempt ? rejectionStatus(error)?.toString() : undefined);
     const right = other.find(sameKind);
     if (left && right && left !== right) {
       return body;
