@@ -10,7 +10,6 @@ import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import { operatorRefusalText } from "./operator-refusal.js";
 import * as operatorAdmission from "./operator-run-recovery.js";
-import type { OperatorScope } from "./operator-scopes.js";
 import { disconnectGatewayClient } from "./test-helpers.e2e.js";
 
 const image = createSolidPngBuffer(4, 4, { r: 200, g: 10, b: 10 }).toString("base64");
@@ -135,48 +134,44 @@ async function prepareImages(
   return { generate, filesIn };
 }
 
-it.for<{ request: string; direct: boolean; scopes: OperatorScope[] }>([
-  { request: "a chat message", direct: false, scopes: ["operator.sessions.read"] },
-  { request: "a direct tool call", direct: true, scopes: ["operator.read", "operator.write"] },
-])(
-  "replies to an image from $request with the requester's current tools and folder",
-  async ({ direct, scopes }, { signal }) => {
-    await withInvitedGuestGateway(
-      signal,
-      async (gateway) => {
-        const { sender, invited, carol, providerRequests } = gateway;
-        const { generate, filesIn } = await prepareImages(gateway, signal);
-        const own = await generate(sender, "Own image", undefined, direct);
-        own.finish();
-        expect(await withinTest(own.result.promise, signal)).toContain("creator note");
+it("replies to a finished image with its requester's current tools and folder", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (gateway) => {
+      const { sender, invited, carol, providerRequests } = gateway;
+      const { generate, filesIn } = await prepareImages(gateway, signal);
+      const own = await generate(sender, "Own image");
+      own.finish();
+      expect(await withinTest(own.result.promise, signal)).toContain("creator note");
 
-        const shared = await generate(invited, "Shared image", undefined, direct);
-        shared.finish();
-        const refused = await withinTest(shared.result.promise, signal);
-        expect(refused).toContain("escapes sandbox root");
-        expect(refused).not.toContain("creator note");
+      const shared = await generate(invited, "Shared image");
+      shared.finish();
+      const refused = await withinTest(shared.result.promise, signal);
+      expect(refused).toContain("escapes sandbox root");
+      expect(refused).not.toContain("creator note");
 
-        const left = await generate(invited, "Left image", undefined, direct);
-        await sender.request(
-          "session.members.remove",
-          { ...left.target, identityId: carol.id },
-          { signal },
-        );
-        const requestsBefore = providerRequests.length;
-        left.finish();
-        const files = await filesIn(left.target);
-        expect(files).toHaveLength(1);
-        expect(JSON.stringify(files)).not.toContain("retained here");
-        expect(providerRequests).toHaveLength(requestsBefore);
-      },
-      {
-        ...imageGateway,
-        invitedScopes: scopes,
-        invitedTools: ["read", "image_generate"],
-      },
-    );
-  },
-);
+      const left = await generate(invited, "Left image");
+      await sender.request(
+        "session.members.remove",
+        { ...left.target, identityId: carol.id },
+        { signal },
+      );
+      const requestsBefore = providerRequests.length;
+      left.finish();
+      const files = await filesIn(left.target);
+      expect(files).toHaveLength(1);
+      expect(JSON.stringify(files)).not.toContain("retained here");
+      expect(providerRequests).toHaveLength(requestsBefore);
+    },
+    {
+      ...imageGateway,
+      invitedScopes: ["operator.sessions.read"],
+      invitedTools: ["read", "image_generate"],
+    },
+  );
+});
 
 it("replies to a finished image after its owner disconnects", async ({ signal }) => {
   await withInvitedGuestGateway(
@@ -194,38 +189,42 @@ it("replies to a finished image after its owner disconnects", async ({ signal })
   );
 });
 
-it("refuses administrator tools in a finished image's reply after its requester loses the role", async ({
-  signal,
-}) => {
-  await withInvitedGuestGateway(
-    signal,
-    async (gateway) => {
-      const { sender, invited, carol } = gateway;
-      const { generate, filesIn } = await prepareImages(gateway, signal, {});
-      const lookup = {
-        name: "gateway",
-        args: { action: "config.schema.lookup", path: "session" },
-      };
-      const kept = await generate(invited, "Administrator image", lookup);
-      kept.finish();
-      expect(await withinTest(kept.result.promise, signal)).toMatch(/ok\W+true/u);
+it.for([
+  { request: "a chat message", direct: false },
+  { request: "a direct tool call", direct: true },
+])(
+  "refuses administrator tools in the reply to an image from $request after its requester loses the role",
+  async ({ direct }, { signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (gateway) => {
+        const { sender, invited, carol } = gateway;
+        const { generate, filesIn } = await prepareImages(gateway, signal, {});
+        const lookup = {
+          name: "gateway",
+          args: { action: "config.schema.lookup", path: "session" },
+        };
+        const kept = await generate(invited, "Administrator image", lookup, direct);
+        kept.finish();
+        expect(await withinTest(kept.result.promise, signal)).toMatch(/ok\W+true/u);
 
-      const lost = await generate(invited, "Former administrator image", lookup);
-      await sender.request("users.setRole", { profileId: carol.id, role: "creator" }, { signal });
-      lost.finish();
-      expect(await withinTest(lost.result.promise, signal)).toContain(
-        operatorRefusalText("owner-only", "run gateway"),
-      );
-      expect(await filesIn(lost.target)).toHaveLength(1);
-    },
-    {
-      ...imageGateway,
-      tools: { ...imageGateway?.tools, allow: ["read", "image_generate", "gateway"] },
-      carolRole: "administrator",
-      invitedScopes: ["operator.admin"],
-    },
-  );
-});
+        const lost = await generate(invited, "Former administrator image", lookup, direct);
+        await sender.request("users.setRole", { profileId: carol.id, role: "creator" }, { signal });
+        lost.finish();
+        expect(await withinTest(lost.result.promise, signal)).toContain(
+          operatorRefusalText("owner-only", "run gateway"),
+        );
+        expect(await filesIn(lost.target)).toHaveLength(1);
+      },
+      {
+        ...imageGateway,
+        tools: { ...imageGateway?.tools, allow: ["read", "image_generate", "gateway"] },
+        carolRole: "administrator",
+        invitedScopes: ["operator.admin"],
+      },
+    );
+  },
+);
 
 it.for([
   { check: "before the reply starts", failing: 1 },
@@ -264,3 +263,41 @@ it.for([
     );
   },
 );
+
+it("starts no reply when the conversation is reset while access cannot be read", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (gateway) => {
+      const { generate } = await prepareImages(gateway, signal);
+      const image = await generate(gateway.sender, "Reset image");
+      const requestsBefore = gateway.providerRequests.length;
+      const read = operatorAdmission.captureGatewayOperatorContinuation;
+      let refused = false;
+      const admission = vi
+        .spyOn(operatorAdmission, "captureGatewayOperatorContinuation")
+        .mockImplementation(async (...args) => {
+          if (refused) {
+            return await read(...args);
+          }
+          refused = true;
+          await gateway.sender.request(
+            "sessions.reset",
+            { key: image.target.sessionKey },
+            { signal },
+          );
+          throw new GatewayOperatorAccessUnavailableError();
+        });
+      try {
+        image.finish();
+        await expect.poll(() => getActiveMediaGenerationRunCount(), { timeout: 60_000 }).toBe(0);
+        expect(refused).toBe(true);
+        expect(gateway.providerRequests).toHaveLength(requestsBefore);
+      } finally {
+        admission.mockRestore();
+      }
+    },
+    imageGateway,
+  );
+});

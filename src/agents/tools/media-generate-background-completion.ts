@@ -603,6 +603,9 @@ async function wakeMediaGenerationTaskCompletionOnce(
             try {
               const result = await retryAsync(
                 async () => {
+                  if (!(await readCurrentMediaGenerationRequester(handle))) {
+                    throw new Error("The conversation changed before the reply started");
+                  }
                   refusal = undefined;
                   const reply = await requester.runWithRequester(run, handle.requesterAgentId);
                   if (!accepted && !reply.delivered && isOperatorAuthorityUnavailable(refusal)) {
