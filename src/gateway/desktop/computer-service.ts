@@ -518,6 +518,7 @@ export function createGatewayComputerService(options: {
         const pending: PendingStatus = { source, path };
         pendingStatus.add(pending);
         let binding: string | undefined;
+        let verifyCleanup: (() => Promise<boolean>) | undefined;
         try {
           const desktop = await readDesktopSetupStatus(
             source?.config ?? config,
@@ -531,12 +532,15 @@ export function createGatewayComputerService(options: {
               ? {
                   target: profile?.target,
                   signal,
-                  observe: (value) => {
+                  observe: (value, verify) => {
                     binding = value;
+                    verifyCleanup = verify;
                   },
                 }
               : undefined,
           );
+          signal?.throwIfAborted();
+          const cleanupCurrent = !verifyCleanup || (await verifyCleanup());
           signal?.throwIfAborted();
           const observation = JSON.stringify([
             binding,
@@ -548,6 +552,7 @@ export function createGatewayComputerService(options: {
             command !== configuredProvider()?.command ||
             path !== resolveConfigPath() ||
             source !== options.getAcceptedSource?.() ||
+            !cleanupCurrent ||
             pending.invalidated ||
             (profile && profile !== options.getProfile?.()) ||
             (pending.newer !== undefined && pending.newer !== observation)

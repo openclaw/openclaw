@@ -46,7 +46,7 @@ if ($id -ne [guid]::Empty -and $sid) {
 export type PassiveComputerProfile = {
   target?: string;
   signal?: AbortSignal;
-  observe: (binding: string) => void;
+  observe: (binding: string, verifyCleanup?: () => Promise<boolean>) => void;
 };
 
 async function localKey(configPath: string, create: boolean, passive?: PassiveComputerProfile) {
@@ -103,13 +103,18 @@ export async function hasStoredComputerConsent(
   if (!passive) {
     return typeof (await readConfigMachineStateAsync<unknown>(key)) === "string";
   }
-  passive.observe(key);
-  const result = await executeExistingOpenClawStateRead(
-    {},
-    { type: "machineState.read", input: { key } },
-    { live: true, signal: passive.signal },
-  );
-  return result?.row !== undefined && typeof JSON.parse(result.row.value_json) === "string";
+  const read = async () => {
+    const result = await executeExistingOpenClawStateRead(
+      {},
+      { type: "machineState.read", input: { key } },
+      { live: true, signal: passive.signal },
+    );
+    return result?.row?.value_json;
+  };
+  const value = await read();
+  const stored = value !== undefined && typeof JSON.parse(value) === "string";
+  passive.observe(key, stored ? async () => (await read()) === value : undefined);
+  return stored;
 }
 
 export async function saveComputerConsent<T>(

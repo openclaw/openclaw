@@ -110,6 +110,59 @@ async function fixture(
   });
 }
 
+it("rejects a delayed cleanup offer after Configure clears the approval without a config write", async () => {
+  await fixture(vision, async ({ attempt, check, read, restore }) => {
+    const { createEnteredGate } = await import("../agents/entered-gate.test-support.js");
+    const { createGatewayComputerService } = await import("../gateway/desktop/computer-service.js");
+    const status = await import("../gateway/desktop/computer-setup-status.js");
+    const { createEmptyPluginRegistry } = await import("../plugins/registry-empty.js");
+    check.mockResolvedValueOnce(checked);
+    await attempt(["allow", "continue"]);
+    await restore({});
+    const config = await read();
+    const source = { path: resolveConfigPath(), config, hash: null };
+    const registry = createEmptyPluginRegistry();
+    const service = createGatewayComputerService({
+      getConfig: () => config,
+      getAcceptedSource: () => source,
+      getProfile: () => undefined,
+      getPluginRegistry: () => registry,
+    });
+    const passive = () => service.status({ probe: false, includeDesktop: true });
+    const gate = createEnteredGate();
+    const project = status.readDesktopSetupStatus;
+    using held = vi
+      .spyOn(status, "readDesktopSetupStatus")
+      .mockImplementationOnce(async (...args) => {
+        const result = await project(...args);
+        expect(result.actions).toContain("off");
+        await gate.hold();
+        return result;
+      });
+    try {
+      const pending = passive();
+      try {
+        await gate.waitForEntry(pending, "cleanup status not reached");
+        using save = vi.spyOn(shared, "writeWizardConfigFile");
+        const prompts = await attempt(["off"]);
+        expect(prompts.note).toHaveBeenCalledWith(
+          "Cleared the previous desktop approval.",
+          expect.any(String),
+        );
+        expect(save).not.toHaveBeenCalled();
+        expect(await hasStoredComputerConsent(source.path)).toBe(false);
+        expect(held).toHaveBeenCalledOnce();
+      } finally {
+        gate.release();
+      }
+      await expect(pending).rejects.toThrow("settings changed");
+      expect((await passive()).desktop?.actions).not.toContain("off");
+    } finally {
+      await service.close();
+    }
+  });
+});
+
 it("offers only Skip and Off for a denied saved grant and allows explicit setup after policy permits it", async () => {
   await fixture(vision, async ({ attempt, read, restore, check }) => {
     check.mockResolvedValue(checked);
