@@ -12,12 +12,14 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("./embedded-agent-mcp.js", () => ({
   loadEmbeddedAgentMcpConfig: (params: {
-    cfg?: { mcp?: { servers?: Record<string, unknown> } };
+    cfg?: { mcp?: { servers?: Record<string, { enabled?: boolean }> } };
     toolOverrides?: { mcpServers?: Record<string, boolean> };
   }) => {
     const servers = Object.fromEntries(
       Object.entries(params.cfg?.mcp?.servers ?? {}).filter(
-        ([name]) => params.toolOverrides?.mcpServers?.[name] !== false,
+        ([name, server]) =>
+          params.toolOverrides?.mcpServers?.[name] === true ||
+          (params.toolOverrides?.mcpServers?.[name] !== false && server.enabled !== false),
       ),
     );
     return {
@@ -80,6 +82,29 @@ describe("session MCP config projection", () => {
     const allowed = resolveSessionMcpConfigSummary({ ...params, toolDenylist: [], toolOverrides });
     expect(allowed.policyBlockedServerNames).toEqual([]);
     expect(allowed.serverNames).toEqual(["docs"]);
+  });
+
+  it("reports a namespace denial before enabling a server that defaults to off", () => {
+    const cfg = {
+      mcp: {
+        servers: {
+          docs: { command: "docs" },
+          notes: { command: "notes", enabled: false },
+        },
+      },
+    };
+    const params = { workspaceDir: "/policy-workspace", cfg, toolDenylist: ["notes__*"] };
+    const restricted = resolveSessionMcpConfigSummary(params);
+    expect(restricted.serverNames).toEqual(["docs"]);
+    expect(restricted.policyBlockedServerNames).toEqual(["notes"]);
+    const enabled = resolveSessionMcpConfigSummary({
+      ...params,
+      toolOverrides: { mcpServers: { notes: true } },
+    });
+    expect(enabled.policyBlockedServerNames).toEqual(["notes"]);
+    expect(
+      resolveSessionMcpConfigSummary({ ...params, toolDenylist: [] }).policyBlockedServerNames,
+    ).toEqual([]);
   });
 
   it("preserves the active server's namespace when a colliding server is off", () => {

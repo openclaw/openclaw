@@ -164,16 +164,16 @@ function ServerRow(props: {
           role="switch"
           aria-label={props.name}
           aria-checked={enabled() ? "true" : "false"}
-          disabled={policyBlocked() || props.menu.mutationBlockedReason !== null}
+          disabled={policyBlocked() || props.menu.toolAccessMutationBlockedReason !== null}
           title={
             policyBlocked()
               ? t("chat.composer.menu.skillBlocked")
-              : (props.menu.mutationBlockedReason ?? undefined)
+              : (props.menu.toolAccessMutationBlockedReason ?? undefined)
           }
           onClick={(event) => {
             event.stopPropagation();
             const entry = server();
-            if (!entry || policyBlocked() || props.menu.mutationBlockedReason) {
+            if (!entry || policyBlocked() || props.menu.toolAccessMutationBlockedReason) {
               return;
             }
             props.menu.onPatchToolOverrides(

@@ -152,23 +152,33 @@ export function resolveSessionMcpConfigSummary(params: {
       : {}),
     safeServerNamesByServer,
   });
-  const sessionServers = params.toolOverrides?.mcpServers;
   const { toolDenylist } = params;
-  if (toolDenylist?.length && sessionServers && Object.values(sessionServers).includes(false)) {
+  if (
+    toolDenylist?.length &&
+    (Object.values(params.toolOverrides?.mcpServers ?? {}).includes(false) ||
+      Object.values(params.cfg?.mcp?.servers ?? {}).some((server) => server.enabled === false))
+  ) {
+    const selectableOverrides = Object.fromEntries(
+      Array.from(
+        new Set([
+          ...Object.keys(params.cfg?.mcp?.servers ?? {}),
+          ...Object.keys(params.toolOverrides?.mcpServers ?? {}),
+        ]),
+        (name) => [name, true],
+      ),
+    );
     const allServerNames = Object.keys(
       loadEmbeddedAgentMcpConfig({
         ...params,
         toolOverrides: {
           ...params.toolOverrides,
-          mcpServers: Object.fromEntries(
-            Object.entries(sessionServers).filter(([, selected]) => selected !== false),
-          ),
+          mcpServers: selectableOverrides,
         },
       }).mcpServers,
     );
     const isDenied = createMcpServerToolDenyMatcher(toolDenylist);
     for (const name of allServerNames) {
-      if (!Object.hasOwn(sessionServers, name) || sessionServers[name] !== false) {
+      if (safeServerNamesByServer.has(name)) {
         continue;
       }
       const safeName = assignSafeServerNames(
