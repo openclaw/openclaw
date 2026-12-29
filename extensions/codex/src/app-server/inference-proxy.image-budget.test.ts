@@ -240,6 +240,29 @@ function expectBudgeted(forwarded: string) {
 }
 
 describe("Codex inference relay image budget", () => {
+  it("reduces a sampling request between the high watermark and the relay limit", async () => {
+    // Below the relay limit the dispatcher only decodes envelope fields, so the
+    // budget has to decode the history itself.
+    const forwarded = captureHttp();
+    const { proxy, metadata } = await createProxy();
+    const body = Buffer.from(
+      JSON.stringify({
+        model: "gpt-test",
+        client_metadata: metadata("turn"),
+        input: [user("start"), ...generatedImages(10), user("next turn")],
+      }),
+    );
+    expect(body.length).toBeGreaterThan(CODEX_INFERENCE_IMAGE_BUDGET.highWatermarkBytes);
+    expect(body.length).toBeLessThan(MAX_BODY_BYTES);
+    expect(await post(proxy.baseUrl + "/responses", body)).toEqual({ status: 200, text: FINAL });
+    const sent = forwarded[0]!.body.toString();
+    expect(Buffer.byteLength(sent)).toBeLessThan(CODEX_INFERENCE_IMAGE_BUDGET.highWatermarkBytes);
+    expect(inlineLabels(sent).slice(-4)).toEqual(["img6x", "img7x", "img8x", "img9x"]);
+    expect(stubCount(sent)).toBeGreaterThan(0);
+    expect(stubCount(sent) + inlineLabels(sent).length).toBe(10);
+    expect(JSON.parse(sent).instructions).toContain("synthetic persona");
+  });
+
   it("reduces an over-cap sampling request and keeps current-turn images", async () => {
     const { proxy, metadata } = await createProxy();
     const forwarded = captureHttp();
