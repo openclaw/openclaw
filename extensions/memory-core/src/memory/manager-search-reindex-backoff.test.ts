@@ -239,7 +239,7 @@ describe("memory maintenance reindex backoff", () => {
     expect(indexedModel()).toMatchObject({ model: "mock-embed" });
   });
 
-  it("keeps the failure guidance while a deferred upgrade stays blocked", async () => {
+  it("keeps the failure cause visible while a deferred upgrade stays blocked", async () => {
     const cfg = fixture.createConfig({
       provider: "auto",
       sources: ["memory"],
@@ -273,7 +273,7 @@ describe("memory maintenance reindex backoff", () => {
         time.now += 31_000;
       }
     }
-    expect(seen).toEqual(seen.map(() => expect.stringContaining("Memory index repair failed")));
+    expect(seen).toEqual(seen.map(() => expect.stringContaining("is configured but unavailable")));
   });
 
   it("builds the first index on search after background passes fail in an outage", async () => {

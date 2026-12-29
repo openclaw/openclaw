@@ -73,7 +73,7 @@ describe("memory search staleness", () => {
     });
   });
 
-  it("reports an active rebuild instead of the failure it is retrying", () => {
+  it("reports an active rebuild with the failure it is retrying", () => {
     const status = withIdentity(
       mismatch("index chunking implementation changed", "chunking_version"),
       {
@@ -84,9 +84,12 @@ describe("memory search staleness", () => {
     expect(staleness({ ...status, custom }, "main")).toEqual({
       stale: true,
       warning:
-        "Memory index rebuild is in progress. Results use the last published index and may be incomplete. Rebuilding may call the configured embedding provider and can incur provider cost.",
+        "Memory index rebuild is in progress. Results use the last published index and may be incomplete. The previous attempt failed: connect ECONNREFUSED. Rebuilding may call the configured embedding provider and can incur provider cost.",
       action: "Retry the search after the rebuild finishes.",
     });
+    expect(
+      staleness({ ...status, custom, lastSyncError: undefined }, "main")?.warning,
+    ).not.toContain("attempt failed");
     custom.indexRebuildActive = false;
     expect(staleness({ ...status, custom }, "main")?.warning).toContain("connect ECONNREFUSED");
   });

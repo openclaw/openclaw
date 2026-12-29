@@ -381,9 +381,10 @@ export function resolveMemorySearchStaleness(
   const diagnostic = resolveMemoryIndexIdentityDiagnostic(status);
   if (diagnostic) {
     if (status.custom?.indexRebuildActive === true) {
+      const lastFailure = status.lastSyncError?.trim();
       return {
         stale: true,
-        warning: `Memory index rebuild is in progress. Results use the last published index and may be incomplete. ${EMBEDDING_REBUILD_COST_DISCLOSURE}`,
+        warning: `Memory index rebuild is in progress. Results use the last published index and may be incomplete. ${lastFailure ? `The previous attempt failed: ${lastFailure}. ` : ""}${EMBEDDING_REBUILD_COST_DISCLOSURE}`,
         action: "Retry the search after the rebuild finishes.",
       };
     }
