@@ -120,7 +120,7 @@ Set the OpenRouter models you want under `agents.defaults.mediaModels`:
   agents: {
     defaults: {
       mediaModels: {
-        image: { primary: "openrouter/google/gemini-3.1-flash-image-preview", timeoutMs: 180000 },
+        image: { primary: "openrouter/google/gemini-3.1-flash-image", timeoutMs: 180000 },
         video: { primary: "openrouter/google/veo-3.1-fast" },
         music: { primary: "openrouter/google/lyria-3-pro-preview", timeoutMs: 180000 },
       },
