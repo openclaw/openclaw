@@ -11,7 +11,7 @@ import type {
   ChannelOutboundContext,
   OutboundDeliveryResult,
 } from "./types.js";
-import { normalizeTwitchChannel } from "./utils/twitch.js";
+import { formatTwitchLink, normalizeTwitchChannel } from "./utils/twitch.js";
 
 export const twitchOutbound = {
   deliveryMode: "direct",
@@ -108,7 +108,7 @@ export const twitchOutbound = {
 
   sendMedia: async (params: ChannelOutboundContext): Promise<OutboundDeliveryResult> => {
     const { text, mediaUrl } = params;
-    const message = mediaUrl ? `${text || ""} ${mediaUrl}`.trim() : text;
+    const message = mediaUrl ? `${text || ""} ${formatTwitchLink(mediaUrl)}`.trim() : text;
 
     return twitchOutbound.sendText({
       ...params,
