@@ -467,6 +467,21 @@ describe("prepareEmbeddedRunTerminal", () => {
         assistantTexts.map((text) => expect.objectContaining({ text, isCommentary: true })),
       );
     });
+    it("delivers a refusal of a paused turn that kept running in message-tool-only chats", async () => {
+      const prepared = await prepareAttempt({
+        attempt: attemptResult({
+          assistantTexts: [],
+          lastAssistant: { ...assistantMessage("stop"), content: [] },
+          lastToolError: { toolName: "Antigravity action", executionStarted: false },
+          yieldDetected: true,
+          yieldKeepsReply: true,
+        }),
+        runParams: { sourceReplyDeliveryMode: "message_tool_only" },
+      });
+      const [refusal] = prepared.payloadsWithToolMedia ?? [];
+      expect(refusal).toMatchObject({ text: "⚠️ Antigravity Action blocked", isError: true });
+      expect(getReplyPayloadMetadata(refusal!)?.deliverDespiteSourceReplySuppression).toBe(true);
+    });
     it("delivers the reply of an agent that ends its own turn after a pause", async () => {
       const text = "The dev server is up. I'll report when the helper is done.";
       const prepared = await prepareAttempt({

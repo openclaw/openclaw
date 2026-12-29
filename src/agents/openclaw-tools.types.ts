@@ -94,6 +94,7 @@ export type OpenClawSharedToolsOptions = {
   progressCardVisibleInChat?: boolean;
   onProgressCardPlanSaved?: (unfinished: boolean) => void;
   onYield?: SessionsYieldCallback;
+  onPause?: SessionsYieldCallback;
   claimYieldCompletion?: () => SessionsYieldRuntimeClaim | Promise<SessionsYieldRuntimeClaim>;
   recordToolPrepStage?: (name: string) => void;
 };

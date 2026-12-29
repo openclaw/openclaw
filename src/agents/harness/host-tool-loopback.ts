@@ -425,7 +425,7 @@ export async function openHarnessToolLoopback(params: {
     const settle = () => (possibleSends = Math.max(0, possibleSends - 1));
     beginMcpLoopbackToolCallCapture({
       captureKey,
-      onYield: (_message, acknowledgment) => {
+      onPause: (_message, acknowledgment) => {
         facts.yieldDetected = true;
         facts.yieldKeepsReply = true;
         facts.yieldAcknowledgment = acknowledgment;

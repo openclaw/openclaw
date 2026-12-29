@@ -777,6 +777,7 @@ export async function runAcpHarnessAttempt(params: {
   let messages: AgentMessage[] = [];
   let loopback: ToolLoopback | undefined;
   let excludedTools: readonly string[] | undefined;
+  let lastToolError: EmbeddedRunAttemptResult["lastToolError"];
   const closeLoopback = () => {
     const owned = loopback;
     loopback = undefined;
@@ -2180,7 +2181,11 @@ export async function runAcpHarnessAttempt(params: {
       if (!toolFacts?.yieldDetected) {
         throw new AgentHarnessPreflightError(message, { userMessage: message });
       }
-      text = message;
+      lastToolError = {
+        toolName: `${params.label} action`,
+        executionStarted: false,
+        error: message,
+      };
     }
     if (
       !generationFailure &&
@@ -2429,6 +2434,7 @@ export async function runAcpHarnessAttempt(params: {
     messagingToolSentMediaUrls: [],
     messagingToolSentTargets: [],
     ...deliveredFacts,
+    ...(lastToolError && { lastToolError, yieldAcknowledgment: undefined }),
     cloudCodeAssistFormatError: false,
     replayMetadata: {
       hadPotentialSideEffects: toolMetas.length > 0 || toolCallCount > 0,

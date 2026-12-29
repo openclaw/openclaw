@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
     | undefined
     | {
         captureKey: string;
-        onYield?: (message: string, acknowledgment?: string) => unknown;
+        onPause?: (message: string, acknowledgment?: string) => unknown;
         onRequestStart?: () => void;
         onToolCallStart?: (call: { toolName: string; args: Record<string, unknown> }) => unknown;
         onToolCallResult: (call: Record<string, unknown>) => void;
@@ -491,7 +491,7 @@ describe("openHarnessToolLoopback", () => {
 
   it("returns an accepted pause without ending the turn itself", async () => {
     const { loopback, capture } = await open();
-    await capture.onYield?.("Turn yielded.", "Waiting for the build.");
+    await capture.onPause?.("Turn yielded.", "Waiting for the build.");
     expect(loopback.finalSourceReplySignal?.aborted).toBe(false);
     expect(await loopback.close()).toMatchObject({
       yieldDetected: true,
@@ -517,7 +517,7 @@ describe("openHarnessToolLoopback", () => {
     });
     addSession(exec);
     state.unsettledChildren = children;
-    await capture.onYield?.("Turn yielded.", "Waiting for the build.");
+    await capture.onPause?.("Turn yielded.", "Waiting for the build.");
     if (collect) {
       acknowledgeNotifyOnExitFrom(exec, exec);
     }

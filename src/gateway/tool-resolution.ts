@@ -114,6 +114,7 @@ export async function resolveGatewayScopedTools(
     authProfileStore?: AuthProfileStore;
     agentDir?: string;
     onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
+    onPause?: (message: string, acknowledgment?: string) => Promise<void> | void;
     currentMessageId?: string | number;
     agentTo?: string;
     agentThreadId?: string;
@@ -480,6 +481,7 @@ export async function resolveGatewayScopedTools(
     currentThreadTs: params.currentThreadTs ?? params.agentThreadId,
     replyToMode: params.replyToMode,
     onYield: params.onYield,
+    onPause: params.onPause,
     requesterSenderId: senderId,
     sessionControlAuthority,
     sandboxSessionRenameOnly,

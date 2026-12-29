@@ -99,6 +99,7 @@ type McpLoopbackScopeParams = {
   getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   isGrantCurrent?: () => boolean;
   onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
+  onPause?: (message: string, acknowledgment?: string) => Promise<void> | void;
   nodeExecAvailability?: Awaited<ReturnType<typeof loadNodeExecAvailability>>;
   pairedComputerUseAvailability?: PairedComputerUseAvailability;
   signal?: AbortSignal;
@@ -381,6 +382,7 @@ async function constructMcpLoopbackTools(
     cfg: params.cfg,
     authProfileStore: params.authProfileStore,
     onYield: params.onYield,
+    onPause: params.onPause,
     skillLibraryAuthoring: params.skillLibraryAuthoring,
     skillsSnapshot: params.skillsSnapshot,
     skillEnv: params.skillEnv,

@@ -2687,15 +2687,16 @@ describe("runAcpHarnessAttempt native permission requests", () => {
       ...(await loopback().close()),
       yieldDetected: true,
       yieldKeepsReply: true,
+      yieldAcknowledgment: "Waiting for the helper.",
     });
     const result = await runDeniedTurn(withTools(), toolsRuntime());
     expect(result).toMatchObject({
       terminal: { kind: "ok" },
       yieldDetected: true,
-      assistantTexts: [
-        "Fixture ACP could not complete this turn because permission was not granted.",
-      ],
+      assistantTexts: [],
+      lastToolError: { toolName: "Fixture ACP action", executionStarted: false },
     });
+    expect(result.yieldAcknowledgment).toBeUndefined();
   });
 });
 

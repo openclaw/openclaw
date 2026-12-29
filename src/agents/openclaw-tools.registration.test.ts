@@ -133,16 +133,17 @@ it("keeps top-level tool argument names distinct from the required schema keywor
 });
 
 it.each([
-  ["without", undefined, "this run has no yield owner"],
-  ["with", () => {}, undefined],
+  ["without a callback", {}, "this run has no yield owner"],
+  ["with onYield", { onYield: () => {} }, undefined],
+  ["with onPause", { onPause: () => {} }, undefined],
 ] as const)(
-  "keeps the yield owner's availability through tool assembly (%s onYield)",
-  (_label, onYield, reason) => {
+  "keeps the yield owner's availability through tool assembly (%s)",
+  (_label, callback, reason) => {
     const tools = createOpenClawCodingTools({
       config: withDefaultRoster(undefined),
       sessionKey: "agent:main:main",
       sessionId: "session",
-      ...(onYield ? { onYield } : {}),
+      ...callback,
       toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
     });
     expect(getAgentToolExecutionLocation(expectToolNamed(tools, "sessions_yield"))).toEqual(
