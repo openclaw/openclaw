@@ -282,7 +282,7 @@ export function registerGatewayCronPublicationTests({
     );
   });
 
-  it("invalidates inventories only when a job's visibility session loses its identity", async () => {
+  it("invalidates inventories only when a job's visibility session changes identity", async () => {
     const broadcast = vi.fn<GatewayBroadcastFn>();
     await withCronService(
       createCronConfig("server-cron-visibility-target"),
@@ -290,37 +290,40 @@ export function registerGatewayCronPublicationTests({
         await addAgentTurnJob(state, "Daily digest", "synthetic task", {
           sessionKey: "agent:main:daily",
         });
-        await state.cron.start();
         const inventoryChanges = () =>
-          broadcast.mock.calls.filter(([event]) => event === "cron.inventory.changed");
-        broadcast.mockClear();
-        for (const kind of ["delete", "reset"] as const) {
-          const previous = { sessionId: "done", sessionKeys: ["agent:main:subagent:done"] };
+          broadcast.mock.calls.filter(([event]) => event === "cron.inventory.changed").length;
+        const mutate = (
+          kind: "create" | "delete" | "reset",
+          agentId: string,
+          sessionKey: string,
+        ) => {
+          const target = { sessionId: `${agentId}-${kind}`, sessionKeys: [sessionKey] };
           emitSessionIdentityMutation(
             kind === "delete"
-              ? { agentId: "main", databaseIdentity: "test", kind, previous }
-              : { agentId: "main", databaseIdentity: "test", kind, previous, current: previous },
+              ? { agentId, databaseIdentity: "test", kind, previous: target }
+              : kind === "create"
+                ? {
+                    agentId,
+                    databaseIdentity: "test",
+                    kind,
+                    previous: { sessionKeys: [] },
+                    current: target,
+                  }
+                : { agentId, databaseIdentity: "test", kind, previous: target, current: target },
           );
-        }
-        expect(inventoryChanges()).toEqual([]);
-        emitSessionIdentityMutation({
-          agentId: "main",
-          databaseIdentity: "test",
-          kind: "delete",
-          previous: { sessionId: "daily", sessionKeys: ["agent:main:daily"] },
-        });
-        expect(inventoryChanges()).toEqual([
-          ["cron.inventory.changed", undefined, { dropIfSlow: true }],
-        ]);
-        state.cron.stop();
+        };
         broadcast.mockClear();
-        emitSessionIdentityMutation({
-          agentId: "main",
-          databaseIdentity: "test",
-          kind: "delete",
-          previous: { sessionId: "daily", sessionKeys: ["agent:main:daily"] },
-        });
-        expect(inventoryChanges()).toEqual([]);
+        mutate("delete", "main", "agent:main:subagent:done");
+        mutate("reset", "main", "agent:main:subagent:done");
+        mutate("reset", "research", "agent:main:daily");
+        expect(inventoryChanges()).toBe(0);
+        mutate("delete", "main", "agent:main:daily");
+        expect(inventoryChanges()).toBe(1);
+        mutate("create", "main", "agent:main:daily");
+        expect(inventoryChanges()).toBe(2);
+        state.cron.stop();
+        mutate("delete", "main", "agent:main:daily");
+        expect(inventoryChanges()).toBe(2);
       },
       { broadcast },
     );

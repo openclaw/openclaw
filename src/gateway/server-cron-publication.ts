@@ -2,6 +2,7 @@ import { getRuntimeConfig } from "../config/io.js";
 import { resolveCronJobSessionBindings } from "../cron/job-session-bindings.js";
 import type { CronJob, CronStoredJob } from "../cron/types.js";
 import type { getChildLogger } from "../logging.js";
+import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 import type { GatewayCronServiceContract } from "./server-cron-contract.js";
@@ -17,10 +18,16 @@ export function publishCronVisibilityTargetChanges(params: {
   getDefaultAgentId: () => string | undefined;
 }): () => void {
   return onSessionIdentityMutation((mutation) => {
-    const keys = new Set(mutation.previous.sessionKeys);
-    if (mutation.kind === "create" || keys.size === 0) {
+    const keys = new Set([
+      ...mutation.previous.sessionKeys,
+      ...(mutation.kind === "delete" ? [] : mutation.current.sessionKeys),
+    ]);
+    if (keys.size === 0) {
       return;
     }
+    const mutationAgentId = normalizeAgentId(mutation.agentId);
+    const changed = (agentId: string, key: string) =>
+      normalizeAgentId(agentId) === mutationAgentId && keys.has(key);
     const cfg = getRuntimeConfig();
     const defaultAgentId = params.getDefaultAgentId();
     const affected = params.getJobs()?.some((job) => {
@@ -28,17 +35,17 @@ export function publishCronVisibilityTargetChanges(params: {
       if (!target) {
         return false;
       }
-      if (keys.has(target.sessionKey)) {
+      const parsed = parseAgentSessionKey(target.sessionKey);
+      if (parsed?.agentId === "main" && changed("main", `agent:main:${parsed.rest}`)) {
         return true;
       }
       try {
-        return keys.has(
-          resolveSessionStoreIdentity({
-            cfg,
-            agentId: target.agentId,
-            sessionKey: target.sessionKey,
-          }).canonicalKey,
-        );
+        const identity = resolveSessionStoreIdentity({
+          cfg,
+          agentId: target.agentId,
+          sessionKey: target.sessionKey,
+        });
+        return changed(identity.agentId, identity.canonicalKey);
       } catch {
         return true;
       }

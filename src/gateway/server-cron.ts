@@ -840,7 +840,7 @@ export function buildGatewayCronService(params: {
       getJobs: () => cron.getLoadedJobs(),
       getDefaultAgentId: () => cron.getDefaultAgentId(),
     });
-  let stopVisibilityTargetPublication: (() => void) | undefined;
+  let stopVisibilityTargetPublication: (() => void) | undefined = publishVisibilityTargetChanges();
   const stopCron = cron.stop.bind(cron);
   let stopped = false;
   let started = false;
