@@ -498,6 +498,43 @@ describe("plugin npm child lifecycle", () => {
   });
 });
 
+it("drains failed ClawHub authorization through recovery sealing before the parent exits", () => {
+  const approval = (conclusion: string | null, status = "completed") =>
+    job("approve_plugins_clawhub_release", conclusion, status);
+  const recovery = (conclusion: string | null, status = "completed") =>
+    job("Seal exact ClawHub recovery manifest", conclusion, status);
+  const states: RunState[] = [
+    {
+      status: "in_progress",
+      jobs: [approval(null, "in_progress"), recovery(null, "queued")],
+    },
+    {
+      status: "in_progress",
+      jobs: [approval("failure"), recovery(null, "in_progress")],
+    },
+    terminal("failure", approval("failure"), recovery("success")),
+  ];
+  const result = fixture({
+    runs: { 91: states },
+    sleepSeconds: 0,
+    harness: noops("verify_release_tag_target", "resolve_clawhub_release_plan"),
+  }).run(step("Complete ClawHub publish workflows").run!, {
+    CHILD_PLUGIN_CLAWHUB_RUN_ID: "91",
+    CHILD_PLUGIN_CLAWHUB_BOOTSTRAP_RUN_ID: "",
+    CHILD_BOOTSTRAP_WORKFLOW_SHA: "",
+    CLAWHUB_AUTHORIZATION_OUTCOME: "failure",
+    CLAWHUB_RECEIPT_OUTCOME: "skipped",
+  });
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.events).toEqual(states.map(({ status }) => `observed 91 ${status}`));
+  expect(result.summary).toContain("plugin-clawhub-release.yml: failure");
+  expect(result.stderr).toContain("collecting children without approving publication");
+  expect(result.calls.some((call) => call.args.includes("POST") || isCancel(call))).toBe(false);
+  expect(
+    result.calls.some((call) => call.args.some((arg) => arg.endsWith("/pending_deployments"))),
+  ).toBe(false);
+});
+
 it.each([coreNpm, bootstrap])("keeps a stale %s child from blocking core dispatch", (name) => {
   const result = fixture({
     children: [child(childWorkflow(name))],

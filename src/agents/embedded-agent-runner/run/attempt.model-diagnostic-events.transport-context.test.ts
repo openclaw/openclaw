@@ -79,6 +79,35 @@ describe("model stream transport context", () => {
     },
   );
 
+  it.each([undefined, 0, 2])(
+    "marks an explicit retry budget of %s for the transport",
+    async (providerRetryMaxRetries) => {
+      let managed = false;
+      const stream = wrap(
+        (_model, _context, options) => {
+          managed = options?.openclawProviderRetryManaged === true;
+          return {
+            async *[Symbol.asyncIterator]() {},
+            result: async () => makeAssistantMessageFixture(),
+          };
+        },
+        { providerRetryMaxRetries },
+      );
+      await (
+        await stream(
+          makeProviderModelFixture({
+            api: "google-interactions",
+            provider: "google",
+            id: "fixture-model",
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+          }),
+          { messages: [] },
+        )
+      ).result();
+      expect(managed).toBe(providerRetryMaxRetries !== undefined);
+    },
+  );
+
   it.each(["return", "throw"] as const)(
     "keeps interleaved iterator context across awaits and %s without changing the caller",
     async (close) => {

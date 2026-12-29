@@ -29,6 +29,9 @@ export function readSubscriptionCompletionEvidence(subscription: EmbeddedAttempt
     toolAudioAsVoice: media?.audioAsVoice,
     toolVoiceMediaUrls: media ? getReplyPayloadMetadata(media)?.toolVoiceMediaUrls : undefined,
     toolTrustedLocalMedia: media?.trustedLocalMedia,
+    toolCreatedMediaUrls: media?.mediaUrls?.filter(
+      (_, index) => media.attachments?.[index]?.trustedLocalMedia,
+    ),
     hasToolMediaBlockReply: subscription.hasToolMediaBlockReply(),
     successfulCronAdds: subscription.getSuccessfulCronAdds(),
     replayMetadata: replayMetadataFromState(subscription.getReplayState()),

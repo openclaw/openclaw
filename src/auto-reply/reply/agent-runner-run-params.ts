@@ -7,14 +7,17 @@ import {
   modelFallbackOverrideFromAvailability,
   resolveModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
-import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
+import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
+import { toolPolicyRestrictsTools } from "../../agents/tool-policy.js";
 import { resolveProgressCardVisibleInChat } from "../../agents/tools/progress-card-visibility.js";
 import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../../config/model-provider-config.js";
+import { resolveCronJobToolPolicyContext } from "../../cron/execution-context-admission.js";
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
-import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
+import { configuresToolsBySender } from "../../cron/scheduled-owner-sender.js";
+import { createTrustedCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import {
   isExecCompletionInputProvenance,
@@ -33,25 +36,35 @@ import {
 } from "./source-reply-delivery-mode.js";
 
 export function resolveReplyScheduledToolPolicy(
-  run: Pick<FollowupRun["run"], "scheduledAutomation" | "scheduledToolPolicy">,
+  run: Pick<FollowupRun["run"], "scheduledAutomation" | "scheduledToolPolicy"> &
+    Partial<Pick<FollowupRun["run"], "config" | "agentId">>,
 ) {
   const automation = run.scheduledAutomation;
   automation?.assertCurrent();
-  if (!automation || run.scheduledToolPolicy) {
+  if (!automation) {
     return run.scheduledToolPolicy;
   }
-  const job = automation.job;
-  const toolsAllow = resolveCronRunToolsAllow(job);
-  return resolveScheduledToolPolicyContext({
-    toolsAllow,
-    scheduledToolPolicy: resolveCronScheduledToolPolicy({
-      toolsAllow,
-      scheduledToolPolicy: job.scheduledToolPolicy,
-      owner: job.owner,
-    }),
-    callerOrigin: job.toolsAllowProvenance?.callerOrigin,
-    execTarget: job.toolsAllowExecTarget,
-  });
+  const policy =
+    run.scheduledToolPolicy ??
+    resolveCronJobToolPolicyContext(automation.job, resolveCronRunToolsAllow(automation.job));
+  const ownerSender = automation.occurrence.ownerSender?.();
+  if (!ownerSender) {
+    return policy;
+  }
+  if (policy) {
+    return { ...policy, ownerSender };
+  }
+  const ownerLimits =
+    !run.config ||
+    configuresToolsBySender(run.config.channels) ||
+    toolPolicyRestrictsTools(
+      resolveSenderToolPolicy({
+        config: run.config,
+        agentId: run.agentId ?? automation.job.agentId,
+        ...ownerSender,
+      }),
+    );
+  return ownerLimits ? { ...createTrustedCronScheduledToolPolicy(), ownerSender } : undefined;
 }
 
 export function resolveModelSelectionFallbackPolicy(

@@ -88,6 +88,7 @@ const WAKE_REPLY_GRACE_MS = 500;
 const WAKE_DIAL_TIMEOUT_MS = 1_500;
 const SLEEP_LOSES_REQUESTS_MS = 15_000;
 const STALE_OPENING_MS = 8_000;
+const RECONNECT_INITIAL_MS = 800;
 
 const REPEATABLE_REQUESTS = new Set([
   "agent.identity.get",
@@ -212,7 +213,7 @@ export class GatewayBrowserClient {
   #pairingFailure: GatewayRequestError | null = null;
   #catalogRetryAbort?: AbortController;
   #openingStartedAt = watchTime();
-  #startupRetryPending = false;
+  #gatewayRetryPending = false;
 
   #opts: GatewayBrowserClientOptions;
 
@@ -236,7 +237,7 @@ export class GatewayBrowserClient {
     this.#client = new GatewayProtocolClient<ConnectPlan>({
       createSocket: (handlers) => {
         this.#openingStartedAt = watchTime();
-        this.#startupRetryPending = false;
+        this.#gatewayRetryPending = false;
         this.#opts.onConnecting?.();
         this.#pairingFailure = null;
         this.#reachabilityProbe?.abort();
@@ -348,6 +349,12 @@ export class GatewayBrowserClient {
       onClose: (context, decision) => {
         this.#retireConnection(context.generation + 1);
         const error = decision.pendingError;
+        // The client owns this pause even when boot delivered the close before
+        // the page subscribed. A new socket releases it before hello arrives.
+        this.#gatewayRetryPending ||=
+          decision.retry &&
+          error instanceof GatewayRequestError &&
+          resolveGatewayErrorDetailCode(error) === ConnectErrorDetailCodes.OPERATOR_ACCESS_DENIED;
         if (decision.notify && !this.#roleRefreshScopes) {
           const info = {
             code: context.code,
@@ -426,7 +433,7 @@ export class GatewayBrowserClient {
       onCallbackError: (label, error) => console.error(`[gateway] ${label} handler error:`, error),
       handshake: { mode: "require-challenge", timeoutMs },
       connectTimeoutMs: timeoutMs,
-      reconnect: { initialMs: 800, multiplier: 1.7, maxMs: 15_000 },
+      reconnect: { initialMs: RECONNECT_INITIAL_MS, multiplier: 1.7, maxMs: 15_000 },
       nowMs: () => performance.now(),
     });
   }
@@ -525,11 +532,15 @@ export class GatewayBrowserClient {
     return this.#controlUiHandshake && !this.#retrying && this.#client.opening;
   }
 
+  get gatewayRetryPending() {
+    return this.#gatewayRetryPending;
+  }
+
   get needsWakeReconnect() {
     if (
       this.#pendingPairing ||
       this.#pairingFailure ||
-      this.#startupRetryPending ||
+      this.#gatewayRetryPending ||
       this.#client.opening
     ) {
       return false;
@@ -546,7 +557,7 @@ export class GatewayBrowserClient {
       this.#reachabilityProbe ||
       this.#pendingPairing ||
       this.#pairingFailure ||
-      this.#startupRetryPending
+      this.#gatewayRetryPending
     ) {
       return false;
     }
@@ -991,7 +1002,7 @@ export class GatewayBrowserClient {
     }
     const startupRetryAfterMs = resolveGatewayStartupRetryAfterMs(err);
     if (startupRetryAfterMs !== null) {
-      this.#startupRetryPending = true;
+      this.#gatewayRetryPending = true;
       return {
         closeCode: STARTUP_RETRY_CLOSE_CODE,
         closeReason: "gateway starting",
@@ -1164,5 +1175,12 @@ export class GatewayBrowserClient {
 
   forceReconnect(reason: string): void {
     this.#client.closeSocket(4000, reason);
+  }
+
+  reconnectNow(reason: string): void {
+    this.forceReconnect(reason);
+    this.#client.resetReconnectBackoff(RECONNECT_INITIAL_MS);
+    this.#retrying = false;
+    this.#client.start();
   }
 }

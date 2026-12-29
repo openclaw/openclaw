@@ -1076,8 +1076,6 @@ extension RootTabs {
         }
         withAnimation(self.sidebarAnimation) {
             self.sidebarPresentation.isPresented = isPresented
-        } completion: {
-            self.sidebarPresentation.isSettledPresented = self.sidebarPresentation.isPresented
         }
     }
 

@@ -21,6 +21,7 @@ import type {
   SubagentAdmissionRejection,
 } from "../../agents/subagents/registry/subagent-registry.types.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -48,7 +49,10 @@ import { abortChatRunById, registerChatAbortController } from "../chat-abort.js"
 import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
 import { prepareGatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
 import { createSessionModelCatalogWait } from "../server-methods/session-model-catalog-wait.js";
-import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
+import {
+  readSessionSendDeliveryAdmission,
+  sessionSendReplyBelongsToPeer,
+} from "../session-send-delivery.js";
 import { assertParentSubagentResumeSuccessorCurrent } from "../session-subagent-resume.js";
 import { formatForLog } from "../ws-log.js";
 import { createAgentPreacceptRefusal } from "./agent-admission-refusal.js";
@@ -330,9 +334,7 @@ export async function prepareAgentRunDispatch(
         agentId: params.activeSessionAgentId,
       })?.delivery;
       const replyOwnedByPeerSession =
-        delivery !== undefined &&
-        (delivery.source.sessionKey !== delivery.target.sessionKey ||
-          delivery.source.agentId !== delivery.target.agentId);
+        delivery !== undefined && sessionSendReplyBelongsToPeer(delivery);
       if (replyOwnedByPeerSession) {
         const { agentId, sessionKey } = delivery.source;
         activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };
@@ -782,7 +784,7 @@ export async function prepareAgentRunDispatch(
       {
         ...params,
         sessionId: params.getAdmittedSessionId(),
-        spawnedBy: params.sessionEntry?.spawnedBy,
+        spawnedBy: resolveSessionLimitSource(params.sessionEntry).sessionKey,
         inputProvenance: userTurn.inputProvenance,
         grant: capturedOperator.authority?.grant,
         operatorAuthority: capturedOperator.authority,

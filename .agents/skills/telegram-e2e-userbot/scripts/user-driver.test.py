@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import itertools
+import json
 import sys
 import tempfile
 import unittest
@@ -893,10 +894,17 @@ class TdlibCacheTest(unittest.TestCase):
                 "TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR": str(host),
                 "TELEGRAM_USER_DRIVER_TDLIB_PATH": "",
             }):
-                for (system, machine), (_, library, digest) in driver.TDLIB_PREBUILT.items():
+                for (system, machine), (package, library) in driver.TDLIB_PLATFORMS.items():
                     with self.subTest(system=system, machine=machine), \
                             patch.object(driver.platform, "system", return_value=system), \
                             patch.object(driver.platform, "machine", return_value=machine):
+                        locked = json.loads(driver.TDLIB_LOCK_PATH.read_text())["packages"][
+                            f"node_modules/@prebuilt-tdlib/{package}"
+                        ]
+                        url, name, digest = driver.pinned_tdlib_archive()
+                        self.assertEqual((url, name), (locked["resolved"], library))
+                        self.assertEqual("sha512-" + driver.base64.b64encode(bytes.fromhex(digest)).decode(),
+                                         locked["integrity"])
                         lib = host / digest[:16] / "package" / library
                         self.assertEqual(driver.find_tdjson(config), configured)
                         lib.parent.mkdir(parents=True)
@@ -921,17 +929,15 @@ class TdlibCacheTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             host = Path(directory) / "host"
             private = Path(directory) / "private"
-            pin = ("fixture", "libtdjson.so", digest)
+            pin = ("https://example.invalid/fixture.tgz", "libtdjson.so", digest)
             with patch.dict(driver.os.environ, {
                 "TELEGRAM_USER_DRIVER_TDLIB_PATH": "",
                 "TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR": str(host),
             }), patch.object(driver, "TDLIB_CACHE_ROOT", private), \
-                    patch.dict(driver.TDLIB_PREBUILT, {("fixture", "fixture"): pin}), \
-                    patch.object(driver.platform, "system", return_value="fixture"), \
-                    patch.object(driver.platform, "machine", return_value="fixture"), \
+                    patch.object(driver, "pinned_tdlib_archive", return_value=pin), \
                     patch.object(driver.urllib.request, "urlopen", return_value=archive) as download:
                 lib = driver.find_tdjson({})
-            download.assert_called_once()
+            download.assert_called_once_with(pin[0], timeout=120)
             self.assertEqual(lib, private / digest[:16] / "package" / "libtdjson.so")
             self.assertEqual(lib.read_bytes(), data)
             self.assertFalse(host.exists())

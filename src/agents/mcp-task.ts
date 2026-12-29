@@ -154,7 +154,7 @@ export function createFollowedMcpTask(params: {
           }
           if (task.statusMessage && task.statusMessage !== reported) {
             reported = task.statusMessage;
-            onStatus?.(reported);
+            onStatus?.(reported, task.status);
           }
           switch (task.status) {
             case "completed":

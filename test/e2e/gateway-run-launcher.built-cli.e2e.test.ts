@@ -17,22 +17,35 @@ async function createLauncherFixture() {
   return { home, launcher };
 }
 
-it("returns the Gateway's invalid-port error once through a resident launcher", async () => {
+it.each([
+  { args: ["--port", "typo"], error: /Invalid --port/g, code: 1 },
+  {
+    args: [],
+    config: { gateway: { mode: "local", notARealKey: true } },
+    error: /OpenClaw config is invalid/g,
+    code: 78,
+  },
+])("reports $error once and exits $code", async ({ args, config, error, code }) => {
   const { home, launcher } = await createLauncherFixture();
+  const state = path.join(home, "state");
+  if (config) {
+    await fs.mkdir(state);
+    await fs.writeFile(path.join(state, "openclaw.json"), JSON.stringify(config));
+  }
   const result = await runCliProcessChild({
-    nodeArgs: [launcher, "gateway", "run", "--port", "typo"],
+    nodeArgs: [launcher, "gateway", "run", ...args],
     cwd: home,
     env: {
       PATH: path.dirname(process.execPath),
       HOME: home,
       USERPROFILE: home,
-      OPENCLAW_STATE_DIR: path.join(home, "state"),
+      OPENCLAW_STATE_DIR: state,
       NO_COLOR: "1",
     },
   });
 
-  expect(result.stderr.match(/Invalid --port/g)).toHaveLength(1);
-  expect(result.code, result.stderr).toBe(1);
+  expect(result.stderr.match(error)).toHaveLength(1);
+  expect(result.code, result.stderr).toBe(code);
 });
 
 it("retries a missing password file and becomes ready after it arrives", async () => {

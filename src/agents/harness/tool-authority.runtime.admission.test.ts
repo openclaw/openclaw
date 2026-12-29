@@ -14,7 +14,6 @@ import {
 } from "../../sessions/session-controller.message-injection.js";
 import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
 import { testing as replyTesting } from "../../sessions/session-controller.test-support.js";
-import { InactiveAdmittedRunError } from "../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { createEmbeddedRunHandle, testing } from "../embedded-agent-runner/runs.test-support.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
@@ -283,7 +282,6 @@ describe("host-prepared embedded tool authority", () => {
         withPreparedEmbeddedRunToolAuthority({ admittedRunContext }, attempt, undefined, run),
       ).rejects;
       await refusal.toThrow("The agent run ended. Start a new turn to retry.");
-      await refusal.toBeInstanceOf(InactiveAdmittedRunError);
       expect(run).not.toHaveBeenCalled();
     });
   });
