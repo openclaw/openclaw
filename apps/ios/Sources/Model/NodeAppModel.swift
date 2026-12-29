@@ -8540,8 +8540,9 @@ extension NodeAppModel {
 
     func handleAgentFinishedTap(_ completion: AgentFinishedNotification) {
         guard AgentFinishedNotification.enabled else { return }
-        if self.completionLaunch == .deferred { self.completionLaunch = nil }
-        if !self.hasActivatedScene || self.completionLaunch != nil { self.completionLaunch = .resolving }
+        if self.completionLaunch != .deferred, !self.hasActivatedScene || self.completionLaunch != nil {
+            self.completionLaunch = .resolving
+        }
         self.pendingCompletion = completion
         Task { await self.openPendingCompletion() }
     }

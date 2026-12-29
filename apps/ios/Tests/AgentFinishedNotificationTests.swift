@@ -151,6 +151,10 @@ struct AgentFinishedNotificationTests {
         #expect(model.completionLaunch == .offline)
         model.finishCompletionLaunch(.offline)
         #expect(model.completionLaunch == .deferred)
+        payload["sessionId"] = UUID().uuidString
+        let replacement = try #require(AgentFinishedNotification(userInfo: ["openclaw": payload]))
+        model.handleAgentFinishedTap(replacement)
+        #expect(model.completionLaunch == .deferred)
         model.requestNewChat()
         #expect(model.completionLaunch == nil)
         model.setScenePhase(.background)
