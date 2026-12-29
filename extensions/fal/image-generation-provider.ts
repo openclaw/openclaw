@@ -280,13 +280,13 @@ function parseSize(raw: string | undefined): { width: number; height: number } |
   if (!trimmed) {
     return null;
   }
-  const match = /^(\d{2,5})x(\d{2,5})$/iu.exec(trimmed);
+  const match = /^(\d+)\s*x\s*(\d+)$/iu.exec(trimmed);
   if (!match) {
     return null;
   }
   const width = Number.parseInt(match[1] ?? "", 10);
   const height = Number.parseInt(match[2] ?? "", 10);
-  if (width <= 0 || height <= 0) {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
     return null;
   }
   return { width, height };
@@ -586,18 +586,14 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         }
         let nativeAspectRatio = req.aspectRatio?.trim();
         const allowedAspectRatios = schema.aspectRatios;
-        const sizeForAspectRatio = req.size ? imageSize : undefined;
+        const sizeForAspectRatio = parseSize(req.size);
         if (nativeAspectRatio) {
           if (allowedAspectRatios && !allowedAspectRatios.includes(nativeAspectRatio)) {
             throw new Error(
               `${schema.referenceLimitLabel} supports aspectRatio values: ${allowedAspectRatios.join(", ")}`,
             );
           }
-        } else if (
-          allowedAspectRatios &&
-          sizeForAspectRatio &&
-          typeof sizeForAspectRatio !== "string"
-        ) {
+        } else if (allowedAspectRatios && sizeForAspectRatio) {
           const targetRatio = sizeForAspectRatio.width / sizeForAspectRatio.height;
           nativeAspectRatio = allowedAspectRatios.reduce<string | undefined>((best, candidate) => {
             if (!best) {

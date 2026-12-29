@@ -141,7 +141,8 @@ describe("fal image-generation provider", () => {
     outputFormat: "jpeg" | "png";
     requested?: string;
     size?: string;
-    applied: string;
+    resolution?: "2K";
+    applied?: string;
     mode: "generate" | "style" | "edit";
   }>([
     {
@@ -194,7 +195,21 @@ describe("fal image-generation provider", () => {
       applied: "16:9",
       mode: "edit",
     },
-  ])("applies only supported geometry and output options for $model", async (testCase) => {
+    {
+      model: "fal-ai/nano-banana-2",
+      outputFormat: "png",
+      size: "1024 x 1536",
+      applied: "2:3",
+      mode: "generate",
+    },
+    {
+      model: "fal-ai/nano-banana-2/edit",
+      outputFormat: "png",
+      size: "auto",
+      resolution: "2K",
+      mode: "edit",
+    },
+  ])("applies geometry for $model (size=$size)", async (testCase) => {
     const image = sourceImage("reference");
     const inputImages = testCase.mode === "generate" ? undefined : [image];
     fetchWithSsrFGuardMock
@@ -213,6 +228,7 @@ describe("fal image-generation provider", () => {
         prompt: "preserve the closest native image shape",
         aspectRatio: testCase.requested,
         size: testCase.size,
+        resolution: testCase.resolution,
         outputFormat: testCase.outputFormat,
         ...(inputImages ? { inputImages } : {}),
       },
@@ -236,7 +252,8 @@ describe("fal image-generation provider", () => {
       url: `https://fal.run/${testCase.model}`,
       body: {
         prompt: "preserve the closest native image shape",
-        aspect_ratio: testCase.applied,
+        ...(testCase.applied ? { aspect_ratio: testCase.applied } : {}),
+        ...(testCase.resolution ? { resolution: testCase.resolution } : {}),
         ...(krea
           ? { creativity: "medium" }
           : { num_images: 1, output_format: testCase.outputFormat }),
