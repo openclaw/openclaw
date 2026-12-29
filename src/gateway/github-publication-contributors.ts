@@ -1,5 +1,9 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
-import type { createGitHubPublicationJsonReader } from "./github-publication-json-read.js";
+import {
+  GitHubPublicationReadUnavailableError,
+  type createGitHubPublicationJsonReader,
+} from "./github-publication-json-read.js";
 
 const pageInfo = z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() });
 const contributor = z.object({
@@ -27,23 +31,57 @@ const authorsSelection = `authors(first: 100, after: $authorCursor) {
   pageInfo { hasNextPage endCursor }
 }`;
 
+export type GitHubPullRequestContributorMatch =
+  | { status: "verified"; accountId: number }
+  | { status: "unverified"; accountId: number };
+
 export async function findGitHubPullRequestContributor(params: {
   read: ReturnType<typeof createGitHubPublicationJsonReader>;
   repository: string;
   number: number;
   headCommit: string;
   accountIds: readonly number[];
-}): Promise<number | undefined> {
+  unverifiedAccountIds?: readonly number[];
+  unavailable?: () => Error;
+}): Promise<GitHubPullRequestContributorMatch | undefined> {
   const [owner, name] = params.repository.split("/");
-  const linked = (value: z.infer<typeof contributor> | null) => {
+  const unverifiedIds = params.unverifiedAccountIds ?? [];
+  const unavailableError = () => {
+    const cause =
+      params.unavailable?.() ?? new Error("GitHub pull request contributors are unavailable.");
+    return new GitHubPublicationReadUnavailableError(cause.message, {
+      cause,
+      malformed: false,
+    });
+  };
+  const readGraphql = async (query: string, variables: Record<string, unknown>) => {
+    const response = await params.read("graphql", { query, variables, requireResponse: true });
+    if (response === undefined) {
+      return undefined;
+    }
+    if (isRecord(response) && "errors" in response && response.errors !== undefined) {
+      throw unavailableError();
+    }
+    return response;
+  };
+  let matchedUnverifiedId: number | undefined;
+  const matchContributor = (value: z.infer<typeof contributor> | null) => {
     const id = value?.user?.databaseId;
-    return typeof id === "number" && params.accountIds.includes(id) ? id : undefined;
+    if (typeof id !== "number") {
+      return undefined;
+    }
+    if (params.accountIds.includes(id)) {
+      return { status: "verified", accountId: id } as const;
+    }
+    if (unverifiedIds.includes(id)) {
+      matchedUnverifiedId ??= id;
+    }
+    return undefined;
   };
   let after: string | null = null;
   do {
-    const parsed = pullRequestResponse.safeParse(
-      await params.read("graphql", {
-        query: `query($owner: String!, $name: String!, $number: Int!, $after: String, $authorCursor: String) {
+    const response = await readGraphql(
+      `query($owner: String!, $name: String!, $number: Int!, $after: String, $authorCursor: String) {
         repository(owner: $owner, name: $name) {
           pullRequest(number: $number) {
             headRefOid
@@ -54,28 +92,39 @@ export async function findGitHubPullRequestContributor(params: {
           }
         }
       }`,
-        variables: { owner, name, number: params.number, after, authorCursor: null },
-      }),
+      { owner, name, number: params.number, after, authorCursor: null },
     );
-    if (!parsed.success) {
+    if (response === undefined) {
       return undefined;
+    }
+    if (
+      isRecord(response) &&
+      isRecord(response.data) &&
+      (response.data.repository === null ||
+        (isRecord(response.data.repository) && response.data.repository.pullRequest === null))
+    ) {
+      return undefined;
+    }
+    const parsed = pullRequestResponse.safeParse(response);
+    if (!parsed.success) {
+      throw unavailableError();
     }
     const pr = parsed.data.data.repository.pullRequest;
     if (pr.headRefOid !== params.headCommit) {
       return undefined;
     }
     for (const { commit } of pr.commits.nodes) {
-      const committer = linked(commit.committer);
-      if (committer !== undefined) {
+      const committer = matchContributor(commit.committer);
+      if (committer) {
         return committer;
       }
       let page = commit.authors;
       let authorCursor: string | null = null;
       for (;;) {
         for (const author of page.nodes) {
-          const id = linked(author);
-          if (id !== undefined) {
-            return id;
+          const match = matchContributor(author);
+          if (match) {
+            return match;
           }
         }
         const next = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
@@ -83,25 +132,36 @@ export async function findGitHubPullRequestContributor(params: {
           break;
         }
         authorCursor = next;
-        const more = authorsResponse.safeParse(
-          await params.read("graphql", {
-            query: `query($id: ID!, $authorCursor: String) {
+        const moreResponse = await readGraphql(
+          `query($id: ID!, $authorCursor: String) {
             node(id: $id) { ... on Commit { ${authorsSelection} } }
           }`,
-            variables: { id: commit.id, authorCursor },
-          }),
+          { id: commit.id, authorCursor },
         );
-        if (!more.success) {
+        if (moreResponse === undefined) {
           return undefined;
+        }
+        if (
+          isRecord(moreResponse) &&
+          isRecord(moreResponse.data) &&
+          moreResponse.data.node === null
+        ) {
+          return undefined;
+        }
+        const more = authorsResponse.safeParse(moreResponse);
+        if (!more.success) {
+          throw unavailableError();
         }
         page = more.data.data.node.authors;
       }
     }
     const next = pr.commits.pageInfo.hasNextPage ? pr.commits.pageInfo.endCursor : null;
     if (!next || next === after) {
-      return undefined;
+      break;
     }
     after = next;
   } while (after);
-  return undefined;
+  return matchedUnverifiedId !== undefined
+    ? { status: "unverified", accountId: matchedUnverifiedId }
+    : undefined;
 }

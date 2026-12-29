@@ -5,7 +5,13 @@ import {
   runPublicationCommand,
 } from "./github-publication-git-transport.js";
 
-export class GitHubPublicationReadUnavailableError extends Error {}
+export class GitHubPublicationReadUnavailableError extends Error {
+  readonly malformed: boolean;
+  constructor(message?: string, options?: ErrorOptions & { malformed?: boolean }) {
+    super(message, options);
+    this.malformed = options?.malformed === true;
+  }
+}
 
 export function createGitHubPublicationJsonReader(params: {
   host: string;
@@ -16,9 +22,9 @@ export function createGitHubPublicationJsonReader(params: {
 }) {
   const { host, env, assertCurrent, unavailable, requireSuccess } = params;
   const prepareEnv = createGitHubPublicationReadEnvironment(env);
-  const readFailure = () => {
+  const readFailure = (malformed = false) => {
     const cause = unavailable();
-    return new GitHubPublicationReadUnavailableError(cause.message, { cause });
+    return new GitHubPublicationReadUnavailableError(cause.message, { cause, malformed });
   };
   return async (
     endpoint: string,
@@ -52,14 +58,14 @@ export function createGitHubPublicationJsonReader(params: {
         requireSuccess ||
         (query?.requireResponse && !isGitHubPublicationRejection(response.stderr.toString("utf8")))
       ) {
-        throw readFailure();
+        throw readFailure(false);
       }
       return undefined;
     }
     try {
       return JSON.parse(response.stdout.toString("utf8"));
     } catch {
-      throw readFailure();
+      throw readFailure(true);
     }
   };
 }

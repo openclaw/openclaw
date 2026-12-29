@@ -28,9 +28,15 @@ import {
   prepareCurrentGitHubPublicationIdentity,
   prepareGitHubPublicationSession,
 } from "./github-publication-availability.js";
-import { findGitHubPullRequestContributor } from "./github-publication-contributors.js";
+import {
+  findGitHubPullRequestContributor,
+  type GitHubPullRequestContributorMatch,
+} from "./github-publication-contributors.js";
 import { captureOwnGitHubPullRequestReader } from "./github-publication-inspect-reader.js";
-import { createGitHubPublicationJsonReader } from "./github-publication-json-read.js";
+import {
+  createGitHubPublicationJsonReader,
+  GitHubPublicationReadUnavailableError,
+} from "./github-publication-json-read.js";
 import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-preflight.js";
 import {
   requestGitHubBranchRebase,
@@ -59,6 +65,10 @@ const unavailable = () =>
   );
 const commitPattern = /^[a-f0-9]{40}$/u;
 const loginPattern = new RegExp(GITHUB_PULL_REQUEST_LOGIN_PATTERN, "u");
+const isRetryableReadUnavailable = (
+  error: unknown,
+): error is GitHubPublicationReadUnavailableError =>
+  error instanceof GitHubPublicationReadUnavailableError && !error.malformed;
 
 function isGitHubLogin(value: string): boolean {
   return loginPattern.test(value);
@@ -448,8 +458,9 @@ export async function readOwnGitHubPullRequest(params: {
     unavailable,
     requireSuccess: false,
   });
+  const readRequired = (endpoint: string) => read(endpoint, { requireResponse: true });
   const hasAccess = async (repository: string, accountId: number, login: string, write = false) => {
-    const permission = await read(
+    const permission = await readRequired(
       `repos/${repository}/collaborators/${encodeURIComponent(login)}/permission`,
     );
     return (
@@ -463,7 +474,7 @@ export async function readOwnGitHubPullRequest(params: {
     );
   };
   const hasAccountAccess = async (repository: string, accountId: number, write = false) => {
-    const user = await read(`user/${accountId}`);
+    const user = await readRequired(`user/${accountId}`);
     return (
       isRecord(user) &&
       user.id === accountId &&
@@ -472,18 +483,26 @@ export async function readOwnGitHubPullRequest(params: {
       (await hasAccess(repository, accountId, user.login, write))
     );
   };
-  const readRequired = (endpoint: string) => read(endpoint, { requireResponse: true });
   const baseRepository = repositoryFacts(await readRequired(`repos/${target.repository}`));
   let linkedIds = admittedIds;
+  const unverifiedBaseErrors = new Map<number, GitHubPublicationReadUnavailableError>();
   if (baseRepository.private && !operatorWrite) {
     linkedIds = [];
     for (const accountId of admittedIds) {
-      if (await hasAccountAccess(baseRepository.name, accountId)) {
-        linkedIds.push(accountId);
+      try {
+        if (await hasAccountAccess(baseRepository.name, accountId)) {
+          linkedIds.push(accountId);
+        }
+      } catch (error) {
+        if (!isRetryableReadUnavailable(error)) {
+          throw error;
+        }
+        unverifiedBaseErrors.set(accountId, error);
       }
     }
     if (!linkedIds.length) {
-      throw unavailable();
+      const [firstError] = unverifiedBaseErrors.values();
+      throw firstError ?? unavailable();
     }
   }
   const pr = await readRequired(`repos/${baseRepository.name}/pulls/${target.number}`);
@@ -531,22 +550,57 @@ export async function readOwnGitHubPullRequest(params: {
   const owner =
     isRecord(pr.head.repo) && isRecord(pr.head.repo.owner) ? pr.head.repo.owner : undefined;
   const maintainerCanModify = pr.maintainer_can_modify === true;
-  const canWriteBranch = async () => {
+  const checkWriteBranch = async (): Promise<
+    { allowed: true } | { allowed: false; unavailableError?: GitHubPublicationReadUnavailableError }
+  > => {
+    if (!head) {
+      return { allowed: false };
+    }
+    let unavailableError: GitHubPublicationReadUnavailableError | undefined;
+    const checkAccess = async (repository: string, accountId: number, write = false) => {
+      try {
+        return await hasAccountAccess(repository, accountId, write);
+      } catch (error) {
+        if (isRetryableReadUnavailable(error)) {
+          unavailableError ??= error;
+          return false;
+        }
+        throw error;
+      }
+    };
     for (const accountId of linkedIds) {
       if (
-        head &&
-        ((owner?.type === "User" && owner.id === accountId) ||
+        (owner?.type === "User" && owner.id === accountId) ||
+        (await checkAccess(head.repository, accountId, true)) ||
+        (maintainerCanModify &&
+          owner?.type === "User" &&
+          head.repositoryId !== base.repositoryId &&
+          (!headRepository?.private || (await checkAccess(head.repository, accountId))) &&
+          (await checkAccess(base.repository, accountId, true)))
+      ) {
+        return { allowed: true };
+      }
+    }
+    for (const [accountId, baseError] of unverifiedBaseErrors) {
+      try {
+        if (
+          (owner?.type === "User" && owner.id === accountId) ||
+          head.repositoryId === base.repositoryId ||
           (await hasAccountAccess(head.repository, accountId, true)) ||
           (maintainerCanModify &&
             owner?.type === "User" &&
-            head.repositoryId !== base.repositoryId &&
-            (!headRepository?.private || (await hasAccountAccess(head.repository, accountId))) &&
-            (await hasAccountAccess(base.repository, accountId, true))))
-      ) {
-        return true;
+            (!headRepository?.private || (await hasAccountAccess(head.repository, accountId))))
+        ) {
+          unavailableError ??= baseError;
+        }
+      } catch (error) {
+        if (!isRetryableReadUnavailable(error)) {
+          throw error;
+        }
+        unavailableError ??= error;
       }
     }
-    return false;
+    return { allowed: false, ...(unavailableError ? { unavailableError } : {}) };
   };
   let readsPrivateHead: ((repository: string) => Promise<boolean>) | undefined = operatorWrite
     ? undefined
@@ -564,33 +618,68 @@ export async function readOwnGitHubPullRequest(params: {
       )));
   if (needsContribution || (!operatorWrite && !ownPublication && !linkedIds.includes(author.id))) {
     if (params.requireAuthorship) {
-      throw new Error(
-        "This PR is not authored by a GitHub account linked to you or your original shared publication.",
+      throw (
+        unverifiedBaseErrors.get(author.id) ??
+        new Error(
+          "This PR is not authored by a GitHub account linked to you or your original shared publication.",
+        )
       );
     }
-    const contributorAccountId =
+    let contributor: GitHubPullRequestContributorMatch | undefined;
+    let contributorUnavailable: GitHubPublicationReadUnavailableError | undefined;
+    if (
       author.id === identity.account.accountId &&
-      linkedIds.length > 0 &&
+      (linkedIds.length > 0 || unverifiedBaseErrors.size > 0) &&
       typeof pr.head.sha === "string" &&
       commitPattern.test(pr.head.sha)
-        ? await findGitHubPullRequestContributor({
-            read,
-            repository: baseRepository.name,
-            number: target.number,
-            headCommit: pr.head.sha,
-            accountIds: linkedIds,
-          })
-        : undefined;
-    if (contributorAccountId !== undefined) {
+    ) {
+      try {
+        contributor = await findGitHubPullRequestContributor({
+          read,
+          repository: baseRepository.name,
+          number: target.number,
+          headCommit: pr.head.sha,
+          accountIds: linkedIds,
+          unverifiedAccountIds: [...unverifiedBaseErrors.keys()],
+          unavailable,
+        });
+      } catch (error) {
+        if (!isRetryableReadUnavailable(error)) {
+          throw error;
+        }
+        contributorUnavailable = error;
+      }
+    }
+    if (contributor?.status === "verified") {
+      const contributorAccountId = contributor.accountId;
       readsPrivateHead = (repository) => hasAccountAccess(repository, contributorAccountId);
     } else if (needsContribution) {
+      if (contributor?.status === "unverified") {
+        throw unverifiedBaseErrors.get(contributor.accountId)!;
+      }
+      if (contributorUnavailable) {
+        throw contributorUnavailable;
+      }
       throw new Error("This publisher's PR has no verified publication by your profile.");
-    } else if (await canWriteBranch()) {
-      readsPrivateHead = undefined;
     } else {
-      throw new Error(
-        "This PR is not authored by a GitHub account linked to you, no linked account was verified as a contributor to this publisher's PR, and no linked account has write access to its branch. Continue in the original publication conversation or ask a full-write maintainer to assist.",
-      );
+      const branchWrite = await checkWriteBranch();
+      if (branchWrite.allowed) {
+        readsPrivateHead = undefined;
+      } else {
+        const retryableError =
+          unverifiedBaseErrors.get(author.id) ??
+          (contributor?.status === "unverified"
+            ? unverifiedBaseErrors.get(contributor.accountId)
+            : undefined) ??
+          contributorUnavailable ??
+          branchWrite.unavailableError;
+        if (retryableError) {
+          throw retryableError;
+        }
+        throw new Error(
+          "This PR is not authored by a GitHub account linked to you, no linked account was verified as a contributor to this publisher's PR, and no linked account has write access to its branch. Continue in the original publication conversation or ask a full-write maintainer to assist.",
+        );
+      }
     }
   }
   if (

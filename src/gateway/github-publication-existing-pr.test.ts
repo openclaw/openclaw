@@ -9,6 +9,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import type { SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
 import { syncCanonicalGitHubIdentity } from "../state/user-profile-writes.js";
+import { GitHubPublicationReadUnavailableError } from "./github-publication-json-read.js";
 import {
   createPublicationRepositories,
   createRequesterPublicationFixture,
@@ -21,6 +22,7 @@ import {
   commandResult,
   githubPublicationTestMocks,
   installGitHubPublicationTestHarness,
+  overrideCommands,
 } from "./github-publication.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
@@ -467,6 +469,58 @@ describe("shared publication to a prepared original PR", () => {
     f.expectPublished(result, f.pr.head.sha);
     expect(await f.restart().requestForSessionV2(input)).toEqual(result);
     f.expectWrites(1);
+  });
+
+  it("treats rate-limited contribution lookup as retryable and confirmed non-credit as terminal", async () => {
+    const f = await fixture();
+    f.pr.user = { id: 42, login: "roboclaw-bot" };
+    await f.unbind();
+    await useRealSessionReads();
+    await syncCanonicalGitHubIdentity({
+      identity: { accountId: 202, login: "maintainer" },
+      authenticationAlias: { kind: "email", email: "publication-maintainer@example.test" },
+    });
+    const input = {
+      ...f.request("named-contribution-retry", f.maintainer),
+      pullRequestUrl: f.pr.html_url,
+    };
+    const before = await readPublicationWorktreeState(f.local);
+    let rateLimited = true;
+    overrideCommands((argv) => {
+      if (!argv.includes("graphql")) {
+        return undefined;
+      }
+      return rateLimited
+        ? {
+            ...commandResult("", 1),
+            stderr: Buffer.from("gh: API rate limit exceeded (HTTP 429)\n"),
+          }
+        : publicationContributors(f.pr.head.sha, f.contributors);
+    });
+
+    const limitedError = await f.coordinator
+      .requestForSessionV2(input)
+      .catch((error: unknown) => error);
+    expect(limitedError).toBeInstanceOf(GitHubPublicationReadUnavailableError);
+    expect((limitedError as Error).message).toContain(
+      "The PR could not be verified as yours with current repository access",
+    );
+    f.expectWrites(0);
+    expect(f.binding()).toBeUndefined();
+    expect(await readPublicationWorktreeState(f.local)).toEqual(before);
+
+    rateLimited = false;
+    f.contributors.length = 0;
+    f.contributors.push(999);
+    const terminalError = await f.coordinator
+      .requestForSessionV2(input)
+      .catch((error: unknown) => error);
+    expect(terminalError).toBeInstanceOf(Error);
+    expect(terminalError).not.toBeInstanceOf(GitHubPublicationReadUnavailableError);
+    expect((terminalError as Error).message).toContain("no verified publication by your profile");
+    f.expectWrites(0);
+    expect(f.binding()).toBeUndefined();
+    expect(await readPublicationWorktreeState(f.local)).toEqual(before);
   });
 
   it("lets a linked coauthor continue a publisher-authored PR from another session", async () => {

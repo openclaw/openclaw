@@ -23,6 +23,7 @@ import {
   readGitHubPublicationBaseSha,
   runPublicationCommand,
 } from "./github-publication-git-transport.js";
+import { GitHubPublicationReadUnavailableError } from "./github-publication-json-read.js";
 import { gitHubPublicationUpdateTargetMatches } from "./github-publication-receipt.js";
 import {
   hasGitHubPublicationWorkflowChanges,
@@ -263,7 +264,14 @@ export async function publishGitHubWorktree(params: {
       }
       throw new GitHubPublicationUnconfirmedError("GitHub pull request lookup is unavailable.");
     }
-    await params.assertPullRequestReuse?.(url);
+    try {
+      await params.assertPullRequestReuse?.(url);
+    } catch (error) {
+      if (expectedHead && error instanceof GitHubPublicationReadUnavailableError) {
+        throw new GitHubPublicationUnconfirmedError(error.message);
+      }
+      throw error;
+    }
     return url;
   };
   let existing = target.pullRequestUrl;
