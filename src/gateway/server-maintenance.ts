@@ -1,5 +1,6 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isActiveEmbeddedRunId } from "../agents/embedded-agent-runner/runs.js";
+import { notifyPreparedModelRuntimeHostThaw } from "../agents/prepared-model-runtime.lifecycle.js";
 import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { pruneRegisteredAgentToolUsage } from "../config/sessions/tool-usage.js";
@@ -211,6 +212,7 @@ export function startGatewayMaintenanceTimers(params: {
   let lastTickAtMs = scheduler.now();
   let lastCpuUsage = process.cpuUsage();
   let pendingFrozenMs: number | undefined;
+  let pendingRuntimeThawNotification = false;
   let pendingChannelRestart: PendingHostThawRestart | undefined;
   const isThawAdmissionClosed = () => scheduler.signal.aborted || isGatewayWorkAdmissionClosed();
   const runThawStep = async (label: string, step: () => void | Promise<unknown>) => {
@@ -271,6 +273,10 @@ export function startGatewayMaintenanceTimers(params: {
     if (deferForAdmission()) {
       return;
     }
+    if (pendingRuntimeThawNotification) {
+      pendingRuntimeThawNotification = false;
+      notifyPreparedModelRuntimeHostThaw();
+    }
     await runThawStep("event-loop reset", params.resetEventLoopHealth);
     if (deferForAdmission()) {
       return;
@@ -304,6 +310,7 @@ export function startGatewayMaintenanceTimers(params: {
         pendingFrozenMs = Math.max(pendingFrozenMs ?? 0, gapMs - TICK_INTERVAL_MS);
         // Capture before admission checks or any awaited recovery step: another
         // owner may replace these accounts while this thaw waits for idle work.
+        pendingRuntimeThawNotification = true;
         const targets = captureThawRestartTargets(
           params.channelManager,
           pendingChannelRestart?.targets,
