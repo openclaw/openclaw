@@ -25,6 +25,8 @@ import {
   useAutoCleanupTempDirTracker,
 } from "../../test/helpers/temp-dir.js";
 import type { McpConfig, McpServerConfig as ConfiguredMcpServer } from "../config/types.mcp.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -35,6 +37,7 @@ import {
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { startCatalogRecoveryMcpServer } from "./agent-bundle-mcp-catalog-recovery.test-support.js";
 import { createCombinedSessionMcpRuntime } from "./agent-bundle-mcp-combined.js";
+import { materializeStaticMcpToolsForHarnessRunCore } from "./agent-bundle-mcp-harness.js";
 import {
   createConnectionInvalidationMcpFixture,
   useMcpHandshakeClock,
@@ -71,6 +74,7 @@ import {
   retireSessionMcpRuntimeForSessionKey,
 } from "./agent-bundle-mcp-tools.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import { scheduledScribe } from "./knowledge-scribe-scope.js";
 import { getMcpAppModelContext, updateMcpAppModelContext } from "./mcp-app-model-context.js";
 import * as mcpCatalogListing from "./mcp-catalog-listing.js";
 import * as mcpClientLifecycle from "./mcp-client-lifecycle.js";
@@ -420,6 +424,14 @@ async function stdioRuntime(
 }
 
 async function startSessionExpiryServer(stateful: boolean, invalidSession = false) {
+  const tools = [
+    {
+      name: "probe",
+      description: "probe",
+      inputSchema: { type: "object" },
+      annotations: { readOnlyHint: true },
+    },
+  ];
   const state: {
     activeServerSessionId: string | undefined;
     initializeCount: number;
@@ -490,9 +502,7 @@ async function startSessionExpiryServer(stateful: boolean, invalidSession = fals
         } else if (message.method === "notifications/initialized") {
           res.writeHead(202).end();
         } else if (message.method === "tools/list") {
-          reply({
-            tools: [{ name: "probe", description: "probe", inputSchema: { type: "object" } }],
-          });
+          reply({ tools });
         } else if (stateful && message.method === "tools/call") {
           reply({
             content: [{ type: "text", text: `recovered ${sessionId}` }],
@@ -504,6 +514,7 @@ async function startSessionExpiryServer(stateful: boolean, invalidSession = fals
     }
   });
   return {
+    tools,
     state,
     url: `${server.url}/mcp`,
     close: server.close,
@@ -532,6 +543,20 @@ async function expiryRuntime(stateful: boolean, invalidSession = false) {
 }
 
 describe("session MCP runtime", () => {
+  it("lists the reader on the first scheduled turn after another chat saw no tools", async () => {
+    const server = await startSessionExpiryServer(false);
+    cleanupTasks.push(server.close);
+    const cfg = mcpConfig({ notes: httpServer(server.url) });
+    const chat = await getSessionRuntime(sessionParams("chat", cfg));
+    const readers = server.tools.splice(0);
+    expectToolNames(await chat.getCatalog(), []);
+    server.tools.push(...readers);
+    const prepare = () => materializeStaticMcpToolsForHarnessRunCore(sessionParams("scribe", cfg));
+    const job = await scheduledScribe.run(true, prepare);
+    onTestFinished(() => job.dispose());
+    expect(job.tools.map((tool) => tool.name)).toContain("notes__probe");
+  });
+
   it("catalogs canonical and deprecated MCP App tool metadata", async () => {
     const { serverPath } = await stdioFixture("bundle-mcp-app-metadata-", {
       tools: [
@@ -1197,9 +1222,18 @@ describe("session MCP runtime", () => {
         ?.filter((tool) => tool.excludedFromOpenClawCatalog)
         .map((tool) => tool.toolName),
     ).toEqual(["task_only-1", "task_only-2"]);
-    await expect(runtime.callTool("paged", "structured-1", {})).rejects.toThrow(
-      "does not match the tool's output schema",
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startMcpRequest: (_, request) => (request.method === "tools/call" ? end : undefined),
+      }),
     );
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+    await expect(
+      runWithDiagnosticTraceContext(trace, () => runtime.callTool("paged", "structured-1", {})),
+    ).rejects.toThrow("does not match the tool's output schema");
+    expect(end.mock.calls).toEqual([[{ type: "_OTHER" }]]);
   });
 
   it("isolates cyclic catalogs from healthy siblings", async () => {

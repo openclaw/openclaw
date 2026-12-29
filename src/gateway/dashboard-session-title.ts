@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isValidBase64 } from "@openclaw/media-core/base64";
+import { addTimerTimeoutGraceMs } from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
@@ -21,8 +23,11 @@ import {
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
+import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { withTimeout } from "../infra/fs-safe.js";
+import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import {
   SESSION_TITLE_OPENING_MAX_CHARS,
@@ -31,9 +36,20 @@ import {
 } from "../sessions/session-title-source.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
+import {
+  monotonicDeadlineAfter,
+  monotonicNow,
+  remainingMonotonicMs,
+} from "../shared/monotonic-time.js";
 import { isThinTitleOpening } from "../shared/session-title-opening.js";
 import type { SkillCommandSpec } from "../skills/types.js";
+import {
+  ABSOLUTE_DEADLINE_EXPIRED,
+  awaitWithinDeadline,
+  scheduleAbsoluteDeadline,
+} from "../utils/absolute-deadline.js";
 import type { ChatAttachment } from "./chat-attachments.js";
+import { sessionLog } from "./session-log.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import {
   hasExplicitSessionName,
@@ -60,6 +76,38 @@ const DASHBOARD_SESSION_TITLE_MAX_CHARS = 60;
 const WORKTREE_SESSION_TITLE_WAIT_MS = 30_000;
 const DASHBOARD_SESSION_TITLE_PROMPT =
   "Generate a concise session title (3-6 words, max 60 characters) from the supplied source message. Use the language the message is written in, not the language of quoted literals, in sentence case: capitalize only the first word and words that language always capitalizes. No emoji. Return only the title.";
+
+export function sessionTitleModelDeadline(cfg: OpenClawConfig): number | undefined {
+  const configured = resolveTimeoutMs("session-title", 0, cfg);
+  return configured ? monotonicDeadlineAfter(configured) : undefined;
+}
+
+class SessionTitleBudget {
+  readonly deadline: number | undefined;
+
+  constructor(deadline: number | undefined) {
+    this.deadline = deadline;
+  }
+
+  get remainingMs() {
+    return this.deadline === undefined
+      ? undefined
+      : Math.max(0, Math.ceil(remainingMonotonicMs(this.deadline)));
+  }
+
+  get expired() {
+    return this.remainingMs === 0;
+  }
+
+  wait<T>(start: () => Promise<T>) {
+    return awaitWithinDeadline(start, this.deadline, monotonicNow);
+  }
+}
+
+export function sessionTitleWaitMs(cfg: OpenClawConfig, defaultWaitMs: number): number {
+  const configured = resolveTimeoutMs("session-title", 0, cfg);
+  return configured ? (addTimerTimeoutGraceMs(configured) ?? configured) : defaultWaitMs;
+}
 
 function decodeTextAttachmentPrefix(attachment: ChatAttachment, maxChars: number): string | null {
   const mimeType = attachment.mimeType?.trim().toLowerCase();
@@ -111,6 +159,7 @@ type SessionTitleParams = {
   cfg: OpenClawConfig;
   agentId: string;
   entry?: SessionEntry;
+  expectedOccurrence?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
   sessionId: string;
   sessionKey: string;
   storePath: string;
@@ -119,6 +168,7 @@ type SessionTitleParams = {
   commitGuard?: SessionSourceAssertion;
   withSource?: WorktreeSourceStage;
   retryFailedJoin?: boolean;
+  deadline?: number;
   openingReply?: Promise<string | void>;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   retryAfter?: Promise<unknown>;
@@ -235,24 +285,43 @@ function normalizeDashboardSessionTitle(raw: string): string | null {
   return /[^\s"'`„“”«»‘’]/u.test(normalized) ? normalized : null;
 }
 
+class SkillPreparationExpired extends Error {}
+
 async function prepareTitleSkillCommands(params: {
   cfg: OpenClawConfig;
   agentId: string;
   entry?: SessionEntry;
   sessionKey?: string;
+  budget: SessionTitleBudget;
+  abortSignal?: AbortSignal;
   assertCurrent?: () => void;
-}): Promise<SkillCommandSpec[]> {
+}): Promise<SkillCommandSpec[] | typeof ABSOLUTE_DEADLINE_EXPIRED> {
   const { prepareSkillCommandsForWorkspace } = await import("../skills/discovery/chat-commands.js");
-  return await prepareSkillCommandsForWorkspace(
-    {
-      cfg: params.cfg,
-      agentId: params.agentId,
-      workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.agentId),
-      sessionEntry: params.entry,
-      sessionKey: params.sessionKey,
-    },
-    params.assertCurrent,
-  );
+  const assertCurrent = () => {
+    params.assertCurrent?.();
+    params.abortSignal?.throwIfAborted();
+    if (params.budget.expired) {
+      throw new SkillPreparationExpired();
+    }
+  };
+  try {
+    assertCurrent();
+    return await prepareSkillCommandsForWorkspace(
+      {
+        cfg: params.cfg,
+        agentId: params.agentId,
+        workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.agentId),
+        sessionEntry: params.entry,
+        sessionKey: params.sessionKey,
+      },
+      assertCurrent,
+    );
+  } catch (error) {
+    if (error instanceof SkillPreparationExpired) {
+      return ABSOLUTE_DEADLINE_EXPIRED;
+    }
+    throw error;
+  }
 }
 
 function runsChatsOnly(
@@ -286,12 +355,15 @@ async function generateDashboardSessionTitle(params: {
   sourceText: string;
   streamParamsMode?: "preferred";
   utilityOnly?: boolean;
+  budget: SessionTitleBudget;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   retryAfter?: Promise<unknown>;
+  onBeforeRetry?: () => Promise<void>;
   onFallback?: () => void;
 }): Promise<string | null> {
+  const { budget } = params;
   const sourceText = params.sourceText;
   const sessionPrimary = resolveSessionUtilityPrimary(params.cfg, params.agentId, params.entry);
   if (!sessionPrimary) {
@@ -328,7 +400,13 @@ async function generateDashboardSessionTitle(params: {
         await import("../auto-reply/reply/conversation-label-generator.js");
       params.assertCurrent?.();
       params.abortSignal?.throwIfAborted();
+      const timeoutMs = budget.remainingMs ?? resolveTimeoutMs("session-title", 15_000, params.cfg);
+      if (timeoutMs <= 0) {
+        return null;
+      }
       return await generateConversationLabelWithFallback({
+        deadline: budget.deadline,
+        timeoutMs,
         userMessage: sourceText,
         prompt: DASHBOARD_SESSION_TITLE_PROMPT,
         cfg: params.cfg,
@@ -354,12 +432,26 @@ async function generateDashboardSessionTitle(params: {
     }
     return null;
   };
-  let title = await generateLabel();
-  if (!title && retryAfter) {
-    await retryAfter;
+  const attempt = async () => {
+    const result = await budget.wait(() => trackAsyncWork(generateLabel));
     params.assertCurrent?.();
     params.abortSignal?.throwIfAborted();
-    title = await generateLabel();
+    return result === ABSOLUTE_DEADLINE_EXPIRED ? null : result;
+  };
+  let title = await attempt();
+  if (!title && retryAfter && !budget.expired) {
+    const ready = retryAfter;
+    await params.onBeforeRetry?.();
+    const result = await budget.wait(() =>
+      racePromiseWithAbortSignal(ready, params.abortSignal, (signal) => signal.reason).then(
+        () => true,
+      ),
+    );
+    params.assertCurrent?.();
+    params.abortSignal?.throwIfAborted();
+    if (result !== ABSOLUTE_DEADLINE_EXPIRED) {
+      title = await attempt();
+    }
   }
   if (title) {
     return title;
@@ -373,24 +465,32 @@ export async function prepareDashboardSessionTitle(params: {
   agentId: string;
   entry?: DashboardSessionTitleModelEntry;
   userMessage: string;
+  deadline?: number;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<string | null> {
+  const budget = new SessionTitleBudget(params.deadline ?? sessionTitleModelDeadline(params.cfg));
   try {
-    const sourceText =
-      resolveSessionTitleSource(params.userMessage) ??
-      resolveSessionTitleSource(
-        params.userMessage,
-        await prepareTitleSkillCommands({
+    let sourceText = resolveSessionTitleSource(params.userMessage);
+    if (!sourceText) {
+      const commands = await budget.wait(() =>
+        prepareTitleSkillCommands({
           cfg: params.cfg,
           agentId: params.agentId,
+          budget,
+          abortSignal: params.abortSignal,
           assertCurrent: params.assertCurrent,
         }),
       );
+      if (commands !== ABSOLUTE_DEADLINE_EXPIRED) {
+        sourceText = resolveSessionTitleSource(params.userMessage, commands);
+      }
+    }
     return sourceText
       ? await generateDashboardSessionTitle({
           ...params,
+          budget,
           sourceText,
           utilityOnly: true,
           streamParamsMode: "preferred",
@@ -407,11 +507,13 @@ export async function generateAutomationName(params: {
   cfg: OpenClawConfig;
   agentId: string;
   message: string;
+  deadline: number;
   abortSignal?: AbortSignal;
   operatorAuthority: AdmittedRunOperatorAuthority;
 }): Promise<string | null> {
   const sourceText = resolveSessionTitleSource(params.message);
-  return sourceText ? await generateDashboardSessionTitle({ ...params, sourceText }) : null;
+  const budget = new SessionTitleBudget(params.deadline);
+  return sourceText ? await generateDashboardSessionTitle({ ...params, budget, sourceText }) : null;
 }
 
 export async function generateWorktreeSessionTitle(
@@ -433,7 +535,11 @@ export async function generateWorktreeSessionTitle(
       ? Promise.resolve(false)
       : maybeGenerateSessionTitle(titleParams);
   try {
-    await withTimeout(request, WORKTREE_SESSION_TITLE_WAIT_MS, "worktree title generation");
+    await withTimeout(
+      request,
+      sessionTitleWaitMs(params.cfg, WORKTREE_SESSION_TITLE_WAIT_MS),
+      "worktree title generation",
+    );
   } catch (error) {
     params.onError(error);
   }
@@ -456,16 +562,41 @@ export async function generateWorktreeSessionTitle(
     : readCurrent();
 }
 
+function observeOpeningReply(reply: SessionTitleParams["openingReply"]) {
+  if (!reply) {
+    return undefined;
+  }
+  let visibleAt: number | undefined;
+  void reply.then(
+    (text) => {
+      if (text && text.trim()) {
+        visibleAt = monotonicNow();
+      }
+    },
+    () => {},
+  );
+  return (deadline?: number) =>
+    visibleAt !== undefined && (deadline === undefined || visibleAt < deadline);
+}
+
 export async function maybeGenerateDashboardSessionTitle(
   params: SessionTitleParams,
 ): Promise<boolean> {
+  const replyObserved = observeOpeningReply(params.openingReply);
   if (!isDashboardSessionTitleCandidate(params)) {
     return false;
   }
-  return await maybeGenerateSessionTitle({ ...params, retryFailedJoin: true });
+  return await requestSessionTitle({ ...params, retryFailedJoin: true }, replyObserved);
 }
 
 export async function maybeGenerateSessionTitle(params: SessionTitleParams): Promise<boolean> {
+  return await requestSessionTitle(params, observeOpeningReply(params.openingReply));
+}
+
+async function requestSessionTitle(
+  params: SessionTitleParams,
+  replyObserved: ReturnType<typeof observeOpeningReply>,
+): Promise<boolean> {
   const sessionKey = resolveStoredSessionKeyForAgentStore(params);
   const scope = { agentId: params.agentId, sessionKey, storePath: params.storePath };
   const assertCurrent = () => params.commitGuard?.();
@@ -487,78 +618,266 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     sessionId: params.sessionId,
   };
   const existing = sessionTitleRequests.get(requestTarget);
+  const budget = new SessionTitleBudget(
+    params.deadline ??
+      (!existing || params.retryFailedJoin ? sessionTitleModelDeadline(params.cfg) : undefined),
+  );
+  const { deadline } = budget;
   if (existing) {
-    const persisted = await (params.retryFailedJoin ? existing.catch(() => false) : existing);
+    const persisted = await budget.wait(() =>
+      params.retryFailedJoin ? existing.catch(() => false) : existing,
+    );
     assertMemoryCurrent();
-    return !persisted && params.retryFailedJoin
-      ? await maybeGenerateSessionTitle({ ...params, retryFailedJoin: false })
+    return persisted === false && params.retryFailedJoin && !budget.expired
+      ? await requestSessionTitle({ ...params, deadline, retryFailedJoin: false }, replyObserved)
       : false;
   }
 
-  const finish = async (
+  const sessionKind = autoTitleSessionKind(sessionKey);
+  const dashboard = sessionKind === "dashboard";
+  const native = sessionKind === "native";
+  const sourceAcquisition = () => {
+    const maxWaitMs = budget.remainingMs;
+    return maxWaitMs === undefined ? undefined : { maxWaitMs };
+  };
+  const persistTitle = async (
     entry: SessionEntry,
-    generation: Promise<string | null>,
-    fallbackReady: boolean,
+    modelTitle: string | null,
+    signal = native ? getAsyncWorkSignal() : undefined,
+    canAdmitFallback?: () => boolean,
   ) => {
-    const displayName =
-      (await generation) ??
-      (autoTitleSessionKind(sessionKey) === "native" ? createCrustaceanSlug() : null);
-    if (!displayName && fallbackReady) {
+    if (!modelTitle && !native && entry.titleFallbackReady) {
       return false;
     }
-    const persist = async (assertSourceCurrent?: SessionSourceAssertion) => {
+    const persist = async (
+      assertSourceCurrent?: SessionSourceAssertion,
+    ): Promise<"title" | "fallback" | "expired" | false> => {
       const assertCommitAllowed = composeSessionSourceAssertion([
         params.commitGuard,
         assertSourceCurrent,
+        signal ? () => signal.throwIfAborted() : undefined,
         ...(memory ? [assertMemoryCurrent] : []),
       ]);
       if (assertSourceCurrent) {
         assertCommitAllowed?.();
       }
-      let persisted = false;
-      await patchSessionEntryCore(
-        scope,
-        (current) => {
-          if (!isSameSessionOccurrence(current, entry) || hasExplicitSessionName(current)) {
-            return null;
-          }
-          if (!displayName) {
-            return current.titleFallbackReady ? null : { titleFallbackReady: true };
-          }
-          persisted = true;
-          return { displayName };
-        },
-        {
-          preserveActivity: true,
-          requireWriteSuccess: true,
-          ...sessionEntryCommitGuardOptions(assertCommitAllowed),
-        },
-      );
-      return persisted;
+      if (modelTitle && !sessionKind && budget.expired) {
+        return false;
+      }
+      const guards = sessionEntryCommitGuardOptions(assertCommitAllowed);
+      let awaitingAdmission = false;
+      let refusal: Error | undefined;
+      let persisted: "title" | "fallback" | false = false;
+      try {
+        const committed = await patchSessionEntryCore(
+          scope,
+          (current) => {
+            if (!isSameSessionOccurrence(current, entry) || hasExplicitSessionName(current)) {
+              return null;
+            }
+            const timelyTitle = modelTitle && !budget.expired ? modelTitle : null;
+            awaitingAdmission = Boolean(timelyTitle || canAdmitFallback);
+            const displayName = timelyTitle ?? (native ? createCrustaceanSlug() : null);
+            if (displayName) {
+              persisted = "title";
+              return { displayName };
+            }
+            if ((modelTitle && !dashboard) || current.titleFallbackReady) {
+              return null;
+            }
+            persisted = "fallback";
+            return { titleFallbackReady: true };
+          },
+          {
+            signal,
+            preserveActivity: true,
+            requireWriteSuccess: true,
+            ...guards,
+            workerGuard: {
+              ...guards.workerGuard,
+              assertMutationAllowed: () => {
+                if (awaitingAdmission) {
+                  if (canAdmitFallback ? !canAdmitFallback() : budget.expired) {
+                    refusal = new Error("Session title no longer eligible at writer admission");
+                    throw refusal;
+                  }
+                  awaitingAdmission = false;
+                }
+              },
+            },
+          },
+        );
+        return committed ? persisted : false;
+      } catch (error) {
+        if (refusal && error === refusal) {
+          return canAdmitFallback ? false : "expired";
+        }
+        throw error;
+      }
     };
     return params.withSource
-      ? await params.withSource((source) => persist(source.assertCurrent))
+      ? await params.withSource((source) => persist(source.assertCurrent), sourceAcquisition())
       : await persist();
   };
 
   const run = async (markStarted: (started?: boolean) => void) => {
-    const entry = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
-    if (entry?.sessionId !== params.sessionId || hasExplicitSessionName(entry)) {
+    const expected = params.expectedOccurrence ?? params.entry;
+    const readTarget = async () => {
+      const current = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
+      return current?.sessionId === params.sessionId &&
+        (!expected || isSameSessionOccurrence(current, expected)) &&
+        !hasExplicitSessionName(current)
+        ? current
+        : undefined;
+    };
+    let initialRead: ReturnType<typeof readTarget> | undefined;
+    const entry = await budget.wait(
+      () =>
+        (initialRead = racePromiseWithAbortSignal(
+          readTarget,
+          getAsyncWorkSignal(),
+          (s) => s.reason,
+        )),
+    );
+    if (!entry) {
       return false;
     }
     const deferred = Boolean(params.openingReply);
-    const preview = deferred && autoTitleSessionKind(sessionKey) === "dashboard";
-    if (preview && !entry.titleFallbackReady) {
-      await finish(entry, Promise.resolve(null), false);
+    const replyOnly = deferred && !params.userMessage.trim();
+    const openingSource = (
+      target: SessionEntry,
+      skillCommands?: SkillCommandSpec[],
+      transcriptText = "",
+    ) => {
+      const worktreeSource = replyOnly
+        ? null
+        : resolveSessionTitleSource(target.pendingWorktree?.titleSource ?? "", skillCommands);
+      if (worktreeSource) {
+        return deferred &&
+          transcriptText &&
+          worktreeSource !== transcriptText &&
+          !worktreeSource.startsWith(`${transcriptText}\n`)
+          ? transcriptText
+          : worktreeSource;
+      }
+      return transcriptText &&
+        resolveSessionTitleSource(params.currentUserMessage ?? "", skillCommands) !== transcriptText
+        ? transcriptText
+        : resolveSessionTitleSource(params.userMessage, skillCommands);
+    };
+    const canFallBack = (
+      target: SessionEntry,
+      skillCommands?: SkillCommandSpec[],
+      transcriptText = "",
+    ) =>
+      dashboard ||
+      (native &&
+        (replyObserved?.(deadline) ||
+          Boolean(
+            deferred && !transcriptText
+              ? resolveSessionTitleSource(params.userMessage, skillCommands)
+              : openingSource(target, skillCommands, transcriptText),
+          )));
+    const warnFallback = (error: unknown) => {
+      sessionLog.warn(`Dashboard title fallback failed: ${formatErrorMessage(error)}`);
+    };
+    const startFallback = async () => {
+      const owner = sessionTitleRequests.get(requestTarget);
+      const canAdmitFallback = native
+        ? () => {
+            const current = sessionTitleRequests.get(requestTarget);
+            return !current || current === owner;
+          }
+        : undefined;
+      const write = trackAsyncWork(() =>
+        runWithRetainedGatewayRootWork(async () => {
+          const target = entry === ABSOLUTE_DEADLINE_EXPIRED ? await initialRead : entry;
+          if (!target || !canFallBack(target) || canAdmitFallback?.() === false) {
+            return;
+          }
+          if (dashboard && target.titleFallbackReady) {
+            if (sessionTitleRequests.get(requestTarget) === owner) {
+              markStarted(false);
+            }
+            return;
+          }
+          const signal = getAsyncWorkSignal();
+          signal?.throwIfAborted();
+          assertCurrent();
+          assertMemoryCurrent();
+          const stored = await persistTitle(target, null, signal, canAdmitFallback);
+          if (
+            sessionTitleRequests.get(requestTarget) === owner &&
+            sessionTitleRequests.isPending(requestTarget)
+          ) {
+            markStarted(false);
+          } else if (stored) {
+            params.onTitleStateChanged?.();
+          }
+        }),
+      );
+      if ((await budget.wait(() => write)) === ABSOLUTE_DEADLINE_EXPIRED) {
+        void write.catch(warnFallback);
+      }
+    };
+    if (entry === ABSOLUTE_DEADLINE_EXPIRED) {
+      if (initialRead && (dashboard || (native && expected))) {
+        await startFallback();
+      }
+      return false;
     }
-    markStarted(!deferred);
-    const skillCommands = await prepareTitleSkillCommands({
-      cfg: params.cfg,
-      agentId: params.agentId,
-      entry,
-      sessionKey,
-      assertCurrent: assertMemoryCurrent,
-    });
+    let fallback: Promise<void> | undefined;
+    const publishFallback = (beforeRetry = false) => {
+      const work = (fallback ??= startFallback());
+      return beforeRetry && !memory && !params.commitGuard
+        ? work.catch((error: unknown) => {
+            getAsyncWorkSignal()?.throwIfAborted();
+            fallback = undefined;
+            warnFallback(error);
+          })
+        : work;
+    };
+    const finish = async (title: string | null) => {
+      if (!title && dashboard) {
+        await publishFallback();
+        return false;
+      }
+      if (!sessionKind && budget.expired) {
+        return false;
+      }
+      const attempt = await persistTitle(entry, title);
+      const stored =
+        attempt === "expired" && sessionKind
+          ? await persistTitle(entry, null, getAsyncWorkSignal())
+          : attempt;
+      if (stored === "fallback" && !sessionTitleRequests.isPending(requestTarget)) {
+        params.onTitleStateChanged?.();
+      }
+      return stored === "title";
+    };
+    const finishExpired = (commands?: SkillCommandSpec[], transcriptText?: string) =>
+      canFallBack(entry, commands, transcriptText) ? finish(null) : false;
+    if (deferred && dashboard) {
+      await publishFallback();
+    } else {
+      markStarted(!deferred);
+    }
+    const skillCommands = replyOnly
+      ? []
+      : await budget.wait(() =>
+          prepareTitleSkillCommands({
+            cfg: params.cfg,
+            agentId: params.agentId,
+            entry,
+            sessionKey,
+            budget,
+            abortSignal: getAsyncWorkSignal(),
+            assertCurrent: assertMemoryCurrent,
+          }),
+        );
+    if (skillCommands === ABSOLUTE_DEADLINE_EXPIRED) {
+      return await finishExpired();
+    }
     const transcriptScope = {
       agentId: params.agentId,
       sessionEntry: entry,
@@ -566,40 +885,38 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       sessionKey,
       storePath: params.storePath,
     };
-    const replyOnly = deferred && !params.userMessage.trim();
-    const transcriptSource = replyOnly
+    const transcript = replyOnly
       ? null
-      : (await readSessionTitleFieldsFromTranscriptAsync(transcriptScope, { skillCommands }))
-          .firstUserMessage;
+      : await budget.wait(() =>
+          readSessionTitleFieldsFromTranscriptAsync(transcriptScope, { skillCommands }),
+        );
+    if (transcript === ABSOLUTE_DEADLINE_EXPIRED) {
+      return await finishExpired(skillCommands);
+    }
     assertMemoryCurrent();
-    const transcriptText = transcriptSource ?? "";
-    const currentText = resolveSessionTitleSource(params.currentUserMessage ?? "", skillCommands);
-    const worktreeSource = replyOnly
-      ? null
-      : resolveSessionTitleSource(entry.pendingWorktree?.titleSource ?? "", skillCommands);
-    const sourceText =
-      (deferred &&
-      transcriptText &&
-      worktreeSource &&
-      worktreeSource !== transcriptText &&
-      !worktreeSource.startsWith(`${transcriptText}\n`)
-        ? transcriptText
-        : worktreeSource) ??
-      (!transcriptText || (currentText && currentText === transcriptText)
-        ? resolveSessionTitleSource(params.userMessage, skillCommands)
-        : transcriptText);
+    const transcriptText = transcript?.firstUserMessage ?? "";
+    const sourceText = openingSource(entry, skillCommands, transcriptText);
     if (!sourceText && !deferred) {
       return false;
     }
 
     let titleSource = sourceText ?? "";
-    if (deferred) {
-      const reply = await params.openingReply;
-      const current = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
-      if (!current || !isSameSessionOccurrence(entry, current) || hasExplicitSessionName(current)) {
+    const openingReply = params.openingReply;
+    if (openingReply) {
+      const reply = await budget.wait(() => openingReply);
+      if (reply === ABSOLUTE_DEADLINE_EXPIRED) {
+        return await finishExpired(skillCommands, transcriptText);
+      }
+      if (!reply && (dashboard || !sourceText)) {
         return false;
       }
-      if (!reply && (preview || !sourceText)) {
+      const current = await budget.wait(() =>
+        readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent),
+      );
+      if (current === ABSOLUTE_DEADLINE_EXPIRED) {
+        return await finishExpired(skillCommands, transcriptText);
+      }
+      if (!current || !isSameSessionOccurrence(entry, current) || hasExplicitSessionName(current)) {
         return false;
       }
       markStarted();
@@ -619,22 +936,32 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         agentId: params.agentId,
         entry: params.entry ?? entry,
         sourceText: titleSource,
-        streamParamsMode:
-          autoTitleSessionKind(sessionKey) === "dashboard" ? "preferred" : undefined,
+        budget,
+        streamParamsMode: dashboard ? "preferred" : undefined,
         operatorAuthority: params.operatorAuthority,
         ...(abortSignal ? { abortSignal } : {}),
-        ...(!deferred && params.retryAfter ? { retryAfter: params.retryAfter } : {}),
+        ...(!deferred && params.retryAfter
+          ? {
+              retryAfter: params.retryAfter,
+              onBeforeRetry:
+                dashboard && !params.withSource ? () => publishFallback(true) : undefined,
+            }
+          : {}),
         onFallback: params.onFallback,
         ...(memory ? { assertCurrent: assertMemoryCurrent } : {}),
       });
     const withSource = params.withSource;
     if (!withSource) {
       params.commitGuard?.();
-      return await finish(entry, generate(), preview || entry.titleFallbackReady === true);
+      return await finish(await generate());
     }
     return await runWithAsyncWorkResources(
       async () => {
         const runInGenerationContext = AsyncLocalStorage.snapshot();
+        const acquisition = sourceAcquisition();
+        if (acquisition?.maxWaitMs === 0) {
+          return native && (await finishExpired(skillCommands, transcriptText));
+        }
         const pending = await withSource((source) => {
           params.commitGuard?.();
           source.assertCurrent();
@@ -643,15 +970,27 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           );
           void completion.catch(() => undefined);
           return { completion };
-        });
-        return await finish(
-          entry,
-          pending.completion,
-          preview || entry.titleFallbackReady === true,
-        );
+        }, acquisition);
+        return await finish(await pending.completion);
       },
       { cancelOnError: true },
     );
   };
-  return await sessionTitleRequests.run(requestTarget, run, params.onTitleStateChanged);
+  return await sessionTitleRequests.run(
+    requestTarget,
+    async (markStarted) => {
+      if (deadline === undefined) {
+        return await run(markStarted);
+      }
+      const cancel = scheduleAbsoluteDeadline(deadline, () => markStarted(false), monotonicNow, {
+        unref: true,
+      });
+      try {
+        return await run((started = true) => markStarted(started && !budget.expired));
+      } finally {
+        cancel();
+      }
+    },
+    params.onTitleStateChanged,
+  );
 }

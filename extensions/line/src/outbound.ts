@@ -9,11 +9,12 @@ import type { ChannelPlugin, OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import { resolveOutboundMediaAccess } from "openclaw/plugin-sdk/outbound-media";
+import { resolveChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { resolveOutboundMediaUrls } from "openclaw/plugin-sdk/reply-payload";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
 import { buildLineMediaMessage } from "./outbound-media.js";
 import { deliverLinePushBatches } from "./push-recovery.js";
-import { buildLineQuickReplyFallbackText } from "./quick-reply-fallback.js";
+import { buildLineQuickReplyFallbackMessages } from "./quick-reply-fallback.js";
 import { applyLineQuoteToken, resolveLineQuoteToken } from "./quote-tokens.js";
 import {
   createLineQuickReply,
@@ -23,14 +24,15 @@ import {
 } from "./rich-messages.js";
 import { getLineRuntime } from "./runtime.js";
 import { explainLineRefusal } from "./send-retry.js";
+import { LINE_TEXT_LIMIT, resolveLineTextLimit } from "./text-limit.js";
 import type { LineChannelData, LineSendResult, ResolvedLineAccount } from "./types.js";
 
 const loadLineOutboundRuntime = createLazyRuntimeModule(() => import("./outbound.runtime.js"));
 
 export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>["outbound"]> = {
   deliveryMode: "direct",
-  chunker: (text, limit) => getLineRuntime().channel.text.chunkMarkdownText(text, limit),
-  textChunkLimit: 5000,
+  textChunkLimit: LINE_TEXT_LIMIT,
+  resolveEffectiveTextChunkLimit: resolveLineTextLimit,
   sanitizeText: ({ text }) => sanitizeAssistantVisibleText(text),
   presentationCapabilities: LINE_PRESENTATION_CAPABILITIES,
   renderPresentation: ({ payload, presentation, sourcePresentation, ctx }) =>
@@ -40,6 +42,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     payload,
     accountId,
     cfg,
+    formatting,
     mediaAccess,
     mediaLocalRoots,
     mediaReadFile,
@@ -99,16 +102,9 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
       richMessages.push(location);
     }
 
-    const processed = payload.text ? outboundRuntime.processLineMessage(payload.text) : [];
-
-    const chunkLimit = runtime.channel.text.resolveTextChunkLimit(
-      cfg,
-      "line",
-      accountId ?? undefined,
-      {
-        fallbackLimit: 5000,
-      },
-    );
+    const mode = formatting?.chunkMode ?? resolveChunkMode(cfg, "line", accountId);
+    const processed = payload.text ? outboundRuntime.processLineMessage(payload.text, mode) : [];
+    const chunkLimit = resolveLineTextLimit({ cfg, accountId, formatting });
 
     const orderedMessages = processed.flatMap<messagingApi.FlexMessage | messagingApi.TextMessage>(
       (segment) => {
@@ -116,8 +112,8 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
           return [segment.message];
         }
         return outboundRuntime
-          .chunkLineText(segment, chunkLimit, runtime.channel.text.chunkMarkdownText)
-          .map(({ text, pushText }) => ({ type: "text" as const, text: pushText ?? text.trim() }))
+          .chunkLineText(segment, chunkLimit, runtime.channel.text.chunkText, mode)
+          .map(({ pushText }) => ({ type: "text" as const, text: pushText }))
           .filter((message) => message.text.length > 0);
       },
     );
@@ -125,6 +121,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     const mediaUrls = resolveOutboundMediaUrls(payload);
     const mediaOptions = {
       ...sendOptions,
+      textLimit: chunkLimit,
       mediaKind: lineData.mediaKind,
       previewImageUrl: lineData.previewImageUrl,
       durationMs: lineData.durationMs,
@@ -152,7 +149,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
         : [...richMessages, ...orderedMessages, ...mediaMessages];
     if (quickReply) {
       if (messages.length === 0 && !mediaError) {
-        messages.push({ type: "text", text: buildLineQuickReplyFallbackText(quickReply) });
+        messages.push(...buildLineQuickReplyFallbackMessages(quickReply, chunkLimit));
       }
       const last = messages.at(-1);
       if (last) {
@@ -167,6 +164,7 @@ export const lineOutboundAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>
     let result: LineSendResult;
     try {
       result = await deliverLinePushBatches({
+        textLimit: chunkLimit,
         messages: applyLineQuoteToken(messages, quoteToken, {
           chatId: to,
           media: mediaMessages,

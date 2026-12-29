@@ -52,6 +52,8 @@ const MAX_RETRY_MS = 60_000;
 const MAX_TURN_CHARS = 8_000;
 
 type Admission = { target: SessionEventTarget; release?: () => void };
+/** Results of one requester that need a new permission check share it within an attempt. */
+type ShareAdmission = (requester: object, check: () => Promise<Admission>) => Promise<Admission>;
 
 export type OwedWake = {
   owed: Owed;
@@ -61,8 +63,8 @@ export type OwedWake = {
    * Checks permission and returns where the turn may run. Called again for every attempt.
    * Results that pass the same function share one check.
    */
-  admit: () => Promise<Admission>;
-  options?: Pick<SessionEventOptions, "deliveryContext">;
+  admit: (share: ShareAdmission) => Promise<Admission>;
+  options?: Pick<SessionEventOptions, "deliveryContext" | "resumesRunId">;
   /** The session the result came from; Stop looks for it there. */
   sessionId: string;
 };
@@ -90,6 +92,26 @@ type Waiting = Omit<OwedWake, "admit"> & {
   taken?: boolean;
   cancelTurn?: () => boolean;
 };
+
+/** The permissions one attempt holds. */
+export function openAdmissions() {
+  const held: Admission[] = [];
+  const shared = new Map<object, Promise<Admission>>();
+  const hold = async (check: Promise<Admission>) => {
+    const admission = await check;
+    held.push(admission);
+    return admission;
+  };
+  const share: ShareAdmission = (requester, check) => {
+    const admission = shared.get(requester) ?? hold(check());
+    shared.set(requester, admission);
+    return admission;
+  };
+  return {
+    admit: async (admit: OwedWake["admit"]) => (await hold(admit(share))).target,
+    release: () => held.splice(0).forEach((admission) => admission.release?.()),
+  };
+}
 
 const log = createSubsystemLogger("sessions/wake");
 /** Loops by Gateway start: a restart inside this process must not join a loop of the old Gateway. */
@@ -197,7 +219,7 @@ async function wakeOnce(
   gateway: AbortSignal,
   onHandedOver: () => void,
 ): Promise<void> {
-  const admissions: Admission[] = [];
+  const admissions = openAdmissions();
   try {
     if (!(await refresh(waiting, head))) {
       return;
@@ -242,9 +264,7 @@ async function wakeOnce(
     }
     await end(waiting, head, cause);
   } finally {
-    for (const admission of admissions) {
-      admission.release?.();
-    }
+    admissions.release();
   }
 }
 
@@ -281,15 +301,13 @@ function combine(targets: readonly SessionEventTarget[]): SessionEventTarget {
 async function gather(
   waiting: Waiting[],
   head: Waiting,
-  admissions: Admission[],
+  admissions: ReturnType<typeof openAdmissions>,
   gateway: AbortSignal,
 ): Promise<SessionEventTarget | undefined> {
   const ask = async (admits: Iterable<OwedWake["admit"]>) => {
     const targets: SessionEventTarget[] = [];
     for (const admit of admits) {
-      const admission = await admit();
-      admissions.push(admission);
-      targets.push(admission.target);
+      targets.push(await admissions.admit(admit));
     }
     return targets;
   };
@@ -360,7 +378,9 @@ const turnKey = ({ owed, options }: Waiting) =>
   JSON.stringify([
     owed.kind,
     owed.originFacts?.sourceRunId,
+    options?.resumesRunId,
     owed.originFacts?.mcpTask,
+    owed.originFacts?.execDelivery,
     channelRouteDedupeKey(options?.deliveryContext),
   ]);
 
@@ -390,6 +410,7 @@ async function runTurn(item: Waiting, target: SessionEventTarget): Promise<Sessi
             sourceRunId: owed.originFacts?.sourceRunId,
             mcpTask: owed.originFacts?.mcpTask,
             execResultStored: true,
+            execDelivery: owed.originFacts?.execDelivery,
             contextKey: owed.id,
             sourceTurnId: owed.id,
             expectedTarget: target,
@@ -415,7 +436,7 @@ function withdraw(waiting: Waiting[], part: Part): boolean {
   }
   part.withdrawn = true;
   // A shared turn still has the other results to report.
-  if (!item.parts.every((other) => other.withdrawn)) {
+  if (!isWithdrawn(item)) {
     return false;
   }
   if (item.taken) {
@@ -430,9 +451,10 @@ function withdraw(waiting: Waiting[], part: Part): boolean {
 const ownersOf = ({ standIn, options }: Waiting): readonly ExecRequestOwner[] =>
   standIn ? [standIn] : (readExecRequestOwners(options ?? {}) ?? []);
 
+const isWithdrawn = (item: Waiting) => item.parts.every((part) => part.withdrawn);
+
 const isStopped = (item: Waiting) =>
-  item.parts.every((part) => part.withdrawn) ||
-  ownersOf(item).some((owner) => owner.signal.aborted);
+  isWithdrawn(item) || ownersOf(item).some((owner) => owner.signal.aborted);
 
 const stopCause = (owners: readonly ExecRequestOwner[]) =>
   resolveStoppedResultEndCause(owners.find((owner) => owner.signal.aborted)?.signal.reason) ??
@@ -444,7 +466,14 @@ async function end(
   cause: SessionPendingInputEndCause,
   disposition?: "interrupted",
 ) {
-  await withhold(item.owed, cause, disposition);
+  try {
+    await withhold(item.owed, cause, disposition);
+  } catch (error) {
+    if (!item.taken || cause !== "user-stop" || !isWithdrawn(item)) {
+      throw error;
+    }
+    await withhold(item.owed, cause, disposition);
+  }
   if (cause === "user-stop") {
     log.info(`result ${item.owed.id} was withheld (${cause})`);
   } else {

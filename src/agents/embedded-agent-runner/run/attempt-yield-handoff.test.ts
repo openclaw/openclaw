@@ -276,7 +276,7 @@ it.each([
   },
 );
 
-const suffixConflict = "SQLite transcript changed while preparing suffix removal";
+const suffixConflict = "Transcript changed while preparing rewrite";
 const incremental = { bounded: true, retainedBytes: 0 };
 // The old and new suffix together exceed the planning limit, so this view rewrites in full.
 const fullRewrite = { bounded: false, retainedBytes: 3 * 1024 * 1024 };

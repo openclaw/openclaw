@@ -22,8 +22,8 @@ import {
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { customData, opaqueEntry, sessionScope } from "./session-manager-fixtures.test-support.js";
-import { keepLateNotices } from "./session-manager-late-notices.js";
 import * as metadataRuntime from "./session-manager-metadata-runtime.js";
+import { keepPendingResults } from "./session-manager-view-types.js";
 import { SessionManager } from "./session-manager.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -92,7 +92,7 @@ async function appendLateNotice(
   const manager = writer ?? (await SessionManager.openAsync(scope));
   const id = await manager.appendMessageAsync({
     role: "custom",
-    customType: "notice",
+    customType: "openclaw:shell-approval-outcome",
     content: "done",
     display: false,
     timestamp: 2,
@@ -297,7 +297,7 @@ it.each([false, true])(
             entry.type === "message" &&
             entry.message.role === "user" &&
             entry.message.content === "tail",
-          keepLateNotices({}),
+          { [keepPendingResults]: true },
         ),
       ).rejects.toThrow("changed during suffix preparation"),
     );
@@ -324,9 +324,11 @@ it.each(["suffix", "version"] as const)(
     );
     const before = structuredClone(manager.getPersistedEntries());
     const trim = () =>
-      manager.removeTrailingEntriesAsync((entry) => entry.id === removed, keepLateNotices({}));
+      manager.removeTrailingEntriesAsync((entry) => entry.id === removed, {
+        [keepPendingResults]: true,
+      });
     await withRestoredMocks([observer], () =>
-      expect(trim()).rejects.toThrow("changed while preparing suffix removal"),
+      expect(trim()).rejects.toThrow("changed while preparing rewrite"),
     );
     expect(second).toEqual(expect.any(String));
     expect(manager.getLeafId()).toBe(removed);
@@ -363,8 +365,10 @@ it.each(["removed", "earlier"] as const)(
     const before = await loadTranscriptEvents(scope);
 
     await expect(
-      manager.removeTrailingEntriesAsync((entry) => entry.id === removed, keepLateNotices({})),
-    ).rejects.toThrow("changed while preparing suffix removal");
+      manager.removeTrailingEntriesAsync((entry) => entry.id === removed, {
+        [keepPendingResults]: true,
+      }),
+    ).rejects.toThrow("changed while preparing rewrite");
 
     expect(await loadTranscriptEvents(scope)).toEqual(before);
     expect(manager.getLeafId()).toBe(removed);
@@ -380,7 +384,7 @@ it("refuses a late notice for callers that did not ask to keep it", async () => 
 
   await expect(
     manager.removeTrailingEntriesAsync((entry) => entry.id === removed, {}),
-  ).rejects.toThrow("changed while preparing suffix removal");
+  ).rejects.toThrow("changed while preparing rewrite");
 
   expect(await loadTranscriptEvents(scope)).toEqual(before);
   expect(manager.getLeafId()).toBe(removed);
@@ -402,7 +406,9 @@ it("trims at the edge of a bounded view and keeps a late notice", async () => {
     "cannot cross the hydrated removal window",
   );
   expect(
-    await bounded.removeTrailingEntriesAsync((entry) => entry.id === removed, keepLateNotices({})),
+    await bounded.removeTrailingEntriesAsync((entry) => entry.id === removed, {
+      [keepPendingResults]: true,
+    }),
   ).toBe(1);
 
   expect(bounded.getLeafId()).toBe(notice);

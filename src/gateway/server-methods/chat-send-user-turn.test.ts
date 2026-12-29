@@ -181,6 +181,57 @@ describe("prepareChatSendUserTurn", () => {
     expect(prepared.ctx).not.toHaveProperty("SenderId");
   });
 
+  it.each([
+    { name: "typed in the Control UI", request: {}, typed: true },
+    {
+      name: "typed in the Android app",
+      request: {
+        clientInfo: createClientInfo({
+          id: GATEWAY_CLIENT_IDS.ANDROID_APP,
+          mode: GATEWAY_CLIENT_MODES.UI,
+        }),
+      },
+      typed: true,
+    },
+    { name: "spoken in Talk", request: { p: { useTalkSettings: true } }, typed: false },
+    { name: "sent by a widget", request: { p: { widgetPrompt: true } }, typed: false },
+    {
+      name: "from a live Talk consult",
+      request: {
+        systemInputProvenance: { kind: "internal_system", sourceTool: "openclaw_agent_consult" },
+      },
+      typed: false,
+    },
+    { name: "sent by the CLI", request: { clientInfo: createClientInfo() }, typed: false },
+  ] as const)(
+    "marks a message $name as typed in a chat window only when it was",
+    ({ request, typed }) => {
+      const prepared = prepareTurn({
+        request: {
+          clientInfo: createClientInfo({
+            id: GATEWAY_CLIENT_IDS.CONTROL_UI,
+            mode: GATEWAY_CLIENT_MODES.UI,
+          }),
+          ...request,
+        },
+      });
+      expect(prepared.ctx.TypedInChatWindow).toBe(typed ? true : undefined);
+    },
+  );
+
+  it("doesn't mark a recording sent from the composer as typed", () => {
+    const prepared = prepareTurn({
+      request: {
+        clientInfo: createClientInfo({
+          id: GATEWAY_CLIENT_IDS.CONTROL_UI,
+          mode: GATEWAY_CLIENT_MODES.UI,
+        }),
+      },
+      attachments: { recordingRevision: "recording-1" },
+    });
+    expect(prepared.ctx.TypedInChatWindow).toBeUndefined();
+  });
+
   it("includes only the live guest requester’s verified GitHub identity in turn context", () =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const email = "guest-private@example.test";

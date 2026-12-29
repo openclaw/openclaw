@@ -7,6 +7,8 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { artifactKey, PLUGIN_INSTALL_TIMESTAMP_KEYS } from "../plugins/installs.js";
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
 import { listOfficialExternalChannelEnvVars } from "../plugins/official-external-plugin-catalog.js";
+import type { PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plugins/runtime.js";
 import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "../routing/account-id.js";
 import { isPlainObject } from "../utils.js";
@@ -29,6 +31,7 @@ export type GatewayReloadPlan = {
   reloadPlugins: boolean;
   reloadPluginPaths?: string[];
   reloadPluginIds?: Set<string>;
+  drainedPluginInstances?: ReadonlySet<PluginInstanceHandle>;
   pluginLifecycle?: {
     pluginIds: readonly string[];
     reason: PluginLifecycleReason;
@@ -37,6 +40,7 @@ export type GatewayReloadPlan = {
     drainSignal?: AbortSignal;
     expectedSourceDigests?: Readonly<Record<string, string>>;
     reloadGroups?: readonly (readonly string[])[];
+    metadata?: PluginMetadataSnapshot;
   };
   restartChannels: Set<ChannelKind>;
   restartServices?: Set<string>;
@@ -164,7 +168,10 @@ const AGENT_ROSTER_RELOAD_ACTIONS: readonly ReloadAction[] = [
 ];
 
 const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
-  { prefixes: ["gateway.remote", "gateway.reload"], kind: "none" },
+  {
+    prefixes: ["gateway.remote", "gateway.reload", "diagnostics.otel.httpTraceparentProxies"],
+    kind: "none",
+  },
   {
     prefixes: [
       ...AUTH_CREDENTIAL_PATHS,
@@ -320,7 +327,7 @@ const DEFAULT_RELOAD_POLICIES: ReloadPolicy[] = [
     actions: ["reloadPlugins"],
     replaceChannelPlugins: true,
   },
-  { prefixes: ["gateway", "discovery", "database"], kind: "restart" },
+  { prefixes: ["gateway", "discovery", "database", "timeouts"], kind: "restart" },
 ];
 
 let cachedBundledChannelIds: readonly string[] | undefined;

@@ -176,7 +176,11 @@ export function resolveEffectiveRunTerminalReplyExpectation(
   fallback?: ReplyExpectation,
 ): ReplyExpectation | undefined {
   const expectation = run.terminalReplyExpectation ?? fallback;
-  return hasUnansweredExecRequestUserReply(run) &&
+  const markedExec =
+    !run.scheduledAutomation &&
+    run.internalEventExecution?.replyOnExit === true &&
+    isExecCompletionInputProvenance(run.inputProvenance);
+  return (markedExec || hasUnansweredExecRequestUserReply(run)) &&
     (expectation === undefined || expectation === "optional")
     ? "result-required"
     : expectation;

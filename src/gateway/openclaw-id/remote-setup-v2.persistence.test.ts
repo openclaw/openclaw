@@ -190,7 +190,7 @@ async function start(stateDir: string, loaderDomain = "example.test") {
       },
     } as unknown as GatewayRequestHandlerOptions);
     const [ok, payload, error] = respond.mock.calls[0]!;
-    return { ok, payload, code: error?.details?.code };
+    return { ok, payload, code: error?.details?.code, signInEmail: error?.details?.signInEmail };
   };
   const signIn = async () => {
     const { payload } = await call({ action: "device_begin" }, "openclawId.account");
@@ -272,6 +272,7 @@ it("needs the admin to confirm an OpenClaw ID it can't match to them", async ({ 
       expect(await call({ action: "setup_key", hostname, idToken, ownerAccountId })).toMatchObject({
         ok: false,
         code: "account_unconfirmed",
+        signInEmail: email,
       });
     }
     const commit = await prepare(idToken, { ownerAccountId: sub });

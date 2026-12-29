@@ -15,6 +15,7 @@ import { requireValidConfigForWrite } from "../commands/config-validation.js";
 import { captureRuntimeConfigAsyncReader, type OpenClawConfig } from "../config/config.js";
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
 import { callGateway } from "../gateway/call.js";
+import { cliGatewayTraceOptions } from "../gateway/cli-trace.js";
 import type { ChannelAccountStartOutcome } from "../gateway/server-channel-runtime.types.js";
 import { setVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -216,6 +217,7 @@ export async function runChannelLogin(
   }
   try {
     const result = await callGateway<{ outcome?: ChannelAccountStartOutcome }>({
+      ...cliGatewayTraceOptions(),
       config: cfg,
       method: "channels.start",
       params: {
@@ -235,6 +237,7 @@ export async function runChannelLogin(
     if (isChannelMissingFromGatewayRegistry(error)) {
       try {
         await callGateway({
+          ...cliGatewayTraceOptions(),
           config: cfg,
           method: "gateway.restart.request",
           params: { reason: `channel login: load ${channelId}` },
@@ -273,6 +276,7 @@ export async function runChannelLogout(
   const channelId = plugin.id;
   try {
     result = await callGateway<{ cleared: boolean; loggedOut?: boolean }>({
+      ...cliGatewayTraceOptions(),
       config: cfg,
       method: "channels.logout",
       params: {

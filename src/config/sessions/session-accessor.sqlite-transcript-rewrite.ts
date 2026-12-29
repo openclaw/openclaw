@@ -157,18 +157,13 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       rewriteSessionActorContextStats(database, resolved, rewrites, projectionUnchanged);
       if (admissionUnchanged && !options.legacyTextStorage) {
         // Metadata edits keep the generation but can change the byte count of any earlier page.
-        // Passing the current version lets a view loaded before this edit detect it.
-        const { updatedAt } = readTranscriptMutationStateInTransaction(
-          database,
-          resolved.sessionId,
-        );
         executeSqliteQuerySync(
           database.db,
           db
             .updateTable("transcript_rewrite_watermarks")
             .set((eb) => ({
               updated_at: engineGreatest(database.db, [
-                eb.val(Math.max(Date.now(), (updatedAt ?? -1) + 1)),
+                eb.val(Date.now()),
                 eb("updated_at", "+", 1),
               ]),
             }))

@@ -1,5 +1,14 @@
 import type fs from "node:fs";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  openRootFile,
+  openRootFileSync,
+  readFileDescriptorBounded,
+  readFileDescriptorBoundedSync,
+} from "../infra/boundary-file-read.js";
+import { CONFIG_BACKUP_COUNT } from "./backup-rotation.js";
+import { resolveConfigIoEffect, type ConfigIoOperation } from "./io.effects.js";
 import type {
   ConfigHealthEntry,
   ConfigHealthFingerprint,
@@ -22,6 +31,64 @@ export function readConfigHealthEntry(
 ): ConfigHealthEntry {
   const entry = state.entries?.[configPath];
   return isRecord(entry) ? entry : {};
+}
+
+// A previous writer may have rotated the only matching copy. These files
+// provide comparison bytes only, never a replacement recovery target.
+const baselineSuffixes = [
+  ".last-good",
+  ...Array.from({ length: CONFIG_BACKUP_COUNT }, (_, i) => (i === 0 ? ".bak" : `.bak.${i}`)),
+];
+
+export function* readConfigBaselineContent(
+  deps: ConfigFingerprintDeps,
+  configPath: string,
+  { hash, bytes }: { hash?: string; bytes: number },
+): ConfigIoOperation<Record<string, unknown> | null> {
+  if (!hash || !Number.isSafeInteger(bytes) || bytes < 1) {
+    return null;
+  }
+  for (const suffix of baselineSuffixes) {
+    try {
+      // Apply the writer's regular-file checks before opening a stale backup.
+      // Cap the descriptor read too, in case that file grows after the size check.
+      const options = {
+        absolutePath: `${configPath}${suffix}`,
+        rootPath: path.dirname(configPath),
+        boundaryLabel: "config backup directory",
+        maxBytes: bytes,
+        ioFs: deps.fs,
+      };
+      const opened = yield* resolveConfigIoEffect({
+        sync: () => openRootFileSync(options),
+        async: () => openRootFile(options),
+      });
+      if (!opened.ok) {
+        continue;
+      }
+      let buffer: Buffer;
+      try {
+        if (opened.stat.size !== bytes) {
+          continue;
+        }
+        buffer = yield* resolveConfigIoEffect({
+          sync: () => readFileDescriptorBoundedSync(opened.fd, bytes),
+          async: () => readFileDescriptorBounded(opened.fd, bytes),
+        });
+      } finally {
+        deps.fs.closeSync(opened.fd);
+      }
+      const raw = buffer.toString("utf8");
+      if (buffer.length !== bytes || hashConfigRaw(raw) !== hash) {
+        continue;
+      }
+      const parsed = parseConfigJson5(raw);
+      return parsed.ok && isRecord(parsed.parsed) ? parsed.parsed : null;
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 export function createConfigHealthFingerprint(params: {

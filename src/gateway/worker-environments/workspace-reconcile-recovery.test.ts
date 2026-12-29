@@ -13,6 +13,7 @@ import {
   type WorkerWorkspaceManifest,
   type WorkerWorkspaceManifestEntry,
 } from "./workspace-manifest.js";
+import { removeCutOffWorkspaceFile } from "./workspace-reconcile-fs.js";
 import {
   assertWorkspaceMatchesManifest,
   MAX_RECONCILIATION_FILE_BYTES,
@@ -32,12 +33,18 @@ import { workerWorkspaceTransferPaths } from "./workspace-result-staging.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-afterEach(async () => {
+afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function temporaryDirectory(name: string): Promise<string> {
+function temporaryDirectory(name: string) {
   return tempDirs.make(`openclaw-${name}-`);
+}
+
+async function writeRootFiles(root: string, files: Record<string, string | Uint8Array>) {
+  for (const [name, content] of Object.entries(files)) {
+    await fs.writeFile(path.join(root, name), content);
+  }
 }
 
 let local: string;
@@ -89,13 +96,13 @@ function encodedEntries(entries: unknown[]) {
 }
 
 describe("worker workspace reconciliation recovery", () => {
-  beforeEach(async () => {
-    local = await temporaryDirectory("workspace-recovery-local");
-    staged = await temporaryDirectory("workspace-recovery-staged");
+  beforeEach(() => {
+    local = temporaryDirectory("workspace-recovery-local");
+    staged = temporaryDirectory("workspace-recovery-staged");
   });
 
   it("does not follow a symlinked ancestor while recovering journal directories", async () => {
-    const outside = await temporaryDirectory("workspace-directory-recovery-symlink-outside");
+    const outside = temporaryDirectory("workspace-directory-recovery-symlink-outside");
     await fs.mkdir(path.join(local, "parent", "nested"), { recursive: true });
     const base = await manifestFor(local);
     const journal = await applyForRecovery(base);
@@ -122,9 +129,8 @@ describe("worker workspace reconciliation recovery", () => {
   });
 
   it("does not block when an expected file is replaced by a FIFO", async () => {
-    const expected = await temporaryDirectory("workspace-expected-file-fifo-manifest");
-    await fs.writeFile(path.join(expected, "result.pipe"), "expected");
-    const manifest = await manifestFor(expected);
+    await fs.writeFile(path.join(staged, "result.pipe"), "expected");
+    const manifest = await manifestFor(staged);
     const fifoPath = path.join(local, "result.pipe");
     const mkfifo = await runCommandWithTimeout(["mkfifo", fifoPath], { timeoutMs: 10_000 });
     expect(mkfifo.code).toBe(0);
@@ -174,12 +180,7 @@ describe("worker workspace reconciliation recovery", () => {
       const metadata = kind === "file" ? "src/repository/.git" : "src/repository/.git/config";
       await writeWorkspaceFiles(local, { [metadata]: "local Git metadata" });
       await fs.writeFile(path.join(staged, "src"), "replacement");
-      const applied = await applyWorkspace({
-        root: local,
-        stagingRoot: staged,
-        base,
-        current: await manifestFor(staged),
-      });
+      const applied = await applyChanges(base);
       expect(applied.conflictPaths).toEqual(["src"]);
       await expect(fs.readFile(path.join(local, metadata), "utf8")).resolves.toBe(
         "local Git metadata",
@@ -240,7 +241,7 @@ describe("worker workspace reconciliation recovery", () => {
   });
 
   it("does not follow a local-only symlink ancestor omitted from older manifests", async () => {
-    const outside = await temporaryDirectory("workspace-local-only-symlink-ancestor-outside");
+    const outside = temporaryDirectory("workspace-local-only-symlink-ancestor-outside");
     await fs.writeFile(path.join(outside, "worker.txt"), "outside local");
     await fs.symlink(outside, path.join(local, "link"));
     await writeWorkspaceFiles(staged, { "link/worker.txt": "worker result" });
@@ -323,17 +324,15 @@ describe("worker workspace reconciliation recovery", () => {
     await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
 
     await fs.rm(path.join(local, "file.txt"));
-    await expect(
-      recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! }),
-    ).rejects.toThrow("workspace changed while cloud recovery was pending");
-    await expect(fs.access(path.join(local, "file.txt"))).rejects.toThrow();
+    await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
+    await expect(fs.readFile(path.join(local, "file.txt"), "utf8")).resolves.toBe("base");
   });
 
   it.each([
     ["document converter", '[diff "document"]\n\ttextconv = echo converted\n'],
     ["diff display", "[diff]\n\tnoprefix = true\n[color]\n\tui = always\n"],
   ])("applies and recovers exact bytes with a user's %s settings", async (_name, settings) => {
-    const home = await temporaryDirectory("workspace-recovery-git-config");
+    const home = temporaryDirectory("workspace-recovery-git-config");
     const attributes = path.join(home, "attributes");
     const config = path.join(home, "config");
     await fs.writeFile(attributes, "*.pdf diff=document\n");
@@ -356,8 +355,8 @@ describe("worker workspace reconciliation recovery", () => {
       "edited.pdf": Buffer.from("%PDF-1.4\n\0remote"),
       "added.pdf": Buffer.from("%PDF-1.4\n\0added"),
     };
-    await writeWorkspaceFiles(local, baseFiles);
-    await writeWorkspaceFiles(staged, remoteFiles);
+    await writeRootFiles(local, baseFiles);
+    await writeRootFiles(staged, remoteFiles);
 
     const journal = await applyForRecovery(await manifestFor(local));
     await expectWorkspaceFiles(local, remoteFiles);
@@ -368,11 +367,124 @@ describe("worker workspace reconciliation recovery", () => {
     await expect(fs.access(path.join(local, "added.pdf"))).rejects.toThrow();
   });
 
+  it("moves a shorter file at a path the save added aside and keeps its bytes, but refuses an existing one", async () => {
+    await gitInit(local);
+    await fs.writeFile(path.join(local, "kept.txt"), "base kept");
+    const base = await manifestFor(local);
+    await writeRootFiles(staged, {
+      "kept.txt": "new kept, much longer",
+      "added.bin": "new file, much longer",
+    });
+    const journal = await applyForRecovery(base);
+    await fs.writeFile(path.join(local, "added.bin"), "own edit");
+
+    await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
+    await expect(fs.readFile(path.join(local, "kept.txt"), "utf8")).resolves.toBe("base kept");
+    await expect(fs.access(path.join(local, "added.bin"))).rejects.toThrow();
+    const preserved = (await fs.readdir(local)).find((name) =>
+      name.startsWith("added.bin.openclaw-cut-off-"),
+    );
+    expect(preserved).toBeDefined();
+    await expect(fs.readFile(path.join(local, preserved!), "utf8")).resolves.toBe("own edit");
+    await fs.rm(path.join(local, preserved!));
+
+    await applyForRecovery(base);
+    await fs.writeFile(path.join(local, "kept.txt"), "new kept");
+    await expect(
+      recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! }),
+    ).rejects.toThrow("workspace changed while cloud recovery was pending: kept.txt");
+  });
+
+  it("finishes the undo when the shorter file is in a folder the save added", async () => {
+    await gitInit(local);
+    await writeWorkspaceFiles(local, { "kept/base.txt": "base" });
+    const base = await manifestFor(local);
+    await writeWorkspaceFiles(staged, {
+      "kept/base.txt": "base",
+      "new/inner/added.bin": "new file, much longer",
+    });
+    const journal = await applyForRecovery(base);
+    await fs.writeFile(path.join(local, "new", "inner", "added.bin"), "own edit");
+
+    await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
+    await expect(fs.access(path.join(local, "new"))).rejects.toThrow();
+    const preserved = (await fs.readdir(local)).find((name) =>
+      name.startsWith("added.bin.openclaw-cut-off-"),
+    );
+    expect(preserved).toBeDefined();
+    await expect(fs.readFile(path.join(local, preserved!), "utf8")).resolves.toBe("own edit");
+    await expectWorkspaceFiles(local, { "kept/base.txt": "base" });
+  });
+
+  it.each(["before", "after"])("keeps a file shortened %s the save writes it", async (moment) => {
+    await gitInit(local);
+    await fs.writeFile(path.join(local, "b.txt"), "old b");
+    const base = await manifestFor(local);
+    await fs.writeFile(path.join(staged, "b.txt"), "new b, much longer");
+    const abort = vi.fn();
+    const shorten = () => fs.writeFile(path.join(local, "b.txt"), "new b,");
+
+    await expect(
+      applyWorkspace({
+        root: local,
+        stagingRoot: staged,
+        base,
+        current: await manifestFor(staged),
+        begin: moment === "before" ? shorten : undefined,
+        abort,
+        publishAcceptedManifest: async () => {
+          await shorten();
+          throw new Error("publication failed");
+        },
+      }),
+    ).rejects.toThrow("rollback needs recovery");
+
+    expect(abort).not.toHaveBeenCalled();
+    await expectWorkspaceFiles(local, { "b.txt": "new b," });
+  });
+
+  it("removes only the cut-off file that Git names, and nothing for an unknown message", async () => {
+    const files = { "a.txt": "new a", "b.txt": "new b" };
+    await writeRootFiles(local, files);
+    await writeRootFiles(staged, { "a.txt": "new a, longer", "b.txt": "new b, longer" });
+    const { entries: appliedEntries } = await manifestFor(staged);
+    const removeAfter = (message: string) =>
+      removeCutOffWorkspaceFile({
+        root: local,
+        stagingRoot: staged,
+        appliedEntries,
+        error: new Error(message),
+      });
+
+    await removeAfter("Fehler: Fehler beim Schreiben nach 'b.txt'");
+    await expectWorkspaceFiles(local, files);
+
+    await removeAfter("error: failed to write to 'b.txt': No space left on device");
+    await expectWorkspaceFiles(local, { "a.txt": "new a" });
+    await expect(fs.access(path.join(local, "b.txt"))).rejects.toThrow();
+  });
+
+  it("leaves a file alone when Git names a longer file that starts with its name", async () => {
+    const files = { notes: "new n", "notes' draft.txt": "new d" };
+    await writeRootFiles(local, files);
+    await writeRootFiles(staged, { notes: "new n, longer", "notes' draft.txt": "other d" });
+    const { entries: appliedEntries } = await manifestFor(staged);
+
+    await removeCutOffWorkspaceFile({
+      root: local,
+      stagingRoot: staged,
+      appliedEntries,
+      error: new Error("error: failed to write to 'notes' draft.txt': No space left on device"),
+    });
+
+    await expectWorkspaceFiles(local, files);
+  });
+
   it("ignores derived paths in a journal created before the exclusion", async () => {
     await gitInit(local);
-    await writeWorkspaceFiles(local, { "file.txt": "base", ":literal.ts": "base literal" });
+    await writeRootFiles(local, { "file.txt": "base", ":literal.ts": "base literal" });
     const base = await manifestFor(local);
-    await writeWorkspaceFiles(staged, { "file.txt": "remote", ":literal.ts": "remote literal" });
+    await writeRootFiles(staged, { "file.txt": "remote", ":literal.ts": "remote literal" });
     const journal = await applyForRecovery(base);
     expect(journal).toBeDefined();
     expect(journal!.baseEntries.map((entry) => entry.path)).toContain(":literal.ts");
@@ -418,7 +530,7 @@ describe("worker workspace reconciliation recovery", () => {
   });
 
   it("does not follow a symlink-raced ancestor during Git patch application", async () => {
-    const outside = await temporaryDirectory("workspace-symlink-race-outside");
+    const outside = temporaryDirectory("workspace-symlink-race-outside");
     await gitInit(local);
     await writeWorkspaceFiles(local, { "src/file.txt": "base" });
     await writeWorkspaceFiles(staged, { "src/file.txt": "remote" });
@@ -507,7 +619,7 @@ describe("worker workspace manifest validation and transfer", () => {
   });
 
   it("retains owned input payloads while excluding ordinary derived paths", async () => {
-    const inputRoot = await temporaryDirectory("workspace-comparison-inputs");
+    const inputRoot = temporaryDirectory("workspace-comparison-inputs");
     const directory = stagedInputDirectory("a".repeat(64));
     await ensureStagedInputDirectory(inputRoot, directory);
     await fs.writeFile(path.join(inputRoot, directory, "input.pyc"), "base");

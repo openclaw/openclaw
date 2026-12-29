@@ -2,10 +2,9 @@ import type { AssistantMessage, AssistantMessageEventStreamLike } from "../../..
 import { readToolTurnHandoff } from "../../agent-tools.abort.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { SessionManager } from "../../sessions/index.js";
-import { keepLateNotices } from "../../sessions/session-manager-late-notices.js";
 import { buildUsageWithNoCost } from "../../stream-message-shared.js";
 import { isRunnerAbortError } from "../abort.js";
-import { preserveTrailingTranscriptMetadata } from "./transcript-tail-metadata.js";
+import { failedReplyTrimOptions } from "./transcript-tail-metadata.js";
 
 const SESSIONS_YIELD_INTERRUPT_CUSTOM_TYPE = "openclaw.sessions_yield_interrupt";
 
@@ -85,26 +84,23 @@ export async function stripSessionsYieldArtifacts(activeSession: {
   let remainingAssistantCount = removedMessages.filter(
     (message) => message.role === "assistant",
   ).length;
-  const removedEntries = await activeSession.sessionManager.removeTrailingEntriesAsync(
-    (entry) => {
-      if (
-        entry.type === "custom_message" &&
-        entry.customType === SESSIONS_YIELD_INTERRUPT_CUSTOM_TYPE
-      ) {
-        return true;
-      }
-      if (
-        entry.type !== "message" ||
-        entry.message.role !== "assistant" ||
-        remainingAssistantCount === 0
-      ) {
-        return false;
-      }
-      remainingAssistantCount -= 1;
+  const removedEntries = await activeSession.sessionManager.removeTrailingEntriesAsync((entry) => {
+    if (
+      entry.type === "custom_message" &&
+      entry.customType === SESSIONS_YIELD_INTERRUPT_CUSTOM_TYPE
+    ) {
       return true;
-    },
-    keepLateNotices({ preserveTrailing: preserveTrailingTranscriptMetadata }),
-  );
+    }
+    if (
+      entry.type !== "message" ||
+      entry.message.role !== "assistant" ||
+      remainingAssistantCount === 0
+    ) {
+      return false;
+    }
+    remainingAssistantCount -= 1;
+    return true;
+  }, failedReplyTrimOptions);
   activeSession.agent.state.messages = strippedMessages;
   return removedEntries > 0;
 }

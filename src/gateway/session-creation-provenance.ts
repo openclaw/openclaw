@@ -92,6 +92,10 @@ export function resolveOperatorSessionCreation(
   };
 }
 
+export function createsIndependentSession(creation: TrustedSessionCreation | undefined): boolean {
+  return creation?.via === "spawn" && creation.createdIndependently === true;
+}
+
 export function resolveAgentRunSessionCreation(
   client: SessionCreationClient | null | undefined,
 ): TrustedSessionCreation {

@@ -194,6 +194,7 @@ directory. See
 ```json5
 {
   agents: {
+    ownership: "explicit",
     entries: {
       work: { sharedUserDir: "~/openclaw-user" },
       home: { sharedUserDir: "~/openclaw-user" },

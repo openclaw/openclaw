@@ -110,18 +110,6 @@ export function reclaimSqliteSessionInTransaction(
   plan: SqliteSessionReclamationPlan,
   callbacks: SqliteSessionReclamationCallbacks = {},
 ): SqliteSessionReclamationResult {
-  if (plan.kind === "maintenance-pages") {
-    const database = openOpenClawAgentDatabase(plan.databaseOptions);
-    return {
-      kind: plan.kind,
-      value: database.walMaintenance.reclaimFreePages({
-        maxPages: plan.maxPages,
-        beforeMutation: callbacks.beforeMutation,
-        onCommit: () => callbacks.onCommit?.(database),
-        afterCommit: callbacks.afterCommit,
-      }),
-    };
-  }
   const result = reclaimSqliteRowsInTransaction(plan, callbacks);
   callbacks.afterCommit?.();
   if (result.kind === "history-eviction" && result.value.deleted) {
@@ -131,7 +119,7 @@ export function reclaimSqliteSessionInTransaction(
 }
 
 function reclaimSqliteRowsInTransaction(
-  plan: Exclude<SqliteSessionReclamationPlan, { kind: "maintenance-pages" }>,
+  plan: SqliteSessionReclamationPlan,
   callbacks: SqliteSessionReclamationCallbacks,
 ): SqliteSessionReclamationResult {
   if (plan.kind === "lifecycle-projection-plan") {

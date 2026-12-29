@@ -2,6 +2,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
+import { SqliteTranscriptMutationConflictError } from "../../../config/sessions/session-mutation-conflict-error.js";
 import * as workerAdmission from "../../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -77,7 +78,7 @@ it.each(["yield", "compaction"] as const)(
   },
 );
 
-it("refuses compaction recovery when a notice was recorded after the failed reply", async () => {
+it("refuses compaction recovery when an unrelated custom message follows the failed reply", async () => {
   await withOpenClawTestState({ label: "recovery-notice" }, async (state) => {
     const target = {
       agentId: "main",
@@ -106,7 +107,7 @@ it("refuses compaction recovery when a notice was recorded after the failed repl
 
     await expect(
       normalizeCompactionRecoveryTranscriptTail({ activeSession, sessionManager }),
-    ).rejects.toThrow("SQLite transcript changed while preparing suffix removal");
+    ).rejects.toBeInstanceOf(SqliteTranscriptMutationConflictError);
 
     expect(activeSession.agent.state.messages).toBe(messages);
     expect((await reopen()).getBranch()).toEqual(before);

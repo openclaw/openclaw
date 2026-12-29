@@ -1002,33 +1002,33 @@ describePosix("current-main recovery of a retained workflow", () => {
   );
 
   it.each([
-    "stale outcome",
-    "unselected head",
-    "symbolic main",
-    "foreign origin",
-    "unconfirmed cancellation",
-  ])("refuses %s before source admission", (fault) => {
-    const setup = cancelled(fault !== "unconfirmed cancellation");
-    const { f, outcome, binding } = setup;
-    let selectedOutcome = outcome;
-    let head = setup.replacement;
-    if (fault === "stale outcome") {
-      selectedOutcome = setup.original;
-    }
-    if (fault === "unselected head") {
-      head = "";
-    }
+    ["stale outcome", "Current workflow recovery outcome changed"],
+    ["unselected head", "confirmed cancelled auto replacement"],
+    ["symbolic main", "Refusing symbolic or unreadable current workflow anchor"],
+    ["foreign origin", "Current workflow recovery requires official current main"],
+    ["unconfirmed cancellation", "confirmed cancelled auto replacement"],
+  ])("refuses %s before source admission", (fault, reason) => {
+    const unconfirmed = fault === "unconfirmed cancellation";
+    const setup = unconfirmed ? cancelled(false) : cancelled();
+    const { f, outcome, binding, original, replacement } = setup;
     if (fault === "symbolic main") {
       f.git(["symbolic-ref", "refs/remotes/origin/main", "refs/heads/main"]);
-    }
-    if (fault === "foreign origin") {
+    } else if (fault === "foreign origin") {
       f.git(["remote", "set-url", "origin", f.remote]);
     }
-    const result = selection(setup, selectedOutcome, head);
-    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    const result = selection(
+      setup,
+      fault === "stale outcome" ? original : outcome,
+      fault === "unselected head" ? "" : replacement,
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.signal).toBeNull();
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(reason);
     expect(f.git(["rev-parse", outcomeRef])).toBe(outcome);
     expect(f.git(["rev-parse", bindingRef])).toBe(binding);
-    expect(f.state()).toMatchObject({ mutations: 1, posts: 0 });
+    expect(f.state()).toMatchObject({ mutations: 1, cancellations: unconfirmed ? 0 : 1, posts: 0 });
   });
 
   it.each([

@@ -116,6 +116,7 @@ export function createKnowledgeService(
   }
   const instanceId = randomUUID(),
     startedAt = new Date().toISOString();
+  const attempts = new Map<string, Map<string, number>>();
   const queues = new WeakMap<object, { scope: string; plan: ConversationPlan }>();
   const policy = parsePolicy(api.pluginConfig);
   const stores = new Stores(api, policy, () => {
@@ -362,6 +363,7 @@ export function createKnowledgeService(
           return Promise.reject(chatOnly());
         }
         const inventory = context.tool.toolBindings?.knowledge_conversation_inventory;
+        const adaptive = context.tool.toolBindings?.knowledge_adaptive_read === true;
         const batch: unknown = typeof inventory === "function" ? inventory() : undefined;
         if (batch !== undefined) {
           if (!Check(ConversationInventory, batch)) {
@@ -369,18 +371,41 @@ export function createKnowledgeService(
           }
           return use(context, "read", async (runtime, access) => {
             const scope = JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope)]);
+            const order = adaptive ? (attempts.get(scope) ?? new Map<string, number>()) : undefined;
             let queue = queues.get(batch.sources);
             if (queue?.scope !== scope) {
               if (batch.offset) {
                 throw new Error("The conversation plan changed. Start a new run before refilling.");
               }
               const plan = await runtime.client.call("planConversations", access, batch);
+              if (order) {
+                const pending = new Set(plan.pending);
+                for (const key of order.keys()) {
+                  if (!pending.has(key)) {
+                    order.delete(key);
+                  }
+                }
+                plan.pending = plan.pending.toSorted(
+                  (a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0),
+                );
+                if (pending.size) {
+                  attempts.set(scope, order);
+                } else {
+                  attempts.delete(scope);
+                }
+              }
               queue = { scope, plan };
               queues.set(batch.sources, queue);
             }
             const { plan } = queue;
             const offset = batch.offset ?? 0;
             const pending = plan.pending.slice(offset, offset + batch.batchLimit);
+            if (order) {
+              const offeredAt = Date.now();
+              for (const key of pending) {
+                order.set(key, offeredAt);
+              }
+            }
             return {
               pending: [...(batch.outstanding ?? []), ...pending],
               covered: [],
@@ -395,11 +420,58 @@ export function createKnowledgeService(
           });
         }
         const listed = context.tool.toolBindings?.knowledge_plan_conversations;
-        const sources =
+        const submitted =
           typeof listed === "function"
             ? input.sources.filter((row) => listed(row.sessionKey, row.updatedAt) === true)
             : input.sources;
-        return call("planConversations")({ sources }, context);
+        const carryover = context.tool.toolBindings?.knowledge_conversation_carryover;
+        const rawCarryover: unknown = typeof carryover === "function" ? carryover() : undefined;
+        const seen = new Set(submitted.map((row) => row.sessionKey));
+        const extra: { sessionKey: string; updatedAt: number }[] = [];
+        if (Array.isArray(rawCarryover)) {
+          for (const row of rawCarryover) {
+            if (
+              typeof row === "object" &&
+              row !== null &&
+              "sessionKey" in row &&
+              "updatedAt" in row &&
+              typeof row.sessionKey === "string" &&
+              row.sessionKey.length > 0 &&
+              row.sessionKey.length <= 512 &&
+              /^\S+$/.test(row.sessionKey) &&
+              typeof row.updatedAt === "number" &&
+              Number.isSafeInteger(row.updatedAt) &&
+              row.updatedAt >= 0 &&
+              !seen.has(row.sessionKey)
+            ) {
+              seen.add(row.sessionKey);
+              extra.push({ sessionKey: row.sessionKey, updatedAt: row.updatedAt });
+            }
+          }
+        }
+        const remainingSlots = Math.max(0, 200 - submitted.length);
+        const cappedExtra =
+          remainingSlots > 0 && extra.length > 0
+            ? extra
+                .toSorted(
+                  (a, b) => b.updatedAt - a.updatedAt || a.sessionKey.localeCompare(b.sessionKey),
+                )
+                .slice(0, remainingSlots)
+            : [];
+        const sources = cappedExtra.length ? [...submitted, ...cappedExtra] : submitted;
+        const requiredAfterBinding =
+          context.tool.toolBindings?.knowledge_conversation_required_after;
+        const requiredAfter: unknown =
+          typeof requiredAfterBinding === "function" ? requiredAfterBinding() : undefined;
+        return call("planConversations")(
+          {
+            sources,
+            ...(typeof requiredAfter === "number" && Number.isSafeInteger(requiredAfter)
+              ? { requiredAfter }
+              : {}),
+          },
+          context,
+        );
       },
       finish_conversation: async (input, context) => {
         if (context.source !== "tool") {
@@ -407,18 +479,52 @@ export function createKnowledgeService(
         }
         const window = context.tool.toolBindings?.knowledge_finish_conversation;
         const observed: unknown =
-          typeof window === "function" ? window(input.sessionKey, input.through) : undefined;
+          typeof window === "function"
+            ? window(input.sessionKey, input.through, input.partial === true)
+            : undefined;
+        const observedObject =
+          observed !== null && typeof observed === "object" ? observed : undefined;
+        const listedAt =
+          typeof observed === "number"
+            ? observed
+            : observedObject &&
+                "listedAt" in observedObject &&
+                typeof observedObject.listedAt === "number"
+              ? observedObject.listedAt
+              : undefined;
+        const truncatedCount =
+          observedObject &&
+          "truncatedCount" in observedObject &&
+          typeof observedObject.truncatedCount === "number"
+            ? observedObject.truncatedCount
+            : undefined;
+        const partialBefore =
+          observedObject &&
+          "partialBefore" in observedObject &&
+          typeof observedObject.partialBefore === "number"
+            ? observedObject.partialBefore
+            : undefined;
+        const coveredFrom =
+          observedObject &&
+          "coveredFrom" in observedObject &&
+          typeof observedObject.coveredFrom === "number"
+            ? observedObject.coveredFrom
+            : undefined;
         return {
           ...(await agentChange("finishConversation")(
             {
               input,
-              ...(typeof observed === "number" ? { listedAt: observed } : {}),
+              ...(listedAt !== undefined ? { listedAt } : {}),
+              ...(truncatedCount !== undefined ? { truncatedCount } : {}),
+              ...(partialBefore !== undefined ? { partialBefore } : {}),
+              ...(coveredFrom !== undefined ? { coveredFrom } : {}),
               recoverOnly: observed === "covered",
             },
             context,
           )),
           sessionKey: input.sessionKey,
           through: input.through,
+          ...(partialBefore !== undefined ? { partialBefore } : {}),
         };
       },
       memory_import_progress: async (input, context) => {
