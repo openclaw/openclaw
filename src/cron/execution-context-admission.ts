@@ -235,6 +235,12 @@ export async function admitScheduledOccurrence(
       await captureRuntimeConfigAsyncReader()(),
       run.agentId,
       requester,
+      undefined,
+      job.payload.kind === "command" ||
+        job.schedule.kind === "on-exit" ||
+        job.schedule.kind === "stream"
+        ? "operator.write"
+        : "operator.cron",
     );
     noteActiveCronJobOperator(
       job.id,

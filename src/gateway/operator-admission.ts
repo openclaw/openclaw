@@ -1000,6 +1000,7 @@ export async function admitScheduledRequesterGrant(
       }
     | { kind: "profile"; profileId: string; scopeLimit?: readonly string[] },
   recoveryGrant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef,
+  startScope: "operator.cron" | "operator.write" = "operator.cron",
 ): Promise<
   | {
       grant: TurnGrant;
@@ -1086,7 +1087,7 @@ export async function admitScheduledRequesterGrant(
     admitted.release();
     if (
       admitted.authority.rolePolicy &&
-      !operatorScopeSatisfied("operator.cron", admitted.authority.scopes)
+      !operatorScopeSatisfied(startScope, admitted.authority.scopes)
     ) {
       throw new OperatorRefusalError("role-denies", { action: "run this automation" });
     }
