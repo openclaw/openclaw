@@ -1250,7 +1250,12 @@ it.each([
     await onPromptStarted?.({ authoritative: true });
     expect(starts()).toBe(1);
     await onPromptStarted?.({ authoritative: true });
-    await onOutputEvent?.({ type: "tool_call", toolCallId: "yield", status: "completed", text: "" });
+    await onOutputEvent?.({
+      type: "tool_call",
+      toolCallId: "yield",
+      status: "completed",
+      text: "",
+    });
     await onOutputEvent?.({ type: "text_delta", text });
     await onOutputEvent?.({ type: "tool_call", toolCallId: "last", status: lastTool, text: "" });
     return { sawOutput: true, terminalStatus: "completed" };
