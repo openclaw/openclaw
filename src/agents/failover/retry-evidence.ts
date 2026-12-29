@@ -12,6 +12,7 @@ import { providerTimingBody } from "../../../packages/ai/src/utils/provider-erro
 import {
   captureApiRejection,
   PROVIDER_TRUNCATION_SUFFIX,
+  readProviderFailure,
   retryTimingText,
   withoutRejectedInput,
 } from "../../../packages/ai/src/utils/provider-failure.js";
@@ -273,26 +274,32 @@ export function hasSharedRateLimitEvidence(raw: string | undefined): boolean {
 }
 
 export function classifyRateLimitWindow(
-  message: string | Pick<FailoverSignal, "message" | "errorType"> | undefined,
+  message: string | Pick<FailoverSignal, "message" | "errorType" | "retryAfterMs"> | undefined,
   nowMs = Date.now(),
 ): RateLimitWindow {
   if (typeof message === "object" && message.errorType === "usage_limit_reached") {
     return { kind: "long" };
   }
-  const text = (typeof message === "object" ? message.message : message)?.trim();
+  const signal = typeof message === "object" ? message : undefined;
+  const text = (typeof message === "string" ? message : signal?.message)?.trim();
   if (!text) {
     return { kind: "unknown" };
   }
   const raw = withoutRejectedInput(text);
   const hasShortRateLimitUnit = SHORT_RATE_LIMIT_UNIT_RE.test(raw);
-  const retryAfterSeconds = retryTextSeconds(raw, nowMs);
+  const resolved = signal && readProviderFailure(signal, text)?.retryTimingResolved;
+  const retryAfterSeconds = resolved
+    ? signal.retryAfterMs === undefined
+      ? undefined
+      : signal.retryAfterMs / 1000
+    : retryTextSeconds(raw, nowMs);
 
   if (retryAfterSeconds !== undefined) {
     return retryAfterSeconds > MAX_SHORT_WINDOW_RETRY_AFTER_SECONDS
       ? { kind: "long" }
       : { kind: "short", retryAfterSeconds };
   }
-  if (RETRY_AFTER_VALUE_RE.test(raw) && !hasShortRateLimitUnit) {
+  if (!resolved && RETRY_AFTER_VALUE_RE.test(raw) && !hasShortRateLimitUnit) {
     return { kind: "long" };
   }
   if (hasLongWindowRateLimitEvidence(raw)) {

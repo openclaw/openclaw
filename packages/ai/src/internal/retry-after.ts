@@ -471,19 +471,20 @@ function selectHttpMessage(
   if (!active) {
     return;
   }
-  const hasMessage = [active.message, active.detail, active.error_description].some(
-    (value) =>
-      normalizeOptionalString(value) !== undefined || asOptionalRecord(value) !== undefined,
-  );
+  const hasProse = (value: unknown) =>
+    normalizeOptionalString(value) !== undefined || asOptionalRecord(value) !== undefined;
   const namedError = hasHttpDiagnosticLabels(active);
   for (const field of ["message", "error_description"] as const) {
-    if (hasMessage || (namedError && asOptionalRecord(record[field]))) {
+    if (hasProse(active[field]) || (namedError && asOptionalRecord(record[field]))) {
       delete record[field];
     }
   }
 }
 
 function normalizeHttpDetails(value: unknown, remaining: number): unknown {
+  if (remaining <= 0) {
+    return undefined;
+  }
   const details = Array.isArray(value) ? value : timingDetails(value);
   if (!Array.isArray(details)) {
     return normalizeHttpRetryRecord(details, remaining) ?? details;
@@ -504,9 +505,10 @@ function normalizeHttpDetails(value: unknown, remaining: number): unknown {
           typeof description.message === "string")
       );
     });
-  return unambiguous
+  const selected = unambiguous
     ? entries
     : entries.filter((entry) => ownDataValue(entry, "@type") === GOOGLE_RETRY_INFO_TYPE);
+  return selected.map((entry) => normalizeHttpRetryRecord(entry, remaining) ?? entry);
 }
 
 function normalizeHttpRetryRecord(

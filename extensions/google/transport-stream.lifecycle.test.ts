@@ -472,6 +472,37 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
         expected: 2000,
       },
       {
+        body: {
+          message: "Retry after 12s",
+          error: { code: "service_unavailable", detail: "Regional capacity exhausted" },
+        },
+        status: 503,
+        header: "2",
+        expected: 12000,
+      },
+      {
+        body: {
+          error: {
+            message: "Retry after 2s",
+            details: [
+              {
+                details: [
+                  {
+                    details: [
+                      { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" },
+                    ],
+                  },
+                  { message: "Resource exhausted" },
+                ],
+              },
+            ],
+          },
+        },
+        status: 503,
+        header: "2",
+        expected: 2000,
+      },
+      {
         body: rawRejection,
         status: 503,
         header: "2",

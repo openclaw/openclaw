@@ -500,6 +500,22 @@ it("does not install an account gate from unselected provider retry advice", asy
   observer?.(rejected);
   expect(getProviderRateLimitState(model, options)).toBeUndefined();
   await expect(request().wait()).resolves.toBeUndefined();
+  const echoed = await createProviderHttpError(
+    Response.json(
+      { error: { message: 'Invalid value for mode: "too many requests"' } },
+      { status: 503, headers: { "retry-after": "75" } },
+    ),
+    "Google Vertex AI API error",
+    { includeRetryFloor: true },
+  );
+  observer?.(
+    makeAgentAssistantMessage({
+      content: [],
+      ...projectProviderError(echoed, undefined, echoed.retryAfterMs ?? null),
+    }),
+  );
+  expect(getProviderRateLimitState(model, options)).toBeUndefined();
+  await expect(request().wait()).resolves.toBeUndefined();
   observer?.({ ...decided, retryAfterMs: 75_000 });
   expect(getProviderRateLimitState(model, options)).toBeDefined();
   await expect(request().wait()).rejects.toThrow("exceeds maxRetryDelayMs=60000");

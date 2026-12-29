@@ -756,6 +756,39 @@ describe("recoverEmbeddedRunAttempt", () => {
       "invalid_value",
     ],
     [
+      "outer message when nested error has only a detail",
+      JSON.stringify({
+        message: "Retry after 12s",
+        error: { code: "service_unavailable", detail: "Regional capacity exhausted" },
+      }),
+      true,
+      503,
+      12000,
+    ],
+    [
+      "competing records in a retained detail",
+      JSON.stringify({
+        error: {
+          message: "Retry after 2s",
+          details: [
+            {
+              details: [
+                {
+                  details: [
+                    { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" },
+                  ],
+                },
+                { message: "Resource exhausted" },
+              ],
+            },
+          ],
+        },
+      }),
+      true,
+      503,
+      2000,
+    ],
+    [
       "only body wait in the outer message",
       JSON.stringify({ message: "Retry after 12s", error: { code: "service_unavailable" } }),
       true,
@@ -1192,6 +1225,37 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
     await expect(handleAssistantFailureAfterRecovery(fixture)).resolves.toMatchObject({
       assistantProfileFailureReason: reason,
+    });
+  });
+
+  it("uses the selected 2s wait over stale display text for saved-account cooldown", async () => {
+    const error = await createProviderHttpError(
+      Response.json(
+        {
+          attempts: [
+            {
+              message: "Retry after 75s",
+              details: { error: { message: "Resource exhausted" } },
+            },
+          ],
+        },
+        { status: 429, headers: { "retry-after": "2" } },
+      ),
+      "Google Vertex AI API error",
+      { includeRetryFloor: true },
+    );
+    const assistant = buildEmbeddedRunnerAssistant(
+      projectProviderError(error, undefined, error.retryAfterMs ?? null),
+    );
+    expect(assistant.retryAfterMs).toBe(2000);
+    expect(assistant.errorMessage).toContain("75s");
+    const fixture = await recoverAfterTransportDrop({
+      assistant,
+      authProfileFailurePolicy: "local_transient",
+      retryAvailable: false,
+    });
+    await expect(handleAssistantFailureAfterRecovery(fixture)).resolves.toMatchObject({
+      assistantProfileFailureReason: null,
     });
   });
 

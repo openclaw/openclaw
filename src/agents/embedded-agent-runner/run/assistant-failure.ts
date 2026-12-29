@@ -185,16 +185,16 @@ export async function handleEmbeddedAssistantFailure(input: {
   const assistantProfileFailoverReason =
     assistantFailoverReason ??
     (assistantProviderStarted && (timedOut || idleTimedOut) ? "timeout" : null);
+  const assistantSignal = failedAssistant
+    ? buildAssistantFailoverSignal(failedAssistant)
+    : undefined;
   let assistantProfileFailureReason = input.failover.resolveAuthProfileFailureReason(
     assistantProfileFailoverReason,
     {
       providerStarted: assistantProviderStarted,
       transientRateLimit:
         assistantProfileFailoverReason === "rate_limit" &&
-        classifyRateLimitWindow({
-          message: failedAssistant?.errorMessage,
-          errorType: failedAssistant?.errorType,
-        }).kind === "short",
+        classifyRateLimitWindow(assistantSignal).kind === "short",
     },
   );
   const terminalAssistantError = isTerminalAssistantError(attemptAssistant);
@@ -239,9 +239,6 @@ export async function handleEmbeddedAssistantFailure(input: {
     assistantFailoverReason === "no_error_details" ||
     assistantFailoverReason === "unclassified" ||
     assistantFailoverReason === "unknown";
-  const assistantSignal = failedAssistant
-    ? buildAssistantFailoverSignal(failedAssistant)
-    : undefined;
   const assistantStatus = assistantSignal?.status;
   const listedModelRejection =
     assistantSignal !== undefined &&

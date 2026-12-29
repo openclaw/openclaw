@@ -1,7 +1,10 @@
 import { randomInt } from "node:crypto";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
-import { readProviderFailure } from "../../packages/ai/src/utils/provider-failure.js";
+import {
+  readProviderFailure,
+  withoutRejectedInput,
+} from "../../packages/ai/src/utils/provider-failure.js";
 import { FailoverError } from "../agents/failover/error.js";
 import { isRateLimitErrorMessage } from "../agents/failover/message-patterns.js";
 import {
@@ -477,15 +480,20 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   if (message.stopReason !== "error" || message.retryAfterMs === null) {
     return;
   }
-  const failure = message.errorMessage && readProviderFailure(message, message.errorMessage);
-  if (failure && failure.parameterRejected) {
+  const failure = message.errorMessage
+    ? readProviderFailure(message, message.errorMessage)
+    : undefined;
+  if (failure?.parameterRejected) {
     return;
   }
-  const sharedTpm = hasOrganizationTpmRateLimitEvidence(message.errorMessage);
-  if (!sharedTpm && !isRateLimitErrorMessage(message.errorMessage ?? "")) {
+  const diagnostic = withoutRejectedInput(message.errorMessage ?? "", {
+    selected: failure?.rejection,
+  });
+  const sharedTpm = hasOrganizationTpmRateLimitEvidence(diagnostic);
+  if (!sharedTpm && !isRateLimitErrorMessage(diagnostic)) {
     return;
   }
-  const sharedScope = hasSharedRateLimitEvidence(message.errorMessage);
+  const sharedScope = hasSharedRateLimitEvidence(diagnostic);
   const existing = gates.get(key);
   if (existing && sharedScope) {
     existing.probe = "shared";
@@ -494,14 +502,14 @@ function observeProviderRateLimit(scope: string, key: string, message: Assistant
   }
   const delay =
     message.retryAfterMs ??
-    (failure && failure.retryTimingResolved
+    (failure?.retryTimingResolved
       ? undefined
       : resolveRetryAfterMs(message.errorMessage, Date.now(), message.errorBody)) ??
     1_000;
   if (!Number.isFinite(delay) || (!sharedTpm && delay <= 60_000)) {
     return;
   }
-  const org = message.errorMessage?.match(/\bin organization\s+(\S+)\s+on tokens per min/i)?.[1];
+  const org = diagnostic.match(/\bin organization\s+(\S+)\s+on tokens per min/i)?.[1];
   const orgKey = org ? `${scope}:org:${sha256Hex(org)}` : undefined;
   const gate: Gate = existing ?? {
     keys: new Set([key]),
