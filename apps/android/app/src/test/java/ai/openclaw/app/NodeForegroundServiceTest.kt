@@ -184,6 +184,12 @@ class NodeForegroundServiceTest {
       drainWithMainLooper {
         withTimeout(5_000) { while (stopSpeaking() != null) yield() }
       }
+
+      app.getSystemService(NotificationManager::class.java).cancelAll()
+      runtime.setForeground(true)
+      runtime.toggleMessageSpeech(messageId = "m2", text = "Read me aloud")
+      runtime.setForeground(false)
+      assertNull(runtime.messageSpeechState.value)
     } finally {
       closeNodeServiceTestFixture(controller, app)
     }

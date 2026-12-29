@@ -3231,6 +3231,8 @@ class NodeRuntime internal constructor(
         refreshExecApprovalsFromGateway()
       }
     } else {
+      // Stop speaking lives in the connection notification; without it, Listen ends with the visible app.
+      if (!NodeForegroundService.isNotificationShown(appContext)) stopMessageSpeech()
       stopActiveVoiceSession()
       publishNodePresenceAliveBeacon(NodePresenceAliveBeacon.Trigger.Background, throttleRecentSuccess = true)
     }
