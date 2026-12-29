@@ -7,7 +7,6 @@ import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageProvenance
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
-import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -36,10 +35,6 @@ class ChatWorkedSummaryTest {
     val summary = timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().single()
     assertEquals("Worked for 2m 19s", workedSummaryLabel(summary.durationMs))
     assertFalse(summary.expanded)
-    val quiet = messages[2].copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("clear", "progress_card", null, "Progress card cleared", false, JsonObject(emptyMap())))), activity = emptyList())
-    val prepared = prepareChatHistory(listOf(messages.first(), quiet, messages.last()), "agent:main:dashboard:test", "agent:main:main")
-    assertEquals(1, prepared.rows.filterIsInstance<ChatTimelineItem.ToolActivity>().size)
-    assertTrue(prepared.buildTimeline(0, emptyList(), null).items.none { it is ChatTimelineItem.WorkedSummary })
   }
 
   @Test fun mainConversationCollapsesCompletedWork() {

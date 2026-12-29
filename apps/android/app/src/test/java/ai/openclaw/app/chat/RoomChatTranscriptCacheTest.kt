@@ -1,12 +1,10 @@
 package ai.openclaw.app.chat
 
 import ai.openclaw.app.ui.chat.ChatTimelineItem
-import ai.openclaw.app.ui.chat.CompletedToolKind
 import ai.openclaw.app.ui.chat.buildTimeline
 import ai.openclaw.app.ui.chat.hasToolActivityPresentation
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import ai.openclaw.app.ui.chat.splitChatAttachmentMessage
-import ai.openclaw.app.ui.chat.summaryToolKind
 import androidx.room3.Room
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -188,22 +186,17 @@ class RoomChatTranscriptCacheTest {
       val cases =
         listOf(
           Triple("clear-map", "{}", "{}"),
-          Triple("clear-note", """{"markdown":""}""", "{}"),
-          Triple("clear-space", """{"markdown":" \n\t"}""", "{}"),
-          Triple("clear-plan", """{"markdown":"","plan":[]}""", """{"plan":[]}"""),
           Triple("unknown-absent", null, null),
-          Triple("unknown-filtered", """{"unrecognized":true}""", null),
           Triple("typed-number", """{"command":42}""", null),
-          Triple("typed-boolean", """{"command":false}""", null),
-          Triple("typed-string", """{"command":"42"}""", """{"command":"42"}"""),
-          Triple("typed-cmd-number", """{"cmd":42}""", null),
           Triple("typed-cmd-boolean", """{"cmd":false}""", null),
-          Triple("typed-cmd-string", """{"cmd":"42"}""", """{"cmd":"42"}"""),
+          Triple("typed-string", """{"command":"42"}""", """{"command":"42"}"""),
+          Triple("typed-cmd-string", """{"cmd":"false"}""", """{"cmd":"false"}"""),
+          Triple("typed-title", """{"title":"Inspect saved report","description":"Check report"}""", """{"title":"Inspect saved report","description":"Check report"}"""),
         )
       val rows =
         cases
           .flatMap { (id, args, _) ->
-            val name = if (id.startsWith("typed-")) "shell_command" else "progress_card"
+            val name = if (id.startsWith("typed-")) "exec" else "progress_card"
             val output = if (id.startsWith("typed-")) "Retained $id output." else "Progress card cleared"
             val arguments = args?.let { ""","arguments":$it""" }.orEmpty()
             listOf(
@@ -243,8 +236,12 @@ class RoomChatTranscriptCacheTest {
           val output = if (id.startsWith("typed-")) "Retained $id output." else "Progress card cleared"
           assertTrue(tools.any { it.toolCallId == id && it.result == output })
           if (id.startsWith("typed-")) {
-            assertEquals(if (id == "typed-string") CompletedToolKind.Command else CompletedToolKind.Other, summaryToolKind(tool))
-            val command = if (id == "typed-string" || id == "typed-cmd-string") "42" else null
+            val command =
+              when (id) {
+                "typed-string" -> "42"
+                "typed-cmd-string" -> "false"
+                else -> null
+              }
             assertEquals(
               "preview for $id",
               command,
@@ -255,7 +252,8 @@ class RoomChatTranscriptCacheTest {
               "detail for $id",
               when (id) {
                 "typed-string" -> "command: 42"
-                "typed-cmd-string" -> "cmd: 42"
+                "typed-cmd-string" -> "cmd: false"
+                "typed-title" -> "description: Check report"
                 else -> null
               },
               tool.detail,

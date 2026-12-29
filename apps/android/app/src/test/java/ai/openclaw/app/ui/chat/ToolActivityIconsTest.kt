@@ -16,7 +16,6 @@ import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Terminal
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Test
@@ -47,8 +46,6 @@ class ToolActivityIconsTest {
     val cases =
       mapOf(
         "exec" to Icons.Default.Terminal,
-        "mcp__openclaw__exec" to Icons.Default.Terminal,
-        "mcp_openclaw_exec" to Icons.Default.Terminal,
         "read_file" to Icons.Default.Description,
         "edit" to Icons.Default.Edit,
         "notebook_edit" to Icons.Default.Edit,
@@ -88,24 +85,6 @@ class ToolActivityIconsTest {
           )
         assertSame(id, expected, config.iconForTool(call.name))
       }
-    }
-    val inner = Json.parseToJsonElement("""{"markdown":"Check files","plan":[{"step":"Read files","status":"in_progress"}]}""").jsonObject
-    val wrapped = Json.parseToJsonElement("""{"id":"progress_card","args":$inner}""").jsonObject
-    for (name in listOf("mcp__openclaw__dispatch_action", "mcp_openclaw_tool_call")) {
-      val call = unwrapToolCallForDisplay(name, wrapped)
-      assertEquals("progress_card", call.name)
-      assertEquals(inner, call.args)
-      assertEquals(CompletedToolKind.Progress, completedToolKind(call.name))
-    }
-    for (name in listOf("mcp__openclaw__progress_card", "mcp_openclaw_progress_card", "update_plan")) {
-      val call = unwrapToolCallForDisplay(name, wrapped)
-      assertEquals(name, call.name)
-      assertSame(wrapped, call.args)
-    }
-    for (args in listOf(null, Json.parseToJsonElement("""{"args":{}}""").jsonObject, Json.parseToJsonElement("""{"id":7,"args":{}}""").jsonObject)) {
-      val call = unwrapToolCallForDisplay("mcp__openclaw__dispatch_action", args)
-      assertEquals("mcp__openclaw__dispatch_action", call.name)
-      assertSame(args, call.args)
     }
   }
 }

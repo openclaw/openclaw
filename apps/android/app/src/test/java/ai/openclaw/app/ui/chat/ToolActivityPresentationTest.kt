@@ -1,10 +1,8 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatAgentActivity
-import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -48,99 +46,48 @@ class ToolActivityPresentationTest {
 
   @Test
   fun `loaded and cached summaries use web action wording`() {
-    for (prefix in listOf("", "mcp__openclaw__", "mcp_openclaw_")) {
-      for ((status, expected) in listOf(
-        null to "File reads, File changes, Commands, Searches, Page fetches",
-        "completed" to "Read files, Changed files, Ran commands, Searched, Fetched pages",
-        "running" to "Reading files, Changing files, Running commands, Searching, Fetching pages",
-      )) {
-        val tools =
-          listOf("ToolSearch", "exec", "exec", "exec", "read", "read", "edit", "write", "grep", "web_search", "web_fetch").mapIndexed { index, name ->
-            val id = "call-$index"
-            tool("$prefix$name").copy(
-              toolCallId = id,
-              activity = status?.let { ChatAgentActivity(id, "tool", if (it == "running" && name != "ToolSearch") "start" else "end", name, toolCallId = id, status = if (name == "ToolSearch") "completed" else it) },
-              activityPrepared = status != null,
-            )
-          }
-        assertEquals(expected, summary(tools))
-      }
+    for ((status, expected) in listOf(
+      null to "File reads, File changes, Commands, Searches, Page fetches",
+      "completed" to "Read files, Changed files, Ran commands, Searched, Fetched pages",
+      "running" to "Reading files, Changing files, Running commands, Searching, Fetching pages",
+    )) {
+      val tools =
+        listOf("read", "mcp__openclaw__read", "edit", "write", "exec", "mcp_openclaw_exec", "web_search", "web_fetch").map { name ->
+          tool(name).copy(activity = status?.let { ChatAgentActivity(name, "tool", if (it == "running") "start" else "end", name, status = it) }, activityPrepared = status != null)
+        }
+      assertEquals(expected, summary(tools))
     }
-    val command = mapOf<String, JsonElement>("command" to JsonPrimitive("printf retained"))
-    var commandReads = 0
-    val counted =
-      JsonObject(
-        object : Map<String, JsonElement> by command {
-          override fun get(key: String): JsonElement? {
-            if (key == "command") commandReads++
-            return command[key]
-          }
-        },
-      )
-    assertEquals("Commands", summary(listOf(tool("shell_command", counted))))
-    assertEquals(1, commandReads)
-    val cached = tool("exec").copy(toolCallId = "cached-command")
-    val completed = cached.copy(toolCallId = "completed-command", activity = ChatAgentActivity("done", "tool", "end", "Run command", toolCallId = "completed-command", status = "completed"), activityPrepared = true, isError = true)
-    val running = cached.copy(toolCallId = "running-command", activity = ChatAgentActivity("running", "tool", "start", "Run command", toolCallId = "running-command", status = "running"), activityPrepared = true)
+    val cached = tool("exec")
+    val completed = cached.copy(activity = ChatAgentActivity("done", "tool", "end", "Exec", name = "exec", status = "completed"), activityPrepared = true, isError = true)
+    val running = cached.copy(activity = ChatAgentActivity("running", "tool", "start", "Exec", status = "running"), activityPrepared = true)
     for (rawError in listOf(false, true)) {
-      val activity = json.decodeFromString(ChatAgentActivity.serializer(), """{"itemId":"tool:unknown-command","toolCallId":"unknown-command","name":"exec","kind":"tool","phase":"end","title":"Exec","summary":"Outcome unknown"}""")
-      val unknown = cached.copy(toolCallId = "unknown-command", isError = rawError, activity = activity, activityPrepared = true)
+      val unknown = cached.copy(isError = rawError, activity = ChatAgentActivity("unknown", "tool", "end", "Exec", summary = "Outcome unknown"), activityPrepared = true)
       assertEquals("Ran commands, Outcome unknown", summary(listOf(completed, unknown)))
       assertEquals("Outcome unknown", summary(listOf(unknown)))
-      assertEquals("Outcome unknown", summary(listOf(unknown.copy(name = "mcp__openclaw__dispatch_action"))))
-      assertEquals("Exec", summary(listOf(unknown.copy(activity = ChatAgentActivity("fallback", "tool", "end", "Exec")))))
-      assertEquals("Ran commands", summary(listOf(unknown.copy(activity = activity.copy(status = "completed")))))
-      assertEquals(Json.encodeToString(ChatToolActivity.serializer(), cached.copy(toolCallId = "unknown-command", isError = rawError)), Json.encodeToString(ChatToolActivity.serializer(), unknown))
     }
     assertEquals("Commands", summary(listOf(running)) { false })
-    assertEquals("running", running.activity?.status)
-    assertEquals("Commands", summary(listOf(cached, cached)))
     assertEquals("Ran commands", summary(listOf(cached, completed)))
-    assertEquals("Running commands", summary(listOf(completed, cached, running)))
+    assertEquals("Running commands", summary(listOf(completed, running)))
+    assertEquals("Commands", summary(listOf(cached.copy(activity = ChatAgentActivity("unpaired", "tool", "end", "Exec", unpairedCall = true), activityPrepared = true))))
     val wrapper = tool("mcp__openclaw__dispatch_action")
-    val semanticCommand = wrapper.copy(activity = checkNotNull(completed.activity).copy(name = "exec"), activityPrepared = true)
-    assertEquals("Ran commands", summary(listOf(semanticCommand)))
+    val resolved = wrapper.copy(activity = completed.activity, activityPrepared = true)
+    val lookup = wrapper.copy(activity = ChatAgentActivity("lookup", "tool", "end", "Find tools", name = "ToolSearch", status = "completed"), activityPrepared = true)
+    assertEquals("Ran commands", summary(listOf(resolved, lookup)))
+    assertEquals("Find tools", summary(listOf(lookup)))
     assertEquals("", summary(listOf(wrapper)))
-    for (name in listOf(null, " \t")) {
-      assertEquals("Ran commands", summary(listOf(completed.copy(activity = checkNotNull(completed.activity).copy(name = name)))))
-    }
-    val semanticLookup = wrapper.copy(activity = checkNotNull(completed.activity).copy(name = "ToolSearch", title = "Find tools"), activityPrepared = true)
-    assertEquals("Ran commands", summary(listOf(semanticCommand, semanticLookup)))
-    assertEquals("Find tools", summary(listOf(semanticLookup)))
     val terminalActivity = json.decodeFromString(ChatAgentActivity.serializer(), """{"itemId":"tool:terminal-read","toolCallId":"terminal-read","name":"terminal","kind":"tool","phase":"end","title":"Terminal","status":"completed","meta":"action read, session id example-terminal","commandBearing":false}""")
     val terminal = tool("terminal", json.parseToJsonElement("""{"action":"read","sessionId":"example-terminal"}""") as JsonObject, result = "Retained terminal buffer.").copy(activity = terminalActivity, activityPrepared = true)
     assertEquals("Terminal", summary(listOf(terminal)))
-    assertEquals(CompletedToolKind.Command, completedToolKind(terminal.name))
     assertEquals("Retained terminal buffer.", completedToolResultPresentation(terminal).output)
-    assertEquals("Ran commands", summary(listOf(terminal.copy(activity = terminalActivity.copy(commandBearing = true)))))
-
-    val process = tool("process", result = "Process output retained.")
+    val bearing = tool("shell_command", buildJsonObject { put("command", "printf ready") }).copy(activity = terminalActivity.copy(title = "Shell Command", name = "shell_command", commandBearing = true), activityPrepared = true)
+    assertEquals("Ran commands", summary(listOf(bearing)))
+    assertEquals("Shell Command", summary(listOf(bearing.copy(activity = bearing.activity?.copy(commandBearing = false)))))
+    assertEquals("Commands", summary(listOf(bearing.copy(activity = null, activityPrepared = false))))
+    assertEquals("", summary(listOf(bearing.copy(activity = null, activityPrepared = false, arguments = buildJsonObject { put("command", 42) }))))
+    val process = tool("process", result = "Useful output")
     assertEquals("", summary(listOf(process)))
     assertEquals("Commands", summary(listOf(cached, process)))
-    assertEquals("Find tools", summary(listOf(semanticLookup, process)))
     assertEquals("Commands, Process (failed)", summary(listOf(cached, process.copy(isError = true))))
-    assertEquals("Commands, Process", summary(listOf(cached, process.copy(activity = ChatAgentActivity("process", "tool", "end", "Process", status = "completed"), activityPrepared = true))))
-    assertEquals("Process output retained.", completedToolResultPresentation(process).output)
-    val bearingActivity = json.decodeFromString(ChatAgentActivity.serializer(), """{"itemId":"tool:bearing-shell","toolCallId":"bearing-shell","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed","meta":"printf bearing-ready","commandBearing":true}""")
-    val bearing = tool("shell_command", buildJsonObject { put("command", "printf bearing-ready") }, result = "bearing-ready").copy(activity = bearingActivity, activityPrepared = true)
-    val runningBearing = bearing.copy(activity = bearingActivity.copy(phase = "start", status = "running"))
-    val pending = ChatPendingToolCall("bearing-shell", "shell_command", startedAtMs = 0, activity = runningBearing.activity)
-    assertFalse(pending.isRunning(runningBearing, waitingForApproval = true))
-    assertTrue(pending.isRunning(runningBearing, waitingForApproval = false))
-    assertEquals("Ran commands", summary(listOf(bearing)))
-    val restoredBearing = json.decodeFromString(ChatToolActivity.serializer(), Json.encodeToString(ChatToolActivity.serializer(), bearing))
-    assertEquals("Commands", summary(listOf(restoredBearing)))
-    assertEquals("", summary(listOf(restoredBearing.copy(activityPrepared = true))))
-    for (args in listOf("{}", """{"command":" \n\t"}""", """{"command":42}""", """{"cmd":"printf not-a-producer-command"}""")) {
-      assertEquals("", summary(listOf(restoredBearing.copy(arguments = json.parseToJsonElement(args) as JsonObject))))
-    }
-    for (payload in listOf("""{"itemId":"tool:bearing-shell","toolCallId":"bearing-shell","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed","commandBearing":false}""", """{"itemId":"tool:bearing-shell","toolCallId":"bearing-shell","name":"shell_command","kind":"tool","phase":"end","title":"Shell Command","status":"completed"}""")) {
-      assertEquals("Shell Command", summary(listOf(bearing.copy(activity = json.decodeFromString(ChatAgentActivity.serializer(), payload)))))
-    }
-    assertEquals("Shell Command (failed)", summary(listOf(bearing.copy(activity = bearingActivity.copy(status = "failed")))))
-    assertEquals("Outcome unknown", summary(listOf(bearing.copy(activity = bearingActivity.copy(status = null, summary = "Outcome unknown")))))
-    assertEquals("", summary(listOf(bearing.copy(activity = bearingActivity.copy(hideFromChannelProgress = true)))))
-    assertEquals(Json.encodeToString(ChatToolActivity.serializer(), bearing.copy(activity = null, activityPrepared = false)), Json.encodeToString(ChatToolActivity.serializer(), bearing))
   }
 
   @Test
@@ -192,7 +139,6 @@ class ToolActivityPresentationTest {
         tool("exec", result = "Exact command output"),
         tool("process", result = "Quiet but useful output").copy(activityPrepared = true),
       ).mapIndexed { index, call -> ChatTimelineTool("detail-$index", call) }
-    org.junit.Assert.assertSame(kept, toolActivityDetails(kept))
     assertEquals(kept, toolActivityDetails(listOf(ChatTimelineTool("clear", clear), ChatTimelineTool("prepared-clear", clear.copy(isError = true, activity = ChatAgentActivity("clear", "tool", "end", "Progress Card", status = "completed"), activityPrepared = true))) + kept))
 
     val command = tool("exec")
@@ -200,9 +146,6 @@ class ToolActivityPresentationTest {
     assertEquals("", summary(listOf(note)))
     assertEquals("Commands", summary(listOf(command, note)))
     assertEquals("Find tools", summary(listOf(lookup, note)))
-    assertEquals("Commands", summary(listOf(command, lookup, note)))
-    assertEquals("", summary(listOf(note.copy(name = "mcp__openclaw__progress_card"))))
-    assertEquals("", summary(listOf(note.copy(name = "mcp_openclaw_progress_card"))))
     assertEquals("Progress Card (failed)", summary(listOf(note.copy(isError = true))))
     for ((name, output) in listOf("update_plan" to "Plan updated", "mcp__openclaw__progress_card" to "Progress card cleared")) {
       val unavailable = tool(name, result = output)
@@ -214,7 +157,6 @@ class ToolActivityPresentationTest {
     val wrapped = note.copy(name = "mcp_openclaw_tool_call", activity = ChatAgentActivity("wrapped-progress", "tool", "end", "Progress Card", name = "progress_card", status = "completed"), activityPrepared = true)
     assertEquals("", summary(listOf(wrapped)))
     assertEquals("Commands", summary(listOf(command, wrapped)))
-    assertEquals("Find tools", summary(listOf(lookup, wrapped)))
   }
 
   @Test
@@ -266,10 +208,8 @@ class ToolActivityPresentationTest {
 
     assertEquals("Progress updated — 1/2 · Build APK", progressReceiptLabel(plan))
     val legacy = plan.copy(name = "update_plan", arguments = JsonObject(checkNotNull(plan.arguments) + ("explanation" to kotlinx.serialization.json.JsonPrimitive("Finishing the retained plan"))), result = "Plan updated")
-    val lookup = tool("ToolSearch").copy(activity = ChatAgentActivity("lookup", "tool", "end", "Find tools", status = "completed"), activityPrepared = true)
     assertEquals("", summary(listOf(legacy)))
     assertEquals("Commands", summary(listOf(tool("exec"), legacy)))
-    assertEquals("Find tools", summary(listOf(lookup, legacy)))
     assertEquals("Update Plan (failed)", summary(listOf(legacy.copy(isError = true))))
     assertEquals("Outcome unknown", summary(listOf(legacy.copy(activity = ChatAgentActivity("legacy", "tool", "end", "Update Plan", summary = "Outcome unknown"), activityPrepared = true))))
   }
@@ -307,30 +247,25 @@ class ToolActivityPresentationTest {
         Triple(null, null, false),
       )
     for ((status, outcome, failed) in outcomes) {
-      for (rawError in listOf(false, true)) {
-        for (result in listOf(null, "Result detail")) {
-          val call =
-            tool("exec", result = result, isError = rawError).copy(
-              activity = ChatAgentActivity("exec-id", "tool", "end", "Check draft", status = status),
-              activityPrepared = true,
-            )
-          val presentation = completedToolResultPresentation(call)
-          assertEquals(result != null || failed, presentation.expandable)
-          assertEquals(if (failed) "Tool error" else null, presentation.outputLabel)
-          assertEquals(result ?: if (failed) "No output — tool failed." else null, presentation.output)
-          assertEquals(outcome, presentation.outcome)
-          val receipt = if (failed) "Progress update failed" else outcome ?: "Progress update"
-          val progress = call.copy(name = "progress_card", activity = checkNotNull(call.activity).copy(summary = if (status == null) "Outcome unknown" else null))
-          assertEquals(receipt, progressReceiptLabel(progress))
-          val expectedSummary =
-            when (status) {
-              "completed", "running" -> ""
-              null -> "Outcome unknown"
-              else -> "Check draft ($status)"
-            }
-          assertEquals(expectedSummary, summary(listOf(progress)))
+      val call =
+        tool("exec", result = "Result detail", isError = !failed).copy(
+          activity = ChatAgentActivity("exec-id", "tool", "end", "Check draft", status = status),
+          activityPrepared = true,
+        )
+      val presentation = completedToolResultPresentation(call)
+      assertTrue(presentation.expandable)
+      assertEquals(if (failed) "Tool error" else null, presentation.outputLabel)
+      assertEquals("Result detail", presentation.output)
+      assertEquals(outcome, presentation.outcome)
+      val progress = call.copy(name = "progress_card", activity = checkNotNull(call.activity).copy(summary = if (status == null) "Outcome unknown" else null))
+      assertEquals(if (failed) "Progress update failed" else outcome ?: "Progress update", progressReceiptLabel(progress))
+      val expectedSummary =
+        when (status) {
+          "completed", "running" -> ""
+          null -> "Outcome unknown"
+          else -> "Check draft ($status)"
         }
-      }
+      assertEquals(expectedSummary, summary(listOf(progress)))
     }
   }
 

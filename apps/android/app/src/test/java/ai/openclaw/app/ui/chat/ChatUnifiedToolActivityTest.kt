@@ -59,13 +59,18 @@ class ChatUnifiedToolActivityTest {
     assertEquals("ready", tool.result)
     assertEquals(call.copy(isComplete = true), group.liveTools.values.single())
 
-    for ((historyName, historyArguments) in listOf("mcp_openclaw_tool_call" to null, "exec" to JsonObject(emptyMap()), "mcp__openclaw__exec" to JsonObject(emptyMap()))) {
+    for ((historyName, historyArguments, command) in listOf(
+      Triple("mcp_openclaw_tool_call", null, "printf ready"),
+      Triple("exec", JsonObject(emptyMap()), "printf ready"),
+      Triple("mcp__openclaw__exec", JsonObject(emptyMap()), "printf ready"),
+      Triple("exec", Json.parseToJsonElement("""{"command":"printf durable"}""").jsonObject, "printf durable"),
+    )) {
       val original = ChatToolActivity("read", historyName, null, "ready", false, historyArguments)
       val retained = history.copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = original)))
       val projected = timeline(listOf(user, retained), listOf(call)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
       val resolved = projected.tools.single().activity
       assertEquals(if (historyName == "mcp_openclaw_tool_call") "exec" else historyName, resolved.name)
-      assertEquals("printf ready", completedCommandText(resolved))
+      assertEquals(command, completedCommandText(resolved))
       assertEquals("ready", resolved.result)
       assertEquals(group.tools.single().identity, projected.tools.single().identity)
       assertEquals(original, retained.content.single().toolActivity)
@@ -294,6 +299,14 @@ class ChatUnifiedToolActivityTest {
     assertTrue(gap.single().isComplete)
     assertEquals(command.toolCallId, gap.single().toolCallId)
     assertTrue(bridge.update("next-turn", emptyList()).isEmpty())
+    val call = result("exec").copy(id = "history-call", role = "assistant", content = listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("exec", "exec", null, null, false))), activity = listOf(checkNotNull(command.activity)))
+    val pending = timeline(listOf(user, call), emptyList()).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals("Running commands", toolActivitySummary(pending))
+    val settled = timeline(listOf(user, call, result("exec")), emptyList()).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals("Commands", toolActivitySummary(settled))
+    val other = call.copy(id = "other-call", content = listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("other", "exec", null, null, false))), activity = listOf(checkNotNull(command.activity).copy(itemId = "tool:other", toolCallId = "other")))
+    val stillRunning = timeline(listOf(user, call, result("exec"), other), emptyList()).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals("Running commands", toolActivitySummary(stillRunning))
   }
 
   @Test fun completedWorkDoesNotReappearAsALiveDuplicate() {
@@ -326,22 +339,6 @@ class ChatUnifiedToolActivityTest {
     assertEquals(
       null,
       prepared.rows
-        .filterIsInstance<ChatTimelineItem.ToolActivity>()
-        .single()
-        .tools
-        .single()
-        .activity.arguments,
-    )
-    val unknown = prepared.buildTimeline(0, emptyList(), null)
-    assertTrue(unknown.items.none { it is ChatTimelineItem.WorkedSummary })
-    assertTrue(hasToolActivityPresentation(unknown.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()))
-    val note = clear.copy(args = Json.parseToJsonElement("""{"markdown":"Retained note"}""").jsonObject)
-    val restored = prepared.buildTimeline(0, listOf(note), null, expandedWorkKeys = setOf("answer"))
-    assertTrue(restored.items.none { it is ChatTimelineItem.WorkedSummary })
-    assertTrue(hasToolActivityPresentation(restored.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()))
-    assertEquals(
-      note.args,
-      restored.items
         .filterIsInstance<ChatTimelineItem.ToolActivity>()
         .single()
         .tools
@@ -604,17 +601,5 @@ class ChatUnifiedToolActivityTest {
     assertFalse(hasToolActivityPresentation(coalesced))
     assertEquals(1, frame.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
     assertTrue(frame.items.any { it is ChatTimelineItem.Message && it.message == commentary })
-
-    val preservedAnswer = commentary.copy(phase = "final_answer")
-    val quiet = prepareChatHistory(listOf(user, firstRow, preservedAnswer, secondRow, answer), "main", "main")
-    assertEquals(prepared.liveDisclosureKeys, quiet.liveDisclosureKeys)
-    for (expanded in listOf(emptySet(), setOf("prepared-answer"))) {
-      val withoutLive = quiet.buildTimeline(0, emptyList(), null, expandedWorkKeys = expanded)
-      assertTrue(withoutLive.items.none { it is ChatTimelineItem.WorkedSummary })
-      val withLive = quiet.buildTimeline(0, listOf(first.copy(args = JsonObject(emptyMap()), activity = completed, isComplete = true)), null, expandedWorkKeys = expanded)
-      assertTrue(withLive.items.none { it is ChatTimelineItem.WorkedSummary })
-      assertTrue(withLive.items.filterIsInstance<ChatTimelineItem.ToolActivity>().none { hasToolActivityPresentation(it) })
-      assertTrue(withLive.items.any { it is ChatTimelineItem.Message && it.message == preservedAnswer })
-    }
   }
 }

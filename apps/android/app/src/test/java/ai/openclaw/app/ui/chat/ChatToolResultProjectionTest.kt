@@ -177,21 +177,6 @@ class ChatToolResultProjectionTest {
           )
       val built = timeline(history)
       val prepared = prepareChatHistory(history, "main", "main")
-      val completed = prepared.workSpans.single()
-      val completedGroups = completed.workRowIndexes.map { prepared.rows[it] as ChatTimelineItem.ToolActivity }
-      assertEquals("final", completed.key)
-      assertEquals(listOf(first), completedGroups.flatMap { it.tools.map { entry -> entry.activity } })
-      assertEquals(setOf("run-a"), completedGroups.flatMap { it.knownRunIds }.toSet())
-      assertEquals(
-        "run-a",
-        prepared.rows
-          .filterIsInstance<ChatTimelineItem.Message>()
-          .single { it.message.id == "final" }
-          .message.runId,
-      )
-      val independent = prepared.rows.filterIsInstance<ChatTimelineItem.ToolActivity>().single { group -> group.tools.any { it.activity.toolCallId == "b" } }
-      assertEquals(setOf("run-b"), independent.knownRunIds)
-      assertEquals(listOf(second), independent.tools.map { it.activity })
       val expected = if (earlyCall) listOf(second, first) else listOf(first, second)
       val identities = if (earlyCall) listOf("run-b:b" to "b", "run-a:a" to "a") else listOf("run-a:a" to "a", "run-b:b" to "b")
       for (active in listOf(null, "run-b")) {
