@@ -262,6 +262,15 @@ describe("ci workflow guards", () => {
           placement_runner_backend: "github",
           boat_node_job_limit: String(limit),
         });
+        const workflow = readCiWorkflow();
+        const { env } = requiredWorkflowStep(workflow.jobs.preflight.steps, "Build CI manifest");
+        const fromProfile = (expression: unknown) =>
+          evaluateWorkflowExpression(expression, {
+            ...planningContext(eventName),
+            steps: { runner_profile: { outputs: admitted.outputs } },
+          });
+        const budget = fromProfile(env.OPENCLAW_CI_BOAT_NODE_JOB_LIMIT);
+        expect(budget).toBe(String(limit));
         inventory ??= expectDefined(
           createSelectedNodeTestShardBundles(ordinaryEventTargets, { runnerBackend: "github" }),
           "selected inventory",
@@ -273,8 +282,8 @@ describe("ci workflow guards", () => {
           checkFamilyScope: eventName === "pull_request",
           changedPaths:
             eventName === "pull_request" ? ["src/infra/sqlite-capabilities.ts"] : undefined,
-          runnerBackend: "github" as const,
-          nodeRunnerBackend: "github" as const,
+          runnerBackend: fromProfile(env.OPENCLAW_CI_RUNNER_BACKEND),
+          nodeRunnerBackend: fromProfile(env.OPENCLAW_CI_NODE_RUNNER_BACKEND),
           runtimeJobs: true,
           bunTestRuntime: true,
           // Keep real inventory, but make placement independent of how the planner
@@ -286,16 +295,15 @@ describe("ci workflow guards", () => {
             ...inventory.map((job) => ({ ...job, predictedSeconds: 0 })),
           ],
           scopeEnv: {
-            OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND: expectDefined(
-              admitted.outputs.effective_runner_backend,
-              "admitted runner backend",
+            OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND: fromProfile(
+              env.OPENCLAW_CI_EFFECTIVE_RUNNER_BACKEND,
             ),
           },
         };
         const baseline = runCiManifestFixture(options);
         const routed = runCiManifestFixture({
           ...options,
-          scopeEnv: { ...options.scopeEnv, OPENCLAW_CI_BOAT_NODE_JOB_LIMIT: String(limit) },
+          scopeEnv: { ...options.scopeEnv, OPENCLAW_CI_BOAT_NODE_JOB_LIMIT: budget },
         });
         expect(baseline.status, baseline.output).toBe(0);
         expect(routed.status, routed.output).toBe(0);
@@ -374,11 +382,11 @@ describe("ci workflow guards", () => {
           expect(hosted).toContain("build-artifacts");
         }
         expect(hosted).toContain("check-shard");
-        const workflow = readCiWorkflow();
         expect(workflow.jobs.preflight.outputs.boat_node_job_limit).toBe(
           "${{ steps.runner_profile.outputs.boat_node_job_limit }}",
         );
         const job = workflow.jobs["checks-node-core-test-nondist-shard"];
+        const run = requiredWorkflowStep(job.steps, "Run Node test shard");
         for (const row of rows) {
           const context = {
             ...planningContext(eventName, admitted.outputs),
@@ -386,6 +394,9 @@ describe("ci workflow guards", () => {
             matrix: row,
           };
           expect(row.test_runtime_policy).toBe("bun-all");
+          expect(evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_RUNTIME_POLICY, context)).toBe(
+            "bun-all",
+          );
           const physical = evaluateWorkflowExpression(job["runs-on"], context);
           expect(physical).toBe(row.runner.startsWith("boat") ? row.runner : "ubuntu-24.04");
           expect(evaluateWorkflowExpression(job["runs-on"], { ...context, runAttempt: 2 })).toBe(
