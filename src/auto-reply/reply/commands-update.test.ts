@@ -126,7 +126,9 @@ it("hands off an owner update with session routing and only a request watchdog",
   });
   const channelGateway = {} as GatewayRequestContext;
   readChannelContextGatewayContextResolver.mockReturnValue(() => channelGateway);
-  params.opts = { turnAdoptionLifecycle: { onAdopted } };
+  params.opts = {
+    turnAdoptionLifecycle: { onAdopted, assertDispatchable: () => void order.push("guard") },
+  };
   dispatch.mockImplementationOnce(async () => {
     order.push("update");
     return startedHandoff({ ackDelivered: true });
@@ -149,7 +151,8 @@ it("hands off an owner update with session routing and only a request watchdog",
       syntheticScopeMode: "minimum",
     },
   );
-  expect(order).toEqual(["adopt", "update"]);
+  expect(onAdopted).toHaveBeenCalledExactlyOnceWith({ beforeDispatch: true });
+  expect(order).toEqual(["guard", "adopt", "update"]);
   expect(readChannelContextGatewayContextResolver).toHaveBeenCalledWith(params.ctx);
   expect(dispatch.mock.calls[0]?.[2].resolveGatewayContext()).toBe(channelGateway);
   expect(callGatewayTool).not.toHaveBeenCalled();

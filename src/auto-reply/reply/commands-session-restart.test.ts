@@ -1,4 +1,14 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  bindIngressLifecycleToReplyOptions,
+  type ChannelIngressDispatchLifecycle,
+} from "../../channels/message/ingress-drain-lifecycle.js";
+import { createChannelIngressDrain } from "../../channels/message/ingress-drain.js";
+import {
+  createTestIngressQueue,
+  withTempState,
+} from "../../channels/message/ingress-drain.test-helpers.js";
 import type { RestartSentinel } from "../../infra/restart-sentinel-store.js";
 import type { RestartSentinelPayload } from "../../infra/restart-sentinel.js";
 import type { scheduleGatewayRestart } from "../../infra/restart.js";
@@ -140,6 +150,49 @@ describe("handleRestartCommand", () => {
     expect(adopt).toHaveBeenCalledOnce();
     expect(restart).toHaveBeenCalledOnce();
     expect(adopt.mock.invocationCallOrder[0]).toBeLessThan(restart.mock.invocationCallOrder[0]!);
+  });
+
+  it("retries an unstarted restart after a disconnect interrupts the first write", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      await queue.enqueue("restart", { text: "/restart" });
+      const complete = vi.spyOn(queue, "complete").mockRejectedValueOnce(new Error("busy"));
+      const dispatch = async () => {
+        const stop = new AbortController();
+        let source: ChannelIngressDispatchLifecycle | undefined;
+        const drain = createChannelIngressDrain({
+          queue,
+          abortSignal: stop.signal,
+          onLog(message) {
+            if (message.startsWith("completion retry ")) {
+              stop.abort();
+            }
+          },
+          dispatchClaimedEvent: (_event, lifecycle) => {
+            source = lifecycle;
+            return { kind: "deferred" };
+          },
+        });
+        try {
+          await drain.drainOnce();
+          await drain.waitForIdle();
+          const opts = bindIngressLifecycleToReplyOptions(expectDefined(source, "restart claim"));
+          return await withRestartSignal(() => handleRestartCommand(restartParams({ opts }), true));
+        } finally {
+          stop.abort();
+          drain.dispose();
+        }
+      };
+      await expect(dispatch()).rejects.toThrow("ingress drain stopped during claim write");
+      expectNoRestart();
+      expect(await queue.listClaims()).toEqual([]);
+      expect(await queue.listPending()).toMatchObject([{ id: "restart", attempts: 0 }]);
+      await dispatch();
+      expect(mocks.schedule).toHaveBeenCalledOnce();
+      expect(complete).toHaveBeenCalledTimes(2);
+      expect(await queue.listPending()).toEqual([]);
+      expect(await queue.listClaims()).toEqual([]);
+    });
   });
 
   it("does not restart when ingress adoption was lost to another owner", async () => {

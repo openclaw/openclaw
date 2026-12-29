@@ -1,4 +1,5 @@
 import { isAgentRunResetAbortReason } from "../../../agents/run-termination.js";
+import { adoptBeforeDispatch } from "../../../channels/message/ingress-drain-lifecycle.js";
 import { IngressDispatchStoppedError } from "../../../channels/message/ingress-drain-state.js";
 import { noteActiveCronJobOperator } from "../../../cron/active-jobs.js";
 import {
@@ -303,11 +304,8 @@ export async function admitFollowupRunLifecycle(
     state.adopting ??
     Promise.resolve().then(async () => {
       const source = run.turnAdoptionLifecycle;
-      // Only the source can distinguish shutdown from an expired claim. Check
-      // once before dispatch, never after an action has already consumed input.
       if (dispatchOperation) {
-        source?.assertDispatchable?.();
-        await source?.onAdopted({ beforeDispatch: true });
+        await adoptBeforeDispatch(source);
       } else {
         await source?.onAdopted();
       }

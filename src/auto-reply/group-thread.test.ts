@@ -441,12 +441,24 @@ describe("agent group thread dispatch", () => {
     expect(participantSignals.every((signal) => signal?.aborted)).toBe(true);
   });
 
+  it("starts no participant when the shared first write is interrupted", async () => {
+    const stopped = new Error("claim interrupted");
+    const onAdopted = vi.fn().mockRejectedValue(stopped);
+    const run = dispatch({ replyOptions: { turnAdoptionLifecycle: { onAdopted } } });
+    await expect(run.done).rejects.toBe(stopped);
+    expect(onAdopted).toHaveBeenCalledExactlyOnceWith({ beforeDispatch: true });
+    expect(run.turns).toEqual([]);
+  });
+
   it("adopts the inbound once before participants and settles once after all participants", async () => {
     const events: string[] = [];
     await completed({
       replyOptions: {
         turnAdoptionLifecycle: {
-          onAdopted: async () => void events.push("adopted"),
+          onAdopted: (context) => {
+            expect(context).toEqual({ beforeDispatch: true });
+            events.push("adopted");
+          },
           onSettled: () => void events.push("settled"),
         },
       },

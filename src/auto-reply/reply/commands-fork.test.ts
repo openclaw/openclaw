@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { IngressDispatchStoppedError } from "../../channels/message/ingress-drain-state.js";
 import type { ChannelConversationBindingSupport } from "../../channels/plugins/types.conversation-bindings.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
   loadTranscriptEvents,
+  listSessionEntryKeysReadOnly,
   loadSessionEntryReadOnly,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
@@ -405,6 +407,27 @@ it.each([
     expect(
       getReplyPayloadMetadata(result!.reply!)?.sourceReplyTranscriptMirror?.transcriptOwner,
     ).toBe(failure === "native-unconfirmed" || failure === "invalid-binding" ? true : undefined);
+  });
+});
+
+it("leaves no fork outcome when ingress stops before dispatch", async () => {
+  await withOpenClawTestState({ label: "fork-stopped" }, async (state) => {
+    const { cfg, scope } = await createForkSource(state);
+    const command = params();
+    command.cfg = cfg;
+    const stopped = new IngressDispatchStoppedError("stopped");
+    const onAdopted = vi.fn().mockRejectedValue(stopped);
+    command.opts = { turnAdoptionLifecycle: { onAdopted } };
+    const keys = () => listSessionEntryKeysReadOnly({ agentId: "main" });
+    const originalKeys = await keys();
+    expect(originalKeys).toContain(parentKey);
+    const before = await loadTranscriptEvents(scope);
+    await expect(handleForkCommand(command, true)).rejects.toBe(stopped);
+    expect(await keys()).toEqual(originalKeys);
+    expect(onAdopted).toHaveBeenCalledExactlyOnceWith({ beforeDispatch: true });
+    expect(await loadTranscriptEvents(scope)).toEqual(before);
+    expect(records).toEqual([]);
+    expect(sends).not.toHaveBeenCalled();
   });
 });
 

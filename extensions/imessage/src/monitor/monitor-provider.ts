@@ -401,7 +401,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
                 combineIMessagePayloads(entries.map((entry) => entry.message)),
                 admissionLifecycle,
               ).catch((err: unknown) => {
-                // A store read can fail after shutdown. Only swallow this signal's cancellation.
                 if (abortSignal.aborted && err === abortSignal.reason) {
                   return "pending" as const;
                 }
