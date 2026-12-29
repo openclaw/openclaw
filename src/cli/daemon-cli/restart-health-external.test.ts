@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer } from "node:net";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
+import { listen, portOf } from "../../node-host/stream-command.test-support.js";
 import {
   inspectPortUsage,
   createConfigIO,
@@ -142,7 +143,7 @@ it.runIf(process.platform === "linux").each([
   const server = createServer().listen(0, scenario.host);
   await once(server, "listening");
   try {
-    const { port } = server.address() as AddressInfo;
+    const port = portOf(server);
     inspectPortUsage.mockResolvedValue(portUsage([], { port, status: "busy", errors: ["ENOENT"] }));
     const pid = scenario.holder === "the replacement" ? process.pid : process.ppid;
     const previousLockIdentity = mockGatewayLockReplacement({ pid, port });
@@ -161,19 +162,13 @@ it.runIf(process.platform === "linux").each([
 
 it.runIf(process.platform === "linux")(
   "refuses an IPv6-only listener on the new port (the Gateway serves IPv4 loopback)",
-  async () => {
+  async ({ skip }) => {
     const server = createServer();
     try {
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen({ host: "::", port: 0, ipv6Only: true }, resolve);
-      });
-    } catch {
-      server.close();
-      return; // IPv6 unavailable on this host; nothing to assert.
-    }
-    try {
-      const { port } = server.address() as AddressInfo;
+      if (!(await listen(server, { host: "::", port: 0, ipv6Only: true }))) {
+        skip("IPv6 is unavailable on this host");
+      }
+      const port = portOf(server);
       inspectPortUsage.mockResolvedValue(
         portUsage([], { port, status: "busy", errors: ["ENOENT"] }),
       );

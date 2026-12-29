@@ -44,7 +44,6 @@ export function loopbackListenHexAddresses(endianness: "LE" | "BE" = os.endianne
     const value = endianness === "LE" ? octets.readUInt32LE(0) : octets.readUInt32BE(0);
     return value.toString(16).toUpperCase().padStart(8, "0");
   };
-  // 127.0.0.1 (loopback) first, then 0.0.0.0 (wildcard, same in both byte orders).
   return [toHex("127.0.0.1"), toHex("0.0.0.0")];
 }
 
