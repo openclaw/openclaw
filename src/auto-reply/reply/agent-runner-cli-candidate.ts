@@ -195,6 +195,7 @@ export async function runCliFallbackCandidate(
   const bridgeCliPreambleProgress =
     Boolean(turn.opts?.onItemEvent) && shouldBridgePreambleEvents(turn.opts);
   const bridgeCliDurableCommentary =
+    !(bridgeCliPreambleProgress && turn.opts?.draftOwnsCommentaryProgress) &&
     Boolean(params.presentation.blockReplyHandler) &&
     (turn.blockStreamingEnabled || turn.opts?.commentaryPayloadsEnabled === true);
   const toolAuthorityRoute = { provider: params.provider, model: params.model };

@@ -295,6 +295,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 params.replyOptions?.commentaryProgressEnabled,
               reasoningPayloadsEnabled,
               commentaryPayloadsEnabled,
+              draftOwnsCommentaryProgress: state.draftOwnsCommentaryProgress,
               onCommandOutput: wrapProgressCallback(
                 params.replyOptions?.onCommandOutput,
                 toolProgressOptions,

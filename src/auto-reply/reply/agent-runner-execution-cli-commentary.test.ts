@@ -159,6 +159,64 @@ it("delivers commentary from a real JSONL CLI subprocess", async () => {
   });
 });
 
+it("keeps draft-owned CLI commentary out of completed answer blocks", async () => {
+  useRawBlockDelivery();
+  scriptCliMessages([
+    { blocks: ["Checking.", { tool: "one" }] },
+    { blocks: ["First answer."], result: "First answer." },
+    { blocks: ["Counting.", { tool: "two" }] },
+    { blocks: ["Second answer."], result: "Second answer." },
+  ]);
+  const { onBlockReply, onItemEvent } = replySpies();
+  const opts = {
+    onBlockReply,
+    onItemEvent,
+    commentaryProgressEnabled: true,
+    draftOwnsCommentaryProgress: true,
+  };
+  const result = await executeCliTurn(opts, true);
+  assert(result.kind === "success");
+  expect(
+    onItemEvent.mock.calls
+      .filter(([item]) => item.kind === "preamble")
+      .map(([item]) => [item.progressText, item.suppressDurableProgress]),
+  ).toEqual([
+    ["Checking.", undefined],
+    ["Counting.", undefined],
+  ]);
+  expect(onBlockReply).not.toHaveBeenCalled();
+  expect(result.runResult.payloads?.map((payload) => payload.text)).toEqual([
+    "First answer.",
+    "Second answer.",
+  ]);
+});
+
+it("still delivers completed assistant blocks when a draft owns CLI milestones", async () => {
+  useRawBlockDelivery();
+  mockCliEvents(
+    [
+      ["item", { kind: "preamble", itemId: "progress-1", progressText: "Checking." }],
+      ["assistant", { completedText: "Answer block.", assistantMessageIndex: 0 }],
+    ],
+    [{ text: "Done." }],
+    {},
+  );
+  const { onBlockReply, onItemEvent } = replySpies();
+  const opts = {
+    onBlockReply,
+    onItemEvent,
+    commentaryProgressEnabled: true,
+    draftOwnsCommentaryProgress: true,
+  };
+  await executeCliTurn(opts, true);
+  expect(onBlockReply.mock.calls.map(([payload]) => payload.text)).toEqual(["Answer block."]);
+  expect(onItemEvent).toHaveBeenCalledExactlyOnceWith({
+    kind: "preamble",
+    itemId: "progress-1",
+    progressText: "Checking.",
+  });
+});
+
 const progressNotes = Array.from({ length: 13 }, (_, index) => ({
   blocks: [`Progress note ${index + 1}.`, { tool: `tool-${index + 1}` }],
 }));

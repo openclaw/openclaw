@@ -691,6 +691,13 @@ describe("feishu delivery trace goldens", () => {
         };
         const plan = createTraceDispatcher("om-inbound", { log: vi.fn(), error: vi.fn() });
         const { replyOptions, dispatcherOptions, delivery } = plan;
+        const update = Promise.withResolvers<void>();
+        traceState.recordWireCall = (call) => {
+          recorder.recordWireCall(call);
+          if (call.method === "im.message.patch") {
+            update.resolve();
+          }
+        };
         return async () => {
           await dispatcherOptions.onReplyStart?.();
           for (const progressText of [
@@ -699,6 +706,7 @@ describe("feishu delivery trace goldens", () => {
           ]) {
             await replyOptions.onItemEvent?.({ kind: "preamble", phase: "end", progressText });
           }
+          await update.promise;
           replyOptions.onAgentRunTerminalOutcome?.("completed");
           const payload = { text: "Saturday won with 75%." };
           const result = await delivery.deliver(payload, { kind: "final" });

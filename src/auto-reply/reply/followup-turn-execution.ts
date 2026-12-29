@@ -262,6 +262,7 @@ export async function executeFollowupTurn(params: {
     onDeliberateSilentTerminalReply: turn.queued.runObservers?.onDeliberateSilentTerminalReply,
     onExecRequestOwnersCaptured: params.onExecRequestOwnersCaptured,
     commentaryPayloadsEnabled,
+    draftOwnsCommentaryProgress,
     runId: turn.runId,
     onBlockReply: undefined,
     onPreparedBlockReply: undefined,

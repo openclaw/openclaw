@@ -334,7 +334,8 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
       "keeps the thread and attachment when card %s fails",
       async (phase) => {
         const target = { accountId: "main", replyToMessageId: "om_root", replyInThread: true };
-        const { options, step } = progressTurn(target);
+        const runtime = { log: vi.fn(), error: vi.fn() };
+        const { options, step } = progressTurn({ ...target, runtime: runtime as never });
         const error = new Error("unavailable");
         if (phase === "create") {
           sendCardFeishuMock.mockRejectedValueOnce(error);
@@ -357,8 +358,28 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
           expect.objectContaining({ ...target, mediaUrl: imageUrl }),
         );
         expect(result?.messageIds).toEqual(["om_answer", "om_media"]);
+        expect(runtime.error).toHaveBeenCalledWith(
+          expect.stringContaining("progress card " + phase + " failed"),
+        );
       },
     );
+
+    it("identifies missing card receipts without exposing rejected content", async () => {
+      const runtime = { log: vi.fn(), error: vi.fn() };
+      const { options, step } = progressTurn({ runtime: runtime as never });
+      sendCardFeishuMock.mockRejectedValueOnce(
+        createChannelPartialDeliveryError(new Error("sensitive content"), {
+          messageIds: [],
+          visibleReplySent: true,
+        }),
+      );
+      await step("Checking");
+      await options.onIdle?.();
+      expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/progress card create failed \(missing receipt\)$/),
+      );
+      expect(JSON.stringify(runtime.error.mock.calls)).not.toContain("sensitive content");
+    });
 
     it("keeps only recent milestones and suppresses reasoning and markup", async () => {
       const { options, step } = progressTurn();
@@ -422,6 +443,55 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
         }),
       );
     });
+
+    it("settles CLI progress callbacks while card creation is still pending", async () => {
+      const { options, step } = progressTurn();
+      const create = gate<{ messageId: string }>();
+      sendCardFeishuMock.mockImplementationOnce(create.wait);
+      const settled = vi.fn();
+      const drain = Promise.resolve(step("Starting")).then(settled);
+      await create.started;
+      try {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(settled).toHaveBeenCalledOnce();
+        expect((await options.final({ text: "Answer" }))?.messageIds).toEqual(["om_answer"]);
+      } finally {
+        create.resolve({ messageId: "om_progress" });
+        await drain;
+        await options.onIdle?.();
+      }
+      expect(editMessageFeishuMock).toHaveBeenCalledOnce();
+    });
+
+    it.each(["tool", "block"] as const)(
+      "keeps progress open after a rejected %s send",
+      async (kind) => {
+        const { options, step } = progressTurn();
+        await step("Checking");
+        await options.onError?.(new Error("rejected"), { kind });
+        await step("Counted");
+        const payload = { text: "Report" };
+        const delivered = await options.final(payload);
+        await options.onDelivered?.(payload, { kind: "final" }, delivered);
+        await options.onIdle?.();
+        expect(editMessageFeishuMock).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            card: expect.objectContaining({
+              body: {
+                elements: [
+                  {
+                    tag: "markdown",
+                    content: "💬 Checking\n💬 Counted\n\n✅ Reply sent separately.",
+                  },
+                ],
+              },
+            }),
+          }),
+        );
+      },
+    );
 
     it("seals progress on cancellation and ignores stale replies", async () => {
       const { options, result, reply, step } = progressTurn();

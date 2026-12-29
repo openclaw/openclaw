@@ -1,3 +1,4 @@
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { compactChannelProgressDraftLine } from "openclaw/plugin-sdk/channel-outbound";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { stripReasoningTagsFromText } from "openclaw/plugin-sdk/text-chunking";
@@ -14,23 +15,38 @@ type ProgressTarget = Omit<Parameters<typeof sendCardFeishu>[0], "card">;
 export function createFeishuProgressCard(
   target: ProgressTarget,
   header: CardHeaderConfig | undefined,
-  reportFailure: () => void,
+  reportFailure: (
+    operation: "create" | "update" | "close",
+    category: "missing receipt" | "request failed",
+  ) => void,
 ) {
   const lines = new Map<string, string>();
   let messageId: string | undefined;
-  let pending = Promise.resolve();
-  let state: "open" | "sealed" | "closed" | "failed" = "open";
+  let pending: Promise<void> | undefined;
+  let dirty = false;
+  let sealed = false;
+  let failed = false;
+  let terminal: string | undefined;
 
-  const publish = (status?: string) => {
-    const text = [[...lines.values()].join("\n"), status].filter(Boolean).join("\n\n");
-    pending = pending
-      .then(async () => {
-        if (state === "failed" || (status ? !messageId : state !== "open")) {
-          return;
-        }
+  // The CLI drains callbacks before returning its answer. Only idle waits for the
+  // transport. While a write is pending, keep just the newest card snapshot.
+  async function flush() {
+    while (dirty && !failed) {
+      dirty = false;
+      const status = terminal;
+      if (sealed && !status) {
+        break;
+      }
+      const operation = !messageId ? "create" : status ? "close" : "update";
+      try {
+        const text = [[...lines.values()].join("\n"), status].filter(Boolean).join("\n\n");
         const card = buildStructuredCard(text, { header, updateMulti: true });
         if (!messageId) {
           messageId = (await sendCardFeishu({ ...target, card })).messageId;
+          if (!messageId) {
+            failed = true;
+            reportFailure("create", "missing receipt");
+          }
         } else {
           await editMessageFeishu({
             cfg: target.cfg,
@@ -39,17 +55,28 @@ export function createFeishuProgressCard(
             card,
           });
         }
-      })
-      .catch(() => {
-        state = "failed";
-        reportFailure();
-      });
-    return pending;
-  };
+      } catch (error) {
+        failed = true;
+        const missingReceipt =
+          operation === "create" &&
+          isChannelPartialDeliveryError(error) &&
+          !error.deliveryResult.messageIds?.length;
+        reportFailure(operation, missingReceipt ? "missing receipt" : "request failed");
+      }
+    }
+    pending = undefined;
+  }
 
-  const onItemEvent: NonNullable<GetReplyOptions["onItemEvent"]> = async (item) => {
+  function publish() {
+    dirty = true;
+    pending ??= flush();
+    return pending;
+  }
+
+  const onItemEvent: NonNullable<GetReplyOptions["onItemEvent"]> = (item) => {
     if (
-      state !== "open" ||
+      sealed ||
+      failed ||
       item.commandBearing ||
       item.kind !== "preamble" ||
       (item.phase !== undefined && item.phase !== "end") ||
@@ -78,23 +105,22 @@ export function createFeishuProgressCard(
         lines.delete(first.value);
       }
     }
-    await publish();
+    publish();
     return false;
   };
 
   return {
     onItemEvent,
     stop() {
-      if (state === "open") {
-        state = "sealed";
-      }
+      sealed = true;
     },
     close(status: string) {
-      if (state === "closed" || state === "failed") {
+      sealed = true;
+      if (terminal || failed || !lines.size) {
         return pending;
       }
-      state = "closed";
-      return lines.size ? publish(status) : pending;
+      terminal = status;
+      return publish();
     },
   };
 }

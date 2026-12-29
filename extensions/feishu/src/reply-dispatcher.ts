@@ -252,8 +252,13 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     hookRunner?.hasHooks("reply_payload_sending") || hookRunner?.hasHooks("message_sending");
   const progress =
     canStream && streamMode === "progress" && !modifyingHooksRegistered
-      ? createFeishuProgressCard(replyTarget, resolveCardHeader(agentId, identity), () =>
-          params.runtime.error(`feishu[${account.accountId}]: progress card unavailable`),
+      ? createFeishuProgressCard(
+          replyTarget,
+          resolveCardHeader(agentId, identity),
+          (operation, category) =>
+            params.runtime.error(
+              `feishu[${account.accountId}]: progress card ${operation} failed (${category})`,
+            ),
         )
       : undefined;
   let progressOutcome: AgentRunTerminalOutcome | undefined;
@@ -958,6 +963,10 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     params.runtime.error(
       `feishu[${account.accountId}] ${info.kind} reply failed: ${String(error)}`,
     );
+    // A failed tool or block delivery does not settle the turn. Idle owns the card.
+    if (progress) {
+      return;
+    }
     await queueIdleSideEffects().catch((cleanupError: unknown) =>
       params.runtime.error(
         `feishu[${account.accountId}] reply error cleanup failed: ${String(cleanupError)}`,
