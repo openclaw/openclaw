@@ -462,6 +462,7 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
       const boundary =
         candidate !== match[0] ||
         beginsIndependentMediaSource(candidate) ||
+        options.knownMediaUrls?.has(candidate) ||
         hasTraversalOrUnsupportedHomeDirPrefix(candidate);
       const local = looksLikeLocalFilePath(candidate);
       if (boundary || (pending?.complete && local)) {

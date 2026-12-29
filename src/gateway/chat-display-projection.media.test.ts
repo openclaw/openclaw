@@ -339,6 +339,19 @@ it.each([
   },
 );
 
+it("keeps saved files separate from a following report with spaces in history", () => {
+  const mediaUrls = [
+    "art/cover.draft",
+    "other/detail.png",
+    "reports/Sample Folder/Sample Report.pdf",
+  ];
+  const source = assistant({
+    openclawDelivery: { mediaUrls },
+    content: [text(`Ready\nMEDIA:${mediaUrls.join(" ")}`)],
+  });
+  expect(payloadFor(source)?.message).toMatchObject({ content: [text("Ready")] });
+});
+
 it("withholds only relative directives from a mixed legacy batch with LF lines", () => {
   const visibleLines = [
     "Prepared the mixed batch.",

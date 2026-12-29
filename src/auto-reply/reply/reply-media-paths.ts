@@ -555,12 +555,6 @@ export function createReplyMediaSourcePreparer(
   };
 }
 
-function isCompleteMediaList(source: string, parts: readonly string[]) {
-  // The parser only retains valid references. A loose word in a filename
-  // (e.g. "Report.pdf" in "reports/Sample Folder/Sample Report.pdf") is not one.
-  return parts.length === source.split(/\s+/).length;
-}
-
 function isMissingMedia(outcome: PreparedReplyMedia[number]["outcome"] | undefined) {
   return outcome && "failure" in outcome && outcome.failure.code === "file-not-found";
 }
@@ -570,7 +564,7 @@ export async function prepareReplyPayloadMedia(
   prepare: ReturnType<typeof createReplyMediaSourcePreparer>,
 ): Promise<PreparedReplyMedia> {
   const sources = new Set<string>();
-  const groups: { primary: readonly string[]; fallback: readonly string[] }[] = [];
+  const groups = new Map<string, readonly string[]>();
   for (const payload of payloads) {
     const splits = getReplyPayloadMetadata(payload)?.relativeMediaSplits;
     for (const source of resolveSendableOutboundReplyParts(payload).mediaUrls) {
@@ -579,34 +573,27 @@ export async function prepareReplyPayloadMedia(
         sources.add(source);
         continue;
       }
-      const group = isCompleteMediaList(source, parts)
-        ? { primary: parts, fallback: [source] }
-        : { primary: [source], fallback: parts };
-      groups.push(group);
-      for (const item of group.primary) {
-        sources.add(item);
+      groups.set(source, parts);
+      for (const part of parts) {
+        sources.add(part);
       }
     }
   }
   const prepared = await prepare([...sources]);
-  if (!groups.length) {
+  if (!groups.size) {
     return prepared;
   }
   const missing = new Set(
     prepared.filter(({ outcome }) => isMissingMedia(outcome)).map(({ source }) => source),
   );
   // Preserve even a partially readable list. Never retry a denied read under a different name.
-  const alternatives = new Set<string>();
-  for (const { primary, fallback } of groups) {
-    if (primary.every((item) => missing.has(item))) {
-      for (const item of fallback) {
-        if (!sources.has(item)) {
-          alternatives.add(item);
-        }
-      }
+  const alternatives: string[] = [];
+  for (const [source, parts] of groups) {
+    if (!sources.has(source) && parts.every((part) => missing.has(part))) {
+      alternatives.push(source);
     }
   }
-  return alternatives.size ? [...prepared, ...(await prepare([...alternatives]))] : prepared;
+  return alternatives.length ? [...prepared, ...(await prepare(alternatives))] : prepared;
 }
 
 export function applyPreparedReplyMedia(
@@ -629,23 +616,17 @@ export function applyPreparedReplyMedia(
   const failureSources = new Map(getReplyPayloadMetadata(payload)?.assistantMediaFailureSources);
   const mediaEntries = collectReplyMediaEntries(payload, mediaList).flatMap((entry) => {
     const { url, attachment } = entry;
-    const outcome = bySource.get(url);
     const parts = splits?.get(url);
-    if (!parts) {
+    // An explicit path in another payload can have its own successful result.
+    if (
+      !parts ||
+      (bySource.has(url) && parts.every((part) => isMissingMedia(bySource.get(part))))
+    ) {
       return [{ url, attachment, original: url }];
     }
-    // An explicit path in another payload can have its own successful result.
-    const useParts = isCompleteMediaList(url, parts)
-      ? !parts.every((part) => isMissingMedia(bySource.get(part)))
-      : isMissingMedia(outcome) &&
-        parts.some((part) => {
-          const preparedPart = bySource.get(part);
-          return preparedPart && !("failure" in preparedPart);
-        });
-    if (useParts) {
-      return parts.map((part) => ({ url: part, attachment, original: url }));
-    }
-    return [{ url, attachment, original: url }];
+    return parts
+      .filter((part) => bySource.has(part))
+      .map((part) => ({ url: part, attachment, original: url }));
   });
   for (const { url: media, original, attachment } of mediaEntries) {
     const normalized: PreparedReplyMedia[number]["outcome"] = bySource.get(media) ?? {
