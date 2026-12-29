@@ -1,9 +1,9 @@
 import type { lookup as dnsLookupCb } from "node:dns";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { asOptionalRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { Browser, ConnectOverCDPTransport } from "playwright-core";

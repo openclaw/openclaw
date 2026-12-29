@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginApi,
   PluginServiceSchedulerV1,
   PluginServiceSessionWorkV1,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ResearchRequest } from "./contract.js";
 import { renderResearchDocument } from "./evidence.js";
 import { withResearchExecution, type ResearchExecution } from "./execution.js";

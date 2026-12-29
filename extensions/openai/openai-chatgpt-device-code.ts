@@ -3,10 +3,7 @@ import {
   shouldUseEnvHttpProxyForUrl,
   withTrustedEnvProxyGuardedFetchMode,
 } from "openclaw/plugin-sdk/fetch-runtime";
-import {
-  resolveTimeoutMs,
-  positiveSecondsToSafeMilliseconds,
-} from "openclaw/plugin-sdk/number-runtime";
+import { positiveSecondsToSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import { ProviderAuthFailure } from "openclaw/plugin-sdk/provider-auth";
 import {
   inspectTlsCertificateError,
@@ -21,6 +18,7 @@ import {
   asNullableObjectRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveOpenAICredentials } from "./openai-chatgpt-oauth-flow.runtime.js";
 import {
   createOpenAISignInFailure,

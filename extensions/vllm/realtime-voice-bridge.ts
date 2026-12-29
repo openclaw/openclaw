@@ -1,4 +1,3 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
   type RealtimeVoiceBridge,
@@ -13,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import { VLLM_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
 

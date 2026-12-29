@@ -1,7 +1,7 @@
 import path from "node:path";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { readCodexSessionMeta } from "../session-catalog-provenance.js";
 import { resolveCodexUnsubscribeTimeoutMs } from "./attempt-client-cleanup.js";
 import {

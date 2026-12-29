@@ -2,7 +2,7 @@ import {
   AgentHarnessPreflightError,
   type EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   defaultCodexAppInventoryCache,
   resolveCodexPluginThreadAppCacheKey,

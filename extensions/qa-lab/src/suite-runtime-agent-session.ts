@@ -1,6 +1,5 @@
 import path from "node:path";
 import { buildSessionEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   listSessionEntriesAsync,
   loadTranscriptEvents,
@@ -13,6 +12,7 @@ import {
   isRecord,
   normalizeOptionalString as readNonEmptyString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   createDirectReplyTranscriptSentinelScanner,
   extractGatewayMessageText,

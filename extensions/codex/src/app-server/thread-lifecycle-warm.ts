@@ -4,9 +4,12 @@ import {
   embeddedAgentLog,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
-import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import {
+  racePromiseWithAbortSignal,
+  raceWithTimeout,
+  resolveTimeoutMs,
+} from "openclaw/plugin-sdk/time-runtime";
 import {
   resolveCodexInterruptTimeoutMs,
   resolveCodexUnsubscribeTimeoutMs,

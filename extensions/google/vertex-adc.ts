@@ -3,7 +3,6 @@ import { realpathSync, statSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import {
-  resolveTimeoutMs,
   asDateTimestampMs,
   resolveExpiresAtMsFromDurationMs,
   resolveExpiresAtMsFromDurationSeconds,
@@ -17,6 +16,7 @@ import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtim
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   readGoogleAdcCredentials,
   resolveGoogleApplicationCredentialsPath,

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { TelnyxConfig } from "../config.js";
 import type {
   AnswerCallInput,

@@ -5,7 +5,8 @@ import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import { readRegularFile } from "openclaw/plugin-sdk/file-access-runtime";
 import { callGatewayFromCli } from "openclaw/plugin-sdk/gateway-runtime";
 import { resolveDefaultAgentId } from "openclaw/plugin-sdk/memory-host-core";
-import { parseStrictPositiveInteger, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { normalizeAgentIdStrict } from "openclaw/plugin-sdk/routing";
 import {
   isRecord,
   normalizeStringEntries,
@@ -13,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sanitizeTerminalText, terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { OpenClawConfig } from "../api.js";
 import { applyMemoryWikiMutation } from "./apply.js";
 import {
@@ -28,6 +30,8 @@ import {
   WIKI_SEARCH_CORPORA,
   type MemoryWikiConfigResolver,
   type ResolvedMemoryWikiConfig,
+  type WikiSearchBackend,
+  type WikiSearchCorpus,
 } from "./config.js";
 import { ingestMemoryWikiSource } from "./ingest.js";
 import { lintMemoryWikiVault } from "./lint.js";
@@ -498,6 +502,16 @@ function formatChatGptRollbackSummary(result: ChatGptRollbackResult): string {
   return terminalText`Rolled back ChatGPT import run ${result.runId} (${result.removedCount} removed, ${result.restoredCount} restored).${preservedNote} Refreshed ${result.indexUpdatedFiles.length} index file${result.indexUpdatedFiles.length === 1 ? "" : "s"}.`;
 }
 
+function isWikiAgentSelector(value: string, appConfig: OpenClawConfig | undefined): boolean {
+  const asciiLowercase = (text: string) => text.replace(/[A-Z]/g, (char) => char.toLowerCase());
+  const selector = asciiLowercase(value);
+  const normalized = normalizeAgentIdStrict(value);
+  return (
+    (normalized.ok && normalized.value === selector) ||
+    Object.keys(appConfig?.agents?.entries ?? {}).some((key) => asciiLowercase(key) === selector)
+  );
+}
+
 export function registerWikiCli(program: Command, registration: MemoryWikiCliRegistration) {
   const resolveConfig: MemoryWikiConfigResolver =
     registration.resolveConfig ??
@@ -508,7 +522,12 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
         ...(agentId ? { agentId } : {}),
       }));
   let commandContext:
-    | { agentId?: string; appConfig?: OpenClawConfig; config: ResolvedMemoryWikiConfig }
+    | {
+        agentId?: string;
+        agentSelectorError?: Error;
+        appConfig?: OpenClawConfig;
+        config: ResolvedMemoryWikiConfig;
+      }
     | undefined;
   const requireCommandContext = () => {
     if (!commandContext) {
@@ -516,6 +535,22 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
     }
     return commandContext;
   };
+  const requireAgentCommandContext = (usesAgent: (config: ResolvedMemoryWikiConfig) => boolean) => {
+    const context = requireCommandContext();
+    if (context.agentSelectorError && usesAgent(context.config)) {
+      throw context.agentSelectorError;
+    }
+    return context;
+  };
+  const queryUsesAgent =
+    (opts: { backend?: WikiSearchBackend; corpus?: WikiSearchCorpus }) =>
+    (config: ResolvedMemoryWikiConfig) => {
+      const corpus = opts.corpus ?? config.search.corpus;
+      return (
+        (config.bridge.ownership === "owner" && corpus !== "memory") ||
+        ((opts.backend ?? config.search.backend) === "shared" && corpus !== "wiki")
+      );
+    };
   const wiki = program
     .command("wiki")
     .description("Inspect and initialize the memory wiki vault")
@@ -527,6 +562,15 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
       wiki.opts<WikiCommandOptions>().agent?.trim() ||
       undefined;
     const currentAppConfig = registration.getAppConfig?.();
+    const agentSelectorError =
+      requestedAgentId && !isWikiAgentSelector(requestedAgentId, currentAppConfig)
+        ? new Error(
+            `Invalid --agent id "${sanitizeTerminalText(requestedAgentId)}". Use \`openclaw agents list\` to see configured agents.`,
+          )
+        : undefined;
+    if (agentSelectorError && needsAgent && registration.config.vault.scope === "agent") {
+      throw agentSelectorError;
+    }
     let agentId = requestedAgentId;
     if (
       needsAgent &&
@@ -547,6 +591,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
       config,
       ...(currentAppConfig ? { appConfig: currentAppConfig } : {}),
       ...(agentId ? { agentId } : {}),
+      ...(agentSelectorError ? { agentSelectorError } : {}),
     };
   });
 
@@ -646,7 +691,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
   )
     .option("--json", "Print JSON")
     .action(async (query: string, opts: WikiSearchCommandOptions) => {
-      const { agentId, appConfig, config } = requireCommandContext();
+      const { agentId, appConfig, config } = requireAgentCommandContext(queryUsesAgent(opts));
       if (opts.mode && !(WIKI_SEARCH_MODES as readonly string[]).includes(opts.mode)) {
         throw new Error(`wiki search --mode must be one of: ${WIKI_SEARCH_MODES.join(", ")}.`);
       }
@@ -680,7 +725,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
   )
     .option("--json", "Print JSON")
     .action(async (lookup: string, opts: WikiGetCommandOptions) => {
-      const { agentId, appConfig, config } = requireCommandContext();
+      const { agentId, appConfig, config } = requireAgentCommandContext(queryUsesAgent(opts));
       await syncMemoryWikiImportedSources({ config, appConfig });
       const result = await getMemoryWikiPage({
         config,

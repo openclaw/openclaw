@@ -1,7 +1,7 @@
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Response } from "playwright-core";
 import { currentBrowserObservationSource } from "./cdp-observation-source.js";
 import type { CurrentDocumentPolicy } from "./cdp-page-session.js";

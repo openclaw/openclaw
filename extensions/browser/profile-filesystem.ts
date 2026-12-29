@@ -1,9 +1,9 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerUrl,
   WorkerTaskPool,
 } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type {
   ProfileFilesystemCommand,
   ProfileFilesystemReply,

@@ -9,10 +9,9 @@ import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import {
   parseStrictPositiveInteger,
-  resolveTimeoutMs,
   resolveTimerTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export type WhatsAppSocketTimingOptions = {
   keepAliveIntervalMs?: number;

@@ -1,9 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import {
-  resolvePositiveTimerTimeoutMs,
-  resolveTimeoutMs,
-} from "openclaw/plugin-sdk/number-runtime";
+import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 type QaBrowserGateway = {
   call: (

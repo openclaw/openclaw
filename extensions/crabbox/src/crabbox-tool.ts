@@ -1,11 +1,7 @@
 import { createHash } from "node:crypto";
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import {
-  asSafeIntegerInRange,
-  MAX_TIMER_TIMEOUT_MS,
-  resolveTimeoutMs,
-} from "openclaw/plugin-sdk/number-runtime";
+import { asSafeIntegerInRange, MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { readPositiveIntegerParam, readStringParam } from "openclaw/plugin-sdk/param-readers";
 import type {
   AnyAgentTool,
@@ -15,6 +11,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 
 const MAX_COMMAND_TIMEOUT_MS = 600_000;

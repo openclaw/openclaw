@@ -4,7 +4,7 @@ import { posix } from "node:path";
 import { parse } from "@babel/parser";
 import traverse, { type Scope } from "@babel/traverse";
 import * as t from "@babel/types";
-import { isTestOnlyPath } from "./lib/changed-path-facts.mjs";
+import { isTimeoutTestHarness } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 
 const OUTPUT = "docs/reference/operation-timeouts.json";
@@ -63,16 +63,10 @@ function eligible(file: string) {
   if (file === CHANNEL_SCHEMAS) {
     return true;
   }
-  if (file.startsWith("extensions/qa-lab/src/") && JS.test(file)) {
-    return !/(?:^|\/)(?:tests?|__tests__|test-helpers|test-support|fixtures)\/|\.(?:test|spec|test-support|test-helpers|test-harness|e2e|fixture|generated|d)\./u.test(
-      file,
-    );
-  }
   return (
     file !== SCRIPT &&
-    !isTestOnlyPath(file) &&
-    !/(?:^|[./_-])(?:e2e|smoke|vitest|testkit|fixtures?|benchmarks?)(?:[./_-]|$)/iu.test(file) &&
-    !/(?:^|\/)(?:\.|Tests(?:[^/]*Tests)?\/|[^/]*Tests\/|__tests__\/|__fixtures__\/|fixtures\/|e2e\/|docs\/|examples\/|contributing\/|test-utils\/|testkit\/|vendor\/|ThirdParty\/|generated\/)|(?:^|\/)(?:test[-_]|bench[-.]|vitest[.-])|(?:Tests?|_test)\.(?:swift|kt|rs|py|go)$|\.(?:e2e|fixture|generated|d)\./u.test(
+    !isTimeoutTestHarness(file) &&
+    !/(?:^|\/)(?:\.|docs\/|examples\/|contributing\/|vendor\/|ThirdParty\/|generated\/)|\.(?:generated|d)\./u.test(
       file,
     ) &&
     (file === "Dockerfile" ||
@@ -264,8 +258,8 @@ function imported(
 }
 const owners = new Map<string, Surface>([
   ["src/config/timeout-defaults", "operation"],
-  ["openclaw/plugin-sdk/number-runtime", "operation"],
-  ["@openclaw/normalization-core/number-coercion", "operation"],
+  ["openclaw/plugin-sdk/time-runtime", "operation"],
+  ["packages/normalization-core/src/timeout-defaults", "operation"],
   ...(
     [
       "node-runtime-env.mjs",
@@ -1022,6 +1016,7 @@ export function buildTimeoutCatalog(
   }
   const findNumber = numericExports(readSource);
   const entries = new Map<string, Entry>();
+  const schemaKeys = new Set<string>();
   const addFor =
     (file: string): Add =>
     (surface, key, unit, fallback, line, maximum) => {
@@ -1033,8 +1028,17 @@ export function buildTimeoutCatalog(
       ) {
         return;
       }
-      if (surface === "config" && /timeouts$/iu.test(key)) {
-        return;
+      if (surface === "config") {
+        if (/timeouts$/iu.test(key)) {
+          return;
+        }
+        if (
+          file === CORE_SCHEMA ||
+          file === CHANNEL_SCHEMAS ||
+          file.endsWith("/openclaw.plugin.json")
+        ) {
+          schemaKeys.add(key);
+        }
       }
       const id = JSON.stringify([
         surface,
@@ -1105,6 +1109,10 @@ export function buildTimeoutCatalog(
   }
   const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   return Array.from(entries.entries())
+    .filter(
+      ([, row]) =>
+        !coreSchema || row.surface !== "config" || schemaKeys.has(row.key.replaceAll("[]", ".*")),
+    )
     .toSorted(([a], [b]) => cmp(a, b))
     .map(([, row]) => {
       row.locations.sort(cmp);

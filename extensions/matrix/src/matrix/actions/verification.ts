@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { formatMatrixEncryptionUnavailableError } from "../encryption-guidance.js";
 import type { MatrixDeviceVerificationStatus, MatrixOwnDeviceVerificationStatus } from "../sdk.js";
 import type { MatrixVerificationSummary } from "../sdk/verification-manager.js";

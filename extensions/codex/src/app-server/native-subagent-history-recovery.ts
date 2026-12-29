@@ -1,9 +1,9 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   asFiniteNumber,
   normalizeOptionalString,
   readStringField as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   findCodexNativeSuccessorTurn,
   normalizeIdentifier,

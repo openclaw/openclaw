@@ -1,5 +1,4 @@
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createProviderOperationDeadline,
   readProviderJsonResponse,
@@ -13,6 +12,7 @@ import {
   type LookupFn,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   buildClickClackSetupClaimUrl,
   CLICKCLACK_SETUP_CODE_CLAIM_PATH,

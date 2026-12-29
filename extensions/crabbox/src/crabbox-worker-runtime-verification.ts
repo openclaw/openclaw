@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export type CrabboxRuntimeInstallationIdentity = {
   nodeBootstrap: {

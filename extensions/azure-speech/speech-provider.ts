@@ -1,4 +1,3 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type {
   SpeechProviderConfig,
@@ -15,6 +14,7 @@ import {
   filterStringRecord,
   normalizeOptionalString as trimToUndefined,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { AZURE_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 // Profiles select the file codec. Azure's sample rate and encoding stay provider-owned.

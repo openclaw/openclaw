@@ -2,13 +2,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ApiError } from "grammy/types";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
-import { parseStrictInteger, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictInteger } from "openclaw/plugin-sdk/number-runtime";
 import {
   createSubsystemLogger,
   logVerbose,
   sleepWithAbort,
   waitForAbortSignal,
 } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { TELEGRAM_SKIPPED_UPDATE_SUFFIX } from "./api-logging.js";
 import { apiThrottler } from "./bot.runtime.js";
 import {

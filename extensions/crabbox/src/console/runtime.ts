@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginToolContext,
   PluginServiceSchedulerV1,
   PluginServiceSessionWorkV1,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { actions, consoleTools, describeAction, docsFor, fieldsFor } from "./catalog.js";
 import { createConsoleRunner, previewCoordinator, type PinnedTransport } from "./coordinator.js";
 import { leaseView, record } from "./lease.js";

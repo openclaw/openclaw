@@ -10,8 +10,8 @@ import type {
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { DatabaseSearchCapabilityUnavailableError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import type { readTranscriptStatsBatchReadOnlySync } from "openclaw/plugin-sdk/memory-core-host-transcript-stats";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type {
   MemoryOriginReadFilters,
   MemoryOriginReadInput,

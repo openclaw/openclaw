@@ -2,12 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveIntegerOption, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import {
   filterStringEntries,
   normalizeUniqueStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { formatDurationCompact } from "openclaw/plugin-sdk/time-runtime";
+import { formatDurationCompact, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createQaArtifactRunId } from "./artifact-run-id.js";
 import { isQaFastModeModelRef } from "./model-selection.js";
 import {

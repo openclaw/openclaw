@@ -1,9 +1,9 @@
 import { access } from "node:fs/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const SYSTEMCTL_TIMEOUT_MS = 5_000;
 const WSL_CUDA_MARKERS = [

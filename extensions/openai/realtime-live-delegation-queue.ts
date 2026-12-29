@@ -1,4 +1,4 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 const INPUT_WAIT_MS = 15_000;
 const MAX_PENDING_DELEGATIONS = 32;
 const MAX_SESSION_DELEGATIONS = 4_096;

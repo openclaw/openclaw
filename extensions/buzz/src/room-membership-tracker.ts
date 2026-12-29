@@ -1,8 +1,8 @@
 import type { Event, Filter, Relay } from "nostr-tools";
 import { createAsyncLock } from "openclaw/plugin-sdk/async-lock-runtime";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { isNewerBuzzRevision } from "./event-order.js";
 import { BUZZ_INBOUND_MESSAGE_KINDS, isBuzzInboundMessageKind } from "./message-event.js";
 import {

@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { safeParseQaJson } from "./json.js";
 import { buildQaImageGenerationConfigPatch } from "./providers/image-generation.js";
 import { readFirstMediaPath } from "./providers/mock-openai/mock-openai-directives.js";

@@ -1,7 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { QaRunnerCliRegistration } from "openclaw/plugin-sdk/qa-runner-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createQaPollingErrorState } from "../../qa-transport.js";
 import { releaseQaCredentialLease } from "../shared/credential-lease-cleanup.js";
 import {

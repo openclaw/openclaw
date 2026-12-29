@@ -5,7 +5,6 @@ import {
   type GeneratedMusicAsset,
   type MusicGenerationProvider,
 } from "openclaw/plugin-sdk/music-generation";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   assertOkOrThrowHttpError,
@@ -16,6 +15,7 @@ import {
 } from "openclaw/plugin-sdk/provider-http";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   assertMinimaxBaseResp,
   normalizeMinimaxHexAudio,

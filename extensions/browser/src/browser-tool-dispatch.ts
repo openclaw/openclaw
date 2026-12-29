@@ -7,13 +7,13 @@ import {
 } from "openclaw/plugin-sdk/channel-actions";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { DecisionRuntimeV2 } from "openclaw/plugin-sdk/decisions";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import {
   asNullableRecord,
   normalizeOptionalString,
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { requestBrowserLogin } from "./browser-login.js";
 import type { BrowserProxyRequest } from "./browser-node-proxy.js";

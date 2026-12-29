@@ -35,13 +35,13 @@ Compaction never separates a tool call from its `toolResult`. If the cut would l
 
 1. **Before a model request**, when the estimated request reaches the smaller of 85% of the context window and the window minus the compaction reserve. A 1M window compacts at 850,000 tokens. The check also runs between tool rounds, and the same turn then continues. If compaction fails, the turn continues when the request still fits and ends with an error when it does not.
 
-2. **Before the history load limit**, when active history reaches 80% of 16 MiB or 10,000 entries, even below the token threshold. If this compaction fails, the request stops.
+2. **Before the history load limit**, when active history reaches 80% of 16 MiB or 10,000 entries, even below the token threshold. If this compaction fails, the turn continues when the request still fits, as in step 1.
 
-3. **After the provider rejects a request as too large**, for example `request_too_large` or `context length exceeded`. OpenClaw compacts once and retries once. A second rejection shows an error.
+3. **After the provider rejects a request as too large**, for example `request_too_large` or `context length exceeded`. OpenClaw compacts once, with a background summary if one is ready, and retries once. A second rejection shows an error.
 
    Compaction cannot help when one request is larger than the provider's whole token limit, such as a Groq HTTP 413 that states `Limit <n>, Requested <m>`. OpenClaw shows both numbers instead of retrying. Start a fresh chat with `/new` or `/reset`. If it happens on the first turn, use another model or provider.
 
-4. **On `/compact`**, with optional focus text.
+4. **On `/compact`**, with optional focus text. Without focus text, OpenClaw first uses a [background summary](/reference/prompt-caching#summary-before-the-limit) that is ready or being written, even after the cache expired. If there is none, it writes one from the prompt cache. With focus text, or when neither works, it sends the history again.
 
 5. **After a long idle period**, for eligible sessions. See [Idle summary](/reference/prompt-caching#idle-summary).
 

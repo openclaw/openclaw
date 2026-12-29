@@ -1,13 +1,4 @@
 import { normalizeOptionalString } from "./string-coerce.ts";
-import { MAX_TIMER_TIMEOUT_MS } from "./timeout-defaults.ts";
-
-export {
-  captureTimeoutEnvironmentData,
-  MAX_TIMER_TIMEOUT_MS,
-  resolvePackageTimeoutMs,
-  resolvePackageTimeoutSeconds,
-  setRuntimeTimeoutDefaults,
-} from "./timeout-defaults.ts";
 
 export function clampNumber(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -122,8 +113,8 @@ export function asNonNegativeInteger(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
 }
 
+export const MAX_TIMER_TIMEOUT_MS = 2_147_000_000;
 export const MAX_TIMER_TIMEOUT_SECONDS = Math.floor(MAX_TIMER_TIMEOUT_MS / 1000);
-
 export const MAX_DATE_TIMESTAMP_MS = 8_640_000_000_000_000;
 export const UNIX_EPOCH_ISO_STRING = "1970-01-01T00:00:00.000Z";
 

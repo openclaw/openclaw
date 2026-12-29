@@ -1,5 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 export const CODEX_CATALOG_MAX_ROWS = 20_000;
 export const CODEX_CATALOG_MAX_STATE_KEY_BYTES = 512;
 export const CODEX_CATALOG_HOST_RESPONSE_TIMEOUT_MS = 8_000;

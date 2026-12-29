@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import path from "node:path";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { inspectEvidence, type OriginalSink } from "./evidence-files.js";
 import type { Evidence } from "./model.js";
 import { PublicationFiles } from "./publication-files.js";

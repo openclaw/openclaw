@@ -2,9 +2,9 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   addTimerTimeoutGraceMs,
   resolvePositiveTimerTimeoutMs,
-  resolveTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { readQaScenarioById } from "../scenario-catalog.js";
 import { resolveMantisWorktreeCleanupTimeoutMs } from "./run-command.constants.js";
 

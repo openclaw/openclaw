@@ -1,6 +1,5 @@
 import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import {
   createAllowFromSection,
@@ -17,6 +16,7 @@ import {
 import type { ChannelSetupWizard, OpenClawConfig } from "openclaw/plugin-sdk/setup";
 import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
 import { listTelegramAccountIds, mergeTelegramAccountConfig } from "./accounts.js";
 import { linkTelegramOwner, showTelegramLink } from "./owner-link.js";

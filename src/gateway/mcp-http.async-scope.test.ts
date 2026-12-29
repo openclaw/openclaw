@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  formatDiagnosticTraceparent,
+  getActiveDiagnosticTraceContext,
+} from "openclaw/plugin-sdk/diagnostic-runtime";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { PreparedAgentRunAdmission } from "../agents/admitted-run-context.js";
 import {
@@ -23,6 +27,11 @@ import {
   resolveSessionTranscriptReadFence as readTranscriptFence,
   runWithSessionTranscriptReadFence as withTranscriptFence,
 } from "../config/sessions/session-transcript-read-fence.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import {
+  captureMcpTrace,
+  registerDiagnosticTracePropagationBridge,
+} from "../infra/diagnostic-trace-propagation.js";
 import { readOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
 import { createSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker.js";
 import {
@@ -625,6 +634,43 @@ describe("group turn of a command-line agent", () => {
     };
   }
   const answered = (text: string) => ({ result: { content: [{ text }], isError: false } });
+
+  it("exposes only the active turn's exported traceparent inside a bridged plugin handler", async () => {
+    const { grant, reuse } = await setup();
+    const observed: Array<string | undefined> = [];
+    const legacy: unknown[] = [];
+    const optedIn: unknown[] = [];
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: (active) =>
+          active.spanId === trace.spanId
+            ? {
+                ...active,
+                spanId: "3".repeat(16),
+                traceFlags: "01",
+                exportEligible: true,
+                traceState: "vendor=value",
+              }
+            : undefined,
+      }),
+    );
+    execute.mockImplementation(async () => {
+      await Promise.resolve();
+      observed.push(formatDiagnosticTraceparent(getActiveDiagnosticTraceContext()));
+      legacy.push(captureMcpTrace(false));
+      optedIn.push(captureMcpTrace(true));
+      return completed;
+    });
+    const traced = await runWithDiagnosticTraceContext(trace, () => grant("traced"));
+    expect(await callTool(traced)).toMatchObject({ result: { ...completed, isError: false } });
+    const untraced = reuse(traced, await grant("untraced"));
+    expect(await callTool(untraced)).toMatchObject({ result: { ...completed, isError: false } });
+    const traceparent = "00-11111111111111111111111111111111-3333333333333333-01";
+    expect(observed).toEqual([traceparent, undefined]);
+    expect(legacy).toEqual([undefined, undefined]);
+    expect(optedIn).toEqual([{ traceparent, tracestate: "vendor=value" }, undefined]);
+  });
 
   it("records each answer in its own group, also when the next turn reuses the session", async () => {
     const { recorded, inTurn, grant, reuse } = await setup();

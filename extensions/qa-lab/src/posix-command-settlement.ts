@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { isQaPosixProcessGroupAlive, signalQaPosixProcessGroup } from "./posix-process-group.js";
 
 type QaPosixCommandPrimary =

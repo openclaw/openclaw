@@ -1,4 +1,3 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildLiveModelProviderConfig,
   collectEligibleLiveModelCapabilities,
@@ -13,6 +12,7 @@ import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const KILOCODE_MANIFEST_CATALOG = manifest.modelCatalog.providers.kilocode;

@@ -6,10 +6,9 @@ import {
   type ChannelIngressMonitorLifecycle,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeNullableString as nonEmptyString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { classifyMSTeamsSendError } from "./errors.js";
 import { MSTEAMS_REQUEST_TIMEOUT_MS, type MSTeamsTimeoutSettings } from "./request-timeout.js";
 import { getMSTeamsRuntime } from "./runtime.js";

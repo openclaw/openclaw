@@ -1,6 +1,6 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage, type SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { closeBrowserLogin } from "../browser-login.js";
 import { assertChromeMcpCdpTransportAllowed } from "./cdp-reachability-policy.js";
 import { isOperatorOnlyBrowserPageUrl } from "./cdp-target-filter.js";

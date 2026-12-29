@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
-import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import { executableFileExistsSync } from "openclaw/plugin-sdk/path-existence-runtime";
+import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { resolveCrabboxBinary } from "../crabbox-binary.js";
 import { resolveManagedCrabboxBinaryPath } from "../crabbox-managed-binary.js";
 import { normalizeCoordinatorUrl, validateCoordinatorToken } from "./coordinator-auth.js";

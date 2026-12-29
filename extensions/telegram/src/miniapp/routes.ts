@@ -7,9 +7,9 @@ import {
   BOOTSTRAP_HANDOFF_OPERATOR_SCOPES,
   issueDeviceBootstrapToken,
 } from "openclaw/plugin-sdk/device-bootstrap";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   createFixedWindowRateLimiter,
   resolveRequestClientIp,

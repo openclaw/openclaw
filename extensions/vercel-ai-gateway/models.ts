@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-runtime";
-import { resolveTimeoutMs, parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildLiveModelProviderConfig,
   type LiveModelCatalogFetchGuard,
@@ -12,6 +12,7 @@ import {
   asPositiveSafeInteger,
   isRecord,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveVendorModelRow } from "openclaw/plugin-sdk/vendor-model-row-runtime";
 
 export const VERCEL_AI_GATEWAY_PROVIDER_ID = "vercel-ai-gateway";

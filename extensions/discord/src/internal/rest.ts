@@ -4,8 +4,9 @@ import {
   captureChannelReadAuthority,
   captureEffectAuthority,
 } from "openclaw/plugin-sdk/fetch-runtime";
-import { clampTimerTimeoutMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { clampTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { getDiscordEndpointRuntime, type DiscordEndpointRuntime } from "../endpoint-runtime.js";
 import { captureDiscordRequestAuthority } from "./request-authority.js";
 import { serializeRequestBody, type RequestData } from "./rest-body.js";

@@ -1,4 +1,5 @@
-import { addSafeTimeoutDelayGraceMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { addSafeTimeoutDelayGraceMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { findCodexBwrapDenial } from "../bwrap-denial.js";
 import type { CodexAppServerClient } from "./client.js";
 import { collectDynamicToolContentText } from "./event-projector-tool-output.js";

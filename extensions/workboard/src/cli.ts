@@ -11,9 +11,10 @@ import {
   parseTimeoutMsWithFallback,
   isImplicitLocalGatewayTargetFromCli,
 } from "openclaw/plugin-sdk/gateway-runtime";
-import { parseStrictPositiveInteger, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveWorkboardCardByIdOrPrefix } from "./card-lookup.js";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
 import { compareCards } from "./store-card-helpers.js";

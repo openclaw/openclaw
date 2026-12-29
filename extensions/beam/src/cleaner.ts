@@ -1,5 +1,5 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { parseBeamPacket, type BeamPacket } from "../packet-contract/packet-v2.generated.js";
 import { BEAM_MAX_BODY_BYTES, type BeamSourceModel, type BeamTranscriptItem } from "./types.js";
 

@@ -2,7 +2,7 @@ import type { AcpPermissionDecision, AcpPermissionRequest } from "acpx/runtime";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { AcpRuntimeTurnInput } from "../runtime-api.js";
 
 export type AcpTurnApprovals = NonNullable<NonNullable<AcpRuntimeTurnInput["host"]>["approvals"]>;

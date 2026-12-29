@@ -1,11 +1,11 @@
 import path from "node:path";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import {
   filterStringEntries,
   isRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,

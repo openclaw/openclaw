@@ -2,13 +2,13 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerUrl,
   WorkerTaskPool,
 } from "openclaw/plugin-sdk/process-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { TelegramWidgetCheckInput, TelegramWidgetCheckResult } from "./widget-check-run.js";
 
 const log = createSubsystemLogger("telegram/widgets");

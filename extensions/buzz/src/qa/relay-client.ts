@@ -1,6 +1,6 @@
 import { finalizeEvent, type Event, type Relay } from "nostr-tools";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { isNewerBuzzRevision } from "../event-order.js";
 import {
   BUZZ_NORMAL_MESSAGE_KIND,

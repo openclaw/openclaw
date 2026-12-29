@@ -2,13 +2,13 @@ import { runCommandWithRuntime } from "openclaw/plugin-sdk/cli-runtime";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import { callGatewayFromCli, type GatewayRpcOpts } from "openclaw/plugin-sdk/gateway-runtime";
 import {
-  resolveTimeoutMs,
   addTimerTimeoutGraceMs,
   parseStrictNonNegativeInteger,
   parseStrictPositiveInteger,
 } from "openclaw/plugin-sdk/number-runtime";
 import { danger, defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
 import { parseBooleanValue } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   BROWSER_REQUEST_GATEWAY_METHOD,
   BROWSER_REQUEST_GATEWAY_SCOPES,

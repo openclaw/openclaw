@@ -7,7 +7,6 @@ import {
   type EngineConnection,
   type DatabaseEngineInput,
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   configureSqliteConnectionPragmas,
   migrateSqliteSchemaToStrict,
@@ -23,6 +22,7 @@ import {
   writeSqliteUserVersion,
   type SqliteDatabaseAdmissionKey,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { migrateSessionLookups } from "./session-key-migration.js";
 import { workboardEngineSchema } from "./store-engine-schema.js";
 import {

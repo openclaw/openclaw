@@ -1,6 +1,6 @@
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { normalizeIdentifier, readNativeSubagentThreadIds } from "./native-subagent-assignment.js";
 import { releaseNativeDirectChild } from "./native-subagent-model-source.js";
 import type {

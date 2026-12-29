@@ -1,7 +1,7 @@
 import { addAbortListener } from "node:events";
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { TURN_FINALIZE_DRAIN_ABORT_GRACE_MS } from "./attempt-timeouts.js";
 import { readCodexNativeModelContext } from "./native-model-context.js";
 import { readCodexRetainedBackgroundCommands } from "./native-process-authority.js";

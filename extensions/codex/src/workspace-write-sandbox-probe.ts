@@ -2,9 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/health";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   isCodexAppServerProxyLaunch,
   resolveCodexPrivateLauncher,

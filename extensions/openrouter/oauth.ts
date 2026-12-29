@@ -1,6 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderAuthContext, ProviderAuthMethod } from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildApiKeyCredential,
@@ -18,7 +17,13 @@ import {
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { applyOpenrouterConfig, OPENROUTER_DEFAULT_MODEL_REF } from "./onboard.js";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
+import {
+  applyOpenrouterConfig,
+  applyOpenrouterFreeConfig,
+  OPENROUTER_DEFAULT_MODEL_REF,
+  OPENROUTER_FREE_MODEL_REF,
+} from "./onboard.js";
 
 const PROVIDER_ID = "openrouter";
 const OPENROUTER_OAUTH_METHOD_ID = "oauth";
@@ -142,7 +147,8 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
           await linkShown.promise;
           progress.stop("Sign-in link ready");
           return await ctx.prompter.text({
-            message: "Paste the OpenRouter redirect URL",
+            message:
+              "Approve access in your browser and setup continues by itself. If it doesn't, paste the address of the page your browser opened",
             placeholder: `${OPENROUTER_OAUTH_REDIRECT_URI}?state=...&code=...`,
             signal,
             validate: (value) => {
@@ -208,7 +214,7 @@ async function loginOpenRouterOAuth(ctx: ProviderAuthContext): Promise<ProviderA
     };
     const credential = {
       ...buildApiKeyCredential(PROVIDER_ID, token.key, metadata),
-      displayName: token.userId ? `OpenRouter ${token.userId}` : "OpenRouter OAuth",
+      displayName: "OpenRouter",
     };
 
     return {
@@ -244,5 +250,36 @@ export function createOpenRouterOAuthAuthMethod(): ProviderAuthMethod {
       onboardingFeatured: true,
     },
     run: loginOpenRouterOAuth,
+  };
+}
+
+async function loginOpenRouterFree(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
+  const result = await loginOpenRouterOAuth(ctx);
+  return {
+    // Setup checks this sign-in under an ID of its own when an OpenRouter key already exists.
+    profiles: result.profiles,
+    configPatch: applyOpenrouterFreeConfig(ctx.config),
+    defaultModel: OPENROUTER_FREE_MODEL_REF,
+  };
+}
+
+export function createOpenRouterFreeAuthMethod(): ProviderAuthMethod {
+  return {
+    id: "free",
+    label: "OpenRouter free models",
+    hint: "Browser sign-in, daily limit, messages may be used for training",
+    kind: "oauth",
+    starterModel: OPENROUTER_FREE_MODEL_REF,
+    wizard: {
+      choiceId: "openrouter-free",
+      choiceLabel: "OpenRouter free models",
+      choiceHint: "Browser sign-in, daily limit, messages may be used for training",
+      groupId: PROVIDER_ID,
+      groupLabel: "OpenRouter",
+      groupHint: "OAuth or API key",
+      methodId: "free",
+      onboardingScopes: ["text-inference"],
+    },
+    run: loginOpenRouterFree,
   };
 }

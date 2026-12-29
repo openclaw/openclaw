@@ -1,6 +1,5 @@
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   fileExists,
   isPrivateNetworkAllowedByPolicy,
@@ -8,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/security-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Frame, Page } from "playwright-core";
 import { DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS } from "./constants.js";
 import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";

@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import {
   fetchWithSsrFGuard,
@@ -8,6 +7,7 @@ import {
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { parseBeamPacket } from "../packet-contract/packet-v2.generated.js";
 import { BEAM_MAX_BODY_BYTES, BEAM_RETENTION_MS } from "./types.js";
 

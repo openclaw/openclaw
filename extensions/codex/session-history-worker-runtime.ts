@@ -5,12 +5,12 @@ import {
   SessionTranscriptReadFenceError,
   type CodexSessionContextReader,
 } from "openclaw/plugin-sdk/codex-session-transcript-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
   WorkerTaskPool,
 } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { codexHistoryWorkerEntrypoint } from "./session-history-worker-entrypoint.js";
 import type {
   CodexHistoryWorkerInput,

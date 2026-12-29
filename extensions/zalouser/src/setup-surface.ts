@@ -1,5 +1,4 @@
 import { createChannelDmPolicy } from "openclaw/plugin-sdk/channel-dm-policy";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   DEFAULT_ACCOUNT_ID,
   formatCliCommand,
@@ -16,6 +15,7 @@ import {
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/setup";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   checkZcaAuthenticated,
   listZalouserAccountIds,

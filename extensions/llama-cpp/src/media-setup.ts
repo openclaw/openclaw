@@ -2,12 +2,12 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { MediaUnderstandingProvider } from "openclaw/plugin-sdk/media-understanding";
-import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderAuthContext, ProviderAuthResult } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   LLAMA_CPP_PROVIDER_ID,

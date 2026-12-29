@@ -1,4 +1,4 @@
-import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   QaBusEvent,
   QaBusMessage,
@@ -6,6 +6,7 @@ import type {
   QaBusThread,
   QaBusWaitForInput,
 } from "openclaw/plugin-sdk/qa-channel-protocol";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export function throwQaBusClosed(): never {
   throw new Error("qa-bus closed");

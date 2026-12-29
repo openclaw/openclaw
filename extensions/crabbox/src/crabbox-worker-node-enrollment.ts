@@ -1,6 +1,6 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createCrabboxXfceSessionEnvironment } from "./crabbox-worker-desktop-setup.js";
 import { createCrabboxNodeProcessRuntime } from "./crabbox-worker-node-process.js";
 import {

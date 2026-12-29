@@ -4,7 +4,6 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   asPositiveFiniteNumber,
   parseStrictNonNegativeInteger,
-  resolveTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
 import type {
@@ -14,6 +13,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { getPluginRuntimeGatewayRequestScope } from "openclaw/plugin-sdk/plugin-runtime";
 import { asNullableRecord, asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { bindFileTransferAudit } from "./audit-context.js";
 import type { FileTransferAuditOp } from "./audit.js";
 import {

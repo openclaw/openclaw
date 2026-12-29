@@ -5,9 +5,8 @@ import {
   finiteSecondsToTimerSafeMilliseconds,
   MAX_TIMER_TIMEOUT_MS,
   MAX_TIMER_TIMEOUT_SECONDS,
-  resolveTimeoutMs,
-  resolveTimeoutSeconds,
 } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 
 export type TelegramTimeoutConfig = Pick<OpenClawConfig, "timeouts">;
 

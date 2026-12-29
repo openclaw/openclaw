@@ -1,8 +1,107 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildTimeoutCatalog } from "../../scripts/generate-operation-timeout-catalog.mts";
+import { isConfigurableTimeoutSource } from "../../scripts/lib/changed-path-facts.mjs";
 
 describe("operation timeout catalog", () => {
+  it.each(
+    Object.entries({
+      "scripts/android-screenshots.sh": false,
+      "scripts/lib/android-screenshot-diagnostics.sh": false,
+      "scripts/android-sips-linux.sh": false,
+      "apps/android/scripts/diagnose-session-snooze.sh": false,
+      "apps/android/scripts/capture-session-snooze.mjs": false,
+      "apps/android/scripts/verify-snooze-emulator-exit.mjs": false,
+      "scripts/bench-control-ui-interactions.ts": false,
+      "scripts/lib/gateway-bench-browser.ts": false,
+      "extensions/browser/scripts/bench-lightweight.ts": false,
+      "scripts/test-live-gateway-models-docker.sh": false,
+      "scripts/dev/gateway-smoke.ts": false,
+      "scripts/agent-plugin-gateway-e2e.ts": false,
+      "apps/android/scripts/voice-e2e.sh": false,
+      "extensions/qa-lab/src/providers/mock-openai/server.test-harness.ts": false,
+      "src/commands/doctor.e2e-harness.ts": false,
+      "extensions/qa-lab/src/suite-http-readiness.ts": true,
+      "extensions/qa-lab/src/live-transports/discord/channel-e2e-doctor.ts": true,
+      "scripts/lib/ci-qa-smoke-scope.mts": true,
+      "src/cli/bench-session.ts": true,
+      "extensions/benchmark/src/client.ts": true,
+      "scripts/lib/android-fastlane.sh": true,
+      "apps/android/scripts/build-release-artifacts.ts": true,
+      "extensions/browser/src/browser-tool.screenshot.ts": true,
+      "src/cli/nodes-screen.ts": true,
+    }),
+  )("checks and catalogs operation budgets only in production: %s", (file, production) => {
+    const key = "OPENCLAW_OPERATION_TIMEOUT_MS";
+    const text = file.endsWith(".sh")
+      ? 'wait="${OPENCLAW_OPERATION_TIMEOUT_MS:-3000}"'
+      : "const wait = process.env.OPENCLAW_OPERATION_TIMEOUT_MS ?? 3000;";
+    expect({
+      checked: isConfigurableTimeoutSource(file),
+      rows: buildTimeoutCatalog([{ file, text }]),
+    }).toEqual({
+      checked: production,
+      rows: production
+        ? [{ surface: "env", key, unit: "ms", fallback: 3000, locations: [file + ":1"] }]
+        : [],
+    });
+  });
+
+  it("publishes Gateway and QA controls but not live test harness budgets", () => {
+    const files = [
+      "src/gateway/live-agent-probes.ts",
+      "src/gateway/gateway-cli-backend.live-probe-helpers.ts",
+      "src/gateway/server-methods/cron-add.ts",
+      "src/gateway/server-methods/session-discussion.ts",
+      "scripts/lib/live-docker-auth.sh",
+      "extensions/qa-lab/src/live-transports/slack/slack-live.message-observations.ts",
+    ];
+    const operations = buildTimeoutCatalog([
+      ...files.map((file) => ({
+        file,
+        text: readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"),
+      })),
+      {
+        file: "src/gateway/gateway-cli-backend.live-helpers.ts",
+        text: "const wait = process.env.OPENCLAW_CONNECT_TIMEOUT_MS ?? 3000;",
+      },
+      {
+        file: "scripts/lib/codex-live-docker-security.sh",
+        text: 'wait="${OPENCLAW_CONTAINER_TIMEOUT:-3s}"',
+      },
+      {
+        file: "scripts/lib/live-gateway.sh",
+        text: 'wait="${OPENCLAW_LIVE_RECONNECT_TIMEOUT:-12s}"',
+      },
+    ])
+      .filter((row) => row.surface === "operation" || row.surface === "env")
+      .map((row) => [row.key, row.fallback]);
+
+    expect(operations).toEqual([
+      ["OPENCLAW_LIVE_RECONNECT_TIMEOUT", 12],
+      ["OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS", "set by caller or enclosing policy"],
+      ["gateway.cron-add-naming", 5000],
+      ["gateway.discussion-title-wait", 10_000],
+      ["plugin.qa-lab.slack.ready", 45_000],
+    ]);
+  });
+
+  it("does not promote a nested runtime config to a top-level setting", () => {
+    const rows = buildTimeoutCatalog(
+      [
+        {
+          file: "src/sandbox.ts",
+          text: "use(options.cfg.browser.autoStartTimeoutMs, cfg.gateway.callTimeoutMs ?? 3000);",
+        },
+      ],
+      { properties: { gateway: { properties: { callTimeoutMs: {} } } } },
+    );
+    expect(rows.map((row) => row.key)).not.toContain("browser.autoStartTimeoutMs");
+    expect(rows).toContainEqual(
+      expect.objectContaining({ key: "gateway.callTimeoutMs", fallback: 3000 }),
+    );
+  });
+
   it("follows resolver bindings, local key maps and forwarding helpers without conflating equal durations", () => {
     const text = [
       'import {resolveTimeoutMs as budget, resolveTimeoutSeconds} from "../config/timeout-defaults.js";',
@@ -59,6 +158,23 @@ describe("operation timeout catalog", () => {
     ]);
     expect(buildTimeoutCatalog(files.toReversed())).toEqual(result);
   });
+  it.each([
+    ["resolvePackageTimeoutMs", "ms", 1500],
+    ["resolvePackageTimeoutSeconds", "s", 2],
+  ] as const)(
+    "recognizes an aliased %s from the internal resolver source",
+    (name, unit, fallback) => {
+      const file = "src/rpc/request.ts";
+      const text = [
+        `import { ${name} as budget } from "../../packages/normalization-core/src/timeout-defaults.ts";`,
+        `budget("rpc.request", ${fallback});`,
+      ].join("\n");
+      expect(buildTimeoutCatalog([{ file, text }])).toEqual([
+        { surface: "operation", key: "rpc.request", unit, fallback, locations: [`${file}:2`] },
+      ]);
+    },
+  );
+
   it("reports the enforced maximum as well as the default for Beam body reads", () => {
     const files = [
       "extensions/beam/src/http.ts",
@@ -164,7 +280,7 @@ describe("operation timeout catalog", () => {
   });
   it("includes schema-only settings and shipped QA suite controls but not counters or test cases", () => {
     const suite =
-      'import {resolveTimeoutMs} from "openclaw/plugin-sdk/number-runtime"; resolveTimeoutMs("qa.fetch", 2000);';
+      'import {resolveTimeoutMs} from "../../../src/config/timeout-defaults.js"; resolveTimeoutMs("qa.fetch", 2000);';
     const entries = buildTimeoutCatalog(
       [
         { file: "extensions/qa-lab/src/suite-runtime-probe.ts", text: suite },

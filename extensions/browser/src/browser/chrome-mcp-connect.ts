@@ -4,8 +4,11 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createSubsystemLogger, redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import {
+  racePromiseWithAbortSignal,
+  raceWithTimeout,
+  resolveTimeoutMs,
+} from "openclaw/plugin-sdk/time-runtime";
 import { redactCdpUrl } from "./cdp.helpers.js";
 import {
   CHROME_MCP_HANDSHAKE_TIMEOUT_MS,

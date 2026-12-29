@@ -185,6 +185,91 @@ const diagram =
 const marker = "Reader text below the diagram.";
 
 suite.define(() => {
+  it.each(
+    engines.flatMap((engine) =>
+      (["newest message", "earlier message"] as const).map((place) => [engine, place] as const),
+    ),
+  )("returns to the same place after visiting another page (%s, %s)", async (engine, place) => {
+    await withEngine(
+      engine,
+      async (page) => {
+        const gateway = await installMockGateway(page, { historyMessages: notes(1, 60) });
+        await page.goto(suite.server.baseUrl + "chat");
+        await page.addStyleTag({ content: ".chat-thread > * { container-type: inline-size; }" });
+        const thread = threadOf(page);
+        await thread.getByText("Field note 60.", { exact: false }).waitFor();
+        await waitForTranscriptScrollIdle(thread);
+        const reading = place === "earlier message";
+        if (reading) {
+          await scrollUp(page, thread, engine, 2400);
+          await waitForTranscriptScrollIdle(thread);
+        }
+        const visibleNote = await thread.evaluate((element) => {
+          const top = element.getBoundingClientRect().top;
+          return [...element.querySelectorAll(".chat-text")]
+            .find((node) => node.getBoundingClientRect().top >= top)!
+            .textContent!.match(/Field note \d+\./u)![0];
+        });
+        const target = thread.getByText(visibleNote, { exact: false });
+        const before = await topIn(thread, target);
+
+        await page.getByRole("button", { name: "People", exact: true }).click();
+        await page.getByRole("heading", { name: "Activity", exact: true }).waitFor();
+        await page.locator(".chat-thread").waitFor({ state: "hidden" });
+        await gateway.setHistoryMessages(notes(1, 61));
+        await gateway.emitGatewayEvent("session.message", {
+          sessionKey: "agent:main:main",
+          messageId: "note-61",
+          messageSeq: 61,
+          message: note(61),
+        });
+        await expect
+          .poll(() => historyMessageCount(page.locator(".chat-pane-cache__pane")))
+          .toBe(61);
+        const requests = (await gateway.getRequests("chat.history")).length;
+        const furthestFromEnd = page.locator(".chat-thread").evaluate(
+          (element) =>
+            new Promise<number>((resolve) => {
+              const distances: number[] = [];
+              const painted = new MessageChannel();
+              const nextFrame = () =>
+                requestAnimationFrame(() =>
+                  element.clientHeight ? painted.port2.postMessage(null) : nextFrame(),
+                );
+              painted.port1.addEventListener("message", () => {
+                distances.push(element.scrollHeight - element.clientHeight - element.scrollTop);
+                if (distances.length === 20) {
+                  painted.port1.close();
+                  resolve(Math.max(...distances));
+                } else {
+                  nextFrame();
+                }
+              });
+              painted.port1.start();
+              nextFrame();
+            }),
+        );
+        await page.getByRole("button", { name: "Sessions", exact: true }).click();
+        const openedFromEnd = await furthestFromEnd;
+        await waitForTranscriptScrollIdle(thread);
+
+        if (reading) {
+          expect(Math.abs((await topIn(thread, target)) - before)).toBeLessThanOrEqual(1);
+        } else {
+          await thread.locator(".chat-text", { hasText: "Field note 61." }).waitFor();
+          expect(openedFromEnd).toBeLessThanOrEqual(1);
+          expect(
+            await thread.evaluate(
+              (element) => element.scrollHeight - element.clientHeight - element.scrollTop,
+            ),
+          ).toBeLessThanOrEqual(1);
+        }
+        expect(await gateway.getRequests("chat.history")).toHaveLength(requests);
+      },
+      true,
+    );
+  });
+
   it.each(engines)(
     "keeps the reader still when a diagram above the viewport renders (%s)",
     async (engine) => {
@@ -396,8 +481,9 @@ suite.define(() => {
       await thread.getByText("Field note 80.", { exact: false }).waitFor();
       await waitForTranscriptScrollIdle(thread);
       await requestOlder(page, thread, engine, gateway);
-      const target = thread.locator('.chat-virtual-row[data-virtual-row-key^="activity:"]');
-      await target.locator("button[aria-expanded], summary").first().click();
+      const activity = thread.locator("button.chat-activity-group__summary");
+      await activity.click();
+      await expect.poll(() => activity.getAttribute("aria-expanded")).toBe("true");
       await waitForTranscriptScrollIdle(thread);
       await thread.evaluate((element) => {
         element.scrollTop += 20;

@@ -1,4 +1,4 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { WhatsAppQaScenarioImplementation } from "./whatsapp-live.contracts.js";
 import { waitForNoWhatsAppReply } from "./whatsapp-live.driver.js";
 import { callWhatsAppGatewaySend } from "./whatsapp-live.gateway.js";

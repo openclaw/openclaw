@@ -7,7 +7,6 @@ import {
   type OpenClawCrablineChannelDriverSelection,
 } from "@openclaw/crabline";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildQaTarget as buildQaConversationTarget,
   parseQaTarget,
@@ -21,6 +20,7 @@ import {
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createQaBusState, type QaBusState } from "./bus-state.js";
 import { startCrablineDiscordReplies } from "./crabline-discord-replies.js";
 import {

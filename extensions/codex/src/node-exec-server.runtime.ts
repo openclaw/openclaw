@@ -6,7 +6,6 @@ import { stripVTControlCharacters } from "node:util";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OpenClawPluginNodeHostCommandIo } from "openclaw/plugin-sdk/node-host";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createBoundedLineFramer, killProcessTree } from "openclaw/plugin-sdk/process-runtime";
 import { sanitizeEnvVars } from "openclaw/plugin-sdk/sandbox";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -15,6 +14,7 @@ import {
   tempWorkspace,
   type TempWorkspace,
 } from "openclaw/plugin-sdk/temp-path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   isManagedCodexDesktopCommand,
   resolveManagedCodexAppServerStartOptions,

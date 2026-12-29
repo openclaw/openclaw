@@ -3,7 +3,7 @@ import {
   type ToolGrantOptions,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerConnectionClass } from "./config-contracts.js";
 import { normalizeCodexDynamicToolName } from "./dynamic-tool-profile.js";

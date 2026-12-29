@@ -1,5 +1,4 @@
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import {
   buildOpenAICompatibleLiveModels,
@@ -12,6 +11,7 @@ import {
   type ProjectedUpstreamProviderCatalogModel as OpencodeGoModelDefinition,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { normalizeBaseUrl } from "openclaw/plugin-sdk/provider-http";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { isOpencodeGoKimiNoReasoningModelId } from "./provider-policy-api.js";
 

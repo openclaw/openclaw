@@ -1,4 +1,4 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 export function createCrabboxRuntimePruningSource(): string {
   return String.raw`
     const removableBundles = async () => {

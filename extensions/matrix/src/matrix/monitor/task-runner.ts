@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { MatrixTimeoutConfig } from "../../types.js";
 
 const monitorTaskSignal = new AsyncLocalStorage<AbortSignal>();

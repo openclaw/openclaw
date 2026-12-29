@@ -1,7 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { InteractionWebSocketConnection } from "@google/genai";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   RealtimeVoiceBridge,
   RealtimeVoiceBridgeCreateRequest,
@@ -14,6 +13,7 @@ import {
   REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { asRecord, asSafeIntegerInRange } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { canonicalizeGoogleProviderBase64 } from "./base64.js";
 import { createGoogleGenAI, type GoogleGenAIClient } from "./google-genai-runtime.js";
 import {

@@ -9,9 +9,9 @@ import {
   type SpawnedMspConnection,
 } from "@muse-code/sdk";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import musePackage from "../package.json" with { type: "json" };
 
 export type MuseOpenSession = {

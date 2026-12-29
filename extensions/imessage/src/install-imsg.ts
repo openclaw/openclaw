@@ -3,11 +3,11 @@ import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isPathStrictlyInside } from "openclaw/plugin-sdk/file-access-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runPluginCommandWithTimeout } from "openclaw/plugin-sdk/run-command";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { resolveBrewExecutable } from "openclaw/plugin-sdk/setup-tools";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { IMESSAGE_INSTALL_COMMAND } from "./setup-core.js";
 
 const IMESSAGE_BREW_FORMULA = "steipete/tap/imsg";

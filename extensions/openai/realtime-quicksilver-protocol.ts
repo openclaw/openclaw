@@ -1,6 +1,6 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/realtime-voice-provider";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { RawData } from "ws";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import {

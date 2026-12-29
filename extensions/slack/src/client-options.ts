@@ -8,11 +8,11 @@ import {
   resolveFetch,
   resolveEnvHttpProxyAgentOptions,
 } from "openclaw/plugin-sdk/fetch-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isDebugProxyGlobalFetchPatchInstalled } from "openclaw/plugin-sdk/proxy-capture";
 import { parseRetryAfterHeaderSeconds, retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithRuntimeDispatcher } from "openclaw/plugin-sdk/runtime-fetch";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { EnvHttpProxyAgent as SlackSocketModeEnvHttpProxyAgent } from "undici";
 
 export type SlackProxyDispatcher = ReturnType<typeof createHttp1EnvHttpProxyAgent>;

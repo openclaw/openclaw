@@ -1,6 +1,6 @@
 import type { CliBackendPlugin } from "openclaw/plugin-sdk/cli-backend";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { parseClaudeCodeVersion } from "./cli-shared.js";
 
 export const assertClaudeManagedRuntimeSupported: NonNullable<

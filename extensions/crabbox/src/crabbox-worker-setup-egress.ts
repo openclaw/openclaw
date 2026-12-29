@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { WorkerProviderError, type WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import type { SpawnResult } from "openclaw/plugin-sdk/process-runtime";
 import { withSetupSecretEgress } from "openclaw/plugin-sdk/secret-egress-runtime";
 import type { SecretRef } from "openclaw/plugin-sdk/secret-ref-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { runCrabboxProcess } from "./crabbox-process.js";
 import type { LeaseCommandContext } from "./crabbox-worker-command.js";
 import { assertCrabboxLeaseId, parseCrabboxProfile } from "./crabbox-worker-profile.js";

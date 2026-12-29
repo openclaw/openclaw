@@ -1,6 +1,6 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { closeBrowserLogin } from "../browser-login.js";
 import { browserLoginForTab, getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
 import {

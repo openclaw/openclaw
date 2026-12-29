@@ -1,7 +1,6 @@
 import { Routes } from "discord-api-types/v10";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { RequestClient } from "../internal/discord.js";
 
 const DISCORD_TYPING_START_TIMEOUT_MS = 5_000;

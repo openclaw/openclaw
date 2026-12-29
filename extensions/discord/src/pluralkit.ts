@@ -2,11 +2,11 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { resolveFetch } from "openclaw/plugin-sdk/fetch-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   readProviderJsonObjectResponse,
   readResponseTextLimited,
 } from "openclaw/plugin-sdk/provider-http";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const PLURALKIT_API_BASE = "https://api.pluralkit.me/v2";
 const PLURALKIT_ERROR_BODY_LIMIT_BYTES = 8 * 1024;

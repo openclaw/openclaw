@@ -50,7 +50,7 @@ function NodeDialogContent(props: NodeDialogProps) {
   const remaining = () =>
     Math.max(0, (created()?.expiresAt ?? props.invite?.expiresAt ?? now()) - now());
   const countdown = () =>
-    `${Math.floor(remaining() / 60)}:${String(remaining() % 60).padStart(2, "0")}`;
+    `${Math.floor(remaining() / 60)}:${String(Math.floor(remaining() % 60)).padStart(2, "0")}`;
   const create = async () => {
     const result = await props.onCreate(label().trim());
     if (alive && result) {

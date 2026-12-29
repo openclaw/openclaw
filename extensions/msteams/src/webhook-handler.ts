@@ -1,7 +1,6 @@
 import type { RequestListener, ServerResponse } from "node:http";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { withTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { MSTEAMS_REQUEST_TIMEOUT_MS, type MSTeamsTimeoutSettings } from "./request-timeout.js";
 
 export function createMSTeamsWebhookHandler(

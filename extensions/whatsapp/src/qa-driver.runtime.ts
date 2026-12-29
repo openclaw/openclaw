@@ -1,11 +1,11 @@
 import type { ConnectionState, proto, WAMessage } from "baileys";
 import { formatLocationText } from "openclaw/plugin-sdk/channel-inbound";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   asBoolean,
   isRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   describeReplyContext,
   extractContextInfo,

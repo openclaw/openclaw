@@ -1,8 +1,8 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-auth-api-key";
 import { applyAgentDefaultMediaModel } from "openclaw/plugin-sdk/provider-onboard";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { DEFAULT_VYDRA_IMAGE_MODEL, DEFAULT_VYDRA_VIDEO_MODEL } from "./defaults.js";
 import { runVydraGeneration } from "./shared.js";
 import { buildVydraSpeechProvider } from "./speech-provider.js";

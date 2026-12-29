@@ -10,7 +10,7 @@ import {
   type FileLockHandle,
   type FileLockOptions,
 } from "openclaw/plugin-sdk/file-lock";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { getMatrixRuntime } from "../../runtime.js";
 import type { MatrixTimeoutConfig } from "../../types.js";
 import {

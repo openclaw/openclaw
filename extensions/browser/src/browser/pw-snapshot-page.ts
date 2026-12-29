@@ -1,5 +1,6 @@
-import { resolveTimeoutMs, parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { parseFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Frame, Page } from "playwright-core";
 import {
   assertBrowserFramesAllowed,

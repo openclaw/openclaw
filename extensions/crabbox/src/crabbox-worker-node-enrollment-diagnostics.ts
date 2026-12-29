@@ -1,6 +1,6 @@
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { crabboxCommandOutput, leaseRunArgs, runCrabboxCommand } from "./crabbox-worker-command.js";
 import type { CrabboxOperatingSystem } from "./crabbox-worker-profile.js";
 import {

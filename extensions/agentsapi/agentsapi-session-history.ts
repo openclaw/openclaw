@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { Turn } from "openai/resources/beta/agents/sessions/turns";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   isAgentsApiTerminalTurn,
   type AgentsApiClient,

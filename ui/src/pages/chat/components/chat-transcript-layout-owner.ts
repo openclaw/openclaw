@@ -40,7 +40,7 @@ export class TranscriptLayoutOwner {
   readonly rowHeights = new WeakMap<Element, number>();
   ready = false;
   private initialSubmission = false;
-  private restoring = false;
+  private restoredRows = false;
   rowShift = 0;
   private rowGeometry: readonly TranscriptRowGeometry[] = [];
   rowLayout?: ChatWidgetLayout;
@@ -49,6 +49,10 @@ export class TranscriptLayoutOwner {
   paneWidth = 0;
   rowGutter = 0;
   private cancelRowWrite: (() => void) | null = null;
+
+  get restoring(): boolean {
+    return this.restoredRows;
+  }
 
   get rows(): readonly TranscriptRowGeometry[] {
     return this.rowGeometry;
@@ -63,13 +67,13 @@ export class TranscriptLayoutOwner {
   // A restored pane already holds its rows; a yield there lets each later commit postpone the
   // reveal, so its first frame would show nothing.
   get canYieldInitialPlacement(): boolean {
-    return !this.initialSubmission && !this.restoring && this.rows.length > 1;
+    return !this.initialSubmission && !this.restoredRows && this.rows.length > 1;
   }
 
   configureRows(props: ChatThreadProps, avatarPlacement: string, transient: boolean): void {
     this.ready = !props.loading;
     this.initialSubmission = props.initialSubmission === true;
-    this.restoring = props.restoring === true;
+    this.restoredRows = props.restoring === true;
     this.rowLayout = transient ? undefined : props.widgetLayout;
     const theme = props.applicationContext?.theme;
     const font = theme?.settings;

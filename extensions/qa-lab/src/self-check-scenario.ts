@@ -1,5 +1,5 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { QaBusMessage } from "openclaw/plugin-sdk/qa-channel-protocol";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { extractToolPayload as extractQaToolPayload } from "openclaw/plugin-sdk/tool-payload";
 import type { QaTransportState } from "./qa-transport.js";
 import type { QaScenarioDefinition } from "./scenario.js";

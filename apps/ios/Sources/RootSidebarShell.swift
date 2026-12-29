@@ -28,6 +28,9 @@ final class RootSidebarPresentation {
     /// Live Activity, without changing the safe area.
     var menuButtonTop: CGFloat?
 
+    /// The bottom of the space above the keyboard or home indicator, in the window.
+    var contentBottom: CGFloat?
+
     init(isPresented: Bool) {
         self.presented = isPresented
         self.isSettledPresented = isPresented
@@ -281,7 +284,12 @@ private struct RootSidebarContentCard: ViewModifier {
             .padding(.leading, !self.isDrawerLayout && isPresented ? self.sidebarWidth : 0)
             .opacity(self.isDrawerLayout && fades && isPresented ? 0 : 1)
             .accessibilityHidden(self.isDrawerLayout && isPresented)
-            .transaction(value: isPresented, ChatScrollSignpost.sidebarDrawer)
+            .transaction(value: isPresented) { transaction in
+                ChatScrollSignpost.sidebarDrawer(&transaction)
+                transaction.addAnimationCompletion {
+                    self.presentation.isSettledPresented = self.presentation.isPresented
+                }
+            }
             .animation(self.reduceMotion && self.hasVerticalToolbar ? nil : self.animation, value: isPresented)
     }
 }

@@ -1,4 +1,4 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { MatrixQaObservedEvent } from "../substrate/events.js";
 import {
   buildMatrixQaToken,

@@ -1,4 +1,3 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   measureTranscriptDeltaBytes,
   type RealtimeTranscriptionProviderConfig,
@@ -15,6 +14,7 @@ import {
   asSafeIntegerInRange,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { OPENAI_REALTIME_TRANSCRIPTION_DEFAULTS } from "./model-profiles/realtime-transcription.generated.js";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import {

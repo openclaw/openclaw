@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
 import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
@@ -21,6 +20,7 @@ import {
   asSafeIntegerInRange,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   normalizeVideoGenerationDuration,
   type VideoGenerationModeCapabilities,
@@ -149,6 +149,10 @@ function buildPixVerseModeCapabilities(imageToVideo = false): VideoGenerationMod
   };
 }
 
+function readPixVerseTemplateId(options: Record<string, unknown> | undefined): number | undefined {
+  return asFiniteNumber(options?.template_id) ?? asFiniteNumber(options?.templateId);
+}
+
 export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider {
   return {
     id: PIXVERSE_PROVIDER_ID,
@@ -160,6 +164,13 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
     models: [...PIXVERSE_VIDEO_MODELS],
     isConfiguredAsync: (ctx) =>
       isProviderApiKeyConfiguredAsync({ provider: PIXVERSE_PROVIDER_ID, ...ctx }),
+    resolveModelCapabilities: ({ providerOptions }) =>
+      !readPixVerseTemplateId(providerOptions)
+        ? undefined
+        : {
+            generate: { supportsAudio: false },
+            imageToVideo: { enabled: true, supportsAudio: false },
+          },
     capabilities: {
       generate: buildPixVerseModeCapabilities(),
       imageToVideo: {
@@ -312,8 +323,8 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
       if (cameraMovement) {
         body.camera_movement = cameraMovement;
       }
-      const templateId = asFiniteNumber(options.template_id) ?? asFiniteNumber(options.templateId);
-      if (templateId != null) {
+      const templateId = readPixVerseTemplateId(options);
+      if (templateId !== undefined) {
         body.template_id = templateId;
       }
       const seed = readPixVerseSeed(options.seed);

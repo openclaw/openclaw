@@ -3,13 +3,13 @@ import { createServer, request, type IncomingMessage } from "node:http";
 import { pipeline } from "node:stream/promises";
 import type { StartedOpenClawCrablineCorrelatedAdapter } from "@openclaw/crabline";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   QaBusInboundMessageInput,
   QaBusMessage,
 } from "openclaw/plugin-sdk/qa-channel-protocol";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import WebSocket, { WebSocketServer } from "ws";
 import { closeQaHttpServer, dispatchQaHttpRequest } from "./bus-server.js";

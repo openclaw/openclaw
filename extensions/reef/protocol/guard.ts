@@ -1,5 +1,4 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { canonicalBytes, sha256Hex } from "./canonical.js";
 
 export type GuardDirection = "outbound" | "inbound";

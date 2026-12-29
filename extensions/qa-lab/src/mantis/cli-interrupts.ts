@@ -1,5 +1,5 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveMantisWorktreeCleanupTimeoutMs } from "./run-command.constants.js";
 import { findMantisFailureArtifactPath } from "./run-failure.runtime.js";
 

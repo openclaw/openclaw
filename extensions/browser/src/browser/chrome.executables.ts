@@ -1,13 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { executableFileExistsSync as isExecutable } from "openclaw/plugin-sdk/path-existence-runtime";
 import { pathExistsSync as exists } from "openclaw/plugin-sdk/security-runtime";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { execBrowserProbe, WINDOWS_VERSION_DIR_RE } from "./chrome.executable-probe.js";
 import type { BrowserExecutable } from "./chrome.executable-types.js";
 import { findPlaywrightChromiumExecutable } from "./chrome.playwright-cache.js";

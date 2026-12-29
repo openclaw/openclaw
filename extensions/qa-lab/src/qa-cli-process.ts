@@ -1,6 +1,7 @@
 import path from "node:path";
-import { resolveTimerTimeoutMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   appendQaChildOutput,
   createQaChildOutputCapture,

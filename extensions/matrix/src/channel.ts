@@ -33,7 +33,6 @@ import {
   createLazyRuntimeNamedExport,
   createLazyRuntimeModule,
 } from "openclaw/plugin-sdk/lazy-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { chunkMarkdownTextWithMode } from "openclaw/plugin-sdk/reply-chunking";
 import {
   buildProbeChannelStatusSummary,
@@ -46,6 +45,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { matrixMessageActions } from "./actions.js";
 import { matrixApprovalCapability } from "./approval-native.js";
 import { resolveMatrixRoomToolPolicyProjection } from "./channel-policy-state.js";

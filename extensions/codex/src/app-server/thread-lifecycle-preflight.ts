@@ -7,8 +7,8 @@ import {
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { buildCodexUserMcpServersThreadConfigPatchForRun } from "openclaw/plugin-sdk/codex-mcp-projection";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveModelServiceTierContextTokens } from "openclaw/plugin-sdk/provider-model-metadata";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   collectCodexSafeDenyRequiredDisabledFeatures,
   deniesCodexNativeAskUser,

@@ -3,7 +3,6 @@ import { mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node
 import path from "node:path";
 import type { ContainerConfig } from "@microsoft/mxc-sdk";
 import { isPathInside, resolvePathPrefixSync } from "openclaw/plugin-sdk/file-access-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isNotFoundPathError as isMissingPathError } from "openclaw/plugin-sdk/path-existence-runtime";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
 import {
@@ -15,6 +14,7 @@ import {
   type SandboxContext,
   resolveReadOnlyWorkspaceSkillMounts,
 } from "openclaw/plugin-sdk/sandbox";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveMxcBinaryPath } from "./binary-resolver.js";
 import type { MxcConfig } from "./config.js";
 import { MxcFsBridge } from "./fs-bridge.js";

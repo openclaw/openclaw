@@ -10,8 +10,8 @@ import {
 import { canonicalPathFromExistingAncestor } from "openclaw/plugin-sdk/file-access-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { SqliteWorkerError, type SqliteWorkerStore } from "openclaw/plugin-sdk/sqlite-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { isLogbookWriteOperation } from "./store-contract.js";
 import type {
   LogbookBatchInput,

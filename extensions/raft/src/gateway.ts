@@ -9,7 +9,6 @@ import { keepHttpServerTaskAlive, waitUntilAbort } from "openclaw/plugin-sdk/cha
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { sendJsonNoStore as sendJson } from "openclaw/plugin-sdk/http-response-runtime";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelReplayGuard } from "openclaw/plugin-sdk/persistent-dedupe";
 import {
   killProcessTree,
@@ -17,6 +16,7 @@ import {
 } from "openclaw/plugin-sdk/process-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   readJsonBodyWithLimit,
   sendHttpRequestRejection,

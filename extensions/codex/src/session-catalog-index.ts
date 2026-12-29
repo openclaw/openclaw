@@ -2,8 +2,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-registration";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexThread } from "./app-server/protocol.js";
 import { CodexCatalogResponseTooLargeError } from "./app-server/rpc-error.js";
 import {

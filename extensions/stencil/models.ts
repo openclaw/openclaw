@@ -1,4 +1,3 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { buildOpenAICompatibleLiveModels } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
   buildManifestModelProviderConfig,
@@ -9,6 +8,7 @@ import type {
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const STENCIL_CATALOG = manifest.modelCatalog.providers.stencil;

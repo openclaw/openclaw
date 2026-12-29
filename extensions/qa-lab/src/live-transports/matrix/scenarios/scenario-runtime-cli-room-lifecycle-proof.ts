@@ -1,6 +1,6 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { listSessionEntriesAsync } from "openclaw/plugin-sdk/session-store-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { runMatrixQaOpenClawCli } from "./scenario-runtime-cli.js";
 import { readMatrixQaGatewayMatrixAccount } from "./scenario-runtime-config.js";
 import { parseMatrixQaCliJson } from "./scenario-runtime-e2ee-cli-shared.js";

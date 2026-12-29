@@ -4,9 +4,9 @@ import {
   addMeetingSetupCheck,
   resolveMeetingBrowserNodeInfo,
 } from "openclaw/plugin-sdk/meeting-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { GoogleMeetConfig, GoogleMeetModeInput, GoogleMeetTransport } from "./config.js";
 import { getGoogleMeetSetupStatus } from "./setup.js";
 import { assertGoogleMeetAudioAvailable } from "./transports/chrome.js";

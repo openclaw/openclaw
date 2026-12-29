@@ -9,12 +9,12 @@ import {
   createChannelDirectoryAdapter,
   type DirectoryConfigParams,
 } from "openclaw/plugin-sdk/directory-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { parseThreadSessionSuffix } from "openclaw/plugin-sdk/routing";
 import {
   createComputedAccountStatusAdapter,
   createDefaultChannelRuntimeState,
 } from "openclaw/plugin-sdk/status-helpers";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveBuzzAccountConfig } from "./account-config.js";
 import { buzzSetupPlugin } from "./channel.setup.js";
 import {

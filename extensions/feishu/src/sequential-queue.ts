@@ -1,6 +1,5 @@
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { FeishuTimeoutConfig } from "./types.js";
 
 interface SequentialQueueOptions {

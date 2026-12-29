@@ -4,8 +4,8 @@ import {
   embeddedAgentLog,
   formatErrorMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { isCodexAppServerLiveThreadProtected } from "./client-runtime.js";
 import { isEphemeralThreadPolicy, type CodexEphemeralThreadPolicy } from "./client-thread-owner.js";
 import {

@@ -3,8 +3,8 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { canAccess } from "openclaw/plugin-sdk/path-existence-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { extractToolPayload as extractQaToolPayload } from "openclaw/plugin-sdk/tool-payload";
 import {
   appendQaChildOutputTail,

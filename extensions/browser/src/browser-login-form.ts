@@ -1,5 +1,5 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import { getBrowserControlState } from "./browser-control-state.js";
 import { type BrowserLoginRequest, browserLoginForSession } from "./browser-runtime-state.js";

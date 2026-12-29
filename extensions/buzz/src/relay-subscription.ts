@@ -1,6 +1,6 @@
 import type { Event, Filter, Relay } from "nostr-tools";
 import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { BUZZ_RELAY_MAX_CONCURRENT_QUERY_SUBSCRIPTIONS } from "./subscription-budget.js";
 
 const snapshotQueries = new WeakMap<Relay, ReturnType<typeof createPermitPool>>();

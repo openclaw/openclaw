@@ -2,11 +2,11 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { sendLengthFramedJson as writeJson } from "openclaw/plugin-sdk/http-response-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   QaBusPollInput,
   QaBusSearchMessagesInput,
 } from "openclaw/plugin-sdk/qa-channel-protocol";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   isRequestBodyLimitError,
   readRequestBodyWithLimit,

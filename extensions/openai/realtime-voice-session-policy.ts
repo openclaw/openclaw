@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   PluginCapabilityCatalogContext,
   PluginCapabilityCatalogHostContext,
@@ -29,6 +28,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { OPENAI_AZURE_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/azure-realtime-conversation.generated.js";
 import { OPENAI_REALTIME_CONVERSATION_DEFAULTS } from "./model-profiles/realtime-conversation.generated.js";
 import {

@@ -1,4 +1,4 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { redactCdpUrl } from "../cdp.helpers.js";
 import { countAriaSnapshotNodes } from "../cdp.js";
 import { getChromeMcpPid, probeChromeMcpSnapshot } from "../chrome-mcp.js";

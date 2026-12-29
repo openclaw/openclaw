@@ -1,7 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,

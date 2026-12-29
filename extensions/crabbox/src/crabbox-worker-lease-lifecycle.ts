@@ -1,5 +1,5 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { WorkerProvider, WorkerLeaseStatus } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   crabboxCommandOutput,
   runCrabboxCommand,

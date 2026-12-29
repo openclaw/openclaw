@@ -1,7 +1,9 @@
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../config/bundled-channel-config-metadata.generated.js";
 import {
+  hideConfigNames,
   redactPublicSupportDiagnosticLine,
   redactSupportDiagnosticLine,
   redactSupportString,
@@ -297,6 +299,501 @@ describe("diagnostic support redaction", () => {
     expect(sanitizeSupportSnapshotValue(200, redaction, "statusCode")).toBe(200);
     expect(sanitizeSupportConfigValue(15555551212, redaction, "ownerId")).toBe("<redacted>");
     expect(sanitizeSupportConfigValue(18789, redaction, "port")).toBe(18789);
+  });
+
+  it("hides chat and person names in channel config without losing its structure", () => {
+    const entry = { requireMention: false };
+    const slack = {
+      channels: {
+        CABCDEFGH: entry,
+        c08gqh53ejm: entry,
+        general: entry,
+        channel: entry,
+        "*": entry,
+      },
+      mentionAliases: { Alice: "U01234567" },
+      approvers: ["alice", "bob"],
+      defaultTo: "channel:lobby",
+      defaultAccount: "work",
+      reactionAllowlist: ["alice"],
+    };
+    const accounts = { work: { channels: { CABCDEFGH: entry } } };
+    const sanitized = sanitizeSupportConfigValue(
+      {
+        channels: {
+          slack: { ...slack, accounts },
+          unknown: { places: { "place-1": entry }, groups: "damaged", defaultTo: "" },
+          telegram: { defaultTo: 12345 },
+          irc: { channels: ["lobby", "friends"] },
+          modelByChannel: { "nextcloud-talk": { lobby: "openai/gpt-5.5" } },
+        },
+      },
+      { env: {}, stateDir: tempDir },
+    );
+
+    expect(sanitized).toEqual({
+      channels: {
+        slack: {
+          channels: {
+            "<identifier#3>": entry,
+            "<identifier#4>": entry,
+            "<identifier#5>": entry,
+            "<identifier#6>": entry,
+            "*": entry,
+          },
+          mentionAliases: { "<identifier#7>": "<redacted>" },
+          approvers: { redacted: true, count: 2 },
+          defaultTo: "<redacted>",
+          defaultAccount: "<redacted>",
+          reactionAllowlist: { redacted: true, count: 1 },
+          accounts: { "<identifier#2>": { channels: { "<identifier#3>": entry } } },
+        },
+        unknown: { places: { "<identifier#8>": entry }, groups: "damaged", defaultTo: "" },
+        telegram: { defaultTo: "<redacted>" },
+        irc: { channels: { redacted: true, count: 2 } },
+        modelByChannel: { "nextcloud-talk": { "<identifier#1>": "openai/gpt-5.5" } },
+      },
+    });
+  });
+
+  it("keeps account names apart from setting names and hides alias targets", () => {
+    const account = { enabled: true, username: "alice" };
+    const sanitized = sanitizeSupportConfigValue(
+      {
+        channels: {
+          irc: { accounts: { modelByChannel: account, users: account, token: "synthetic" } },
+          signal: { aliases: { ops: "username:Alice.42", lead: "ops" } },
+        },
+      },
+      { env: {}, stateDir: tempDir },
+    );
+    const hidden = { enabled: true, username: "<redacted>" };
+
+    expect(sanitized).toEqual({
+      channels: {
+        irc: {
+          accounts: {
+            "<identifier#1>": hidden,
+            "<identifier#2>": "<redacted>",
+            "<identifier#3>": hidden,
+          },
+        },
+        signal: { aliases: { "<identifier#4>": "<redacted>", "<identifier#5>": "<redacted>" } },
+      },
+    });
+  });
+
+  it.each(["defaults", "accounts", "aliases", "providers", "channels", "groups", "users", "to"])(
+    "treats %s as an ordinary channel or account name",
+    (name) => {
+      const settings = {
+        enabled: true,
+        username: "alice",
+        groups: { lobby: { requireMention: true } },
+      };
+      const sanitized = sanitizeSupportConfigValue(
+        { channels: { [name]: { ...settings, accounts: { [name]: settings } } } },
+        { env: {}, stateDir: tempDir },
+      );
+      const hidden = {
+        enabled: true,
+        username: "<redacted>",
+        groups: { "<identifier#2>": { requireMention: true } },
+      };
+
+      expect(sanitized).toEqual({
+        channels: { [name]: { ...hidden, accounts: { "<identifier#1>": hidden } } },
+      });
+    },
+  );
+
+  it("keeps provider names and hides account identifiers", () => {
+    const providers = { "fish-audio": { model: "s1" } };
+    const sanitized = sanitizeSupportConfigValue(
+      {
+        channels: {
+          discord: { voice: { tts: { providers } }, mentionPatterns: { allowIn: ["lobby"] } },
+          signal: { accountUuid: "synthetic-uuid", name: "Alice Example" },
+          x: { failureRoute: { channel: "discord", to: "channel:lobby" } },
+          modelByChannel: { slack: { channel: "openai/gpt-5.5" } },
+          matrix: { autoJoinAllowlist: ["#lobby:example.org"] },
+          irc: { accounts: { chat: { host: "irc.example.org" } } },
+          "nextcloud-talk": { apiUser: "alice" },
+          nostr: { profile: { about: "bot" } },
+          clickclack: { workspace: "Alice Research" },
+          slack: {
+            slashCommand: { name: "helpdesk" },
+          },
+          raft: { profile: "work" },
+          sms: { aliases: { channel: "username:Alice.42", to: "username:Bob.42" } },
+        },
+      },
+      { env: {}, stateDir: tempDir },
+    );
+
+    expect(sanitized).toEqual({
+      channels: {
+        discord: {
+          voice: { tts: { providers } },
+          mentionPatterns: { allowIn: { redacted: true, count: 1 } },
+        },
+        signal: { accountUuid: "<redacted>", name: "<redacted>" },
+        x: { failureRoute: { channel: "discord", to: "<redacted>" } },
+        modelByChannel: { slack: { "<identifier#2>": "openai/gpt-5.5" } },
+        matrix: { autoJoinAllowlist: { redacted: true, count: 1 } },
+        irc: { accounts: { "<identifier#1>": "<redacted>" } },
+        "nextcloud-talk": { apiUser: "<redacted>" },
+        nostr: { profile: "<redacted>" },
+        clickclack: { workspace: "<redacted>" },
+        slack: {
+          slashCommand: { name: "helpdesk" },
+        },
+        raft: { profile: "<redacted>" },
+        sms: { aliases: { "<identifier#2>": "<redacted>", "<identifier#3>": "<redacted>" } },
+      },
+    });
+  });
+
+  it("keeps chat settings and hides values that should have been maps", () => {
+    const sanitized = sanitizeSupportConfigValue(
+      {
+        channels: {
+          modelByChannel: { googlechat: "Private Lobby", slack: { lobby: "openai/gpt-5.5" } },
+          slack: { channels: { chat: { requireMention: false } }, users: "Alice" },
+          madeup: { users: { alice: { enabled: true }, bob: { enabled: false } } },
+          discord: {
+            execApprovals: { target: "dm" },
+            voice: { agentSession: { mode: "target", target: "channel:123" } },
+          },
+        },
+      },
+      { env: {}, stateDir: tempDir },
+    );
+
+    expect(sanitized).toEqual({
+      channels: {
+        modelByChannel: {
+          googlechat: "<redacted>",
+          slack: { "<identifier#3>": "openai/gpt-5.5" },
+        },
+        slack: { channels: { "<identifier#4>": { requireMention: false } }, users: "<redacted>" },
+        madeup: {
+          users: { "<identifier#1>": { enabled: true }, "<identifier#2>": { enabled: false } },
+        },
+        discord: {
+          execApprovals: { target: "dm" },
+          voice: { agentSession: { mode: "target", target: "<redacted>" } },
+        },
+      },
+    });
+  });
+
+  it("hides at least as much in channel settings as in other settings", () => {
+    type Schema = Record<string, unknown>;
+    const redaction = { env: {}, stateDir: tempDir };
+    const wrongValues = ["Zebra", 424242, ["Zebra"], [{ note: "Zebra" }], { note: "Zebra" }, null];
+    const exposed = new Set<string>();
+    let checked = 0;
+    const visit = (schema: Schema, trail: string[], wrap: (value: unknown) => unknown) => {
+      for (const value of wrongValues) {
+        const isHidden = (section: string) =>
+          !/Zebra|424242/u.test(
+            JSON.stringify(sanitizeSupportConfigValue({ [section]: wrap(value) }, redaction)),
+          );
+        checked += 1;
+        // A chat may be called "chat". Its settings stay readable like those of any other chat.
+        if (trail.at(-1)?.endsWith("chat") && typeof value === "object" && !Array.isArray(value)) {
+          continue;
+        }
+        if (isHidden("other") && !isHidden("channels")) {
+          exposed.add(`${trail.join(".")} = ${JSON.stringify(value)}`);
+        }
+      }
+      if (trail.length > 8) {
+        return;
+      }
+      const options = [schema, schema.anyOf, schema.oneOf, schema.allOf].flat() as Schema[];
+      for (const option of options.filter(Boolean)) {
+        for (const [key, child] of Object.entries(option.properties ?? {})) {
+          visit(child, [...trail, key], (value) => wrap({ [key]: value }));
+        }
+        const free = option.additionalProperties;
+        for (const name of free && typeof free === "object" ? ["lobby", "chat", "users"] : []) {
+          const entry = name === "lobby" ? (free as Schema) : {};
+          visit(entry, [...trail, name], (value) => wrap({ [name]: value }));
+        }
+      }
+    };
+    const map = (additionalProperties: Schema) => ({ type: "object", additionalProperties });
+    visit(map(map({ type: "string" })), ["modelByChannel"], (value) => ({ modelByChannel: value }));
+    for (const { channelId, schema } of GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA) {
+      for (const id of [channelId, "madeup"]) {
+        visit(schema, [id], (value) => ({ [id]: value }));
+      }
+    }
+    visit({}, ["modelByChannel", "googlechat"], (value) => ({
+      modelByChannel: { googlechat: value },
+    }));
+
+    expect(checked).toBeGreaterThan(10_000);
+    expect([...exposed]).toEqual([]);
+  });
+
+  it.each([
+    ["channels.signal.groups.x.y@g.toolsBySender.q.r@s", "channels.signal.groups.<redacted>"],
+    [
+      'channels.slack.channels["a.b.C1"].requireMention: must be boolean',
+      "channels.slack.channels.<redacted>: must be boolean",
+    ],
+    [
+      'channels["nextcloud-talk"].rooms.lobby.requireMention: must be boolean',
+      'channels["nextcloud-talk"].rooms.<redacted>: must be boolean',
+    ],
+    [
+      'channels.madeup["place-1"].x: must be boolean',
+      "channels.madeup.<redacted>: must be boolean",
+    ],
+    [
+      'channels.line.groups["Team: Alpha"].requireMention: must be boolean',
+      "channels.line.groups.<redacted>: must be boolean",
+    ],
+    [
+      "channels.line.groups.Team: Alpha.toolsBySender.bob: Untyped keys",
+      "channels.line.groups.<redacted>",
+    ],
+    [
+      "channels.slack.channels.lobby.bindings.acp: Legacy channel-local ACP bindings were removed; use top-level bindings[] entries.",
+      "channels.slack.channels.<redacted>: Legacy channel-local ACP bindings were removed; use top-level bindings[] entries.",
+    ],
+    [
+      "channels.slack.users.lobby.bindings.acp: Legacy channel-local ACP bindings were removed",
+      "channels.slack.users.<redacted>: Legacy channel-local ACP bindings were removed",
+    ],
+    [
+      "reload refused, channels.line.groups.lobby is not allowed",
+      "reload refused, channels.line.groups.<redacted>",
+    ],
+    [
+      "channels.irc.groups.lobby.x: invalid; channels.slack.accounts.work.dms.bob: required",
+      "channels.irc.groups.<redacted>: invalid; channels.slack.accounts.<redacted>: required",
+    ],
+    [
+      'channels.slack: must not have additional properties: "requireMentions", "place-1"',
+      "channels.slack: must not have additional properties: <redacted>",
+    ],
+    [
+      'channels.slack: must not have additional properties: "zebrahaus"',
+      "channels.slack: must not have additional properties: <redacted>",
+    ],
+    [
+      'tools.web: Unrecognized key: "x_search", gateway.port: must be integer',
+      'tools.web: Unrecognized key: "x_search", gateway.port: must be integer',
+    ],
+    [
+      'channels.slack: Unrecognized key: "place-1"; tools.web: Unrecognized key: "x_search"',
+      'channels.slack: Unrecognized key: <redacted>; tools.web: Unrecognized key: "x_search"',
+    ],
+    ['Unrecognized key: "place-1"', "Unrecognized key: <redacted>"],
+    [
+      'gateway: must not have additional properties: "prot"',
+      'gateway: must not have additional properties: "prot"',
+    ],
+    [
+      'config reload skipped (invalid config): gateway: Unrecognized key: "prot"',
+      'config reload skipped (invalid config): gateway: Unrecognized key: "prot"',
+    ],
+    [
+      'channels.slack: Unrecognized key: "zebrahaus", gateway: Unrecognized key: "prot"',
+      'channels.slack: Unrecognized key: <redacted>, gateway: Unrecognized key: "prot"',
+    ],
+    [
+      'config reload skipped (invalid config): Unrecognized key: "zebrahaus"',
+      "config reload skipped (invalid config): Unrecognized key: <redacted>",
+    ],
+    [
+      'agents.list[0].tools: Unrecognized key: "alow"',
+      'agents.list[0].tools: Unrecognized key: "alow"',
+    ],
+    [
+      'channels.slack: Unrecognized key: "say "hi" to C1"',
+      "channels.slack: Unrecognized key: <redacted>",
+    ],
+    [
+      "Set channels.slack.enabled to true. Then restart.",
+      "Set channels.slack.enabled to true. Then restart.",
+    ],
+    ["channels.slack.botToken: missing", "channels.slack.botToken: missing"],
+    [
+      "config change detected; evaluating reload (channels.matrix.groups.Team: Alpha)",
+      "config change detected; evaluating reload (channels.matrix.groups.<redacted>",
+    ],
+    [
+      "config.patch write actor=cli changedPaths=channels.line.groups.Team: Alpha,gateway.port",
+      "config.patch write actor=cli changedPaths=channels.line.groups.<redacted>",
+    ],
+    [
+      "config hot reload applied (channels.slack.enabled, gateway.port)",
+      "config hot reload applied (channels.slack.enabled, gateway.port)",
+    ],
+    [
+      "channels.modelByChannel.nextcloud-talk.lobby: invalid",
+      "channels.modelByChannel.nextcloud-talk.<redacted>: invalid",
+    ],
+    [
+      "channels.matrix.accounts.team.dm.allowFrom: empty, set channels.matrix.accounts.team.dm.policy",
+      "channels.matrix.accounts.<redacted>: empty, set channels.matrix.accounts.<redacted>",
+    ],
+    [
+      "channels.slack.channels.general.x: must be boolean, gateway.port: must be integer",
+      "channels.slack.channels.<redacted>: must be boolean, gateway.port: must be integer",
+    ],
+    [
+      'channels.matrix.dm.policy="allowlist" but channels.matrix.dm.allowFrom is empty',
+      'channels.matrix.dm.policy="allowlist" but channels.matrix.dm.allowFrom is empty',
+    ],
+    ["channels.madeup.places.x.y@g.z: invalid", "channels.madeup.places.<redacted>"],
+    [
+      "channels.modelByChannel.slack.lobby: invalid",
+      "channels.modelByChannel.slack.<redacted>: invalid",
+    ],
+    ["channels.modelByChannel.slack. PrivateLobby", "channels.modelByChannel.slack.<redacted>"],
+    ["channels.modelByChannel. slack.lobby: invalid", "channels.modelByChannel.<redacted>"],
+    [
+      "config change detected; evaluating reload (channels.line.groups. Team Alpha)",
+      "config change detected; evaluating reload (channels.line.groups.<redacted>",
+    ],
+    ["Set channels.slack.groups.* first.", "Set channels.slack.groups.* first."],
+    ["channels.line.groups.Team: Alpha: must be boolean", "channels.line.groups.<redacted>"],
+    [
+      "config change detected; evaluating reload (channels.line.groups.Team:  Alpha)",
+      "config change detected; evaluating reload (channels.line.groups.<redacted>",
+    ],
+    [
+      'channels.feishu.defaultAccount="lobby" does not match a configured account key',
+      "channels.feishu.defaultAccount=<redacted> does not match a configured account key",
+    ],
+    ["channels.modelByChannel.team_chat.lobby", "channels.modelByChannel.<redacted>"],
+    ["channels.madeup.foo_bar.lobby: invalid", "channels.madeup.<redacted>: invalid"],
+    ["starting provider, 3 channels ready", "starting provider, 3 channels ready"],
+  ])("cleans config paths in %s", (text, expected) => {
+    const redaction = { env: {}, stateDir: tempDir };
+
+    expect(sanitizeSupportSnapshotValue(text, redaction)).toBe(expected);
+  });
+
+  it.each([
+    "Update refused: configuration is invalid. - channels.slack.channels.lobby.x: must be boolean",
+    'channels.slack.channels.lobby: Unrecognized key: "place-1"',
+    "config change detected; evaluating reload (channels.matrix.groups.lobby)",
+  ])("keeps config paths in the owner's message %s", (text) => {
+    const redaction = { env: {}, stateDir: tempDir };
+
+    expect(redactSupportString(text, redaction)).toBe(text);
+    expect(redactSupportDiagnosticLine(text, redaction)).toBe(text);
+  });
+
+  it("cleans config paths in path fields and keeps file paths intact for masking", () => {
+    const stateDir = path.join(tempDir, "Clients: Acme");
+    const redaction = { env: {}, stateDir };
+
+    expect(
+      sanitizeSupportSnapshotValue(
+        {
+          issues: [{ path: "channels.line.groups.Team:  Alpha" }],
+          cli: { path: path.join(stateDir, "openclaw.json") },
+        },
+        redaction,
+      ),
+    ).toEqual({
+      issues: [{ path: "channels.line.groups.<redacted>" }],
+      cli: { path: "$OPENCLAW_STATE_DIR/openclaw.json" },
+    });
+  });
+
+  it("keeps hiding a state folder that is named like a config path", () => {
+    const stateDir = "/srv/privco/channels.slack.dev";
+    const text = `Invalid config at ${stateDir}/openclaw.json: channels.irc.groups.lobby: invalid`;
+
+    expect(sanitizeSupportSnapshotValue({ reason: text }, { env: {}, stateDir })).toEqual({
+      reason:
+        "Invalid config at $OPENCLAW_STATE_DIR/openclaw.json: channels.irc.groups.<redacted>: invalid",
+    });
+  });
+
+  it.each([
+    "channels.irc.groups.lobby: invalid; ".repeat(20_000),
+    "config change ".repeat(20_000) + "channels.irc.groups.lobby",
+  ])("cleans every config path in a very long line", (text) => {
+    const startedAt = performance.now();
+    const cleaned = hideConfigNames(text, { env: {}, stateDir: "/srv/state" });
+
+    expect(cleaned).not.toContain("lobby");
+    expect(performance.now() - startedAt).toBeLessThan(5_000);
+  });
+
+  it("covers every free-form name in the bundled channel schemas", () => {
+    const readable = new Set([
+      "personas", // Voice settings chosen by the owner.
+      "providers", // Speech provider names.
+      "stickerSets", // Sticker collections, no people or chats.
+    ]);
+    // Hidden as a whole: channels named like message content, sign-in settings, tool rules, aliases.
+    const hiddenWhole =
+      /^(?:googlechat|imessage|synology-chat)\b|\.authorization\.|\.(?:toolsBySender|(?:mentionA|a)liases)$/u;
+    const uncovered = new Set<string>();
+    const withoutSettings = new Set<string>();
+    let covered = 0;
+    const visit = (
+      schema: Record<string, unknown> | undefined,
+      trail: string[],
+      wrap: (value: unknown) => unknown,
+    ) => {
+      if (!schema || trail.length > 14) {
+        return;
+      }
+      for (const branch of ["anyOf", "oneOf", "allOf"]) {
+        for (const option of (schema[branch] as Record<string, unknown>[] | undefined) ?? []) {
+          visit(option, trail, wrap);
+        }
+      }
+      visit(schema.items as Record<string, unknown> | undefined, trail, (value) => wrap([value]));
+      for (const [key, child] of Object.entries(schema.properties ?? {})) {
+        const untyped = Object.keys(child).length === 0;
+        visit(
+          untyped ? { additionalProperties: { type: "unknown" } } : child,
+          [...trail, key],
+          (value) => wrap({ [key]: value }),
+        );
+      }
+      const free = schema.additionalProperties;
+      if (free && typeof free === "object" && Object.keys(free).length > 0) {
+        const sanitized = sanitizeSupportConfigValue(
+          { channels: wrap({ Zebra: { enabled: true } }) },
+          { env: {}, stateDir: tempDir },
+        );
+        const name = trail.at(-1) ?? "";
+        if (!readable.has(name) && !readable.has(trail.at(-2) ?? "")) {
+          covered += 1;
+          if (JSON.stringify(sanitized).includes("Zebra")) {
+            uncovered.add(trail.join("."));
+          }
+          if (
+            !hiddenWhole.test(trail.join(".")) &&
+            !/"enabled":true|<truncated>/u.test(JSON.stringify(sanitized))
+          ) {
+            withoutSettings.add(trail.join("."));
+          }
+        }
+        visit(free as Record<string, unknown>, [...trail, "*"], (value) => wrap({ "1": value }));
+      }
+    };
+    for (const { channelId, schema } of GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA) {
+      visit(schema, [channelId], (value) => ({ [channelId]: value }));
+    }
+
+    expect(covered).toBeGreaterThan(50);
+    expect([...uncovered]).toEqual([]);
+    expect([...withoutSettings]).toEqual([]);
   });
 
   it("retains config value sanitization around credential argument pairs", () => {

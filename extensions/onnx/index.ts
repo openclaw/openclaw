@@ -1,10 +1,10 @@
 import { pathToFileURL } from "node:url";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { definePluginEntry, type OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { findModel } from "./src/catalog.js";
 import { ConfigSchema, resolveOnnxConfig } from "./src/config.js";
 import { createPreparedOnnxProvider } from "./src/decisions.js";

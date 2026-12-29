@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { killProcessTree } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexStdioChild } from "./app-server/stdio-worker.js";
 import { closeCodexAppServerTransportAndWait } from "./app-server/transport.js";
 

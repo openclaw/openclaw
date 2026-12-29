@@ -6,8 +6,8 @@ import { gunzip } from "node:zlib";
 import type { CityResponse, Reader } from "maxmind";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { tempFile } from "openclaw/plugin-sdk/file-access-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readByteStreamWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { expandDatabaseUrls, type GeolocationSettings } from "./config.js";
 
 const gunzipAsync = promisify(gunzip);

@@ -1,7 +1,7 @@
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
 import type { OpenClawConfig, WizardPrompter } from "openclaw/plugin-sdk/core";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { patchTopLevelChannelConfigSection } from "openclaw/plugin-sdk/setup";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { fingerprint } from "../protocol/index.js";
 import {
   OpenAiOAuthProfileIdSchema,

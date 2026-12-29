@@ -1,9 +1,9 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createOpenAiCompatibleSpeechProvider,
   type SpeechProviderPlugin,
 } from "openclaw/plugin-sdk/speech-provider";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { OPENROUTER_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import { OPENROUTER_BASE_URL } from "./provider-defaults.js";
 

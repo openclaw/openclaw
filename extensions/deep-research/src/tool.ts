@@ -1,8 +1,8 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginApi,
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { researchToolDefinition, researchToolSchema } from "./contract.js";
 import type { ResearchJobs } from "./jobs.js";

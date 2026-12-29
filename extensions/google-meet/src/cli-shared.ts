@@ -12,10 +12,9 @@ import {
 import {
   clampTimerTimeoutMs,
   parseStrictPositiveInteger,
-  resolveTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { replaceFileAtomic } from "openclaw/plugin-sdk/security-runtime";
-import { formatDurationCompact } from "openclaw/plugin-sdk/time-runtime";
+import { formatDurationCompact, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { parseGoogleMeetJoinRoute, parseGoogleMeetTransport } from "./join-options.js";
 import type { GoogleMeetRuntime } from "./runtime.js";
 

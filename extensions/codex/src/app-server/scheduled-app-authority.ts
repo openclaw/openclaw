@@ -8,11 +8,11 @@ import {
   createExactToolMatcher,
   type ToolGrantOptions,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexAppInventorySnapshot } from "./app-inventory-cache.js";
 import { readCodexAppRuntimeTools, type CodexAppRuntimeTool } from "./app-runtime-tools.js";
 import { isCodexAppServerRequestTimeoutError, type CodexAppServerClient } from "./client.js";
@@ -561,6 +561,17 @@ export function readScheduledCodexAppManagedRequirementsFingerprint(
 ): string | undefined {
   const auth = parseScheduledCodexAppAuthority(authority)?.auth;
   return auth?.kind === "configured-app-server" ? auth.managedRequirementsFingerprint : undefined;
+}
+
+export function resolveScheduledCodexAppAuthProfileId(
+  authority: EmbeddedRunAttemptParams["scheduledRuntimeAuthority"],
+): string | undefined {
+  try {
+    const auth = parseScheduledCodexAppAuthority(authority)?.auth;
+    return auth && auth.kind === undefined ? auth.profileId : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function assertScheduledCodexAppAuthorityRuntime(

@@ -1,7 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
-  resolveTimeoutSeconds,
   asNonNegativeFiniteNumber,
   asPositiveFiniteNumber,
   parseDateStringTimestampMs,
@@ -50,6 +49,7 @@ import {
   normalizeOptionalString,
   readStringField,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 
 const DEFAULT_FIRECRAWL_BASE_URL = "https://api.firecrawl.dev";
 const DEFAULT_FIRECRAWL_MAX_AGE_MS = 172_800_000;

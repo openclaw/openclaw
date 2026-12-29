@@ -3,7 +3,7 @@ import type {
   ListInferenceProfilesCommandInput,
 } from "@aws-sdk/client-bedrock";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { bedrockCredentialDefaultProvider } from "./aws-credential-refresh.js";
 
 const BEDROCK_CONTROL_PLANE_REQUEST_TIMEOUT_MS = 30_000;

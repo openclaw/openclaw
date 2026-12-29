@@ -8,7 +8,6 @@ import {
   type AuthProvider,
 } from "@twurple/auth";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-resolution";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   createOAuthRefreshError,
@@ -17,6 +16,7 @@ import {
   readOAuthRefreshErrorReason,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { getAccountConfig } from "./config.js";
 import { getTwitchRuntime } from "./runtime.js";
 import { resolveTwitchToken } from "./token.js";

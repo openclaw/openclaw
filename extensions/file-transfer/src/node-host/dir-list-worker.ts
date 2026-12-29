@@ -1,5 +1,5 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runCommandBuffered } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createCanonicalDirListCommand } from "./dir-list-worker-command.js";
 
 const CANONICAL_PATH_CHANGED_EXIT_CODE = 78;

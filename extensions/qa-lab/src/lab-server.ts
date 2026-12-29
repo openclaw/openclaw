@@ -3,8 +3,8 @@ import fs from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import path from "node:path";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveDebugProxySettings } from "openclaw/plugin-sdk/proxy-capture";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { QaRunnerModelOption } from "../runner-contract.js";
 import {
   closeQaHttpServer,

@@ -3,7 +3,6 @@ import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import {
@@ -21,6 +20,7 @@ import {
   asSafeIntegerInRange,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { TOGETHER_BASE_URL } from "./models.js";
 import { applyTogetherConnectionConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
@@ -283,6 +283,7 @@ export default defineSingleProviderPluginEntry({
           defaultTimeoutMs: requestTimeoutMs,
           fetchFn,
           provider: "together",
+          taskId: videoId,
           label: "Together generated video download",
           requestFailedMessage: "Together generated video download failed",
           maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),

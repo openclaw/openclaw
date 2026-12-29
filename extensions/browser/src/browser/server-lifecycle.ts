@@ -1,5 +1,4 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { stopOpenClawChrome } from "./chrome.js";
 import type { BrowserServerState } from "./server-context.js";
 import { beginProfileTransition } from "./server-context.lifecycle.js";

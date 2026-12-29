@@ -801,7 +801,7 @@ it.each([
     expect(mocks.execContainer).toHaveBeenCalledWith(
       expect.objectContaining({ id: "podman", command: "podman" }),
       ["rm", "-f", "sandbox-podman"],
-      { allowFailure: true },
+      { allowFailure: true, signal: expect.any(AbortSignal) },
     );
     expect(mocks.validateSandboxContainerEngineTarget).toHaveBeenCalledWith(
       expect.objectContaining({ id: "podman", command: "podman" }),

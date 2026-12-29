@@ -1,6 +1,6 @@
 import type { DocumentExtractorPlugin } from "openclaw/plugin-sdk/document-extractor";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { documentExtractorWorkerEntrypoint } from "./document-extractor-worker-entrypoint.js";
 import type {
   DocumentExtractorWorkerReply,

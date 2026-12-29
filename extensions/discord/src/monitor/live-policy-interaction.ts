@@ -1,5 +1,5 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { DiscordLivePolicy, DiscordLivePolicyReader } from "./live-policy.js";
 
 const INTERACTION_POLICY_WAIT_MS = 1_000;

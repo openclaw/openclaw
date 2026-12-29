@@ -1,6 +1,6 @@
 import { optionalPositiveIntegerSchema } from "openclaw/plugin-sdk/channel-actions";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
 import {

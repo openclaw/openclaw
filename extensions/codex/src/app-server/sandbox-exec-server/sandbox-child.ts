@@ -1,14 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   signalProcessTree,
   spawnTerminalPty,
   type TerminalPtyHandle,
 } from "openclaw/plugin-sdk/process-runtime";
 import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const SANDBOX_CHILD_TERM_GRACE_MS = 1_000;
 const SANDBOX_CHILD_REAP_TIMEOUT_MS = 4_500;

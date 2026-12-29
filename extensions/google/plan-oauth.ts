@@ -7,10 +7,7 @@ import {
   sign,
   type KeyObject,
 } from "node:crypto";
-import {
-  resolveTimeoutMs,
-  resolveExpiresAtMsFromDurationSeconds,
-} from "openclaw/plugin-sdk/number-runtime";
+import { resolveExpiresAtMsFromDurationSeconds } from "openclaw/plugin-sdk/number-runtime";
 import type {
   ProviderAuthContext,
   ProviderAuthMethod,
@@ -37,6 +34,7 @@ import {
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { waitForGooglePlanChatPaste } from "./plan-chat-paste.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
 import { relayGooglePlanCode } from "./plan-node-relay.js";

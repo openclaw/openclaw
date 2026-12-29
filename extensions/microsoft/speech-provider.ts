@@ -5,7 +5,6 @@ import {
   TRUSTED_CLIENT_TOKEN,
   generateSecMsGecToken,
 } from "node-edge-tts/dist/drm.js";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { SpeechProviderConfig, SpeechProviderPlugin } from "openclaw/plugin-sdk/speech";
 import {
   asBoolean,
@@ -15,6 +14,7 @@ import {
   normalizeOptionalString as trimToUndefined,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { MICROSOFT_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const EDGE_OUTPUT_FORMATS = {

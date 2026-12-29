@@ -1,7 +1,6 @@
 import type { Worker } from "node:worker_threads";
 import { toErrorObject, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createCpuTrackedWorker,
   createPluginRuntimeProcessEntrypoint,
@@ -9,6 +8,7 @@ import {
   resolveRuntimeWorkerUrl,
 } from "openclaw/plugin-sdk/process-runtime";
 import type { RealtimeVoiceAudioOutputPort } from "openclaw/plugin-sdk/realtime-voice-provider";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { OpenAIQuicksilverPendingAudio } from "./realtime-quicksilver-audio-buffer.js";
 import type {
   OpenAIQuicksilverAudioPeerCallbacks,

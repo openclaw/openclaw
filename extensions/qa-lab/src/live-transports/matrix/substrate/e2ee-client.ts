@@ -8,12 +8,11 @@ import type {
   MatrixVerificationSummary,
   MessageEventContent,
 } from "@openclaw/matrix/test-api.js";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenAsyncKeyedStoreOptions,
   PluginStateActionAuthority,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { buildMatrixQaMessageContent } from "./client-message-content.js";
 import {
   MATRIX_QA_E2EE_SYNC_FILTER,

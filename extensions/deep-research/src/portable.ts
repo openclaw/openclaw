@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { Type } from "typebox";
 import type {
   ResearchFinding,

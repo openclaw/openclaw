@@ -6,10 +6,9 @@ import {
   clampPositiveTimerTimeoutMs,
   resolveOptionalIntegerOption,
   resolvePositiveTimerTimeoutMs,
-  resolveTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { withTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 
 type WebTimeoutConfig = Pick<OpenClawConfig, "timeouts">;

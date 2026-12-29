@@ -6,7 +6,6 @@ import {
   callGatewayFromCli,
   type GatewayRpcOpts,
 } from "openclaw/plugin-sdk/gateway-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import type {
   SessionCatalogHost as CodexSessionCatalogHost,
@@ -16,6 +15,7 @@ import type {
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { shellEscape, truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/text-chunking";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   CODEX_LOCAL_SESSION_HOST_ID,
   CODEX_SESSION_CATALOG_MAX_PAGE_LIMIT,

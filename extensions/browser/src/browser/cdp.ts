@@ -1,6 +1,7 @@
 import type { lookup as dnsLookupCb } from "node:dns";
-import { resolveTimeoutMs, resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
+import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { axValue, type AriaSnapshotNode, type CdpProtocolSend, type RawAXNode } from "./cdp-ax.js";
 import {
   prepareCdpPageSession,

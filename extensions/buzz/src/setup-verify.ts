@@ -1,5 +1,6 @@
-import { addTimerTimeoutGraceMs, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleep, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const GATEWAY_RELOAD_POLL_MS = 500;
 

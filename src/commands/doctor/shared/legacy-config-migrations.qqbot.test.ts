@@ -468,6 +468,125 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(migrate(config).changes).toEqual([]);
   });
 
+  const none = { toolPolicy: "none" };
+  const full = { toolPolicy: "full" };
+  it.each([
+    ["a default rule", { "*": { requireMention: false, ...denyList() } }, { "*": none }],
+    ["a rule for one group", { G1: denyList() }, { G1: none, g1: none }],
+    [
+      "a blocked default and an allowed group",
+      { "*": denyList(), G1: allowAll },
+      { "*": none, G1: full, g1: full },
+    ],
+    [
+      "an allowed default and a blocked group",
+      { "*": allowAll, G1: denyList() },
+      { "*": full, G1: none, g1: none },
+    ],
+    [
+      "one allowed sender",
+      { "*": { toolsBySender: { M1: { allow: ["*"] }, "*": { deny: ["*"] } } } },
+      { "*": none },
+    ],
+    ["an allow list", { "*": { tools: { allow: ["read"] } } }, { "*": none }],
+    ["an unusable rule", { "*": { tools: "read" } }, { "*": none }],
+    [
+      "a group that's already off",
+      { "*": denyList(), G1: { ...allowAll, ...none }, g2: none },
+      { "*": none, G1: none, g1: none, g2: none },
+    ],
+    ["a group that's already on", { "*": denyList(), G1: full }, { "*": none, G1: {} }],
+    [
+      "a lowercase entry without a rule",
+      { "*": denyList(), G1: allowAll, g1: { name: "Room" } },
+      { "*": none, G1: full, g1: {} },
+    ],
+    [
+      "an allowed group over a default that was already off",
+      { "*": none, G1: allowAll },
+      { "*": none, G1: full, g1: full },
+    ],
+    [
+      "an empty sender list beside a rule",
+      { "*": { toolsBySender: {} }, G1: denyList() },
+      { "*": {}, G1: none, g1: none },
+    ],
+    ["only an empty sender list", { "*": { toolsBySender: {} } }, { "*": {} }],
+    [
+      "a blocked default and a group with an empty rule",
+      { "*": denyList(), G1: { tools: {} } },
+      { "*": none, G1: full, g1: full },
+    ],
+    [
+      "a sender list that limits nobody beside a rule",
+      { "*": { toolsBySender: { M1: { allow: ["*"] } } }, G1: denyList() },
+      { "*": {}, G1: none, g1: none },
+    ],
+    [
+      "only a sender list that limits nobody",
+      { "*": { toolsBySender: { M1: { allow: ["*"] } } } },
+      { "*": {} },
+    ],
+    ["only converted rules", { "*": none }, undefined],
+    ["no tool rules", { "*": { requireMention: false } }, undefined],
+  ])("keeps the root's group tools for named accounts with %s", (_name, groups, expected) => {
+    const { config, changes, qqbot } = migrateChannel({
+      enabled: false,
+      groups,
+      accounts: { ops: { appId: "2" }, work: { appId: "3", groups: null } },
+    });
+    const accounts = getRecord(qqbot?.accounts);
+    expect(getRecord(accounts?.ops)?.groups).toEqual(expected);
+    expect(getRecord(accounts?.work)?.groups).toEqual(expected ?? null);
+    expect(changes.some((change) => change.includes("accounts.ops.groups"))).toBe(
+      expected !== undefined,
+    );
+    expect(migrate(config).changes).toEqual([]);
+  });
+
+  it.each([
+    ["no senders", { toolsBySender: {} }, {}],
+    ["an unlimited sender", { toolsBySender: { M1: { allow: ["*"] } } }, {}],
+    ["a rule", denyList(), none],
+  ])("keeps %s after the retired plugin rewrites the root's groups", (_name, rule, expected) => {
+    const { config, qqbot } = migrateChannel({
+      groups: { "*": rule },
+      accounts: { work: { appId: "2" } },
+    });
+    expect(qqbot?.groups).toEqual({ "*": none });
+    Object.assign(qqbot ?? {}, { groups: { "*": { tools: { deny: ["*"] } } } });
+    const again = migrate(config).qqbot;
+    expect(again?.groups).toEqual({ "*": none });
+    expect(again).toHaveProperty("accounts.work.groups", { "*": expected });
+  });
+
+  it("keeps an account's own groups and reads an empty list like before", () => {
+    const groups = { "*": denyList() };
+    const own = { G2: { requireMention: true } };
+    const convert = (accounts: Record<string, unknown>) =>
+      getRecord(migrateChannel({ groups, accounts }).qqbot?.accounts);
+
+    const separate = convert({ ops: { groups: own }, work: { groups: {} } });
+    expect(getRecord(separate?.ops)?.groups).toEqual(own);
+    expect(getRecord(separate?.work)?.groups).toEqual({});
+    const single = convert({ work: { groups: {} } });
+    expect(getRecord(single?.work)?.groups).toEqual({ "*": none });
+    const withDefault = convert({ default: {}, work: { groups: {} } });
+    expect(getRecord(withDefault?.work)?.groups).toEqual({});
+  });
+
+  it("names an account whose groups can't take the root's tool rules", () => {
+    const { config, changes, qqbot } = migrateChannel({
+      groups: { "*": denyList() },
+      accounts: { work: { groups: false } },
+    });
+    expect(getRecord(getRecord(qqbot?.accounts)?.work)?.groups).toBe(false);
+    expect(changes).toContainEqual(
+      expect.stringContaining("channels.qqbot.accounts.work.groups isn't a list of groups"),
+    );
+    expect(migrate(config).changes).toEqual([]);
+  });
+
   it("doesn't combine a group with another account's default", () => {
     const { qqbot } = migrateChannel({
       groups: { G1: allowAll },

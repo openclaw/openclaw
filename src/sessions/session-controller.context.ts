@@ -117,20 +117,39 @@ function hasQueuedInput(
   identities: Iterable<string | undefined>,
   agentId: string | undefined,
   counts: (input: SessionControllerInput) => boolean,
+  collect?: (input: SessionControllerInput) => void,
 ): boolean {
-  return matchingEntries(targetFrom({ scope, identities, agentId })).some((entry) => {
+  let pending = false;
+  for (const entry of matchingEntries(targetFrom({ scope, identities, agentId }))) {
     const mailbox = entry.mailbox;
-    return Boolean(
-      mailbox &&
-      (mailbox.droppedCount > 0 ||
-        mailbox.entries.some(
-          (input) =>
-            input.phase !== "consumed" &&
-            !isCurrentSessionControllerTurnInput(input) &&
-            counts(input),
-        )),
-    );
-  });
+    if (!mailbox) {
+      continue;
+    }
+    if (
+      mailbox.droppedCount > 0 &&
+      !(mailbox.claim?.summary && mailbox.claim.inputs.some(isCurrentSessionControllerTurnInput))
+    ) {
+      if (!collect) {
+        return true;
+      }
+      pending = true;
+    }
+    for (const input of mailbox.entries) {
+      if (
+        input.phase === "consumed" ||
+        isCurrentSessionControllerTurnInput(input) ||
+        !counts(input)
+      ) {
+        continue;
+      }
+      if (!collect) {
+        return true;
+      }
+      pending = true;
+      collect(input);
+    }
+  }
+  return pending;
 }
 
 export function hasSessionControllerQueuedWork(
@@ -146,13 +165,22 @@ export function hasSessionControllerQueuedTurn(
   identities: Iterable<string | undefined>,
   agentId?: string,
   isTurn?: (input: SessionControllerInput) => boolean,
+  collect?: (input: SessionControllerInput) => void,
 ): boolean {
-  return hasQueuedInput(scope, identities, agentId, (input) => {
-    if (input.source || isTurn?.(input)) {
-      return true;
-    }
-    return input.phase !== "replying" && !input.resolvingControl && input.taskTurnKind !== "direct";
-  });
+  return hasQueuedInput(
+    scope,
+    identities,
+    agentId,
+    (input) => {
+      if (input.source || isTurn?.(input)) {
+        return true;
+      }
+      return (
+        input.phase !== "replying" && !input.resolvingControl && input.taskTurnKind !== "direct"
+      );
+    },
+    collect,
+  );
 }
 
 export function hasSessionControllerRestartTurn(

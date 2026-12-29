@@ -5,6 +5,7 @@ import {
   createOpenShellSandboxBackendFactory,
   createOpenShellSandboxBackendManager,
 } from "./src/backend.js";
+import type { OpenShellSkillsWorkspacePublication } from "./src/backend.types.js";
 import { createOpenShellPluginConfigSchema, resolveOpenShellPluginConfig } from "./src/config.js";
 
 export default definePluginEntry({
@@ -32,6 +33,12 @@ export default definePluginEntry({
       return;
     }
     const pluginConfig = resolveOpenShellPluginConfig(api.pluginConfig, api.config);
+    const getPublicationStore = () =>
+      api.runtime.state.openKeyedStoreV2<OpenShellSkillsWorkspacePublication>({
+        namespace: "skills-publication",
+        maxEntries: 4096,
+        overflowPolicy: "reject-new",
+      });
     const workspace = pluginConfig.worker?.agentWorkspace;
     if (workspace) {
       api.on("before_prompt_build", (_event, context) => {
@@ -60,9 +67,11 @@ export default definePluginEntry({
       factory: createOpenShellSandboxBackendFactory({
         config: api.config,
         pluginConfig,
+        getPublicationStore,
       }),
       manager: createOpenShellSandboxBackendManager({
         pluginConfig,
+        getPublicationStore,
       }),
       resolveWorkdir: () => pluginConfig.remoteWorkspaceDir,
     });

@@ -8,11 +8,7 @@ import {
   resolveNativeCommandsEnabled,
   resolveNativeSkillsEnabled,
 } from "openclaw/plugin-sdk/native-command-config-runtime";
-import {
-  asDateTimestampMs,
-  resolvePromptHistoryLimit,
-  resolveTimeoutMs,
-} from "openclaw/plugin-sdk/number-runtime";
+import { asDateTimestampMs, resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
 import {
@@ -39,7 +35,7 @@ import {
   normalizeOptionalString,
   summarizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   resolveDiscordAccount,
   resolveDiscordAccountAllowFrom,

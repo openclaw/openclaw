@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginServiceContext } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export async function createWorkspaceFile(options: {
   openDuplex: NonNullable<OpenClawPluginServiceContext["openNodeDuplex"]>;

@@ -2,9 +2,9 @@ import fs from "node:fs/promises";
 import { setTimeout as sleepTimeout } from "node:timers/promises";
 import type { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   CHROME_MCP_PROCESS_EXIT_GRACE_MS,
   ChromeMcpProcessSnapshotError,

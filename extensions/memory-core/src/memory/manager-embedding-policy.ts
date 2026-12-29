@@ -13,12 +13,12 @@ import type {
   OpenClawConfig,
   ResolvedMemorySearchConfig,
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { isMemoryEmbeddingBillingInactiveError } from "./manager-embedding-errors.js";
 import type { MemoryEmbeddingBatchConfig } from "./manager-sync-base.js";
 

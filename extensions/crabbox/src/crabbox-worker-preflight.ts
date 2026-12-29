@@ -1,9 +1,9 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { WorkerProviderError } from "openclaw/plugin-sdk/plugin-entry";
 import {
   isRecord,
   normalizeOptionalString as nonEmptyString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   crabboxCommandOutput,
   parseCrabboxJson,

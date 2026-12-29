@@ -1,5 +1,4 @@
 import {
-  resolveTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
   positiveSecondsToSafeMilliseconds,
   resolveExpiresAtMsFromDurationMs,
@@ -17,6 +16,7 @@ import { isTransientNetworkError } from "openclaw/plugin-sdk/retry-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asFiniteNumberInRange } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sleep } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const OAUTH_BASE_URL = "https://auth.stencil.so/oauth";
 // Public client id Stencil issued for OpenClaw, limited to the scopes below.

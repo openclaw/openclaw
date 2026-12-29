@@ -1,4 +1,5 @@
-import { MAX_TIMER_TIMEOUT_MS, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   BROWSER_STARTUP_GRACE_MS,
   DEFAULT_BROWSER_LOCAL_CDP_READY_TIMEOUT_MS,

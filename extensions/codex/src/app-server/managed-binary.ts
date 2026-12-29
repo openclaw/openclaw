@@ -13,13 +13,13 @@ import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-registration
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { resolveNodeHostExecutable } from "openclaw/plugin-sdk/node-host";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { canAccess } from "openclaw/plugin-sdk/path-existence-runtime";
 import {
   resolveNodeRuntimeExecutableAsync,
   resolveRuntimeWorkerEnv,
   runUtf8CommandWithTimeout,
 } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { parse as parseSemver } from "semver";
 import type { CodexTimeoutConfig } from "./config-contracts.shared.js";
 import type { CodexAppServerStartOptions, CodexManagedCommandOrder } from "./config.js";

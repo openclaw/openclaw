@@ -1,4 +1,4 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { CRABBOX_RUNTIME_NODE_PATH } from "./crabbox-worker-script.js";
 
 export function buildCrabboxWarmImageScrubScript() {

@@ -1,8 +1,8 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { MemoryPluginCapability } from "openclaw/plugin-sdk/memory-host-core";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { MemoryConfig } from "./config.js";
 import { type Embeddings, MemoryRecallEmbeddingError } from "./embeddings.js";
 import type { MemoryDB } from "./lancedb-store.js";

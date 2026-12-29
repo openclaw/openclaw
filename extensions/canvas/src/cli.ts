@@ -7,7 +7,6 @@ import {
   runNodesCommand,
 } from "openclaw/plugin-sdk/node-cli-runtime";
 import {
-  resolveTimeoutMs,
   addTimerTimeoutGraceMs,
   clampPositiveTimerTimeoutMs,
   parseStrictFiniteNumber,
@@ -15,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export type CanvasNodesRpcOpts = GatewayRpcOpts & {
   node?: string;

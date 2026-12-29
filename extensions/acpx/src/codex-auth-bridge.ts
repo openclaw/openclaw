@@ -6,10 +6,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { tryReadJson } from "@openclaw/fs-safe/json";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveRuntimeWorkerEnv } from "openclaw/plugin-sdk/process-runtime";
 import { isRecord as isConfigRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { parse as parseToml } from "smol-toml";
 import { buildAdapterWrapperScript } from "./adapter-wrapper-script.js";
 import {

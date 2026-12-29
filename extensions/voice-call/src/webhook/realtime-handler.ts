@@ -3,9 +3,9 @@ import http from "node:http";
 import type { Duplex } from "node:stream";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { getActiveMemorySearchManager } from "openclaw/plugin-sdk/memory-host-search";
 import {
   isFutureDateTimestampMs,
-  resolveTimeoutMs,
   resolveExpiresAtMsFromDurationMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -19,7 +19,6 @@ import {
   readRealtimeVoiceConsultQuestion,
   readSpeakableRealtimeVoiceToolResult,
   resolveRealtimeVoiceBargeIn,
-  resolveRealtimeVoiceSessionPolicy,
   type RealtimeVoiceForcedConsultHandle,
   type RealtimeVoiceBridgeSession as ActiveRealtimeVoiceBridge,
   type RealtimeVoiceProviderConfig,
@@ -33,6 +32,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { normalizeWebhookPath } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   rejectWebSocketUpgrade,
@@ -44,7 +44,7 @@ import { resolveVoiceCallPublicPathPrefix, type VoiceCallRealtimeConfig } from "
 import type { CallManager } from "../manager.js";
 import {
   REALTIME_VOICE_END_CALL_TOOL_NAME,
-  realtimeConversationUnavailableReason,
+  resolveVoiceCallSessionPolicy,
 } from "../realtime-call-control.js";
 import type { CallRecord, EndReason, NormalizedEvent, ToolHandlerContext } from "../types.js";
 import type { WebhookResponsePayload } from "../webhook.types.js";
@@ -82,6 +82,12 @@ const CONSULT_TRANSCRIPT_SETTLE_MS = 350;
 const RECENT_FINAL_USER_TRANSCRIPT_TTL_MS = 2_000;
 const BARGE_IN_REQUIRED_LOUD_CHUNKS = 2;
 const CALLER_SPEECH_RMS_THRESHOLD = 0.035;
+
+function hasResultError(result: unknown): result is { error: unknown } {
+  return (
+    result !== null && typeof result === "object" && !Array.isArray(result) && "error" in result
+  );
+}
 
 function withFallbackConsultQuestion(args: unknown, fallback: string | undefined): unknown {
   const providerQuestion = readRealtimeVoiceConsultQuestion(args);
@@ -663,19 +669,16 @@ export class RealtimeCallHandler {
     }
 
     let registration: RealtimeCallRegistration;
-    let sessionPolicy: ReturnType<typeof resolveRealtimeVoiceSessionPolicy>;
+    let sessionPolicy: ReturnType<typeof resolveVoiceCallSessionPolicy>;
     try {
       registration = await this.resolveCallRegistration(callRecord);
-      sessionPolicy = resolveRealtimeVoiceSessionPolicy({
-        isAgentProxy: false,
-        capabilities: registration.capabilities,
-        configuredToolPolicy: this.config.toolPolicy,
-        configuredConsultPolicy: this.config.consultPolicy === "always" ? "always" : "auto",
-        requireWakeName: undefined,
-        configuredWakeNames: undefined,
-        cfg: this.coreConfig ?? {},
-        agentId: registration.agentId,
-      });
+      sessionPolicy = resolveVoiceCallSessionPolicy(
+        this.coreConfig ?? {},
+        registration.agentId,
+        this.config,
+        registration.capabilities,
+        Boolean(normalizeOptionalString(callRecord.metadata?.initialMessage)),
+      );
     } catch (error) {
       console.error(
         `[voice-call] Failed to resolve realtime call registration callId=${callId} providerCallId=${callSid}: ${formatErrorMessage(error)}`,
@@ -687,11 +690,7 @@ export class RealtimeCallHandler {
       return null;
     }
 
-    const message = realtimeConversationUnavailableReason(
-      registration.capabilities,
-      Boolean(normalizeOptionalString(callRecord.metadata?.initialMessage)),
-      sessionPolicy.consultPolicy,
-    );
+    const message = sessionPolicy.unavailableReason;
     if (message) {
       console.warn(`[voice-call] ${message}`);
       if (!this.activeBridgesByCallId.has(callId)) {
@@ -741,6 +740,21 @@ export class RealtimeCallHandler {
       capabilities,
     } = registration;
     const { handlesAgentConsult, toolPolicy } = sessionPolicy;
+    if (
+      this.coreConfig &&
+      sessionPolicy.canConsult &&
+      this.config.fastContext.enabled &&
+      this.config.fastContext.sources.includes("sessions") &&
+      (callRecord.direction === "outbound" ||
+        typeof callRecord.metadata?.callbackOfCallId === "string") &&
+      (this.coreConfig.plugins?.slots?.memory ?? "memory-core") === "memory-core"
+    ) {
+      void getActiveMemorySearchManager({ cfg: this.coreConfig, agentId })
+        .then(({ manager }) => manager?.sync?.({ reason: "voice-fast-context" }))
+        .catch((err: unknown) => {
+          console.warn(`[voice-call] Fast context refresh failed: ${formatErrorMessage(err)}`);
+        });
+    }
     if (handlesAgentConsult) {
       console.warn(
         "[voice-call] This realtime model uses native agent delegation; hang-up is available through the call-scoped OpenClaw agent, while other custom realtime function tools remain unavailable.",
@@ -1012,6 +1026,9 @@ export class RealtimeCallHandler {
                 if (sessionClosed || !this.isActiveBridgeOwner(callId, owner)) {
                   throw new Error("Realtime call delegation owner is no longer active");
                 }
+                if (hasResultError(result)) {
+                  throw new Error("Agent consultation failed");
+                }
                 const text = readSpeakableRealtimeVoiceToolResult(result, {
                   keys: ["text", "output"],
                   maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
@@ -1184,6 +1201,7 @@ export class RealtimeCallHandler {
       onEvent: (event) => {
         if (event.direction === "client" && event.type === "session.continuity.reset") {
           outboundGreeting.resetSession();
+          activity.resetPacedReplay();
           audioController.finishGreeting();
           const turnId = harness.talk.activeTurnId;
           const owner = nativeConsultOwner;
@@ -1331,17 +1349,15 @@ export class RealtimeCallHandler {
         return;
       }
       outboundGreeting.noteInputAudio(audio);
-      if (
-        outboundGreeting.isBlocked() ||
-        hostSpeech.blocksInput() ||
-        audioController.isGreetingPlaying()
-      ) {
+      if (outboundGreeting.isBlocked() || hostSpeech.blocksInput()) {
+        return;
+      }
+      if (audioController.isGreetingPlaying()) {
+        audioController.holdCallerAudio(audio);
         return;
       }
       const inputRms = calculateMulawRms(audio);
-      if (inputRms >= CALLER_SPEECH_RMS_THRESHOLD) {
-        activity.noteSpeech();
-      }
+      activity.noteInputAudio(audio.length, inputRms >= CALLER_SPEECH_RMS_THRESHOLD);
       if (speechDetector.accept({ rms: inputRms, peak: 0 })) {
         audioController.noteCallerSpeech();
         outboundGreeting.claim();
@@ -1608,11 +1624,6 @@ export class RealtimeCallHandler {
     }
     const handler = this.toolHandlers.get(name);
     const startedAt = Date.now();
-    const hasResultError = (result: unknown): result is { error: unknown } => {
-      return (
-        result !== null && typeof result === "object" && !Array.isArray(result) && "error" in result
-      );
-    };
     const submitFinalToolResult = async (result: unknown): Promise<unknown> => {
       if (!delegation) {
         await bridge.submitToolResult(bridgeCallId, result);

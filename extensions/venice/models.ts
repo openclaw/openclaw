@@ -1,4 +1,4 @@
-import { resolveTimeoutMs, floorPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { floorPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildManifestModelProviderConfig,
   readManifestProviderDefaultModelRef,
@@ -8,6 +8,7 @@ import type {
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { parseVeniceModelPricing } from "./pricing-api.js";
 

@@ -1,10 +1,10 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createPluginRuntimeProcessEntrypoint,
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
   runCommandBuffered,
 } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const CANONICAL_PATH_CHANGED_EXIT_CODE = 78;
 const workerEntry = createPluginRuntimeProcessEntrypoint("fileTransferDirFetch", import.meta.url);

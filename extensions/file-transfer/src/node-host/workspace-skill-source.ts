@@ -3,8 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { extractArchive } from "openclaw/plugin-sdk/archive";
 import { readFileWithinRoot, removePathWithinRoot } from "openclaw/plugin-sdk/file-access-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { DIR_FETCH_ARCHIVE_POLICY } from "../shared/dir-fetch-archive.js";
 import { skillSourceArchive } from "../shared/workspace-skill-source.js";
 

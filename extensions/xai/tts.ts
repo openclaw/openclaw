@@ -1,5 +1,4 @@
 import { toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { canonicalizeBase64, rawDataToString } from "openclaw/plugin-sdk/realtime-voice-provider";
 import type { SpeechVoiceOption } from "openclaw/plugin-sdk/speech";
 import {
@@ -7,6 +6,7 @@ import {
   normalizeOptionalString as trimToUndefined,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { XAI_BASE_URL } from "./model-definitions.js";
 import { XAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {

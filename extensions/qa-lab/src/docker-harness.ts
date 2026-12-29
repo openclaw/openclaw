@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { toRepoRelativePath } from "./cli-paths.js";
 import { seedQaAgentWorkspace } from "./qa-agent-workspace.js";
 import {

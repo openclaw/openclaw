@@ -1,5 +1,6 @@
-import { MAX_TIMER_TIMEOUT_MS, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { BROWSER_ACTION_TRANSPORT_SLACK_MS, resolveActWaitTimeoutMs } from "../act-policy.js";
 import type { RelayCommandBody } from "./relay-protocol.js";
 

@@ -1,6 +1,5 @@
 import { EventEmitter } from "node:events";
 import type { Worker, MessagePort } from "node:worker_threads";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createCpuTrackedWorker,
   createPluginRuntimeProcessEntrypoint,
@@ -8,6 +7,7 @@ import {
   resolveRuntimeWorkerArgv,
 } from "openclaw/plugin-sdk/process-runtime";
 import type { RealtimeVoiceAudioOutputPort } from "openclaw/plugin-sdk/realtime-voice";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { OpenAIQuicksilverPendingAudio } from "./realtime-quicksilver-audio-buffer.js";
 import {
   QUICKSILVER_SOCKET_AUDIO_BATCH_BYTES,

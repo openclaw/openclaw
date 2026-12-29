@@ -1,5 +1,5 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import { readThreadParentThreadId, readThreadSpawnSource } from "./native-subagent-assignment.js";
 import { buildCodexNativeSubagentAgentPathKey } from "./native-subagent-delivery-receipts.js";

@@ -1,13 +1,13 @@
 import type { AgentHarnessModelCatalogParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   resolveOpenAICodexAuthIdentity,
   type AuthProfileStore,
 } from "openclaw/plugin-sdk/provider-auth";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { resolveCodexChatgptUserId } from "openclaw/plugin-sdk/provider-oauth-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { rememberCodexAccessProgramCatalog } from "./access-program.js";
 import {
   resolveCodexAppServerAuthProfileId,

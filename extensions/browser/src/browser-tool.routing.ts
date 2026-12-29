@@ -1,7 +1,7 @@
 import { hasGatewayToolRoutingContext, listNodes } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { BROWSER_PROXY_COMMAND } from "./browser-node-commands.js";
 import { resolveBrowserNodeTarget } from "./browser-node-routing.js";
 import { resolveBrowserConfig } from "./browser/config.js";

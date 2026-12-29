@@ -1,7 +1,7 @@
 import path from "node:path";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { executableFileExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { OpenClawConfig } from "../api.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
 

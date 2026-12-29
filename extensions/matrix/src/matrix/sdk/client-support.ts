@@ -1,5 +1,4 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { MatrixTimeoutConfig } from "../../types.js";
 import { formatMatrixErrorReason } from "../errors.js";
 import type {

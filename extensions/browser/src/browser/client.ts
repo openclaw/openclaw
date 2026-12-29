@@ -1,5 +1,6 @@
-import { resolveTimeoutMs, clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { clampPositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
 import { resolveBrowserOperationRequestTimeoutMs } from "./client-actions.js";
 import {

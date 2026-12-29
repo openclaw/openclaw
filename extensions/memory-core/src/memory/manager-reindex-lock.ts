@@ -3,8 +3,7 @@ import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { resolveUserPath } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export type MemoryReindexLockHandle = { release: () => Promise<void> };
 

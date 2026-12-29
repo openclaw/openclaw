@@ -7,7 +7,7 @@ import {
   inspectPathPermissions,
   readSecureFile,
 } from "openclaw/plugin-sdk/file-access-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import {
   isWindowsNativePath,

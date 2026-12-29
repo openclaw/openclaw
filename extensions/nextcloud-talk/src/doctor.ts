@@ -7,8 +7,8 @@ import type {
 } from "openclaw/plugin-sdk/channel-contract";
 import { fileExists } from "openclaw/plugin-sdk/file-access-runtime";
 import { resolveGatewayPort } from "openclaw/plugin-sdk/gateway-config-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   isNextcloudTalkAccountConfigured,
   listNextcloudTalkAccountIds,

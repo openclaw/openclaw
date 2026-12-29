@@ -1,4 +1,3 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type {
   SpeechProviderConfig,
@@ -21,6 +20,7 @@ import {
   normalizeTrimmedStringList,
   parseBooleanValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { FISH_AUDIO_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const FISH_AUDIO_BASE_URL = "https://api.fish.audio";

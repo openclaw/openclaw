@@ -1,5 +1,5 @@
 import type { DecisionQuestionV2, DecisionRuntimeV2 } from "openclaw/plugin-sdk/decisions";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { wrapBrowserExternalText } from "./browser-tool.snapshot.js";
 import { browserPageText } from "./browser/client-actions.js";
 

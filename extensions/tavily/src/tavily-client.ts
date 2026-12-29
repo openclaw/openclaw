@@ -1,7 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
-  resolveTimeoutSeconds,
   parseDateStringTimestampMs,
   resolveIntegerOption,
 } from "openclaw/plugin-sdk/number-runtime";
@@ -28,6 +27,7 @@ import {
   wrapWebContent,
 } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 
 const DEFAULT_TAVILY_BASE_URL = "https://api.tavily.com";
 const TAVILY_API_KEY_ENV_VAR = "TAVILY_API_KEY";

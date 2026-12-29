@@ -8,11 +8,11 @@ import {
   createOpenAiCompatibleImageGenerationProvider,
   resolveImageSourceUrl,
 } from "openclaw/plugin-sdk/image-generation";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   XAI_IMAGE_DEFAULT_TIMEOUT_MS,
   XAI_SUPPORTED_IMAGE_ASPECT_RATIOS,

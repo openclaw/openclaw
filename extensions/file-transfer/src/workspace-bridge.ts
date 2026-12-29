@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import type { AgentWorkspaceAccess } from "openclaw/plugin-sdk/agent-workspace-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginServiceContext,
   OpenClawPluginApi,
@@ -11,6 +10,7 @@ import {
   asOptionalRecord,
   parseStrictNonNegativeInteger,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { inspectStrictBase64 } from "./shared/base64.js";
 import { BOUNDED_DIRECTORY_PAGE_SIZE, BOUNDED_UNARY_FILE_BYTES } from "./shared/bounded-replies.js";
 import { throwFromNodePayload } from "./shared/errors.js";

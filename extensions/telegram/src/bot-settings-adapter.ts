@@ -3,7 +3,7 @@ import type {
   ChannelBotSettingChange,
   ChannelBotSettingsAdapter,
 } from "openclaw/plugin-sdk/channel-contract";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   findTelegramTokenOwnerAccountId,
   formatDuplicateTelegramTokenReason,

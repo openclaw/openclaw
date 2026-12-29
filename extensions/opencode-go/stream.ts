@@ -1,4 +1,4 @@
-import { resolveTimeoutMs, asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import type {
   ProviderRuntimeModel,
   ProviderWrapStreamFnContext,
@@ -10,6 +10,7 @@ import {
   createPayloadPatchStreamWrapper,
   stripReasoningReplayPayload,
 } from "openclaw/plugin-sdk/provider-stream-shared";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   isOpencodeGoFixedAnthropicReasoningModelId,
   isOpencodeGoKimiNoReasoningModelId,

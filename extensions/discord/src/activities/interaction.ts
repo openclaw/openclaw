@@ -1,7 +1,6 @@
 import { ComponentType } from "discord-api-types/v10";
 import { logError } from "openclaw/plugin-sdk/logging-core";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   buildDiscordActivityCustomId,
   parseDiscordActivityCustomIdForInteraction,

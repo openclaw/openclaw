@@ -3,10 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatPluginConfigIssue } from "openclaw/plugin-sdk/extension-shared";
-import {
-  finiteSecondsToTimerSafeMilliseconds,
-  resolveTimeoutMs,
-} from "openclaw/plugin-sdk/number-runtime";
+import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number-runtime";
 import {
   resolvePackageRuntimeProcessEntrypointUrl,
   resolveRuntimeWorkerArgv,
@@ -16,6 +13,7 @@ import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { splitCommandParts } from "./command-line.js";
 import { AcpxPluginConfigSchema, DEFAULT_ACPX_TIMEOUT_SECONDS } from "./config-schema.js";
 import type {

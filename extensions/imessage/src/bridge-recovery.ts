@@ -1,5 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { runIMessageCliJsonCommand } from "./cli-output.js";
 
 const BRIDGE_RECOVERY_TIMEOUT_MS = 30_000;

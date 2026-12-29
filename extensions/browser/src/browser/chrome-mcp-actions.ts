@@ -2,12 +2,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_REQUEST_TIMEOUT_MSEC } from "@modelcontextprotocol/client";
 import { detectMime } from "openclaw/plugin-sdk/media-mime";
-import { resolveTimeoutMs, addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
+import { addTimerTimeoutGraceMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   resolvePreferredOpenClawTmpDir,
   withTempDownloadPath,
   withTempWorkspace,
 } from "openclaw/plugin-sdk/temp-path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveBrowserNavigationTimeoutMs } from "./act-policy.js";
 import {
   rethrowChromeMcpDocumentError,

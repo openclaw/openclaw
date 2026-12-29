@@ -5,7 +5,7 @@ import { shouldDebounceTextInbound } from "openclaw/plugin-sdk/channel-inbound";
 import { registerChannelRuntimeContext } from "openclaw/plugin-sdk/channel-runtime-context";
 import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
-import { resolvePromptHistoryLimit, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import {
   registerUnhandledRejectionHandler,
@@ -16,6 +16,7 @@ import {
   type RuntimeEnv,
 } from "openclaw/plugin-sdk/runtime-env";
 import { enqueueSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveWhatsAppMediaMaxBytes } from "../accounts.js";
 import { WHATSAPP_AUTH_UNSTABLE_CODE, WhatsAppAuthUnstableError } from "../auth-store.js";
 import {
@@ -170,13 +171,14 @@ export async function monitorWebChannel(
       }
 
       const connectionId = newConnectionId();
-      const shouldDebounce = (msg: WebInboundCallbackMessage) =>
-        shouldDebounceTextInbound({
-          text: msg.payload.commandBody ?? msg.payload.body,
-          cfg,
-          hasMedia: Boolean(msg.payload.media?.path || msg.payload.media?.type),
-          allowDebounce: !(msg.payload.location || msg.quote?.id || msg.quote?.body),
-        });
+      const shouldDebounce = (msg: WebInboundCallbackMessage) => {
+        const text = msg.payload.commandBody ?? msg.payload.body;
+        const hasMedia = Boolean(msg.payload.media?.path || msg.payload.media?.type);
+        const allowDebounce = !(msg.payload.location || msg.quote?.id || msg.quote?.body);
+        return msg.forwarded
+          ? allowDebounce && !hasMedia && Boolean(text.trim())
+          : shouldDebounceTextInbound({ text, cfg, hasMedia, allowDebounce });
+      };
 
       let connection;
       try {

@@ -15,7 +15,7 @@ import {
   MEDIA_FFMPEG_MAX_AUDIO_DURATION_SECS,
   unlinkIfExists,
 } from "openclaw/plugin-sdk/media-runtime";
-import { parseStrictFiniteNumber, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import {
   readProviderJsonResponse,
@@ -25,6 +25,7 @@ import { writeExternalFileWithinRoot } from "openclaw/plugin-sdk/security-runtim
 import { fetchWithSsrFGuard, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withTempWorkspace, resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { loadWebMediaRaw } from "openclaw/plugin-sdk/web-media";
 import {
   getDiscordEndpointRuntime,

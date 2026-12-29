@@ -387,14 +387,15 @@ export async function deliverSlackSlashReplies(params: {
     blocks: NonNullable<ReturnType<typeof resolveSlackReplyBlocks>>;
     baseText?: string;
   }): PlannedSlashReplyMessage => {
+    const webApi = responseBudget.remaining() === undefined;
     const plan = buildSlackNativeDataDeliveryPlan({
       blocks: input.blocks,
       baseText: input.baseText,
+      textLimit: webApi ? chunkLimit : undefined,
     });
-    const nativeFallback =
-      responseBudget.remaining() === undefined
-        ? plan.fallbackMessages
-        : compactSlackResponseUrlFallback(plan.fallbackMessages);
+    const nativeFallback = webApi
+      ? plan.fallbackMessages
+      : compactSlackResponseUrlFallback(plan.fallbackMessages);
     return {
       message: {
         text: plan.accessibilityText,

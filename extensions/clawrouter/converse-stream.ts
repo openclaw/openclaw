@@ -1,4 +1,3 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 import {
   createProviderOperationDeadline,
@@ -8,6 +7,7 @@ import {
 import { createConverseStreamFn } from "openclaw/plugin-sdk/provider-stream-family";
 import { fetchWithSsrFGuard, mergeSsrFPolicies } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   fetchClawRouterCapabilityOffers,
   resolveClawRouterCapabilityHttpContext,

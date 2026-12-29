@@ -4,7 +4,6 @@ import {
   createLazyRuntimeModule,
 } from "openclaw/plugin-sdk/lazy-runtime";
 import type { MemoryEmbeddingProviderAdapter } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   definePluginEntry,
   type OpenClawPluginApi,
@@ -16,6 +15,7 @@ import {
   normalizeOptionalSecretInput,
 } from "openclaw/plugin-sdk/provider-auth";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import lmstudioProviderDiscovery from "./provider-discovery.js";
 import { createLmstudioChatStream, resolveLmstudioReplyLimit } from "./src/chat.js";
 import { LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER, LMSTUDIO_PROVIDER_LABEL } from "./src/defaults.js";

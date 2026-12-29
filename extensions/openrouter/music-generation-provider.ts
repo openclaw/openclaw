@@ -5,10 +5,7 @@ import type {
   MusicGenerationProvider,
   MusicGenerationSourceImage,
 } from "openclaw/plugin-sdk/music-generation";
-import {
-  resolvePositiveTimerTimeoutMs,
-  resolveTimeoutMs,
-} from "openclaw/plugin-sdk/number-runtime";
+import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { assertOkOrThrowHttpError, postJsonRequest } from "openclaw/plugin-sdk/provider-http";
 import {
@@ -16,6 +13,7 @@ import {
   isRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveOpenRouterGenerationRequestContext } from "./generation-request-context.js";
 
 const DEFAULT_OPENROUTER_MUSIC_MODEL = "google/lyria-3-pro-preview";

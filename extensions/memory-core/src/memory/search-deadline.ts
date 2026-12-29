@@ -1,5 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export function resolveMemoryCorpusTimeoutMs(cfg?: OpenClawConfig): number {
   return resolveTimeoutMs("plugin.memory-core.corpus", 30_000, cfg);

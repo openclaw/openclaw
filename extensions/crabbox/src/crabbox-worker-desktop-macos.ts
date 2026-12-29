@@ -1,6 +1,6 @@
-import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import type { WorkerDesktopEndpoint } from "openclaw/plugin-sdk/plugin-entry";
 import { shellEscapeBackslash as quote } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { assertCrabboxLeaseId } from "./crabbox-worker-profile.js";
 
 export const CRABBOX_MACOS_APP_PATH = "/Applications/OpenClawCloudWorker.app";

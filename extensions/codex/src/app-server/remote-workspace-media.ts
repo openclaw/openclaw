@@ -11,7 +11,7 @@ import {
   normalizeMediaReferenceForComparison,
   saveMediaBuffer,
 } from "openclaw/plugin-sdk/media-store";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexCommandExecParams, CodexCommandExecResponse } from "./command-exec-protocol.js";
 import {
   isCodexPassThroughMediaSource,

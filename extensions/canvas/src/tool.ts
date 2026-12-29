@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { callGatewayTool, listNodes } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { jsonResult, readStringParam } from "openclaw/plugin-sdk/channel-actions";
 import {
-  resolveTimeoutMs,
   addTimerTimeoutGraceMs,
   clampPositiveTimerTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import { readFiniteNumberParam, readPositiveIntegerParam } from "openclaw/plugin-sdk/param-readers";
 import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { CANVAS_PRESENT_COMMAND, resolveCanvasNodeFromList } from "./node-eligibility.js";
 import { canvasToolDefinition } from "./tool-schema.js";
 

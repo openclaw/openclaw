@@ -20,7 +20,7 @@ import {
   resolveFamilyForwardCompatModel,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
-  streamWithPayloadPatch,
+  streamWithOpenAICompatibleReasoningPatch,
   resolveOpenAICompatibleEffortTiers,
   createToolStreamWrapper,
   defaultToolStreamExtraParams,
@@ -160,6 +160,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       tiers,
       ctx.thinkingLevel,
       ctx.extraParams,
+      options,
     );
     // A disabled alias follows the same mandatory minimum as an explicit off selection.
     const offTarget = resolveZaiReasoningEffort(ctx.modelId, "off");
@@ -179,7 +180,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         !offTarget &&
         !effort &&
         (override === "none" || override === "off"));
-    return streamWithPayloadPatch(
+    return streamWithOpenAICompatibleReasoningPatch(
       streamFn,
       model,
       context,

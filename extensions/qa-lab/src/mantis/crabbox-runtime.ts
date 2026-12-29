@@ -3,12 +3,12 @@ import {
   ensureManagedCrabboxBinary,
   resolveCrabboxBinary,
 } from "@openclaw/crabbox-provider/cli-runtime-api.js";
-import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import {
   isRecord,
   normalizeOptionalString as trimToValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { shellEscapeBackslash as shellQuote } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { isTruthyOptIn } from "../mantis-options.runtime.js";
 
 const SOURCE_BUILD_MIN_MEMORY_MIB = 16 * 1024;

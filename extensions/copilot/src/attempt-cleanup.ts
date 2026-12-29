@@ -2,8 +2,7 @@ import {
   awaitAgentEndSideEffects,
   runAgentEndSideEffectsAsync,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { raceWithTimeout, withTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, withTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { toCopilotError } from "./attempt-config.js";
 import {
   BACKGROUND_COMPACTION_CANCEL_TIMEOUT_MS,

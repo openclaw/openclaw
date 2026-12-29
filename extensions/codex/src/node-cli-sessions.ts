@@ -6,7 +6,6 @@ import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   floorPositiveFiniteNumber,
-  resolveTimeoutMs,
   resolveIntegerOption,
   addTimerTimeoutGraceMs,
   timestampMsToIsoString,
@@ -27,6 +26,7 @@ import {
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   materializeWindowsSpawnProgram,
   resolveWindowsSpawnProgram,

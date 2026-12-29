@@ -1,9 +1,9 @@
 import {
-  resolveTimeoutMs,
   addTimerTimeoutGraceMs,
   clampTimerTimeoutMs,
   resolveTimerTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 export const CDP_HTTP_REQUEST_TIMEOUT_MS = 1500;
 export const CDP_WS_HANDSHAKE_TIMEOUT_MS = 5000;

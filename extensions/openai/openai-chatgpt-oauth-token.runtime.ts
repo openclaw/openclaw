@@ -1,4 +1,3 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   ProviderAuthFailure,
   resolveOpenAICodexAccessTokenExpiry,
@@ -20,6 +19,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/terminal-safe-text";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   createOpenAIAuthorizationCodeForm,
   OPENAI_CODEX_CLIENT_ID,

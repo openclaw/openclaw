@@ -1,4 +1,3 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerEnv,
@@ -6,6 +5,7 @@ import {
   runUtf8CommandWithTimeout,
 } from "openclaw/plugin-sdk/process-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   legacyMemorySchemaError,
   memoryAgentPredicate,

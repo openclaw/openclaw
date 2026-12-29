@@ -1,6 +1,5 @@
 import net from "node:net";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   acquireDebugProxyCaptureStoreAsync,
   type AsyncDebugProxyCaptureStore,
@@ -11,6 +10,7 @@ import {
   asNullableObjectRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { safeParseQaJson } from "./json.js";
 
 export function createQaCaptureLifecycle() {

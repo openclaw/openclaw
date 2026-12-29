@@ -1,5 +1,4 @@
 import { lookup as dnsLookup } from "node:dns/promises";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   fetchLiveProviderModelRows,
   readLiveModelCatalogStringField,
@@ -22,6 +21,7 @@ import {
   isRecord,
   normalizeBoundedOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export const NVIDIA_DEFAULT_MODEL_ID = "nvidia/nemotron-3-ultra-550b-a55b";

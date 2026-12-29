@@ -1268,8 +1268,8 @@ export async function prepareSlackMessage(params: {
     },
   }) satisfies FinalizedMsgContext;
   ctxPayload.ReplyToMode = replyToMode;
-  const refreshStarter = directThreadRoutedToDmSession
-    ? threadStarterBody && (!threadHistoryBody || renderQueuedHistory)
+  const refreshThreadContext = directThreadRoutedToDmSession
+    ? renderQueuedHistory || (threadStarterBody && !threadHistoryBody)
     : ctxPayload.ThreadStarterBody && !shouldSeedInitialThreadContext;
 
   const pinnedMainDmOwner = isDirectMessage
@@ -1307,31 +1307,35 @@ export async function prepareSlackMessage(params: {
     channelConfig,
     replyTarget,
     ctxPayload,
-    readQueuedThreadStarter:
-      threadStarter && refreshStarter
-        ? async (signal) => {
-            const latest = await readThreadStarter(false, signal);
-            if (latest?.deleted) {
-              return {
-                body: renderQueuedHistory?.(null) ?? null,
-                label: formatSlackThreadLabel(roomLabel, ""),
-              };
-            }
-            if (
-              !latest ||
-              latest.text === threadStarter.text ||
-              latest.ts !== threadTs ||
-              latest.userId !== threadStarter.userId ||
-              latest.botId !== threadStarter.botId
-            ) {
-              return undefined;
-            }
-            return {
-              body: renderQueuedHistory?.(latest.text) ?? latest.text,
-              label: formatSlackThreadLabel(roomLabel, latest.text),
-            };
+    readQueuedThreadStarter: refreshThreadContext
+      ? async (signal) => {
+          const latest =
+            threadStarter && threadStarterBody
+              ? await readThreadStarter(false, signal).catch(() => null)
+              : null;
+          signal.throwIfAborted();
+          const text = (latest ?? threadStarter)?.deleted
+            ? null
+            : latest &&
+                threadStarter &&
+                latest.ts === threadTs &&
+                latest.userId === threadStarter.userId &&
+                latest.botId === threadStarter.botId
+              ? latest.text
+              : undefined;
+          const label =
+            text === undefined
+              ? (threadLabel ?? formatSlackThreadLabel(roomLabel, ""))
+              : formatSlackThreadLabel(roomLabel, text ?? "");
+          if (renderQueuedHistory) {
+            return { body: await renderQueuedHistory(text, signal), label };
           }
-        : undefined,
+          if (text === undefined || text === threadStarter?.text) {
+            return undefined;
+          }
+          return { body: text, label };
+        }
+      : undefined,
     sessionDisplayName: sessionEntry?.displayName,
     turn: {
       record: {

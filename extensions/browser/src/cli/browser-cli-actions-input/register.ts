@@ -1,10 +1,10 @@
 import type { Command } from "commander";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   normalizeOptionalString,
   readStringValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { shortenHomePath } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { BrowserActRequest } from "../../browser/client-actions.types.js";
 import { resolveExistingUploadPaths } from "../../browser/paths.js";
 import { registerBrowserResizeCommand } from "../browser-cli-resize.js";

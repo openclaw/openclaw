@@ -1,9 +1,9 @@
 import { renderQrTerminal } from "openclaw/plugin-sdk/media-runtime";
-import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import { createSetupTranslator } from "openclaw/plugin-sdk/setup";
 import type { ChannelSetupWizard } from "openclaw/plugin-sdk/setup";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { fetchWithTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { resolveTelegramApiBase } from "./fetch.js";
 import { createTelegramLinkCode } from "./link-code.js";
 import {

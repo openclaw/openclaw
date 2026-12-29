@@ -1,7 +1,6 @@
 import { constants, closeSync, lstatSync, openSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -10,6 +9,7 @@ import {
   tableExists,
   tableHasColumn,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { Check } from "typebox/value";
 import { syncKnowledgeDirectory } from "./directory-sync.js";
 import type { IdentityStore } from "./real-vault.js";

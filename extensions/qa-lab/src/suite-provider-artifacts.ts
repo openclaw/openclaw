@@ -1,6 +1,6 @@
 import path from "node:path";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { QaMockProviderServer } from "./providers/index.js";
 import type { QaProviderMode } from "./providers/shared/types.js";
 import { publishQaSuiteArtifactFiles } from "./suite-artifacts.js";

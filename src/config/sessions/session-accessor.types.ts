@@ -312,7 +312,8 @@ export type SessionTranscriptTurnMessageAppend = TranscriptMessageAppendOptions<
   };
   predicate?:
     | { kind: "latest-assistant-differs"; runId: string; text: string }
-    | { kind: "active-entry"; entryId: string; errorMessage: string };
+    | { kind: "active-entry"; entryId: string; errorMessage: string }
+    | { kind: "message-unsaved"; idempotencyKey: string };
   shouldAppend?: (context: SessionTranscriptTurnWriteContext) => Promise<boolean> | boolean;
   shouldAppendInTransaction?: (readLatestAssistantMessage: () => unknown) => boolean;
 };

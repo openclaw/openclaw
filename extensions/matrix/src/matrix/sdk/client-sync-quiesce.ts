@@ -2,12 +2,12 @@ import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import type { MatrixClient as MatrixJsClient } from "matrix-js-sdk/lib/matrix.js";
 import { SyncApi, SyncState } from "matrix-js-sdk/lib/sync.js";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { MatrixTimeoutConfig } from "../../types.js";
 import type { SqliteBackedMatrixSyncStore } from "../client/file-sync-store.js";
 import type { MatrixSyncState } from "../sync-state.js";
 
-const MATRIX_JS_SDK_SYNC_VERSION = "44.0.0";
+const MATRIX_JS_SDK_SYNC_VERSION = "45.4.0";
 const matrixJsSdkPackage = createRequire(import.meta.url)("matrix-js-sdk/package.json") as {
   version?: unknown;
 };

@@ -8,8 +8,8 @@ import type { Duplex } from "node:stream";
 import tls from "node:tls";
 import { fileURLToPath, format as formatUrl } from "node:url";
 import { walkDirectorySync } from "@openclaw/fs-safe/walk";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { writeError } from "./bus-server.js";
 
 const CONTROL_UI_CREDENTIAL_QUERY_KEYS = new Set([

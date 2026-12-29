@@ -1,5 +1,4 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
@@ -12,6 +11,7 @@ import {
   type RealtimeVoiceSessionConnection,
   type RealtimeVoiceToolResultOptions,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { RawData } from "ws";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import { OpenAILiveDelegationQueue } from "./realtime-live-delegation-queue.js";
@@ -48,7 +48,7 @@ import {
   type OpenAIQuicksilverAuth,
   type OpenAIQuicksilverInboundEvent,
 } from "./realtime-quicksilver-wire.js";
-import { isOpenAIGptLiveApiModel } from "./realtime-quicksilver.js";
+import { isOpenAIGptLiveApiModel, usesOpenAIGptLiveCarrierClock } from "./realtime-quicksilver.js";
 
 const OPENAI_QUICKSILVER_READY_TIMEOUT_MS = 15_000;
 const WEBSOCKET_OPEN = 1;
@@ -68,7 +68,10 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
   readonly outputAudioMode = "continuous";
 
   get pacesInputAudio(): boolean {
-    return isOpenAIGptLiveApiModel(this.config.model);
+    return (
+      isOpenAIGptLiveApiModel(this.config.model) &&
+      !usesOpenAIGptLiveCarrierClock(this.config.model, this.config.audioFormat)
+    );
   }
 
   private socket: QuicksilverMediaSocket | undefined;

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { definePluginEntry, type PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const RUN_CONTEXT_NAMESPACE = "advisor:admitted-run";
 const RAW_CODEX_CALL_TYPES = new Set([

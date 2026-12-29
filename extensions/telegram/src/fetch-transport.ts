@@ -21,7 +21,6 @@ import {
 } from "openclaw/plugin-sdk/fetch-runtime";
 import {
   isFutureDateTimestampMs,
-  resolveTimeoutMs,
   resolveExpiresAtMsFromDurationMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import type {
@@ -31,6 +30,7 @@ import type {
 import { resolveRequestUrl } from "openclaw/plugin-sdk/request-url";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { Agent, fetch as undiciFetch } from "undici/index.js";
 import { extractTelegramApiMethod } from "./api-root.js";
 import {

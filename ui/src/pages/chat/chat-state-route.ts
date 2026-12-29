@@ -13,7 +13,10 @@ import {
   readSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
-import { isExpiredIncognitoSession } from "./chat-history-state.ts";
+import {
+  isExpiredIncognitoSession,
+  isInitialChatHistoryUnavailable,
+} from "./chat-history-state.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 
 export { resolveChatAgentId } from "./chat-agent-id.ts";
@@ -51,7 +54,7 @@ export function bindChatPageSession(
 
 export function canCreateChatSession(state: ChatPageHost) {
   return (
-    !state.chatLoading &&
+    !(state.chatLoading && isInitialChatHistoryUnavailable(state)) &&
     !state.chatSending &&
     !state.chatRunId &&
     state.chatStream === null &&

@@ -1,5 +1,4 @@
 import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginApi,
   OpenClawPluginServiceContextV2,
@@ -16,6 +15,7 @@ import {
 } from "openclaw/plugin-sdk/session-catalog";
 import { prepareSessionCatalogGitHubLinker } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { observeCatalogRefresh } from "./catalog-refresh-diagnostics.js";
 import { sessionShareNodeBinding } from "./config.js";
 import {

@@ -1,13 +1,13 @@
 import { ImapFlow, type FetchMessageObject } from "imapflow";
 import { simpleParser, type ParsedMail } from "mailparser";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   OpenClawPluginApi,
   OpenClawPluginServiceContextV2,
   PluginServiceSchedulerV1,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { truncateUtf8Prefix, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ImapAccountConfig } from "./config.js";
 import { evaluateImapSender } from "./sender-gate.js";
 import {

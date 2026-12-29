@@ -5,11 +5,11 @@ import {
   type ImageGenerationProvider,
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   postJsonResponse,
   sanitizeConfiguredModelProviderRequest,
 } from "openclaw/plugin-sdk/provider-http";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { toStandardGoogleProviderBase64 } from "./base64.js";
 import { resolveGoogleGenerationApiKey } from "./generation-auth.js";
 import {

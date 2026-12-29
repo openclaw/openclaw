@@ -3,8 +3,8 @@ import type {
   ControlUiLinkReaderDocument,
   ControlUiLinkReaderDetailParams,
 } from "openclaw/plugin-sdk/control-ui-link-reader";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { fetchPullChecks } from "./detail-checks.js";
 import {
   ControlUiGitHubError,

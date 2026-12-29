@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { WhatsAppQaDriverObservedMessage } from "@openclaw/whatsapp/api.js";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   requestLiveQaApproval,
   resolveLiveQaApprovalDecision,

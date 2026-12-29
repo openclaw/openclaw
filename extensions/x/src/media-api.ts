@@ -1,8 +1,9 @@
 import { bufferToBlobPart } from "openclaw/plugin-sdk/blob-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs, asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { XAssertActive } from "./fetch.js";
 
 const CHUNK_BYTES = 4 * 1024 * 1024;

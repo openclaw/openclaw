@@ -1,4 +1,3 @@
-import { resolveTimeoutSeconds as resolveConfiguredTimeoutSeconds } from "openclaw/plugin-sdk/number-runtime";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   buildResponsesSearchRequest,
@@ -7,6 +6,7 @@ import {
   type ResponsesSearchResponse,
 } from "openclaw/plugin-sdk/provider-web-search";
 import { normalizeOptionalString as trimString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutSeconds as resolveConfiguredTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { resolveXaiCatalogEntry } from "../model-definitions.js";
 import { isXaiGrokReleaseAtLeast } from "../model-id.js";
 import { applyXaiRuntimeModelCompat } from "../runtime-model-compat.js";

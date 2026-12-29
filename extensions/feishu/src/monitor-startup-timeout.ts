@@ -1,8 +1,8 @@
 import {
   clampTimerTimeoutMs,
   parseStrictPositiveInteger,
-  resolveTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { FeishuTimeoutConfig } from "./types.js";
 
 const FEISHU_STARTUP_BOT_INFO_TIMEOUT_DEFAULT_MS = 30_000;

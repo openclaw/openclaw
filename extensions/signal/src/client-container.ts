@@ -6,7 +6,6 @@ import {
   parseMediaContentLength,
 } from "openclaw/plugin-sdk/media-runtime";
 import {
-  resolveTimeoutMs,
   asNonNegativeFiniteNumber,
   asPositiveFiniteNumber,
   parseStrictNonNegativeInteger,
@@ -18,6 +17,7 @@ import {
   readResponseWithLimit,
 } from "openclaw/plugin-sdk/response-limit-runtime";
 import { readRegularFile } from "openclaw/plugin-sdk/security-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { startWebSocketKeepalive, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { SignalRpcOptions } from "./client-types.js";
 import type { SignalReceivePayload } from "./monitor/event-handler.types.js";

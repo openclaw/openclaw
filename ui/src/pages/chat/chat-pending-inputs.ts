@@ -11,9 +11,11 @@ import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
+import { beginClipboardCopy } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
+import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import type {
   ChatPendingInputAction,
@@ -474,7 +476,9 @@ export async function mutateChatPendingInput(
     return;
   }
   const connectionIsCurrent = captureChatConnectionOwner(state, false);
-  const current = () => connectionIsCurrent() && getChatPendingInputs(state) === view;
+  const copyCurrent = action.kind === "copy" ? beginClipboardCopy() : undefined;
+  const current = () =>
+    connectionIsCurrent() && getChatPendingInputs(state) === view && (copyCurrent?.() ?? true);
   if (action.kind === "dismiss") {
     (view.dismissing ??= new Map()).set(action.inputId, current);
     view.error = undefined;
@@ -492,7 +496,9 @@ export async function mutateChatPendingInput(
     if (!current()) {
       return;
     }
-    if (action.kind === "steer") {
+    if (action.kind === "copy") {
+      showToast({ severity: "error", message: formatUiError(error) });
+    } else if (action.kind === "steer") {
       void requestPendingInputPage(state, view.before, "refresh");
     } else {
       view.error = formatUiError(error);

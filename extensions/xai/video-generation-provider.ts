@@ -3,10 +3,7 @@ import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
-import {
-  resolveTimeoutMs,
-  resolvePositiveTimerTimeoutMs,
-} from "openclaw/plugin-sdk/number-runtime";
+import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   assertOkOrThrowHttpError,
@@ -24,6 +21,7 @@ import {
   waitProviderOperationPollInterval,
 } from "openclaw/plugin-sdk/provider-http";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   normalizeVideoGenerationDuration,
   type VideoGenerationProvider,
@@ -352,6 +350,7 @@ export function buildXaiVideoGenerationProvider(): VideoGenerationProvider {
           defaultTimeoutMs: requestTimeoutMs,
           fetchFn: fetch,
           provider: "xai",
+          taskId: requestId,
           label: "xAI generated video download",
           requestFailedMessage: "xAI generated video download failed",
           maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),

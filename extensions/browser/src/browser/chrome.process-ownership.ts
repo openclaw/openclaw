@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { getFileLockProcessStartTime, isPidAlive } from "openclaw/plugin-sdk/process-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { type BrowserExecutable, isChromeExecutableFamilyMatch } from "./chrome.executables.js";
 import type { ResolvedBrowserProfile } from "./config.js";
 

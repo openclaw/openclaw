@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type {
   WhatsAppQaApprovalScenarioRun,
   WhatsAppQaScenarioImplementation,

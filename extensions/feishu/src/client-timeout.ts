@@ -1,8 +1,8 @@
 import {
-  resolveTimeoutMs,
   asPositiveFiniteNumber,
   parseStrictPositiveInteger,
 } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { FeishuConfig, FeishuTimeoutConfig } from "./types.js";
 
 export const FEISHU_HTTP_TIMEOUT_MS = 30_000;

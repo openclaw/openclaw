@@ -2,9 +2,8 @@ import {
   buildChannelProgressDraftLine,
   isCompleteAgentPreamble,
 } from "openclaw/plugin-sdk/channel-outbound";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { ClickClackClient } from "./http-client.js";
 
 export type ClickClackItemEventPayload = Parameters<NonNullable<GetReplyOptions["onItemEvent"]>>[0];

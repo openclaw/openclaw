@@ -11,7 +11,6 @@ import {
   sanitizeEmbeddingCacheHeaders,
   type MemoryEmbeddingProviderAdapter,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createProviderHttpError,
   fetchWithTimeoutGuarded,
@@ -20,6 +19,7 @@ import {
 import { fetchWithRuntimeDispatcherOrMockedGlobal } from "openclaw/plugin-sdk/runtime-fetch";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import { mergeSsrFPolicies } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { normalizeClawRouterApiBaseUrl } from "./base-url.js";
 import {
   fetchClawRouterCapabilityOffers,

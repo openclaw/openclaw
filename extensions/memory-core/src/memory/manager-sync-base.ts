@@ -21,7 +21,7 @@ import type {
   MemorySyncParams,
   MemorySyncProgressUpdate,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveEmbeddingProviderIndexIdentity } from "./embeddings.js";
 import type { MemoryIndexDatabase } from "./manager-database-context.js";
 import type { MemoryEmbeddingCacheRetireFence } from "./manager-embedding-cache-retire.js";
@@ -549,6 +549,7 @@ export abstract class MemoryManagerSyncBase {
     providerKeyKnown?: boolean;
     vectorReady?: boolean;
     hasIndexedChunks?: boolean;
+    hasIndexedSessions?: boolean;
   }): MemoryIndexIdentityState {
     const hasProviderOverride = params.provider !== undefined;
     const configuredIndexIdentity =
@@ -602,12 +603,13 @@ export abstract class MemoryManagerSyncBase {
         : undefined,
       documentPrefix: this.settings.inputFormat?.document,
       providerKeyKnown: configuredKey !== undefined || params.providerKeyKnown,
-      configuredSources: resolveConfiguredSourcesForMeta(this.sources),
+      configuredSources: resolveConfiguredSourcesForMeta(this.settings.sources),
       configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
       chunkTokens: this.settings.chunking.tokens,
       chunkOverlap: this.settings.chunking.overlap,
       vectorReady,
       hasIndexedChunks: params.hasIndexedChunks ?? this.database.facts.hasIndexedChunks,
+      hasIndexedSessions: params.hasIndexedSessions ?? this.database.facts.hasIndexedSessions,
       ftsTokenizer: this.settings.store.fts.tokenizer,
     });
   }

@@ -1,10 +1,10 @@
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { startGooglePlanServer } from "@openclaw/crabline";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { z } from "zod";
 import { GOOGLE_PLAN_QA_CLIENT, GOOGLE_PLAN_TOKEN_URL } from "./google-plan-wire.mjs";
 

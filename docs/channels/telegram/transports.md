@@ -12,6 +12,17 @@ Long polling is the default and needs no public URL. Use webhook mode when you h
 <a id="long-polling-and-webhooks" />
 <a id="long-polling-vs-webhook" />
 
+## Long polling timeouts
+
+If a proxy takes longer than 45 seconds to return updates, increase the request timeout in the [operation timeout map](/gateway/configuration-reference#operation-timeouts). You don't need to change the watchdog too.
+
+| Key under `timeouts`                  | Type         | Default | Description                                                                                               |
+| ------------------------------------- | ------------ | ------- | --------------------------------------------------------------------------------------------------------- |
+| `plugin.telegram.get-updates-request` | Milliseconds | 45000   | How long to wait for one request, including the response body.                                            |
+| `plugin.telegram.polling-stall`       | Milliseconds | 120000  | Restart a silent poller after this much inactivity. An explicit value is limited to 30000 through 600000. |
+
+By default, the watchdog waits at least as long as the active request allows. After the response arrives, the usual inactivity limit applies again. An explicit watchdog setting takes precedence and can stop a longer request early.
+
 ## Webhook mode
 
 Point your public HTTPS address at the Gateway HTTP port (default `18789`) and `webhookPath`.

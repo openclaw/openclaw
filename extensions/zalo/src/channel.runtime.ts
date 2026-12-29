@@ -1,8 +1,8 @@
 import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { createAccountStatusSink } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeSecretInputString } from "openclaw/plugin-sdk/secret-input";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { probeZalo } from "./probe.js";
 import { resolveZaloProxyFetch } from "./proxy.js";
 import type { ResolvedZaloAccount } from "./types.js";

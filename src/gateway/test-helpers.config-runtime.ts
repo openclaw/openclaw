@@ -142,19 +142,6 @@ export function createGatewayConfigOverrides(actual: GatewayConfigRuntime): Gate
         legacyIssues: [],
         ...overrides,
       });
-    if (testState.legacyIssues.length > 0) {
-      const raw = JSON.stringify(testState.legacyParsed ?? {});
-      return snapshot({
-        raw,
-        parsed: testState.legacyParsed ?? {},
-        valid: false,
-        issues: testState.legacyIssues.map(({ path: issuePath, message }) => ({
-          path: issuePath,
-          message,
-        })),
-        legacyIssues: testState.legacyIssues,
-      });
-    }
     try {
       await fs.access(configPath);
     } catch {

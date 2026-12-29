@@ -1,8 +1,8 @@
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-id";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { hasConfiguredSecretInput } from "openclaw/plugin-sdk/setup";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveClickClackAccountAsync } from "./accounts.js";
 import { ClickClackHttpError, createClickClackClient } from "./http-client.js";
 import { findClickClackWorkspace } from "./resolve.js";

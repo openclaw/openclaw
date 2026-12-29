@@ -1,7 +1,6 @@
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { isStringArray } from "openclaw/plugin-sdk/collection-input-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   SpeechProviderConfig,
   SpeechProviderPlugin,
@@ -12,6 +11,7 @@ import {
   filterStringRecord,
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { TTS_LOCAL_CLI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const VALID_OUTPUT_FORMATS = ["mp3", "opus", "wav"] as const;

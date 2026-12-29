@@ -1,8 +1,7 @@
 import { finalizeEvent, SimplePool, utils } from "nostr-tools";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { withTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { NostrProfile } from "./config-schema.js";
 import { profileToContent } from "./nostr-profile-core.js";
 import { publishWithAckTimeout } from "./nostr-relay-publish.js";

@@ -1,5 +1,4 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   RealtimeVoiceAudioOutputPort,
@@ -8,6 +7,7 @@ import type {
   RealtimeVoiceCloseDisposition,
   RealtimeVoiceCloseOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import {
@@ -54,6 +54,7 @@ import {
 import {
   isOpenAIGptLiveApiModel,
   isOpenAIGptLiveSubscriptionModel,
+  usesOpenAIGptLiveCarrierClock,
 } from "./realtime-quicksilver.js";
 
 const RELAY_SAMPLE_RATE = 24_000;
@@ -92,7 +93,12 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
   readonly supportsToolResultSuppression = false;
   readonly handlesInputAudioBargeIn = true;
   readonly outputAudioMode = "continuous";
-  readonly pacesInputAudio = true;
+  get pacesInputAudio(): boolean {
+    return (
+      this.transport !== "direct" ||
+      !usesOpenAIGptLiveCarrierClock(this.config.model, this.config.audioFormat)
+    );
+  }
 
   private abortController = new AbortController();
   private connectPromise: Promise<void> | undefined;
@@ -376,7 +382,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
             options,
             {
               model: this.config.model,
-              paced: true,
+              paced: this.pacesInputAudio,
               audioFormat: this.config.audioFormat,
             },
             {

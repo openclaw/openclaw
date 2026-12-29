@@ -1,8 +1,7 @@
 import fs from "node:fs/promises";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
-import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { withTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { parseClaudeCodeVersion, supportsClaudeDynamicSystemPromptSections } from "./cli-shared.js";
 import { resolveClaudeTerminalExecutable } from "./session-catalog-executable.js";
 

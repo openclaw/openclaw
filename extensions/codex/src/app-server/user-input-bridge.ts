@@ -6,7 +6,7 @@ import {
   type AgentHarnessUserInputQuestion,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { formatCodexDisplayText } from "../command-formatters.js";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { createCodexElicitationResponse } from "./elicitation-response.js";

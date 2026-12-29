@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { GatewayRequest } from "./gateway-request.js";
 import { RelayError, truncateText } from "./protocol.js";
 

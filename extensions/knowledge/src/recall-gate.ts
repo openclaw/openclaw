@@ -5,7 +5,7 @@ import type {
   DecisionQuestionV2,
   DecisionRuntimeV2,
 } from "openclaw/plugin-sdk/decisions";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { Type, type Static } from "typebox";
 
 export const RecallGateConfig = Type.Object(

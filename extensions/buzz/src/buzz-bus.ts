@@ -1,7 +1,6 @@
 import { compareEvents, finalizeEvent, verifyEvent, type Event } from "nostr-tools";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelReplayGuard } from "openclaw/plugin-sdk/persistent-dedupe";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -9,6 +8,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   queryBuzzDirectoryProfiles,
   queryBuzzDirectoryRooms,

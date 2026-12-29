@@ -24,6 +24,12 @@ type GeolocationLookupResult = GeolocationResult & {
 
 type AssertCurrent = () => void | Promise<void>;
 
+const GEOLOCATION_READ_SCOPES = ["operator.read", "operator.write", "operator.admin"] as const;
+
+function hasGeolocationReadScope(scopes: readonly string[]): boolean {
+  return GEOLOCATION_READ_SCOPES.some((scope) => scopes.includes(scope));
+}
+
 function englishName(names: { readonly en?: string } | undefined): string | undefined {
   const value = names?.en?.trim();
   return value ? value : undefined;
@@ -131,17 +137,23 @@ export default definePluginEntry({
       path: "/plugins/geolocation",
       auth: "gateway",
       match: "prefix",
+      gatewayRuntimeScopeSurface: "trusted-operator",
       handler: async (req, res) => {
         const url = new URL(req.url ?? "/", "http://localhost");
         if (!url.pathname.endsWith("/lookup")) {
           return false;
+        }
+        const scope = getPluginRuntimeGatewayRequestScope();
+        const callerScopes = scope?.client?.connect?.scopes ?? [];
+        if (!hasGeolocationReadScope(callerScopes)) {
+          sendJson(res, 403, { error: "operator.read scope required" });
+          return true;
         }
         const ip = url.searchParams.get("ip")?.trim() ?? "";
         if (!net.isIP(ip)) {
           sendJson(res, 400, { error: "ip must be a valid IPv4 or IPv6 address" });
           return true;
         }
-        const scope = getPluginRuntimeGatewayRequestScope();
         const result = await lookup(ip, async () => {
           await scope?.revalidate?.();
         });

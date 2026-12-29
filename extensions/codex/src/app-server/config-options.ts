@@ -1,13 +1,11 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/core";
-import {
-  resolvePositiveTimerTimeoutMs,
-  resolveTimeoutMs,
-} from "openclaw/plugin-sdk/number-runtime";
+import { resolvePositiveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import {
   normalizeTrimmedStringList,
   parseBooleanValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { parse as parseToml } from "smol-toml";
 import type {
   CodexAppServerCommandSource,

@@ -20,7 +20,6 @@ import {
   resolveOutboundAttachmentFromUrl,
   type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { sleep as delay } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString as stringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -29,6 +28,7 @@ import {
   convertMarkdownTables,
   stripInlineDirectiveTagsForDelivery,
 } from "openclaw/plugin-sdk/text-chunking";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   hasExclusiveIMessageLocalDatabase,
   resolveIMessageAccount,

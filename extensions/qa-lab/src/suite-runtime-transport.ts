@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { QaBusMessage } from "openclaw/plugin-sdk/qa-channel-protocol";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { QaBusState } from "./bus-state.js";
 import {
   findFailureOutboundMessage,

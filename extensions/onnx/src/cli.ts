@@ -1,6 +1,6 @@
 import path from "node:path";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { downloadModel, verifyModel } from "./artifacts.js";
 import { findModel, MODELS } from "./catalog.js";
 import type { WorkerConfig } from "./config.js";

@@ -3,12 +3,12 @@ import type {
   GeneratedMusicAsset,
   MusicGenerationProvider,
 } from "openclaw/plugin-sdk/music-generation";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   createProviderOperationDeadline,
   resolveProviderOperationTimeoutMs,
 } from "openclaw/plugin-sdk/provider-http";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { canonicalizeGoogleProviderBase64 } from "./base64.js";
 import type { GoogleGenerateContentResponse } from "./generate-content-response.js";
 import { resolveGoogleGenerationApiKey } from "./generation-auth.js";

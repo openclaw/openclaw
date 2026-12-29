@@ -1,7 +1,7 @@
 import type { IncomingHttpHeaders } from "node:http";
 import { sendJsonWithoutCharset } from "openclaw/plugin-sdk/http-response-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginHttpRouteHandler } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   createWebhookInFlightLimiter,
   isRequestBodyLimitError,

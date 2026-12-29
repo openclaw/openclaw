@@ -7,9 +7,9 @@ import {
   saveMediaBuffer,
   saveRemoteMedia,
 } from "openclaw/plugin-sdk/media-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { logVerbose, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { isTelegramCloudApiRoot } from "../api-root.js";
 import {
   TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB,

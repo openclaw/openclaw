@@ -1,10 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import {
+  finiteSecondsToTimerSafeMilliseconds,
+  MAX_TIMER_TIMEOUT_SECONDS,
+} from "openclaw/plugin-sdk/number-runtime";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
 
@@ -33,7 +37,7 @@ const autoReviewParameters = Type.Object(
       Type.Number({
         minimum: 1,
         description:
-          "Whole-call budget in seconds: helper capture, pass admission, every reviewer pass, and delivery. The call fails with the stalled phase when it is exceeded.",
+          "Whole-call budget in seconds: helper capture, pass admission, every reviewer pass, and delivery. Capped at 2,147,000 seconds (about 24.9 days) by the host timer limit. The call fails with the stalled phase when it is exceeded.",
       }),
     ),
     prompt: Type.Optional(Type.String()),
@@ -124,6 +128,10 @@ try:
 finally:
  shutil.rmtree(directory)
 `;
+
+function boundedTimeoutSeconds(seconds: number | null | undefined): number | undefined {
+  return seconds == null ? undefined : Math.min(seconds, MAX_TIMER_TIMEOUT_SECONDS);
+}
 
 function helperArgs(params: ReviewParams): string[] {
   const args: string[] = [];
@@ -257,7 +265,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           "Invalid Auto Review arguments. Supply a review target and only explicitly requested overrides.",
         );
       }
-      const params = input;
+      const params = { ...input, timeoutSeconds: boundedTimeoutSeconds(input.timeoutSeconds) };
       const operation = new AbortController();
       const budget = new AbortController();
       const budgetSeconds = params.timeoutSeconds;
@@ -273,12 +281,16 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           ? null
           : new Promise<never>((_resolve, reject) => {
               budgetTimer = setTimeout(() => {
+                const recovery =
+                  budgetSeconds === MAX_TIMER_TIMEOUT_SECONDS
+                    ? "retry with a smaller review scope"
+                    : "retry or raise timeoutSeconds";
                 const error = new Error(
-                  `Auto Review exceeded its ${budgetSeconds} second timeoutSeconds budget while ${stalledPhase}. The stalled phase was aborted; retry or raise timeoutSeconds.`,
+                  `Auto Review exceeded its ${budgetSeconds} second timeoutSeconds budget while ${stalledPhase}. Cancellation was requested; the previous review may still be stopping. Wait for it to stop, then ${recovery}.`,
                 );
                 reject(error);
                 budget.abort(error);
-              }, budgetSeconds * 1000);
+              }, finiteSecondsToTimerSafeMilliseconds(budgetSeconds));
               budgetTimer.unref?.();
             });
       const work = async () => {
@@ -460,7 +472,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     codeMode: { enabled: false },
                   },
                 };
-                const timeoutSeconds = first.engine_timeout_seconds ?? null;
+                const timeoutSeconds = boundedTimeoutSeconds(first.engine_timeout_seconds);
                 let engineFailure: string | undefined;
                 for (let pass = 1; pass <= first.passes && !helperSettled.signal.aborted; pass++) {
                   scope.assertCurrent();
@@ -492,7 +504,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                   if (first.thinking !== null) {
                     argv.push(`--thinking=${first.thinking}`);
                   }
-                  if (timeoutSeconds !== null) {
+                  if (timeoutSeconds !== undefined) {
                     argv.push(
                       "--timeout",
                       first.timeout_owner === "host" ? "0" : String(Math.ceil(timeoutSeconds)),
@@ -507,7 +519,10 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                     cwd,
                     input: request.prompt,
                     signal: AbortSignal.any([scope.signal, helperSettled.signal]),
-                    timeoutMs: timeoutSeconds === null ? undefined : timeoutSeconds * 1000,
+                    timeoutMs:
+                      timeoutSeconds === undefined
+                        ? undefined
+                        : (finiteSecondsToTimerSafeMilliseconds(timeoutSeconds) ?? 1),
                     env: { OPENCLAW_NO_RESPAWN: "1" },
                     outputCapture: "head",
                     maxOutputBytes: { stdout: MAX_RESULT_BYTES, stderr: 64_000 },

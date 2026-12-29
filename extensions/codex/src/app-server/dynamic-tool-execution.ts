@@ -17,10 +17,10 @@ import {
   asFiniteNumberInRange,
   floorPositiveFiniteNumber as readPositiveFiniteTimeoutMs,
   parseStrictNonNegativeInteger,
-  resolveTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
 } from "openclaw/plugin-sdk/number-runtime";
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   createFailedDynamicToolResponse,
   failedToolResult,

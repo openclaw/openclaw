@@ -1,8 +1,9 @@
 import { PassThrough, pipeline } from "node:stream";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { MAX_TIMER_TIMEOUT_MS, resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import { createRealtimeVoiceOutputActivityTracker } from "openclaw/plugin-sdk/realtime-voice-playback";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   DISCORD_AUDIO_PLAYED_BYTES,
   DISCORD_AUDIO_STARTED,

@@ -1,7 +1,6 @@
 import type { WASocket } from "baileys";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
-import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { withTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const SOCKET_CLOSE_TIMEOUT_MS = 15_000;
 

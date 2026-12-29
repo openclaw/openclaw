@@ -7,9 +7,9 @@ import {
 import { runWithAsyncWorkResources } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   resolveCodexUnsubscribeTimeoutMs,
   closeCodexStartupClientBestEffort,

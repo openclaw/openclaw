@@ -4,7 +4,6 @@ import {
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
 import { extensionForMime, getFileExtension } from "openclaw/plugin-sdk/media-mime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
@@ -23,6 +22,7 @@ import {
   normalizeOptionalString,
   normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import {
   normalizeVideoGenerationDuration,
   type GeneratedVideoAsset,
@@ -450,8 +450,9 @@ export default definePluginEntry({
               defaultTimeoutMs,
               fetchFn,
               provider: "runway",
-              label: `Runway generated video download for task ${taskId}`,
-              requestFailedMessage: `Runway generated video download for task ${taskId} failed`,
+              taskId,
+              label: "Runway generated video download",
+              requestFailedMessage: "Runway generated video download failed",
               index,
               maxBytes,
               validateBinaryResponse: true,

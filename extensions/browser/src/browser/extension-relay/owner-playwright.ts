@@ -1,4 +1,4 @@
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser } from "playwright-core";
 import { connectOverCdpTransport } from "../pw-session-cdp-transport.js";
 import type { RelayOperationReference } from "./owner-client.js";

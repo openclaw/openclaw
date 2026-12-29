@@ -1,5 +1,4 @@
 import { streamSimple } from "openclaw/plugin-sdk/llm";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   ProviderThinkingProfile,
   ProviderWrapStreamFnContext,
@@ -16,6 +15,7 @@ import {
   streamWithPayloadPatch,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { buildBasetenDecisionProvider } from "./decision-provider.js";
 import { BASETEN_DEEPSEEK_V41_FLASH_DEFAULT_THINKING_LEVEL } from "./model-profiles/deepseek-v4-1-flash.generated.js";
 import {

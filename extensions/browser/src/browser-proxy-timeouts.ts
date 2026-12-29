@@ -1,8 +1,5 @@
-import {
-  resolveTimeoutMs,
-  MAX_TIMER_TIMEOUT_MS,
-  resolveTimerTimeoutMs,
-} from "openclaw/plugin-sdk/number-runtime";
+import { MAX_TIMER_TIMEOUT_MS, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveBrowserStartupTimeoutMs } from "./browser/startup-timeout.js";
 
 const DEFAULT_BROWSER_PROXY_TIMEOUT_MS = 20_000;

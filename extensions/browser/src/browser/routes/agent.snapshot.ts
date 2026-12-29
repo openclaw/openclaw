@@ -4,7 +4,7 @@ import {
   getImageMetadata,
   saveMediaBuffer,
 } from "openclaw/plugin-sdk/media-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { createBrowserTabObservation } from "../../browser-runtime-state.js";
 import { resolveBrowserNavigationTimeoutMs } from "../act-policy.js";
 import { assertCdpDocumentAllowed, type CdpDocumentIdentities } from "../cdp-page-session.js";

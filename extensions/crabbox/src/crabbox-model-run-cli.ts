@@ -1,10 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { parseModelRef } from "openclaw/plugin-sdk/model-ref-parse";
-import {
-  parseStrictPositiveInteger,
-  resolveTimeoutMs,
-  resolveTimeoutSeconds,
-} from "openclaw/plugin-sdk/number-runtime";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { CommandOptions } from "openclaw/plugin-sdk/process-runtime";
 import {
@@ -12,6 +8,7 @@ import {
   type ConfiguredModelEgress,
 } from "openclaw/plugin-sdk/secret-egress-runtime";
 import { shellEscape } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { resolveTimeoutMs, resolveTimeoutSeconds } from "openclaw/plugin-sdk/time-runtime";
 import { resolveCrabboxBinary } from "./crabbox-binary.js";
 import { ensureManagedCrabboxBinary } from "./crabbox-managed-binary.js";
 import { runCrabboxProcess } from "./crabbox-process.js";

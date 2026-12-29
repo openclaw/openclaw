@@ -63,8 +63,6 @@ export function classifyPortListener(listener: PortListener): PortListenerKind {
     return "ssh";
   }
   if (
-    command === "sshd" ||
-    /(?:^|[/\\])sshd(?:\.exe)?$/.test(command) ||
     /(?:^|[/\\])[^/\\\s]*ssh[^/\\\s]*(?:\.exe)?$/.test(command) ||
     /(?:^|[/\\])[^/\\\s]*ssh[^/\\\s]*(?:\.exe)?$/.test(executable)
   ) {

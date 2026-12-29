@@ -3,7 +3,6 @@ import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   createProviderOperationDeadline,
@@ -14,6 +13,7 @@ import {
   sanitizeConfiguredModelProviderRequest,
 } from "openclaw/plugin-sdk/provider-http";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type {
   VideoGenerationCatalogModelEntry,
   VideoGenerationModeCapabilities,
@@ -348,6 +348,7 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
         defaultTimeoutMs: requestTimeoutMs,
         fetchFn: fetch,
         provider: "novita",
+        taskId,
         label: "Novita generated video download",
         requestFailedMessage: "Novita generated video download failed",
         maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),

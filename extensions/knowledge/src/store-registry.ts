@@ -14,7 +14,6 @@ import {
 } from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -22,6 +21,7 @@ import {
   runSqliteImmediateTransactionSync,
   type SynchronousSqliteCallback,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { Check } from "typebox/value";
 import { syncKnowledgeDirectory } from "./directory-sync.js";
 import { registerIdentity, SqliteIdentityStore } from "./identity-store.js";

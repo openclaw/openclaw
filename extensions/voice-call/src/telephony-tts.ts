@@ -1,7 +1,8 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { resolveTimeoutMs, resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
+import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { convertPcmToMulaw8k } from "openclaw/plugin-sdk/realtime-voice";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type { VoiceCallTtsConfig } from "./config.js";
 
 export type TelephonyTtsRuntime = Pick<

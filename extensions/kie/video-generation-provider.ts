@@ -2,7 +2,6 @@ import {
   downloadGeneratedVideoAsset,
   resolveGeneratedMediaMaxBytes,
 } from "openclaw/plugin-sdk/media-generation-runtime";
-import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
@@ -14,6 +13,7 @@ import {
   sanitizeConfiguredModelProviderRequest,
 } from "openclaw/plugin-sdk/provider-http";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import type {
   GeneratedVideoAsset,
   VideoGenerationModeCapabilities,
@@ -457,6 +457,7 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
             defaultTimeoutMs: deadline.timeoutMs ?? defaultTimeoutMs,
             fetchFn: fetch,
             provider: "kie",
+            taskId,
             label: "Kie AI generated video download",
             requestFailedMessage: "Kie AI generated video download failed",
             index,
