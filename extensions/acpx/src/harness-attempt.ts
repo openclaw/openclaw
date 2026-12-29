@@ -2184,7 +2184,7 @@ export async function runAcpHarnessAttempt(params: {
         ...(reasoning ? [{ type: "thinking" as const, thinking: reasoning }] : []),
         ...(text ? [{ type: "text" as const, text }] : []),
       ],
-      stopReason: cancelled ? "aborted" : "stop",
+      stopReason: cancelled ? "aborted" : outcome.stopReason === "max_tokens" ? "length" : "stop",
       timestamp: Date.now(),
       usage: {
         input: inputTokens,
