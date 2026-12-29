@@ -7,7 +7,11 @@ import {
   userTurnRunId,
 } from "../../lib/chat/history-message-identity.ts";
 import { extractThinkingCached } from "../../lib/chat/message-extract.ts";
-import { normalizeMessage, normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
+import {
+  normalizeMessage,
+  normalizeRoleForGrouping,
+  readMessageSenderSession,
+} from "../../lib/chat/message-normalizer.ts";
 import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import {
   senderIdentityKey,
@@ -294,6 +298,19 @@ export function groupPreparedChatMessages(
           directAnswer = undefined;
         }
         continue;
+      }
+      const recipient = readMessageSenderSession(
+        asRecord(asRecord(item.messages.at(-1)?.message)?.["__openclaw"])?.replyRecipient,
+      );
+      if (
+        recipient &&
+        !item.isStreaming &&
+        item.messages.every(
+          (entry) =>
+            !entry.replyTarget && preparation.assistantMessageCanOwnTurnActions(entry.message),
+        )
+      ) {
+        item.recipientSession = recipient;
       }
       const currentRun = item.messages.some((source) => source.replyTarget?.kind === "current")
         ? item.runId
