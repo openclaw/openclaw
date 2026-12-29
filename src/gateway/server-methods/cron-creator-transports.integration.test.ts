@@ -420,19 +420,27 @@ it("edits the requester’s personal automations from any conversation without b
     ...declared,
     payload: { ...timedPayload, message: "Bob's instructions", toolsAllow: [] },
   };
+  const savedResult = (result: unknown) =>
+    JSON.parse(expectDefined(extractFirstTextBlock(result), "automation result"));
   for (const scopes of [undefined, admin]) {
-    await expect(
-      turn(
-        bob,
-        byAlice,
-        async (tools) => {
-          await addJob(tools, "Bob's declaration", bobsDeclaration);
-        },
-        "embedded",
-        false,
-        { scopes },
-      ),
-    ).rejects.toThrow("This conversation already has this automation");
+    let saved: unknown;
+    await turn(
+      bob,
+      byAlice,
+      async (tools) => {
+        saved = savedResult(await addJob(tools, "Bob's declaration", bobsDeclaration));
+      },
+      "embedded",
+      false,
+      { scopes },
+    );
+    expect(saved).toMatchObject({
+      created: false,
+      updated: false,
+      existing: { runBy: expect.any(String) },
+      message: expect.stringContaining("already set up in this conversation"),
+    });
+    expect(saved).not.toHaveProperty("job");
     expect(
       (await fixture.read()).filter((job) => job.declarationKey === declared.declarationKey),
     ).toEqual([aliceDeclared]);
@@ -531,24 +539,32 @@ it("edits the requester’s personal automations from any conversation without b
   );
   const autoFix = (await fixture.read()).filter((job) => job.declarationKey === ciAutoFixKey);
   expect(autoFix).toHaveLength(1);
-  await expect(
-    turn(
-      alice,
-      byAlice,
-      async (tools) => {
-        await addJob(tools, "Auto-fix CI from chat", {
-          declarationKey: ciAutoFixKey,
-          payload: { ...timedPayload, message: "Fix CI from chat", toolsAllow: [] },
-        });
-      },
-      "embedded",
-      false,
-      { scopes: admin },
-    ),
-  ).rejects.toThrow("This conversation already has this automation");
-  expect((await fixture.read()).filter((job) => job.declarationKey === ciAutoFixKey)).toEqual(
-    autoFix,
+  await turn(
+    alice,
+    byAlice,
+    async (tools) => {
+      expect(
+        savedResult(
+          await addJob(tools, "Auto-fix CI from chat", {
+            declarationKey: ciAutoFixKey,
+            payload: { ...timedPayload, message: "Fix CI from chat", toolsAllow: [] },
+          }),
+        ),
+      ).toMatchObject({ created: false, updated: true, job: { id: autoFix[0]!.id } });
+    },
+    "embedded",
+    false,
+    { scopes: admin },
   );
+  const savedOver = (await fixture.read()).filter((job) => job.declarationKey === ciAutoFixKey);
+  expect(savedOver).toMatchObject([
+    {
+      id: autoFix[0]!.id,
+      ownerProfileId: alice,
+      payload: { message: "Fix CI from chat" },
+      scheduledToolPolicy: { mode: "account" },
+    },
+  ]);
   await dispatchGatewayRequestInProcess(
     "cron.update",
     { id: original.id, patch: { schedule: { kind: "every", everyMs: 180_000 } } },

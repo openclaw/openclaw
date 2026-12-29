@@ -484,6 +484,11 @@ async function checkContracts(action: "list" | "runs", input: Parameters<typeof 
     const outcome: "operator-denied" | "expired" | "cancelled" = added.outcome;
     return;
   }
+  if ("existing" in added) {
+    const runBy: string = added.existing.runBy;
+    const message: string = added.message;
+    return;
+  }
   const addedJob = "job" in added ? added.job : added;
   const id: string = addedJob.id;
   const approval = added.streamExecutionApproval;

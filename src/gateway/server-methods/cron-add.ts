@@ -45,7 +45,12 @@ import {
 } from "./cron-caller-scope.js";
 import { prepareCronCreatorSession } from "./cron-creator-session.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
-import { canTakeCronJobOwnership, isAnotherPersonsCronJob } from "./cron-human-owner.js";
+import {
+  canTakeCronJobOwnership,
+  cronJobOwnerDisplayName,
+  isAnotherPersonsCronJob,
+  isOwnCronJob,
+} from "./cron-human-owner.js";
 import {
   captureCronCreatorSession,
   requiresExplicitAgentRuntimeToolsAllow,
@@ -336,6 +341,8 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
                     );
                   }
                 },
+          claimsDeclaration: (existing) =>
+            isOwnCronJob(existing, creatorProfileId) && canTakeCronJobOwnership(existing),
           validateJob: (job) => {
             if (job.enabled && job.payload.kind === "command" && creatorAuthority) {
               assertScheduledAutomationHostAllowed(creatorAuthority, "create this automation");
@@ -408,6 +415,20 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     return;
   } finally {
     creatorOptions.disposeOperatorSource?.();
+  }
+  if ("declaredElsewhere" in result && result.declaredElsewhere) {
+    const runBy = cronJobOwnerDisplayName(result.job);
+    respond(
+      true,
+      {
+        created: false,
+        updated: false,
+        existing: { runBy },
+        message: `This automation is already set up in this conversation. ${runBy} runs it, so nothing was changed.`,
+      },
+      undefined,
+    );
+    return;
   }
   const job = "job" in result ? result.job : result;
   commandCreation.creation?.record(job);

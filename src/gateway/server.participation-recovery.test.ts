@@ -9,7 +9,7 @@ import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { removeSessionMember } from "../config/sessions/session-sharing-store.js";
-import { loadCronJobsStore } from "../cron/store.js";
+import { loadCronJobsStore, resolveCronStorePathAsync, saveCronJobsStore } from "../cron/store.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
@@ -115,8 +115,8 @@ it("readmits persisted participant work after restart without substituting the c
         sessionKey: key,
         source: { agentId: "main" },
       });
-      await expect(
-        sender.request(
+      const declare = () =>
+        sender.request<Record<string, unknown>>(
           "cron.add",
           {
             declarationKey: "status",
@@ -131,9 +131,33 @@ it("readmits persisted participant work after restart without substituting the c
             delivery: { mode: "none" },
           },
           { signal },
-        ),
-      ).rejects.toThrow("This conversation already has this automation");
+        );
+      expect(await declare()).toEqual({
+        created: false,
+        updated: false,
+        existing: { runBy: expect.any(String) },
+        message: expect.stringContaining("already set up in this conversation"),
+      });
       expect((await loadCronJobsStore()).jobs).toEqual([job]);
+      const inviterJob = {
+        ...job,
+        id: "inviter-status-before-upgrade",
+        name: "Inviter status",
+        createdActor: { type: "human", source: "profile", id: fixture.alice.id } as const,
+        ownerProfileId: fixture.alice.id,
+        operatorSource: undefined,
+      };
+      await saveCronJobsStore(await resolveCronStorePathAsync(), {
+        version: 1,
+        jobs: [job, inviterJob],
+      });
+      expect(await declare()).toMatchObject({ created: false, job: { id: inviterJob.id } });
+      const afterUpgradeRetry = (await loadCronJobsStore()).jobs;
+      expect(afterUpgradeRetry.find(({ id }) => id === job.id)).toEqual(job);
+      expect(afterUpgradeRetry.find(({ id }) => id === inviterJob.id)?.payload).toMatchObject({
+        message: "INVITER_STATUS",
+      });
+      await sender.request("cron.remove", { id: inviterJob.id }, { signal });
       const resumeReached = createDeferred();
       const queuedModel = createDeferred();
       const resumeTools: string[][] = [];

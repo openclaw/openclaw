@@ -216,6 +216,9 @@ export async function add(
       matchingJobIds: opts?.matchesExisting
         ? (state.store?.jobs.filter(opts.matchesExisting).map((job) => job.id) ?? [])
         : undefined,
+      claimedJobIds: opts?.claimsDeclaration
+        ? (state.store?.jobs.filter(opts.claimsDeclaration).map((job) => job.id) ?? [])
+        : undefined,
       options: {
         pluginCommand: opts?.pluginCommand,
         pluginCommandSourceDigest: opts?.pluginCommandSourceDigest,
@@ -252,10 +255,16 @@ export async function add(
         }
         const job = plan.job;
         const existing = plan.previous.jobs.find((entry) => entry.id === job.id);
-        if (existing && opts?.keepDeclarationFor) {
+        if (existing && (opts?.keepDeclarationFor || plan.declaredElsewhere)) {
           source.assertCurrent();
-          opts.commitGuard?.();
-          return { ...existing, created: false, updated: false, job: existing };
+          opts?.commitGuard?.();
+          return {
+            ...existing,
+            created: false,
+            updated: false,
+            ...(plan.declaredElsewhere ? { declaredElsewhere: true as const } : {}),
+            job: existing,
+          };
         }
         const captured = consumeRuntimeAuthorityMutationOptions(opts);
         Object.assign(mutation.options, captured);

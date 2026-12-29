@@ -6,6 +6,7 @@ import type {
   CronBindParamsSchema,
   CronDeliveryPreviewSchema,
   CronDeclarativeAddResultSchema,
+  CronDeclarationExistsResultSchema,
   CronGetParamsSchema,
   CronJobSchema,
   CronListParamsSchema,
@@ -72,6 +73,7 @@ export type CronAddJobResult = Static<typeof CronAddJobResultSchema>;
 export type CronAddResult = Static<typeof CronAddResultSchema>;
 export type CronDeliveryPreview = Static<typeof CronDeliveryPreviewSchema>;
 export type CronDeclarativeAddResult = Static<typeof CronDeclarativeAddResultSchema>;
+export type CronDeclarationExistsResult = Static<typeof CronDeclarationExistsResultSchema>;
 export type CronUpdateParams = Static<typeof CronUpdateParamsSchema>;
 export type CronRemoveParams = Static<typeof CronRemoveParamsSchema>;
 export type CronBindParams = Static<typeof CronBindParamsSchema>;

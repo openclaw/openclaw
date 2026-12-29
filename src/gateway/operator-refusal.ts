@@ -290,8 +290,6 @@ const automationEditMessages = {
     "This automation has its own script, app or process authorization, so only its owner can change what it does. Make your own copy instead.",
   device:
     "You can’t save this automation on this device. Open it on a device signed in to the owner’s account.",
-  declaredElsewhere:
-    "This conversation already has this automation, and you can’t change it from here. Change it on the Automations page, or ask its owner.",
 };
 
 export class AutomationEditError extends TypeError {

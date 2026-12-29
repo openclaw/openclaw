@@ -4,7 +4,6 @@ import {
   sessionCreatorProfileId,
   sessionIsolationProfileId,
 } from "../../config/sessions/session-entry-provenance.js";
-import { AutomationEditError } from "../../gateway/operator-refusal.js";
 import { createCronCreatorAgentCheck } from "../agent-availability.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
@@ -275,19 +274,29 @@ export function planCronJobMutation(
         throw new Error(`cron declarationKey is ambiguous within caller scope: ${key}`);
       }
       const ownerSessionKey = mutation.input.owner?.sessionKey;
-      if (
-        key &&
-        matches.length === 0 &&
-        ownerSessionKey &&
-        previous.jobs.some(
-          (job) =>
-            job.declarationKey === key &&
-            cronDeclarationOwnedBy(job, { ...mutation.input.owner, sessionKey: ownerSessionKey }),
-        )
-      ) {
-        throw new AutomationEditError("declaredElsewhere");
+      const declared =
+        key && matches.length === 0 && ownerSessionKey && !options.keepDeclarationFor
+          ? previous.jobs.filter(
+              (job) =>
+                job.declarationKey === key &&
+                cronDeclarationOwnedBy(job, {
+                  ...mutation.input.owner,
+                  sessionKey: ownerSessionKey,
+                }),
+            )
+          : [];
+      const claimed = declared.filter((job) => mutation.claimedJobIds?.includes(job.id));
+      if (claimed.length > 1) {
+        throw new Error(`cron declarationKey is ambiguous within caller scope: ${key}`);
       }
-      previousJob = matches[0];
+      if (declared.length > 0 && claimed.length === 0) {
+        plan.job = declared[0];
+        plan.created = false;
+        plan.updated = false;
+        plan.declaredElsewhere = true;
+        return plan;
+      }
+      previousJob = matches[0] ?? claimed[0];
       if (previousJob?.openClawIdSuspension) {
         throw new TypeError(
           "Reauthorize this automation after the OpenClaw ID reset before replacing it.",
@@ -346,6 +355,9 @@ export function planCronJobMutation(
       if (previousJob) {
         snapshot.checkDeclarationMatch?.(previousJob);
         nextJob = cloneCronJobForMutation(previousJob);
+        if (nextJob.owner && !nextJob.owner.accountId && claimed[0] === previousJob) {
+          nextJob.owner.accountId = mutation.input.owner?.accountId;
+        }
         applyDeclarativeJobSpec(nextJob, mutation.input, {
           ...validation,
           scheduledToolPolicy: options.scheduledToolPolicy ?? undefined,

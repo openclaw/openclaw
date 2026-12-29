@@ -661,9 +661,17 @@ export const CronAddJobResultSchema = closedObject({
   warning: Type.Optional(NonEmptyString),
 });
 
+export const CronDeclarationExistsResultSchema = closedObject({
+  created: Type.Literal(false),
+  updated: Type.Literal(false),
+  existing: closedObject({ runBy: NonEmptyString }),
+  message: NonEmptyString,
+});
+
 export const CronAddResultSchema = Type.Union([
   CronAddJobResultSchema,
   CronDeclarativeAddResultSchema,
+  CronDeclarationExistsResultSchema,
 ]);
 
 const CronJobPatchSchema = closedObject({

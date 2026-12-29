@@ -101,6 +101,9 @@ export async function setCiAutomationEnabled(
       "cron.add",
       ciAutomationJobSpec(target, option),
     );
+    if ("existing" in response) {
+      throw new Error(response.message);
+    }
     result = "job" in response ? response.job : response;
     warning = response.warning;
   }

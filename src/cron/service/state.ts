@@ -641,6 +641,7 @@ export type CronRemoveResult =
 type CronDeclarativeAddResult = CronStoredJob & {
   created: boolean;
   updated?: boolean;
+  declaredElsewhere?: true;
   job: CronStoredJob;
 };
 export type CronAddResult = CronStoredJob | CronDeclarativeAddResult;

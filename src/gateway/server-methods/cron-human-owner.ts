@@ -15,6 +15,7 @@ import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
 import {
+  getResidentUserProfileDisplay,
   isUserProfileCatalogReady,
   readResidentUserProfileId,
 } from "../../state/user-profile-list.js";
@@ -323,6 +324,28 @@ export function canTakeCronJobOwnership(job: CronStoredJob): boolean {
     job.schedule.kind === "stream" ||
     job.schedule.kind === "on-exit"
   );
+}
+
+export function cronJobOwnerDisplayName(job: CronStoredJob): string {
+  try {
+    return (
+      (job.ownerProfileId && getResidentUserProfileDisplay(job.ownerProfileId).displayName) ||
+      "Another person"
+    );
+  } catch {
+    return "Another person";
+  }
+}
+
+export function isOwnCronJob(job: CronStoredJob, editorProfileId: string | undefined): boolean {
+  const owner = job.ownerProfileId;
+  if (!owner || !editorProfileId) {
+    return false;
+  }
+  const resolve = isUserProfileCatalogReady()
+    ? (id: string) => readResidentUserProfileId(id) ?? id
+    : (id: string) => id;
+  return resolve(owner) === resolve(editorProfileId);
 }
 
 export function isAnotherPersonsCronJob(
