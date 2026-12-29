@@ -137,11 +137,12 @@ it.each([
 ] as const)(
   "bounds WAL protocol recovery for $kind ($fault)",
   async ({ kind, fault, ...details }) => {
-    await withWorker("protocol-read", async ({ state, database: opened, scope }) => {
+    await withWorker("protocol-read", async ({ state, database: opened }) => {
       const sessionId = "protocol-child";
       const sessionKey = "agent:main:subagent:protocol-child";
-      replaceSessionEntrySync({ ...scope, sessionKey, sessionId }, { sessionId, updatedAt: 2 });
       const database = { agentId: opened.agentId, path: opened.path };
+      const scope = { agentId: database.agentId, env: state.env, storePath: database.path };
+      replaceSessionEntrySync({ ...scope, sessionKey }, { sessionId, updatedAt: 2 });
       await closeOpenClawAgentDatabaseByPathAsync(database.path);
       const request: SessionTranscriptWorkerRequest =
         kind === "session-entry-list"
@@ -149,9 +150,7 @@ it.each([
               kind,
               database,
               scope: {
-                agentId: database.agentId,
-                env: state.env,
-                storePath: database.path,
+                ...scope,
                 projection: "list",
                 includeParticipants: false,
                 activeSubagentCandidates: 10,
