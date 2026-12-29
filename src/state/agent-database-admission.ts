@@ -22,7 +22,7 @@ import {
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { resolveAgentCreationClaimAgentId } from "./agent-creation-claim.js";
@@ -64,6 +64,7 @@ export function createAgentDatabaseAdmissionErrorShape(
 }
 
 // Refusals are public protocol objects. Keep inspection causes private to the admission owner.
+const reportedKept = new Set<string>();
 const refusalCauses = new WeakMap<AgentDatabaseAdmissionRefusal, unknown>();
 const readAdmissions = new Map<
   AgentDatabaseAdmissionRefusal,
@@ -689,6 +690,20 @@ export function listAgentDatabaseAdmissionRefusals(
   return [...(refusalsByState.get(stateKey(options))?.refusals.values() ?? [])];
 }
 
+export function keepForHiddenSession(cfg: OpenClawConfig, kept: string, sessionKey: string) {
+  const configured = listAgentIds(cfg);
+  const refused = listAgentDatabaseAdmissionRefusals().find(({ agentId, code }) =>
+    code === "agent-database-held" ? configured.includes(agentId) : code !== "agent-deletion",
+  );
+  const keep = refused && !isIncognitoSessionKey(sessionKey);
+  if (keep && !reportedKept.has(`${kept}:${refused.agentId}`)) {
+    reportedKept.add(`${kept}:${refused.agentId}`);
+    const log = createSubsystemLogger("state/agent-database");
+    log.warn(`Kept ${kept}: agent ${refused.agentId} unavailable (${refused.reason}). Run doctor.`);
+  }
+  return Boolean(keep);
+}
+
 export class AgentDatabaseAdmissionError extends Error {
   constructor(readonly refusal: AgentDatabaseAdmissionRefusal) {
     super(
@@ -736,7 +751,7 @@ export function captureAgentDatabaseAdmission(
 /** Standalone diagnostics derive the same facts without borrowing another process's decision. */
 export async function evaluateAgentDatabaseAdmissions(
   config: OpenClawConfig,
-  options: AdmissionOptions = {},
+  options: AdmissionOptions & { requireCompleteInspection?: boolean } = {},
 ): Promise<AgentDatabaseAdmissionRefusal[]> {
   const { preflightOpenClawDatabaseSchemas } = await import("./openclaw-database-preflight.js");
   const { resolveConfiguredAgentDatabaseCandidates } =
@@ -751,5 +766,9 @@ export async function evaluateAgentDatabaseAdmissions(
     },
     "runtime",
   );
+  const { indeterminate, incompatible } = result;
+  if (options.requireCompleteInspection && (indeterminate.length || incompatible.length)) {
+    throw new Error("Cannot establish session ownership from an incomplete database inspection");
+  }
   return result.agentRefusals ?? [];
 }

@@ -8,6 +8,12 @@ import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import { defaultRuntime } from "../runtime.js";
+import {
+  createAgentDatabaseInspectionRefusal,
+  listAgentDatabaseAdmissionRefusals,
+  recordAgentDatabaseAdmissions,
+} from "../state/agent-database-admission.js";
+import * as preflight from "../state/openclaw-database-preflight.js";
 import { formatCliFailureLines } from "./failure-output.js";
 import { registerWorktreesCli } from "./worktrees-cli.js";
 
@@ -27,9 +33,9 @@ const owner = ManagedWorktreeService.prototype;
 const muteOutput = (json = true) =>
   vi.spyOn(defaultRuntime, json ? "writeJson" : "log").mockImplementation(() => undefined);
 
-describe("worktrees cli", () => {
-  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+describe("worktrees cli", () => {
   it.each(["list", "create"] as const)(
     "escapes %s output but preserves raw JSON",
     async (command) => {
@@ -214,6 +220,49 @@ describe("worktrees cli", () => {
     );
   });
 });
+
+it.each(["refused", "indeterminate", "thrown", "ready"])(
+  "checks %s agent databases before cleanup without a Gateway",
+  async (kind) => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", tempDirs.make("openclaw-worktree-gc-refused-"));
+    setRuntimeConfigSnapshot({});
+    const inspect = vi.spyOn(preflight, "preflightOpenClawDatabaseSchemas");
+    if (kind === "thrown") {
+      inspect.mockRejectedValue(new Error("unreadable"));
+    } else {
+      inspect.mockResolvedValue({
+        incompatible: [],
+        indeterminate:
+          kind === "indeterminate" ? [{ kind: "state", path: "/state", reason: "unknown" }] : [],
+        agentRefusals:
+          kind === "refused"
+            ? [
+                createAgentDatabaseInspectionRefusal({
+                  agentId: "former",
+                  paths: ["/former"],
+                  reason: "owner differs",
+                }),
+              ]
+            : [],
+      });
+    }
+    let refused: ReturnType<typeof listAgentDatabaseAdmissionRefusals> = [];
+    vi.spyOn(owner, "gc").mockImplementation(async () => {
+      refused = listAgentDatabaseAdmissionRefusals();
+      throw new Error("stop after inspection");
+    });
+    try {
+      await expect(run(["gc", "--json"])).rejects.toThrow("stop after inspection");
+      expect(inspect).toHaveBeenCalled();
+      expect(refused.map((row) => row.agentId)).toEqual(
+        kind === "ready" ? [] : [kind === "refused" ? "former" : "unknown"],
+      );
+    } finally {
+      recordAgentDatabaseAdmissions([]);
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("keeps an earlier failure reason out of ordinary lossless removal output", async () => {
   const record = makeWorktreeRecord("/repo", "worktree-id", {

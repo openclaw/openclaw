@@ -15,6 +15,12 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { createWorkerSessionPlacementStore } from "../../gateway/worker-environments/placement-store.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import {
+  createAgentDatabaseDeletionRefusal,
+  createAgentDatabaseHeldRefusal,
+  createAgentDatabaseInspectionRefusal,
+  recordAgentDatabaseAdmissions,
+} from "../../state/agent-database-admission.js";
+import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
@@ -231,6 +237,47 @@ it("classifies a large census off thread and allows archived cleanup until a pla
   } finally {
     sql.restore();
   }
+});
+
+it("keeps missing owners only while a database may hide a session", async () => {
+  ownerEntry();
+  const state = async () =>
+    (await policy.prepareOwners([cleanupRecord])).readOwnerState?.("session", key);
+  const refused = createAgentDatabaseInspectionRefusal({
+    agentId: "former",
+    paths: ["/former"],
+    reason: "x",
+  });
+  try {
+    recordAgentDatabaseAdmissions([refused]);
+    expect(await state()).toBe("active");
+    recordAgentDatabaseAdmissions([createAgentDatabaseHeldRefusal("main", refused.paths)]);
+    expect(await state()).toBe("active");
+    recordAgentDatabaseAdmissions([
+      createAgentDatabaseDeletionRefusal(refused),
+      createAgentDatabaseHeldRefusal("held", refused.paths),
+    ]);
+    expect(await state()).toBe("retired");
+  } finally {
+    recordAgentDatabaseAdmissions([]);
+  }
+  expect(await state()).toBe("retired");
+});
+
+it("rechecks refused databases before removing a prepared worktree", async () => {
+  ownerEntry();
+  await policy.prepareOwners([cleanupRecord]);
+  await mutateOwner(async () => {
+    expectState("retired");
+    recordAgentDatabaseAdmissions([
+      createAgentDatabaseInspectionRefusal({ agentId: "former", paths: ["/former"], reason: "x" }),
+    ]);
+    try {
+      expectState("active");
+    } finally {
+      recordAgentDatabaseAdmissions([]);
+    }
+  });
 });
 
 it("protects an archived owner when an in-process local turn starts after cleanup preparation", async () => {

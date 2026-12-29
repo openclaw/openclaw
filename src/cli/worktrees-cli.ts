@@ -17,6 +17,7 @@ import type {
   RemoveManagedWorktreeResult,
 } from "../agents/worktrees/types.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime } from "../runtime.js";
 import { ExpectedCliError, throwExpectedCliError } from "./expected-cli-error.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
@@ -455,6 +456,18 @@ export function registerWorktreesCli(program: Command): void {
           }
           const { createManagedWorktreeOwnerPolicy } =
             await import("../agents/worktrees/owner-protection.js");
+          const state = await import("../state/agent-database-admission.js");
+          state.recordAgentDatabaseAdmissions(
+            await state
+              .evaluateAgentDatabaseAdmissions(config, { requireCompleteInspection: true })
+              .catch((cause: unknown) => [
+                state.createAgentDatabaseInspectionRefusal({
+                  agentId: "unknown",
+                  paths: [],
+                  reason: formatErrorMessage(cause),
+                }),
+              ]),
+          );
           return service.gc({
             ...guard,
             retryDeferred: opts.retryDeferred,

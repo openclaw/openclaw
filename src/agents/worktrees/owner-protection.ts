@@ -22,6 +22,7 @@ import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
 } from "../../sessions/session-row-changes.js";
+import { keepForHiddenSession } from "../../state/agent-database-admission.js";
 import { captureOpenClawStateDatabaseReadAdmission } from "../../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { WorktreeRemovalLockError } from "./removal-errors.js";
@@ -189,6 +190,9 @@ export function createManagedWorktreeOwnerPolicy(
         ) {
           return "active";
         }
+      }
+      if (!entry && keepForHiddenSession(cfg, "worktrees", target.canonicalKey)) {
+        return "active";
       }
       return !entry || entry.archivedAt !== undefined ? "retired" : "idle";
     } catch {
