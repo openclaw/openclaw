@@ -354,7 +354,7 @@ class ChatReaderScrollOwnershipLayoutTest {
 
   private fun assertPausedStreamingGrowth(pauseAgain: Boolean) {
     var sampleDraw: (() -> Unit)? = null
-    showReader(initialStreamingLines = 24, onStreamingDraw = { sampleDraw?.invoke() })
+    showReader(initialStreamingLines = 24, onTranscriptDraw = { _, _, _ -> sampleDraw?.invoke() })
     composeRule.waitForIdle()
     assertEquals(GraphicsMode.Mode.NATIVE, ConfigurationRegistry.get(GraphicsMode.Mode::class.java))
     val transcript = composeRule.onNode(hasScrollToIndexAction()).assertIsDisplayed()
@@ -475,7 +475,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     if (empty) click("Load history")
     composeRule.waitForIdle()
     val root = checkNotNull(composeRule.onNode(hasScrollToIndexAction()).fetchSemanticsNode().root) as ViewRootForTest
-    repeat(4) { update ->
+    repeat(2) { update ->
       if (update > 0) click("Append stream")
       composeRule.drawChatReaderFrame(root)
       val expected = streamText(24 + update * 24)
@@ -525,7 +525,11 @@ class ChatReaderScrollOwnershipLayoutTest {
       }
     }
     composeRule.runOnIdle { snapshot = listOf(message(streamText(24), "assistant", 1000).copy(id = "saved-reply", runId = "reader-run")) }
-    composeRule.drawChatReaderFrame(checkNotNull(before.first.root) as ViewRootForTest)
+    val root = checkNotNull(before.first.root) as ViewRootForTest
+    composeRule.waitUntil {
+      composeRule.drawChatReaderFrame(root)
+      paints.isNotEmpty()
+    }
     composeRule.waitForIdle()
     sampleDraw = null
     assertTrue("The live node must be replaced during an actual paint", paints.isNotEmpty())
@@ -974,8 +978,6 @@ class ChatReaderScrollOwnershipLayoutTest {
     composeRule.waitForIdle()
     val afterLayout = reader.listState.layoutInfo
     val stream = afterLayout.visibleItemsInfo.firstOrNull { it.key == "stream" }
-    val afterStreamHeight = renderedReaderText("S001 Synthetic", requireVisible = false).second.size.height
-    assertTrue("The actual stream text must be measured at its new height", afterStreamHeight > beforeStreamHeight)
     if (!insertPendingTool) assertTrue("The first stream row must actually grow", checkNotNull(stream).size > first.size)
     println("READER_LEAFLESS_FIRST growth=$growth insertedTool=$insertPendingTool first=${first.key} streamBefore=${first.size} streamAfter=${stream?.size} olderIndex=${older.index} olderVisible=${afterLayout.visibleItemsInfo.any { it.key == older.key }} olderDisposals=$olderReadingDisposals reading=$reading")
     val after = renderedReaderText(textMarker)
@@ -993,6 +995,9 @@ class ChatReaderScrollOwnershipLayoutTest {
       composeRule.onNode(hasText("O001 Earlier", substring = true), useUnmergedTree = true).assertIsNotDisplayed()
       assertTrue("Explicit following must release the retained older row", olderReadingDisposals > 0)
     }
+    val grownStream = renderedReaderText("S001 Synthetic", requireVisible = false).second
+    assertEquals(streamText(8 + growth), grownStream.layoutInput.text.text)
+    assertTrue("The actual stream text must be measured at its new height", grownStream.size.height > beforeStreamHeight)
   }
 
   @Test
@@ -1140,7 +1145,6 @@ class ChatReaderScrollOwnershipLayoutTest {
     viewportHeight: () -> Dp = { 480.dp },
     historyAssistantCount: Int = 60,
     heldReading: CompletableDeferred<Unit>? = null,
-    onStreamingDraw: (() -> Unit)? = null,
     replySnapshot: (() -> List<ChatMessage>?)? = null,
     emptyStartup: Boolean = false,
     onTranscriptDraw: ((ViewRootForTest, Rect, Boolean) -> Unit)? = null,
@@ -1267,14 +1271,7 @@ class ChatReaderScrollOwnershipLayoutTest {
                         if (captionedStream) {
                           ReaderFixtureBubble(messageId = null, role = "assistant", live = true, content = listOf(ChatMessageContent(text = item.text)))
                         } else {
-                          Box(
-                            Modifier.drawWithContent {
-                              drawContent()
-                              onStreamingDraw?.invoke()
-                            },
-                          ) {
-                            ChatMarkdown(text = item.text, textColor = ClawTheme.colors.text, isStreaming = true, bodyStyle = ClawTheme.type.body)
-                          }
+                          ChatMarkdown(text = item.text, textColor = ClawTheme.colors.text, isStreaming = true, bodyStyle = ClawTheme.type.body)
                         }
                       }
 

@@ -431,8 +431,7 @@ internal class ChatReaderLayout(
 
   fun index(logicalIndex: Int): Int = timeline.items.size - logicalIndex
 
-  fun restoredIndex(reverseIndex: Int): Int =
-    if (hasNewer && reverseIndex == 0) tailIndex + 1 else (timeline.items.size + (if (hasNewer) 1 else 0) - reverseIndex).coerceAtLeast(0)
+  fun restoredIndex(reverseIndex: Int): Int = if (hasNewer && reverseIndex == 0) tailIndex + 1 else (timeline.items.size + (if (hasNewer) 1 else 0) - reverseIndex).coerceAtLeast(0)
 
   fun item(index: Int): ChatTimelineItem? = timeline.items.getOrNull(timeline.items.size - index)
 }

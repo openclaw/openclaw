@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatHistoryPaging
+import android.view.ViewTreeObserver
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,6 +32,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
@@ -62,43 +64,42 @@ internal data class ChatReaderState(
 internal fun createChatReaderStateSaver(
   expectedSessionKey: String? = null,
   readingPosition: () -> Pair<String, Int>? = { null },
-) =
-  listSaver<ChatReaderState, Any>(
-    save = { state ->
-      val reading = if (state.followTarget == null) readingPosition() else null
-      listOf(
-        state.ownerSessionKey != null,
-        state.ownerSessionKey.orEmpty(),
-        state.initialized,
-        state.followTarget?.name.orEmpty(),
-        state.hasNewerContent,
-        state.latestUserMessageId != null,
-        state.latestUserMessageId.orEmpty(),
-        state.latestUserMessageVersion != null,
-        state.latestUserMessageVersion.orEmpty(),
-        state.latestContentVersion != null,
-        state.latestContentVersion.orEmpty(),
-        reading?.first ?: state.readingItemKey.orEmpty(),
-        reading?.second ?: state.readingOffset,
+) = listSaver<ChatReaderState, Any>(
+  save = { state ->
+    val reading = if (state.followTarget == null) readingPosition() else null
+    listOf(
+      state.ownerSessionKey != null,
+      state.ownerSessionKey.orEmpty(),
+      state.initialized,
+      state.followTarget?.name.orEmpty(),
+      state.hasNewerContent,
+      state.latestUserMessageId != null,
+      state.latestUserMessageId.orEmpty(),
+      state.latestUserMessageVersion != null,
+      state.latestUserMessageVersion.orEmpty(),
+      state.latestContentVersion != null,
+      state.latestContentVersion.orEmpty(),
+      reading?.first ?: state.readingItemKey.orEmpty(),
+      reading?.second ?: state.readingOffset,
+    )
+  },
+  restore = { saved ->
+    val restored =
+      ChatReaderState(
+        ownerSessionKey = (saved[1] as String).takeIf { saved[0] as Boolean },
+        initialized = saved[2] as Boolean,
+        followTarget =
+          (saved[3] as String).takeIf(String::isNotEmpty)?.let(ChatScrollFollowTarget::valueOf),
+        hasNewerContent = saved[4] as Boolean,
+        latestUserMessageId = (saved[6] as String).takeIf { saved[5] as Boolean },
+        latestUserMessageVersion = (saved[8] as String).takeIf { saved[7] as Boolean },
+        latestContentVersion = (saved[10] as String).takeIf { saved[9] as Boolean },
+        readingItemKey = (saved.getOrNull(11) as? String)?.takeIf(String::isNotEmpty),
+        readingOffset = saved.getOrNull(12) as? Int ?: 0,
       )
-    },
-    restore = { saved ->
-      val restored =
-        ChatReaderState(
-          ownerSessionKey = (saved[1] as String).takeIf { saved[0] as Boolean },
-          initialized = saved[2] as Boolean,
-          followTarget =
-            (saved[3] as String).takeIf(String::isNotEmpty)?.let(ChatScrollFollowTarget::valueOf),
-          hasNewerContent = saved[4] as Boolean,
-          latestUserMessageId = (saved[6] as String).takeIf { saved[5] as Boolean },
-          latestUserMessageVersion = (saved[8] as String).takeIf { saved[7] as Boolean },
-          latestContentVersion = (saved[10] as String).takeIf { saved[9] as Boolean },
-          readingItemKey = (saved.getOrNull(11) as? String)?.takeIf(String::isNotEmpty),
-          readingOffset = saved.getOrNull(12) as? Int ?: 0,
-        )
-      restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
-    },
-  )
+    restored.takeIf { expectedSessionKey == null || it.ownerSessionKey == expectedSessionKey }
+  },
+)
 
 internal data class ChatReaderTransition(
   val state: ChatReaderState,
@@ -233,10 +234,12 @@ private val ChatReaderAnchorsSaver =
 
 private val LazyListLayoutInfo.contentHeight: Int get() = viewportEndOffset - afterContentPadding
 
-private fun LazyListLayoutInfo.readingItem() =
-  visibleItemsInfo.lastOrNull { it.key != "reader-tail" && it.offset < contentHeight } ?: visibleItemsInfo.lastOrNull { it.key != "reader-tail" }
+private fun LazyListLayoutInfo.readingItem() = visibleItemsInfo.lastOrNull { it.key != "reader-tail" && it.offset < contentHeight } ?: visibleItemsInfo.lastOrNull { it.key != "reader-tail" }
 
-private suspend fun LazyListState.restoreReadingPosition(index: Int, offset: Int) {
+private suspend fun LazyListState.restoreReadingPosition(
+  index: Int,
+  offset: Int,
+) {
   scrollToItem(index)
   val info = layoutInfo
   val item = info.visibleItemsInfo.firstOrNull { it.index == index } ?: return
@@ -244,8 +247,7 @@ private suspend fun LazyListState.restoreReadingPosition(index: Int, offset: Int
 }
 
 @Composable
-internal fun rememberChatReaderAnchors(sessionKey: String): ChatReaderAnchors =
-  key(sessionKey) { rememberSaveable(saver = ChatReaderAnchorsSaver) { ChatReaderAnchors(LazyListState()) } }
+internal fun rememberChatReaderAnchors(sessionKey: String): ChatReaderAnchors = key(sessionKey) { rememberSaveable(saver = ChatReaderAnchorsSaver) { ChatReaderAnchors(LazyListState()) } }
 
 @Composable
 internal fun rememberChatReaderScrollController(
@@ -417,6 +419,46 @@ internal fun rememberChatReaderScrollController(
     }
   }
 
+  val view = LocalView.current
+  val observer = view.viewTreeObserver
+  val replyDrawListener =
+    remember(navigation, view, observer) {
+      object : ViewTreeObserver.OnPreDrawListener {
+        override fun onPreDraw(): Boolean {
+          if (anchors.hasPendingReply &&
+            (!readerState.initialized || readerState.followTarget != null || restoring || (listState.isScrollInProgress && !navigation.isNavigating))
+          ) {
+            anchors.clearReading()
+          }
+          if (!anchors.hasPendingReply) {
+            if (observer.isAlive) observer.removeOnPreDrawListener(this)
+            return true
+          }
+          if (!navigation.isNavigating) {
+            navigation.launch(scope, automatic = true) {
+              try {
+                anchors.settleReply { currentLayout }
+              } finally {
+                if (!anchors.hasPendingReply && observer.isAlive) observer.removeOnPreDrawListener(this)
+                view.invalidate()
+              }
+            }
+          }
+          if (anchors.hasPendingReply) view.requestLayout()
+          return !anchors.hasPendingReply
+        }
+      }
+    }
+  DisposableEffect(replyDrawListener, observer) {
+    onDispose { if (observer.isAlive) observer.removeOnPreDrawListener(replyDrawListener) }
+  }
+  SideEffect {
+    if (anchors.hasPendingReply && observer.isAlive) {
+      observer.removeOnPreDrawListener(replyDrawListener)
+      observer.addOnPreDrawListener(replyDrawListener)
+    }
+  }
+
   LaunchedEffect(sessionKey) {
     var previousViewport: ChatReaderViewport? = null
     snapshotFlow {
@@ -460,12 +502,13 @@ internal fun rememberChatReaderScrollController(
       }
       if (readerState.followTarget != null) {
         navigation.anchors.clearReading()
+        if (readerState.followTarget == ChatScrollFollowTarget.LatestContent && !latestTailVisible(listState, currentLayout)) {
+          listState.requestScrollToItem(currentLayout.tailIndex, -viewport.layout.contentHeight.coerceAtLeast(0))
+        }
       } else {
-        val replyIndex = navigation.anchors.offscreenReplyIndex(currentTimeline)
-        if (replyIndex == null && !navigation.anchors.needsCorrection()) return@collect
+        if (navigation.anchors.hasPendingReply || !navigation.anchors.needsCorrection()) return@collect
         navigation
           .launch(this, automatic = true) {
-            if (replyIndex != null) listState.restoreReadingPosition(currentLayout.index(replyIndex), 0)
             listState.scroll {
               if (readerState.followTarget == null) navigation.anchors.correct(::scrollBy)
             }

@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -30,6 +31,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 private const val REPLY_HANDOFF_TIMEOUT_MS = 2_000L
@@ -70,7 +74,8 @@ internal class ChatReaderAnchors(
     val truncated: Boolean,
   )
 
-  private var pendingReply: ReplyPosition? = null
+  private var pendingReply by mutableStateOf<ReplyPosition?>(null)
+  val hasPendingReply: Boolean get() = pendingReply != null
   private val rows = mutableMapOf<Any, Row>()
   private var viewport: LayoutCoordinates? = null
   private var reading by mutableStateOf<Reading?>(null)
@@ -161,10 +166,55 @@ internal class ChatReaderAnchors(
     return Reading(point, coordinates, glyph.topLeft, layout.layoutInput.text.text, character, targetY, view.size, glyph.height)
   }
 
-  fun offscreenReplyIndex(timeline: ChatTimeline): Int? {
-    val key = pendingReply?.rowKey ?: return null
-    if (layoutInfo?.visibleItemsInfo?.any { it.key == key } == true) return null
-    return timeline.items.indexOfFirst { chatTimelineItemKey(it) == key }.takeIf { it >= 0 }
+  suspend fun settleReply(layout: () -> ChatReaderLayout) {
+    val reply = pendingReply ?: return
+    val state = checkNotNull(listState)
+    try {
+      withTimeoutOrNull(REPLY_HANDOFF_TIMEOUT_MS) {
+        val targetLayout = layout()
+        val index = targetLayout.timeline.items.indexOfFirst { chatTimelineItemKey(it) == reply.rowKey }
+        if (index < 0) return@withTimeoutOrNull
+        if (layoutInfo?.visibleItemsInfo?.none { it.key == reply.rowKey } != false) {
+          state.scrollToItem(targetLayout.index(index))
+        }
+        val positions =
+          snapshotFlow { Triple(revision, layoutInfo, pendingReply to layout()) }.map { (_, info, target) ->
+            if (target.first !== reply) return@map null
+            if (target.second.timeline.items.none { chatTimelineItemKey(it) == reply.rowKey } ||
+              viewport?.let { it.isAttached && it.size.width > 0 && it.size.height > 0 } != true
+            ) {
+              clearReading()
+              return@map null
+            }
+            if (info?.visibleItemsInfo?.none { it.key == reply.rowKey } != false) return@map null
+            val row = rows[reply.rowKey] ?: return@map null
+            if (reply.findPoint(row) == null && row.points.all { it.measurement === info }) {
+              clearReading()
+              return@map null
+            }
+            current()?.takeIf { it.first.point.row === row }
+          }
+        val (point, y) = positions.first { pendingReply !== reply || it != null } ?: return@withTimeoutOrNull
+        val row = layoutInfo?.visibleItemsInfo?.firstOrNull { it.key == reply.rowKey } ?: return@withTimeoutOrNull
+        val delta = (y - point.targetY).roundToInt()
+        if (delta != 0) {
+          point.awaitingPlacement = point.point.placement
+          state.scrollToItem(row.index, -row.offset + delta)
+          val (settled, actualY) =
+            positions.first { position ->
+              if (pendingReply !== reply) return@first true
+              val (candidate, currentY) = position ?: return@first false
+              val remaining = (currentY - candidate.targetY).roundToInt()
+              remaining == 0 || (remaining > 0 && !state.canScrollForward) || (remaining < 0 && !state.canScrollBackward)
+            } ?: return@withTimeoutOrNull
+          if (pendingReply !== reply) return@withTimeoutOrNull
+          if ((actualY - settled.targetY).roundToInt() != 0) settled.targetY = actualY
+        }
+        if (pendingReply === reply) pendingReply = null
+      }
+    } finally {
+      if (pendingReply === reply) clearReading()
+    }
   }
 
   fun invalidate() {
@@ -176,6 +226,10 @@ internal class ChatReaderAnchors(
 
   fun clearReading() {
     pendingReply = null
+    releaseReading()
+  }
+
+  private fun releaseReading() {
     val previous = reading
     reading = null
     previous?.pins?.forEach { it.release() }
@@ -274,13 +328,13 @@ internal class ChatReaderAnchors(
       }.minByOrNull { it.targetY }
 
   private fun acquire(view: LayoutCoordinates) {
-    if (reading != null) clearReading()
+    if (reading != null) releaseReading()
     val visible = layoutInfo?.visibleItemsInfo.orEmpty().sortedBy { it.index }
     val restored =
       pendingReply?.let { reply ->
-        if (visible.none { it.key == reply.rowKey }) return@let null
+        if (visible.none { it.key == reply.rowKey }) return
         val row = rows[reply.rowKey] ?: return
-        val point = reply.findPoint(row) ?: return@let null
+        val point = reply.findPoint(row) ?: return
         reply.restore(point, view) ?: return
       }
     val indices = if (layoutInfo?.reverseLayout == true) visible.indices else visible.indices.reversed()
@@ -288,7 +342,6 @@ internal class ChatReaderAnchors(
       val row = rows[visible[index].key] ?: continue
       if (restored != null && restored.point.row !== row) continue
       val selected = restored ?: select(row, view) ?: continue
-      pendingReply = null
       // LazyList positions pinned extras consecutively. Keep the intervening rows
       // measured too, so a caption/Thinking gap cannot shorten the reading distance.
       selected.pins = visible.take(index + 1).mapNotNull { rows[it.key]?.container?.pin() }
