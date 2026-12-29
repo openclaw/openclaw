@@ -34,6 +34,7 @@ import {
 import {
   assertSqliteIntegrity,
   classifySqliteFtsIntegrityFindings,
+  isTerminalSqliteIntegrityError,
   SqliteIntegrityError,
 } from "../infra/sqlite-integrity.js";
 import {
@@ -344,18 +345,12 @@ async function recoverCorruptSqliteTargets(
     if (inspection.ok) {
       continue;
     }
-    if (
-      hasDatabase &&
-      !isSqliteCorruptionError(inspection.error) &&
-      !["SqliteIntegrityError", "SqliteRepairableForeignKeyError"].includes(
-        readErrorName(inspection.error),
-      )
-    ) {
+    if (hasDatabase && !isConfirmedSqliteDamage(inspection.error)) {
       reports.push(
         createRecoverInspectionFailureTargetReport(
           target,
           sqlitePath,
-          describeUnrepairedStorageFailure(inspection.error),
+          describeUnfinishedCheck(inspection.error),
         ),
       );
       continue;
@@ -422,14 +417,16 @@ async function repairCanonicalIndexesForRecovery(
     const sourcePaths = inspectSqliteRecoveryFiles(sqlitePath).existing;
     const inspection = inspectSqliteForRecovery(sqlitePath, sourcePaths, false);
     if (!inspection.ok) {
-      return {
-        ok: false,
-        error: describeStorageFailure(
-          inspection.error,
-          "Maintenance of the original database finished and its full integrity check passed, but recovery could not run its final check",
-          'run doctor again with "--session-sqlite compact" and the same store selection to release any quarantine',
-        ),
-      };
+      return isConfirmedSqliteDamage(inspection.error)
+        ? inspection
+        : {
+            ok: false,
+            error: describeUnfinishedCheck(
+              inspection.error,
+              "Maintenance of the original database finished and its full integrity check passed",
+              'run doctor again with "--session-sqlite compact" and the same store selection to release any quarantine',
+            ),
+          };
     }
     if (!clearOpenClawAgentDatabaseOpenFailure(sqlitePath, { env: databaseOptions.env })) {
       throw new Error(
@@ -513,9 +510,17 @@ function tryIndexRebuild(database: DatabaseSync, sqlitePath: string): IndexRebui
   }
 }
 
+function isConfirmedSqliteDamage(error: unknown): boolean {
+  return (
+    isSqliteCorruptionError(error) ||
+    (error instanceof Error && isTerminalSqliteIntegrityError(error)) ||
+    readErrorName(error) === "SqliteRepairableForeignKeyError"
+  );
+}
+
 function describeRefusedRepair(error: unknown): unknown {
-  if (classifyGatewayStorageFailure(error) !== undefined) {
-    return describeUnrepairedStorageFailure(error);
+  if (!isConfirmedSqliteDamage(error)) {
+    return describeUnfinishedCheck(error);
   }
   const damage = error instanceof SqliteIntegrityError ? error.summary : String(error);
   const reported = truncateUtf16Safe(damage, MAX_REPORTED_DAMAGE_LENGTH);
@@ -525,20 +530,17 @@ function describeRefusedRepair(error: unknown): unknown {
   );
 }
 
-function describeUnrepairedStorageFailure(error: unknown): unknown {
-  return describeStorageFailure(
-    error,
-    "The original database stayed in place and was not repaired",
-    "run the same command again",
-  );
-}
-
-function describeStorageFailure(error: unknown, state: string, nextStep: string): unknown {
-  if (classifyGatewayStorageFailure(error) === undefined) {
-    return error;
-  }
+function describeUnfinishedCheck(
+  error: unknown,
+  state = "The original database stayed in place and was not repaired",
+  nextStep = "run the same command again. If the error repeats, keep the database with any -wal file and resolve the reported error first",
+): Error {
+  const storageAdvice =
+    classifyGatewayStorageFailure(error) === undefined
+      ? "To continue"
+      : `Make sure the temporary folder ${os.tmpdir()} is writable and has free space, or check the disk that holds the database. Then`;
   return new Error(
-    `${state}: recovery hit a storage error while using the temporary folder ${os.tmpdir()}. Make sure that folder is writable and has free space, or check the disk that holds the database, then ${nextStep}. ${String(error)}`,
+    `${state}, but recovery could not finish processing a temporary copy. ${storageAdvice}, ${nextStep}. ${String(error)}`,
     { cause: error },
   );
 }

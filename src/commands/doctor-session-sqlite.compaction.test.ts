@@ -421,18 +421,46 @@ it("keeps the backup advice for a damaged table page that also leaves an index s
   expect(copies.steps.slice(0, 2)).toEqual(["scan", "rebuild"]);
 });
 
-it.each(["REINDEX", "PRAGMA integrity_check"])(
-  "skips live repair when %s on the trial copy hits a full disk",
-  async (failing) => {
+it.each([
+  ["PRAGMA integrity_check", "disk I/O error", 266],
+  ["PRAGMA foreign_key_check", "disk I/O error", 266],
+  ["PRAGMA integrity_check", "out of memory", 7],
+])("leaves a healthy database in place when %s fails with %s", async (check, reason, errcode) => {
+  const { sqlitePath, store } = await createImportedStoreForCompaction();
+  using copies = traceRecoveryCopies((sql) => {
+    if (sql.startsWith(check)) {
+      throw Object.assign(new Error(reason), { code: "ERR_SQLITE_ERROR", errcode });
+    }
+  });
+  const message = await expectRecoveryRefusedInPlace(sqlitePath, store, new RegExp(reason, "u"));
+  expect(message).toContain("could not finish processing a temporary copy");
+  expect(message?.includes(`temporary folder ${os.tmpdir()}`)).toBe(errcode === 266);
+  expect(copies.steps).toEqual(["scan"]);
+});
+
+it("leaves a readable database in place when its search table cannot be opened", async () => {
+  const { sqlitePath, store } = await createImportedStoreForCompaction();
+  {
+    using database = openSqlite(sqlitePath);
+    database.enableDefensive?.(false);
+    database.exec("UPDATE session_transcript_fts_config SET v = 99 WHERE k = 'version'");
+  }
+  await expectRecoveryRefusedInPlace(sqlitePath, store, /invalid fts5 file format/u);
+});
+
+it.each([
+  ["REINDEX", "database or disk is full", 13],
+  ["PRAGMA integrity_check", "database or disk is full", 13],
+  ["REINDEX", "out of memory", 7],
+])(
+  "skips live repair when %s on the trial copy fails with %s",
+  async (failing, reason, errcode) => {
     const { sqlitePath, store } = await createImportedStoreForCompaction();
     seedCacheEntries(sqlitePath);
     damagePage(sqlitePath, "idx_agent_cache_updated", loseLastCell);
     using copies = traceRecoveryCopies((sql, steps) => {
       if (steps.includes("rebuild") && sql.startsWith(failing)) {
-        throw Object.assign(new Error("database or disk is full"), {
-          code: "ERR_SQLITE_ERROR",
-          errcode: 13,
-        });
+        throw Object.assign(new Error(reason), { code: "ERR_SQLITE_ERROR", errcode });
       }
     });
     const agentMaintenance = await import("../state/openclaw-agent-db-maintenance.js");
@@ -440,10 +468,11 @@ it.each(["REINDEX", "PRAGMA integrity_check"])(
     const message = await expectRecoveryRefusedInPlace(
       sqlitePath,
       store,
-      /original database stayed in place and was not repaired:.*database or disk is full/u,
+      new RegExp(`original database stayed in place and was not repaired, but.*${reason}`, "u"),
     );
-    expect(message).toContain(`temporary folder ${os.tmpdir()}`);
-    expect(message).toContain("then run the same command again");
+    expect(message?.includes(`temporary folder ${os.tmpdir()}`)).toBe(errcode === 13);
+    expect(message).toContain("run the same command again");
+    expect(message).not.toContain("backup");
     expect(copies.steps).toContain("rebuild");
     expect(repair).not.toHaveBeenCalled();
   },
@@ -459,7 +488,7 @@ it("explains a temporary folder too full for the first copy", async () => {
   const message = await expectRecoveryRefusedInPlace(
     sqlitePath,
     store,
-    /original database stayed in place and was not repaired:.*run the same command again.*ENOSPC/u,
+    /original database stayed in place and was not repaired, but.*run the same command again.*ENOSPC/u,
   );
   expect(message).toContain(`temporary folder ${os.tmpdir()}`);
 });
