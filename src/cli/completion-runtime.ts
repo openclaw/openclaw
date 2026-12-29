@@ -454,8 +454,9 @@ export async function removeCompletionRegistrations(
         .map((line) => escapeRegExp(utf16 ? line : Buffer.from(line).toString("latin1")))
         .join("|");
       const start = utf16 ? "^" : "(?:^|(?<=^\\xEF\\xBB\\xBF))";
+      const sourceIndent = shell === "bash" ? "" : "[\\t ]*";
       const registration = new RegExp(
-        `${start}(?:[\\t ]*# OpenClaw Completion[\\t ]*\\r?\\n)?[\\t ]*(?:${pattern})[\\t ]*(?:\\r?\\n|$)`,
+        `${start}(?:[\\t ]*# OpenClaw Completion[\\t ]*\\r?\\n)?${sourceIndent}(?:${pattern})[\\t ]*(?:\\r?\\n|$)`,
         "gm",
       );
       const next = content.replace(registration, "");
@@ -655,7 +656,7 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
     const lines = content.split("\n");
     const filtered: string[] = [];
     let hadExisting = false;
-    let portableCoversCurrent = false;
+    let existingCoversCurrent = false;
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i] ?? "";
@@ -676,17 +677,22 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
       }
       if (isCompletionProfileLine(line, binName, cachePath)) {
         hadExisting = true;
+        const nestedIndent = shell === "bash" ? /^[\t ]+/u.exec(line)?.[0] : undefined;
+        if (nestedIndent) {
+          filtered.push(`${nestedIndent}${formatCompletionSourceLine(shell, cachePath)}`);
+          existingCoversCurrent = true;
+        }
         continue;
       }
       if (isPortableCompletionSourceLine(line, shell, cachePath, homeDir)) {
         hadExisting = true;
-        portableCoversCurrent = true;
+        existingCoversCurrent = true;
       }
       filtered.push(line);
     }
 
     let next: string;
-    if (portableCoversCurrent) {
+    if (existingCoversCurrent) {
       next = filtered.join("\n");
     } else {
       const trimmed = filtered.join("\n").replace(/(?<!\n)\n+$/u, "");

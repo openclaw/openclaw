@@ -528,3 +528,40 @@ portableIt.skipIf(process.platform === "win32").for([
     );
   },
 );
+
+it.skipIf(process.platform === "win32")(
+  "upgrades guarded Bash completion inside its block and keeps later settings",
+  async ({ homeDir, stateDir }) => {
+    const profilePath = path.join(homeDir, ".bashrc");
+    const cachePath = await writeCompletionCache("bash", "complete -W 'doctor' openclaw\n");
+    const guard = "if command -v openclaw >/dev/null 2>&1; then";
+    await writeText(
+      profilePath,
+      `${guard}\n  source <(openclaw completion --shell bash)\nfi\nexport AFTER_GUARD=kept\n`,
+    );
+    const loadProfile = () =>
+      spawnSync(
+        "bash",
+        [
+          "-c",
+          `openclaw() { :; }; source "${profilePath}" && echo "$AFTER_GUARD"; complete -p openclaw 2>/dev/null`,
+        ],
+        { encoding: "utf8" },
+      );
+
+    await installCompletion("bash", true, "openclaw");
+
+    const upgraded = `${guard}\n  [ -f '${cachePath}' ] && source '${cachePath}'\nfi\nexport AFTER_GUARD=kept\n`;
+    await expect(readProfile(profilePath)).resolves.toBe(upgraded);
+    await expect(usesSlowDynamicCompletion("bash", "openclaw")).resolves.toBe(false);
+    expect(loadProfile()).toMatchObject({
+      stderr: "",
+      stdout: "kept\ncomplete -W 'doctor' openclaw\n",
+    });
+    await installCompletion("bash", true, "openclaw");
+    await expect(readProfile(profilePath)).resolves.toBe(upgraded);
+    await expect(removeSelectedCompletion(stateDir)).resolves.toEqual([]);
+    await fs.rm(cachePath);
+    expect(loadProfile()).toMatchObject({ stderr: "", stdout: "kept\n" });
+  },
+);
