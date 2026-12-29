@@ -641,7 +641,11 @@ function alignTextSnapshots(
     ordered.push(part);
   }
   let terminal: ReturnType<typeof alignTextParts> | undefined;
-  const singleFrame = parts.length === 1 && entries.every((entry) => entry.compactable);
+  const compacted = parts.length === 1 ? parts[0] : undefined;
+  const exact = compacted?.text
+    ? ordered.filter((part) => part.refusal === compacted.refusal && part.text === compacted.text)
+    : [];
+  const owner = exact.length === 1 ? exact[0] : undefined;
   const unclaimedParts = new Set<number>();
   return (seed: SnapshotPart, fragment: string, inside: number) => {
     let source = seed.revision ? seed : original.get(seed.index);
@@ -673,18 +677,13 @@ function alignTextSnapshots(
       source = revision.next;
       at = next;
     }
+    if (owner) {
+      return source === owner && owner.text.startsWith(fragment, at) ? at : undefined;
+    }
     const indexed = parts[seed.index];
     const retained = indexed?.refusal === seed.refusal && indexed.text.includes(fragment);
     terminal ??= alignTextParts(ordered, parts, unclaimedParts);
     const match = terminal(slot, fragment, at);
-    if (
-      match === undefined &&
-      singleFrame &&
-      parts[0]?.refusal === seed.refusal &&
-      parts[0].text === fragment
-    ) {
-      return 0;
-    }
     if (
       match === undefined &&
       retained &&

@@ -1161,6 +1161,10 @@ it.each(
             histories.push(
               "interleaved",
               "populated",
+              "populated echo",
+              "populated echo projected",
+              "populated changed",
+              "populated changed projected",
               "readded",
               "readded cleared",
               "readded cleared projected",
@@ -1191,7 +1195,7 @@ it.each(
     const interleaved = history === "interleaved";
     const liveText = "A answer, B answer";
     const repeated = history.startsWith("repeated");
-    const populated = history === "populated";
+    const populated = history.startsWith("populated");
     const readded = history.startsWith("readded");
     const item = {
       id: "text",
@@ -1229,6 +1233,18 @@ it.each(
                         : [],
               },
       };
+      if (populated && history !== "populated") {
+        clock.mockReturnValue(start + 40);
+        const sibling = history.startsWith("populated echo") ? "end" : "revised";
+        yield {
+          output_index: 0,
+          item_id: "text",
+          content_index: 2,
+          ...(projected
+            ? { type: "response.output_text.done", text: sibling }
+            : { type: "response.content_part.done", part: block(sibling) }),
+        };
+      }
       if (cleared) {
         clock.mockReturnValue(start + 30);
         yield {
