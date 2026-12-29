@@ -143,7 +143,7 @@ You can also use cron, launchd, or a systemd timer:
 
 - `openclaw status` shows the newest backup attempt and offsite result.
 - **Settings → Agent Defaults → Session → Backups** in the Control UI shows each target's last success, latest failure, and next run.
-- `openclaw doctor` warns when no backup succeeded in 14 days, when you have Git backups or SQLite snapshots but no full archive or recorded external backup, or when an offsite schedule failed or is more than three intervals late. Test the destination with `openclaw storage test <name>`.
+- `openclaw doctor` warns when no backup succeeded in 14 days, or when an offsite schedule failed or is more than three intervals late. Test the destination with `openclaw storage test <name>`.
 
 To show jobs that run outside OpenClaw here, use
 [`openclaw backup record`](/cli/backup#record-external-backup-jobs).
@@ -328,8 +328,13 @@ never combine them with other `-wal`, `-shm`, or `-journal` files.
 
 ### Restore a database
 
-On another machine, [restore a full archive](#restore-a-full-archive) from the same
-installation before you restore the shared SQLite database.
+On another machine, a shared SQLite database also needs a full archive from the same
+installation. Keep the Gateway stopped until both are in place, so that it does not run
+automations from the older archive:
+
+- Follow steps 1 to 5 of [Restore a full archive](#restore-a-full-archive).
+- Put the newer databases in place with steps 1 to 4 below.
+- Finish with steps 6 to 8 of the full archive procedure.
 
 1. Restore to a new path from a snapshot or from Git:
 

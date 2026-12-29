@@ -240,7 +240,7 @@ export async function backupGitVerifyCommand(
       );
     }
     runtime.log(terminalText`Git backup verified: ${result.commit}`);
-    if (options.global === true) {
+    if (options.global === true && result.manifest.schemaVersion === 1) {
       runtime.log(formatFullArchiveNote("This check covers only the database."));
     }
   }

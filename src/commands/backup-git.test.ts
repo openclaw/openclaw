@@ -111,6 +111,7 @@ describe("Git backup command agent selection", () => {
     mocks.verifyGitBackupRef.mockReset().mockResolvedValue({
       commit: "backup-commit",
       tables: [],
+      manifest: { schemaVersion: 1 },
     });
     vi.spyOn(fs, "realpath").mockImplementation(async (value) => path.resolve(String(value)));
   });
@@ -184,22 +185,30 @@ describe("Git backup command agent selection", () => {
   });
 
   it.each([
-    { scope: { global: true }, noted: true },
-    { scope: { agent: "main" }, noted: false },
-  ])("says when a verified backup needs a full archive: $scope", async ({ scope, noted }) => {
-    const result = { commit: "backup-commit", tables: [] };
-    mocks.verifyGitBackupRef.mockResolvedValue(result);
-    const runtime = createRuntimeEnv();
-    await backupGitVerifyCommand(runtime, { repository: "/tmp/repository", ...scope });
-    expect(vi.mocked(runtime.log).mock.calls.flat()).toEqual([
-      "Git backup verified: backup-commit",
-      ...(noted ? [expect.stringContaining("you also need a full archive")] : []),
-    ]);
-    vi.mocked(runtime.log).mockClear();
-    await backupGitVerifyCommand(runtime, { repository: "/tmp/repository", ...scope, json: true });
-    expect(runtime.log).not.toHaveBeenCalled();
-    expect(runtime.writeJson).toHaveBeenCalledWith(result, 2);
-  });
+    { scope: { global: true }, manifest: { schemaVersion: 1 }, noted: true },
+    { scope: { global: true }, manifest: { schemaVersion: 2, postgresSource: {} }, noted: false },
+    { scope: { agent: "main" }, manifest: { schemaVersion: 1 }, noted: false },
+  ])(
+    "says when a verified backup needs a full archive: $scope $manifest",
+    async ({ scope, manifest, noted }) => {
+      const result = { commit: "backup-commit", tables: [], manifest };
+      mocks.verifyGitBackupRef.mockResolvedValue(result);
+      const runtime = createRuntimeEnv();
+      await backupGitVerifyCommand(runtime, { repository: "/tmp/repository", ...scope });
+      expect(vi.mocked(runtime.log).mock.calls.flat()).toEqual([
+        "Git backup verified: backup-commit",
+        ...(noted ? [expect.stringContaining("you also need a full archive")] : []),
+      ]);
+      vi.mocked(runtime.log).mockClear();
+      await backupGitVerifyCommand(runtime, {
+        repository: "/tmp/repository",
+        ...scope,
+        json: true,
+      });
+      expect(runtime.log).not.toHaveBeenCalled();
+      expect(runtime.writeJson).toHaveBeenCalledWith(result, 2);
+    },
+  );
 
   it.each(["workboard", "logbook", "team-reports", "matrix__account_state"])(
     "selects the recorded plugin store %s for Git verification and restore",
