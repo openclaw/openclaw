@@ -154,25 +154,27 @@ function setupRecovery(clientName?: "openclaw-control-ui") {
     notify();
   });
   snapshot.client.start();
-  const dispose = startGatewayPageActivation(
-    {
-      snapshot,
-      connect,
-      subscribe: (listener) => {
-        listeners.add(listener);
-        return () => {
-          listeners.delete(listener);
-        };
+  const activate = () =>
+    startGatewayPageActivation(
+      {
+        snapshot,
+        connect,
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
       },
-    },
-    document,
-    window,
-  );
+      document,
+      window,
+    );
+  const dispose = activate();
   onTestFinished(() => {
     dispose();
     snapshot.client.stop();
   });
-  return { snapshot, connect, fetchProbe, visibility, notify, dispose };
+  return { snapshot, connect, fetchProbe, visibility, notify, dispose, activate };
 }
 
 async function connectRecovery() {
@@ -592,32 +594,36 @@ it("keeps the socket deadline for a stalled retry after a live upgrade diagnosti
 it.each(["restored tab", "restored link", "adopted client"])(
   "leaves the access retry to the protocol after a %s",
   async (trigger) => {
-    const { snapshot, socket, connect, fetchProbe, notify } = await connectRecovery();
+    const { snapshot, socket, connect, fetchProbe, dispose, activate } = await connectRecovery();
+    if (trigger === "adopted client") {
+      dispose();
+    }
     snapshot.phase = "reconnecting";
     socket.emitClose(
       4001,
       "Gateway access stopped [access-cause=plugin-lifetime-retired]; retry after policy refresh.",
     );
     expect(snapshot.lastErrorCode).toBe("OPERATOR_ACCESS_DENIED");
-    expect(snapshot.client.needsWakeReconnect).toBe(false);
-    expect(snapshot.client.needsReachabilityReconnect).toBe(false);
     expect(snapshot.reconnectAt).toBe(Date.now() + 33_000);
-    if (trigger === "restored tab") {
-      pageshow(true);
-    } else if (trigger === "restored link") {
-      fetchProbe.mockRejectedValueOnce(new TypeError("offline"));
-    } else {
+    if (trigger === "adopted client") {
       // Early boot can replay the close after the scheduling callback has fired.
       snapshot.phase = "connecting";
       snapshot.reconnectAt = undefined;
-      notify();
+      onTestFinished(activate());
+    }
+    if (trigger === "restored link") {
+      fetchProbe.mockRejectedValueOnce(new TypeError("offline"));
       online();
+    } else {
+      pageshow(true);
     }
 
     await vi.advanceTimersByTimeAsync(32_999);
     expect(connect).not.toHaveBeenCalled();
     expect(fetchProbe).not.toHaveBeenCalled();
     expect(wsInstances).toHaveLength(1);
+    expect(snapshot.client.needsWakeReconnect).toBe(false);
+    expect(snapshot.client.needsReachabilityReconnect).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(wsInstances).toHaveLength(2);
     // A restored tab can replace a stalled socket as soon as the delay expires.
