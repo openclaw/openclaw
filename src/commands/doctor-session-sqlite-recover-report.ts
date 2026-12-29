@@ -2,7 +2,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { formatCliCommand } from "../cli/command-format.js";
 import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import { hasDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { readErrorName } from "../infra/errors.js";
@@ -347,7 +346,11 @@ async function recoverCorruptSqliteTargets(
       )
     ) {
       reports.push(
-        createRecoverInspectionFailureTargetReport(target, sqlitePath, inspection.error),
+        createRecoverInspectionFailureTargetReport(
+          target,
+          sqlitePath,
+          describeUnrepairedStorageFailure(inspection.error),
+        ),
       );
       continue;
     }
@@ -356,11 +359,7 @@ async function recoverCorruptSqliteTargets(
         createRecoverInspectionFailureTargetReport(
           target,
           sqlitePath,
-          describeTemporaryStorageFailure(
-            inspection.trial.error,
-            "The original database was left in place and live repair did not start",
-            "retry recovery",
-          ),
+          describeRefusedRepair(inspection.trial.error),
         ),
       );
       continue;
@@ -381,6 +380,7 @@ async function recoverCorruptSqliteTargets(
       sqlitePath,
       maintenance,
       inspection.trial?.ok === true,
+      inspection.error,
     );
     reports.push(
       repair.ok
@@ -396,10 +396,11 @@ async function repairCanonicalIndexesForRecovery(
   sqlitePath: string,
   maintenance: OpenClawStateLeaseContext,
   rebuildAllIndexes: boolean,
+  damage: unknown,
 ): Promise<{ ok: true } | { error: unknown; ok: false }> {
   try {
     // Index drift (rows missing from an index) is only found and repaired by a full integrity check.
-    await migrateOpenClawAgentDatabaseForMaintenance(
+    const maintained = await migrateOpenClawAgentDatabaseForMaintenance(
       {
         agentId: databaseOptions.agentId,
         pathname: sqlitePath,
@@ -409,15 +410,18 @@ async function repairCanonicalIndexesForRecovery(
       maintenance,
     );
     maintenance.assertOwned();
+    if (!maintained) {
+      return { ok: false, error: describeRefusedRepair(damage) };
+    }
     const sourcePaths = inspectSqliteRecoveryFiles(sqlitePath).existing;
     const inspection = inspectSqliteForRecovery(sqlitePath, sourcePaths, false);
     if (!inspection.ok) {
       return {
         ok: false,
-        error: describeTemporaryStorageFailure(
+        error: describeStorageFailure(
           inspection.error,
-          "Index maintenance on the original database finished, but its final check did not",
-          `run "${formatCliCommand("openclaw doctor --fix", databaseOptions.env)}" to check the database and release any quarantine`,
+          "Maintenance of the original database finished and its full integrity check passed, but recovery could not run its final check",
+          'run doctor again with "--session-sqlite compact" and the same store selection to release any quarantine',
         ),
       };
     }
@@ -502,12 +506,31 @@ function tryIndexRebuild(database: DatabaseSync, sqlitePath: string): IndexRebui
   }
 }
 
-function describeTemporaryStorageFailure(error: unknown, state: string, nextStep: string): unknown {
+function describeRefusedRepair(error: unknown): unknown {
+  if (classifyGatewayStorageFailure(error) !== undefined) {
+    return describeUnrepairedStorageFailure(error);
+  }
+  const reason = error instanceof SqliteIntegrityError ? error.summary : String(error);
+  return new Error(
+    `The original database stayed in place and was not repaired. Keep it together with any -wal file and restore a verified backup. ${reason}`,
+    { cause: error },
+  );
+}
+
+function describeUnrepairedStorageFailure(error: unknown): unknown {
+  return describeStorageFailure(
+    error,
+    "The original database stayed in place and was not repaired",
+    "run the same command again",
+  );
+}
+
+function describeStorageFailure(error: unknown, state: string, nextStep: string): unknown {
   if (classifyGatewayStorageFailure(error) === undefined) {
     return error;
   }
   return new Error(
-    `${state}, because recovery ran into a storage error while using the temporary folder ${os.tmpdir()}: ${String(error)}. Make sure that folder is writable and has free space, then ${nextStep}.`,
+    `${state}: recovery hit a storage error while using the temporary folder ${os.tmpdir()}. Make sure that folder is writable and has free space, or check the disk that holds the database, then ${nextStep}. ${String(error)}`,
     { cause: error },
   );
 }

@@ -90,7 +90,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
     rebuildAllIndexes?: boolean;
   },
   maintenance: OpenClawStateLeaseContext,
-): Promise<void> {
+): Promise<boolean> {
   const agentId = normalizeAgentId(options.agentId);
   const pathname = options.pathname;
   const env = { ...(options.env ?? process.env) };
@@ -113,7 +113,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
       if (options.register) {
         assertOpenClawAgentDatabaseForMaintenance(database, { agentId, pathname });
       }
-      return;
+      return false;
     }
     assertExistingAgentSchemaOwner(metadata, agentId, pathname);
     const userVersion = assertSupportedAgentSchemaVersion(database, pathname);
@@ -128,7 +128,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
       if (options.register) {
         assertOpenClawAgentDatabaseForMaintenance(database, { agentId, pathname });
       }
-      return;
+      return false;
     }
     const repairIndexes = async () => {
       const changes = await repairDoctorSqliteIndexCorruptionAsync(database, pathname, {
@@ -173,6 +173,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
       agentId,
       pathname,
     });
+    return true;
   } finally {
     clearNodeSqliteKyselyCacheForDatabase(database);
     database.close();

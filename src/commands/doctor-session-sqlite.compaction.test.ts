@@ -281,7 +281,7 @@ it("fences quarantine clearing and later recovery targets after an awaited repai
   const repair = vi
     .spyOn(agentMaintenance, "migrateOpenClawAgentDatabaseForMaintenance")
     .mockImplementationOnce(async (options, maintenance) => {
-      await migrate(options, maintenance);
+      const maintained = await migrate(options, maintenance);
       const removed = openOpenClawStateDatabase({ env: store.env })
         .db.prepare("DELETE FROM state_leases WHERE scope = ? AND lease_key = ?")
         .run(AGENT_DATABASE_MAINTENANCE_LEASE.scope, AGENT_DATABASE_MAINTENANCE_LEASE.key);
@@ -291,6 +291,7 @@ it("fences quarantine clearing and later recovery targets after an awaited repai
         path: laterPath,
         env: store.env,
       });
+      return maintained;
     });
   try {
     await expect(
@@ -405,11 +406,16 @@ it.each<[string, (file: string) => void, RegExp]>([
   await expectRecoveryRefusedInPlace(sqlitePath, store, message);
 });
 
-it("leaves a damaged table page in place when it also leaves an index short", async () => {
+it("keeps the backup advice for a damaged table page that also leaves an index short", async () => {
   const { sqlitePath, store } = await createImportedStoreForCompaction();
   seedCacheEntries(sqlitePath);
   damagePage(sqlitePath, "cache_entries", loseLastCell);
-  await expectRecoveryRefusedInPlace(sqlitePath, store, /Fragmentation of /u);
+  const message = await expectRecoveryRefusedInPlace(
+    sqlitePath,
+    store,
+    /original database stayed in place and was not repaired\. Keep it.*restore a verified backup\. .*Fragmentation of /su,
+  );
+  expect(message).not.toContain("doctor --fix");
 });
 
 it.each(["REINDEX", "PRAGMA integrity_check"])(
@@ -452,13 +458,28 @@ it.each(["REINDEX", "PRAGMA integrity_check"])(
     const message = await expectRecoveryRefusedInPlace(
       sqlitePath,
       store,
-      /original database was left in place and live repair did not start.*database or disk is full/u,
+      /original database stayed in place and was not repaired:.*database or disk is full/u,
     );
     expect(message).toContain(`temporary folder ${os.tmpdir()}`);
-    expect(message).toMatch(/has free space, then retry recovery\.$/u);
+    expect(message).toContain("then run the same command again");
     expect(repair).not.toHaveBeenCalled();
   },
 );
+
+it("explains a temporary folder too full for the first copy", async () => {
+  const { sqlitePath, store } = await createImportedStoreForCompaction();
+  createCanonicalCacheIndexDrift(sqlitePath);
+  using spy = vi.spyOn(fs, "copyFileSync");
+  spy.mockImplementation(() => {
+    throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+  });
+  const message = await expectRecoveryRefusedInPlace(
+    sqlitePath,
+    store,
+    /original database stayed in place and was not repaired:.*run the same command again.*ENOSPC/u,
+  );
+  expect(message).toContain(`temporary folder ${os.tmpdir()}`);
+});
 
 it("explains a full temporary folder after the repair is already in place", async () => {
   const { sqlitePath, store } = await createImportedStoreForCompaction();
@@ -477,18 +498,34 @@ it("explains a full temporary folder after the repair is already in place", asyn
   const report = await runStore(store, "recover");
   expect(inspections).toBe(2);
   const message = report.targets[0]?.issues[0]?.message;
-  expect(message).toContain("Index maintenance on the original database finished");
+  expect(message).toContain("finished and its full integrity check passed");
   expect(message).toContain(`temporary folder ${os.tmpdir()}`);
   expect(message).toContain("ENOSPC: no space left on device");
-  expect(message).toContain("openclaw doctor --fix");
-  expect(message).not.toContain("left in place");
+  expect(message).toContain('"--session-sqlite compact" and the same store selection');
+  expect(message).not.toMatch(/not repaired|doctor --fix/u);
   expect(readQuarantine(sqlitePath, { env: store.env })).toBeDefined();
   expectDatabase(sqlitePath, { "PRAGMA integrity_check": [{ integrity_check: "ok" }] });
+  spy.mockRestore();
+  expect((await runStore(store)).totals.issues).toBe(0);
+  expect(readQuarantine(sqlitePath, { env: store.env })).toBeUndefined();
 });
 
-it("tries the rebuild only once when live maintenance declines the database", async () => {
+it("reports the damage without another copy when live maintenance declines the database", async () => {
   const { sqlitePath, store } = await createImportedStoreForCompaction();
   setSchemaVersions(sqlitePath, 0, 0);
+  seedCacheEntries(sqlitePath);
+  damagePage(sqlitePath, "idx_agent_cache_updated", loseLastCell);
+  using copyFile = vi.spyOn(fs, "copyFileSync");
+  await expectRecoveryRefusedInPlace(
+    sqlitePath,
+    store,
+    /original database stayed in place and was not repaired\..*Fragmentation of /su,
+  );
+  expect(copyFile.mock.calls.filter(([source]) => source === sqlitePath)).toHaveLength(1);
+});
+
+it("checks a finished repair without another trial rebuild", async () => {
+  const { sqlitePath, store } = await createImportedStoreForCompaction();
   seedCacheEntries(sqlitePath);
   damagePage(sqlitePath, "idx_agent_cache_updated", loseLastCell);
   const openDatabase = nodeSqlite.openNodeSqliteDatabase;
@@ -503,6 +540,9 @@ it("tries the rebuild only once when live maintenance declines the database", as
     };
     return database;
   });
+  const agentMaintenance = await import("../state/openclaw-agent-db-maintenance.js");
+  using repair = vi.spyOn(agentMaintenance, "migrateOpenClawAgentDatabaseForMaintenance");
+  repair.mockResolvedValue(true);
   await expectRecoveryRefusedInPlace(sqlitePath, store, /Fragmentation of /u);
   expect(rebuilds).toBe(1);
 });
