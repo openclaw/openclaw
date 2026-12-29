@@ -560,6 +560,8 @@ it.each([
     if (limited) {
       await expect(request().wait()).rejects.toThrow("exceeds maxRetryDelayMs=60000");
       await vi.advanceTimersByTimeAsync(135_001);
+      expect(getProviderRateLimitState(model, options)).toBeUndefined();
+      await expect(request().wait()).resolves.toBeUndefined();
     } else {
       expect(getProviderRateLimitState(model, options)).toBeUndefined();
       await expect(request().wait()).resolves.toBeUndefined();

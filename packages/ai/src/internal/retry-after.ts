@@ -654,9 +654,10 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
           (messageDelay(entry, entry.message) !== undefined ||
             messageDelay(entry, entry.error_description) !== undefined),
       );
-    const selectedHeadline = selectedNested ? selectedNested.selectedHeadline : ownSelectedHeadline;
+    const nestedSelectedHeadline = selectedNested?.selectedHeadline;
+    const selectedHeadline = nestedSelectedHeadline || ownSelectedHeadline;
     if (selectedHeadline) {
-      const wrappers = selectedNested ? selectedPath : selectedPath.slice(0, -2);
+      const wrappers = nestedSelectedHeadline ? selectedPath : selectedPath.slice(0, -2);
       for (const entry of [envelope, ...wrappers]) {
         supersededHeadlines.add(entry);
         const error = asOptionalRecord(entry.error);
@@ -666,7 +667,7 @@ export function resolveHttpResponseRetryAdvice(params: HttpRetryInput) {
       }
     }
     if (selectedNested) {
-      return selectedNested;
+      return { ...selectedNested, ...(selectedHeadline && { selectedHeadline: true }) };
     }
     const labels = [
       payloadError,
