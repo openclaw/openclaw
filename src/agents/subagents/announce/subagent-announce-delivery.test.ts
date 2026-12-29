@@ -1,4 +1,3 @@
-import type { RuntimeContextDataRange } from "@openclaw/llm-core/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { validateAgentParams } from "../../../../packages/gateway-protocol/src/index.js";
 import { formatValidationErrors } from "../../../../packages/gateway-protocol/src/validation-errors.js";
@@ -25,11 +24,10 @@ import {
   createTestRegistry,
 } from "../../../test-utils/channel-plugins.js";
 import { detectAndLoadPromptImages } from "../../embedded-agent-runner/run/images.js";
-import { buildAgentInternalEventContext, type AgentInternalEvent } from "../../internal-events.js";
+import type { AgentInternalEvent } from "../../internal-events.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
-  projectRuntimeContextFragments,
 } from "../../internal-runtime-context.js";
 import {
   expectDeliveryPath,
@@ -1198,7 +1196,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
       }
       const runTurn = vi.fn<NonNullable<AnnouncementInput["runTurn"]>>((run) => run());
       const providerUrl = "https://example.test/track.mp3?signature=synthetic-access-parameter";
-      const generationResult = "Generated 1 track.";
+      const generationResult = `Generated 1 track.\n- url=${JSON.stringify(providerUrl)}\nSandbox file: /synthetic/generated-track.mp3`;
       const { result, callGateway, sendMessage } = await runDelivery("discord", {
         sourceTool: "music_generate",
         internalEvents: musicCompletionEvents({
@@ -1248,24 +1246,9 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
         ) {
           throw new Error("Expected an attachment-free generated music completion");
         }
-        const source = event.source;
-        const eventStatus = event.status;
-        const attachments = event.attachments;
-        expect(event.result).toContain(generationResult);
-        const dataRanges: RuntimeContextDataRange[] = [];
-        const prompt = projectRuntimeContextFragments(
-          buildAgentInternalEventContext([{ ...event, source, status: eventStatus, attachments }]),
-          dataRanges,
-        );
-        const data = dataRanges.map(({ start, end }) => prompt.slice(start, end)).join("\n");
-        expect(data).toContain(providerUrl);
-        expect(data).toContain("Automatic media delivery could not be confirmed.");
-        const screened = dataRanges.reduceRight(
-          (text, { start, end }) => `${text.slice(0, start)}[screened]${text.slice(end)}`,
-          prompt,
-        );
-        expect(screened).not.toContain(providerUrl);
-        expect(screened).not.toContain("Automatic media delivery could not be confirmed.");
+        expect(event.result).toContain("Automatic media delivery could not be confirmed.");
+        expect(JSON.stringify(input)).not.toContain(providerUrl);
+        expect(JSON.stringify(input)).not.toContain("/synthetic/generated-track.mp3");
       }
     },
   );

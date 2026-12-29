@@ -595,46 +595,57 @@ async function wakeMediaGenerationTaskCompletionOnce(
           onDeliveryError: (error: unknown) => {
             refusal = error;
           },
-          runTurn: async (
-            run: () => Promise<SubagentAnnounceDeliveryResult>,
-            filesSent: boolean,
-          ) => {
-            let failure: unknown;
-            try {
-              const result = await retryAsync(
-                async () => {
-                  refusal = undefined;
-                  const reply = await requester.runWithRequester(run, handle.requesterAgentId);
-                  if (!accepted && !reply.delivered && isOperatorAuthorityUnavailable(refusal)) {
-                    throw refusal;
-                  }
-                  return reply;
-                },
-                {
-                  attempts: 12,
-                  minDelayMs: 250,
-                  maxDelayMs: 10_000,
-                  shouldRetry: isOperatorAuthorityUnavailable,
-                },
-              );
-              if (!filesSent || result.delivered || result.path === "queued") {
-                return result;
-              }
-              failure = result.error;
-            } catch (error) {
-              if (!filesSent) {
-                throw error;
-              }
-              failure = error;
-            }
-            log.warn("Generated media was sent, but the reply to it did not run", {
-              taskId: handle.taskId,
-              error: failure,
-            });
-            return { delivered: true, path: "none" as const };
-          },
         }
       : {}),
+    runTurn: async (run: () => Promise<SubagentAnnounceDeliveryResult>, filesSent: boolean) => {
+      let failure: unknown;
+      try {
+        const result = requester
+          ? await retryAsync(
+              async () => {
+                refusal = undefined;
+                const reply = await requester.runWithRequester(run, handle.requesterAgentId);
+                if (!accepted && !reply.delivered && isOperatorAuthorityUnavailable(refusal)) {
+                  throw refusal;
+                }
+                return reply;
+              },
+              {
+                attempts: 12,
+                minDelayMs: 250,
+                maxDelayMs: 10_000,
+                shouldRetry: isOperatorAuthorityUnavailable,
+              },
+            )
+          : await run();
+        if (result.delivered && !filesSent && params.status === "ok" && mediaUrls.length > 0) {
+          await retainBlockedMediaCompletion({
+            handle,
+            terminalResult: { terminalOutcome: "blocked" },
+            attachments,
+            mediaUrls,
+          }).catch(() => {
+            log.warn("Generated media could not be retained after the upload-failure reply", {
+              taskId: handle.taskId,
+            });
+          });
+        }
+        if (!requester || !filesSent || result.delivered || result.path === "queued") {
+          return result;
+        }
+        failure = result.error;
+      } catch (error) {
+        if (!requester || !filesSent) {
+          throw error;
+        }
+        failure = error;
+      }
+      log.warn("Generated media was sent, but the reply to it did not run", {
+        taskId: handle.taskId,
+        error: failure,
+      });
+      return { delivered: true, path: "none" as const };
+    },
     isSourceSessionAdmissionAllowed: isSourceCurrent,
     isSourceSessionEffectsAllowed: isSourceCurrent,
     requesterSessionKey: handle.requesterSessionKey,

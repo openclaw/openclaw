@@ -204,12 +204,7 @@ async function deliverSubagentAnnouncementBound(
           ...event,
           mediaUrls: undefined,
           attachments: undefined,
-          result: [
-            event.result,
-            `Upload failure (data): ${JSON.stringify(failureText ?? "Automatic media delivery could not be confirmed.")}`,
-            "Generated file references (data):",
-            ...expectedMedia.expectedMediaUrls.map((url) => JSON.stringify(url)),
-          ].join("\n"),
+          result: failureText ?? "Automatic media delivery could not be confirmed.",
           replyInstruction: [
             "Generation succeeded, but automatic media delivery failed. Delivery was not confirmed; some files may already have reached the chat.",
             "Do not replay the original attachments blindly. Check delivery before retrying; for a size rejection, prepare a smaller file or a shareable link.",

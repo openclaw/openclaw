@@ -247,6 +247,74 @@ it.each([
     }
   });
 });
+it.each([
+  ["requester", false, true, false],
+  ["session-only", false, false, false],
+  ["files-sent", true, true, false],
+  ["retention-refused", false, true, true],
+] as const)(
+  "retains unsent media after a successful text reply: %s",
+  async (_name, filesSent, hasRequester, retentionRefused) => {
+    await withOpenClawTestState({ prefix: "media-reply-retention-" }, async (state) => {
+      const { scope } = await requester(state);
+      const lifecycle = createMediaGenerationTaskLifecycle("video");
+      const handle = await lifecycle.createTaskRun({
+        sessionKey,
+        requesterAgentId: "main",
+        prompt: "a synthetic lighthouse",
+      });
+      assert(handle);
+      const admitReply = vi.fn();
+      if (hasRequester) {
+        handle.requester = {
+          release: () => {},
+          runWithRequester: async (run) => {
+            admitReply();
+            return run();
+          },
+        };
+      }
+      const append = vi.spyOn(transcript, "appendAssistantMessageToSessionTranscript");
+      if (retentionRefused) {
+        append.mockResolvedValue({ ok: false, reason: "requester retired" });
+      }
+      const reply = vi.fn(async () => ({ delivered: true, path: "direct" as const }));
+      const deliver = vi
+        .spyOn(announceDelivery, "deliverSubagentAnnouncement")
+        .mockImplementation(async ({ runTurn }) => (runTurn ? runTurn(reply, filesSent) : reply()));
+      const completed = vi.spyOn(lifecycle, "completeTaskRun");
+      const mediaPath = state.statePath("media", "synthetic-lighthouse.mp4");
+      const complete = scheduleCompletion({
+        lifecycle,
+        handle,
+        run: async () => ({
+          ...generated,
+          attachments: [{ type: "video" as const, path: mediaPath, mimeType: "video/mp4" }],
+        }),
+      });
+      await complete();
+      await complete();
+      expect(reply).toHaveBeenCalledOnce();
+      expect(deliver).toHaveBeenCalledOnce();
+      expect(admitReply).toHaveBeenCalledTimes(hasRequester ? 1 : 0);
+      expect(append).toHaveBeenCalledTimes(filesSent ? 0 : 1);
+      expect(completed).toHaveBeenCalledWith(
+        expect.objectContaining({ terminalResult: undefined }),
+      );
+      expect(hasPending(sessionKey, "main")).toBe(false);
+      const events = await loadTranscriptEvents({ ...scope, sessionId });
+      const messages = events
+        .filter((event) => isRecord(event) && event.type === "message")
+        .map((event) => isRecord(event) && event.message);
+      expect(messages).toEqual(
+        filesSent || retentionRefused
+          ? []
+          : [expect.objectContaining({ openclawDelivery: { mediaUrls: [mediaPath] } })],
+      );
+    });
+  },
+);
+
 it("preserves peer ownership through the durable transcript", async () => {
   await withOpenClawTestState({ prefix: "media-shared-main-" }, async (state) => {
     const runKey = "agent:main:main";
