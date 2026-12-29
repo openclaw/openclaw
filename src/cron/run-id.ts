@@ -9,3 +9,7 @@ export const DIRECT_CRON_DELIVERY_COMPLETION_RETENTION = {
 export function createCronExecutionId(jobId: string, startedAt: number): string {
   return `cron:${jobId}:${startedAt}`;
 }
+
+export function createCronCurrentCompletionKey(runId: string): string {
+  return `cron-current-completion:${runId}`;
+}

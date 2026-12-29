@@ -7,6 +7,7 @@ import {
   createCronRunDiagnosticsFromError,
   mergeCronRunDiagnostics,
 } from "../../cron/run-diagnostics.js";
+import { createCronCurrentCompletionKey } from "../../cron/run-id.js";
 import { projectCronRunUsage } from "../../cron/run-telemetry.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
@@ -294,7 +295,7 @@ export async function settleSessionEventTurn(params: {
       agentId: params.agentId,
       jobId: automation.job.id,
       runStartedAt,
-      idempotencyKey: `cron-current-completion:${runId}`,
+      idempotencyKey: createCronCurrentCompletionKey(runId),
       turn,
       conversation: { sessionKey: params.sessionKey },
       displayOnly: true,

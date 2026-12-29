@@ -365,7 +365,6 @@ describe("claude-cli live scheduled completion handoff", () => {
               return;
             }
             if (turn === 2) {
-              // Simulate a tool-using same-chat scheduled run followed by a long final answer.
               yield claudeStreamEvent({
                 type: "message_start",
                 message: { id: "msg-2-tool", usage: { input_tokens: 10, output_tokens: 1 } },
@@ -547,7 +546,6 @@ describe("claude-cli live scheduled completion handoff", () => {
             __openclaw: { idempotencyKey: `cron-current-completion:${finalRunId}` },
           });
 
-          // Detached isolated agentTurn with delivery=none must not stamp cron-current-completion.
           const beforeIsolated = events.length;
           const isolated = await gateway.client.request<CronJob>("cron.add", {
             name: `cli-isolated-${randomUUID()}`,
@@ -572,21 +570,23 @@ describe("claude-cli live scheduled completion handoff", () => {
               { timeout: 30_000 },
             )
             .toBe("ok");
-          const isolatedFinals = events
-            .slice(beforeIsolated)
-            .filter(
-              ({ event, payload }) =>
-                event === "chat" &&
-                payload.state === "final" &&
-                typeof payload.sessionKey === "string" &&
-                payload.sessionKey.includes(`cron:${isolated.id}`),
-            );
-          for (const { payload } of isolatedFinals) {
-            const msg = payload.message as { __openclaw?: { idempotencyKey?: string } } | undefined;
-            expect(msg?.["__openclaw"]?.idempotencyKey ?? "").not.toMatch(
-              /^cron-current-completion:/u,
-            );
-          }
+          const readIsolatedFinals = () =>
+            events
+              .slice(beforeIsolated)
+              .filter(
+                ({ event, payload }) =>
+                  event === "chat" &&
+                  payload.state === "final" &&
+                  typeof payload.sessionKey === "string" &&
+                  payload.sessionKey.includes(`cron:${isolated.id}`),
+              );
+          await expect.poll(() => readIsolatedFinals().length, { timeout: 30_000 }).toBe(1);
+          const isolatedFinal = readIsolatedFinals()[0]?.payload.message as
+            | { __openclaw?: { idempotencyKey?: string } }
+            | undefined;
+          expect(isolatedFinal?.["__openclaw"]?.idempotencyKey ?? "").not.toMatch(
+            /^cron-current-completion:/u,
+          );
         } finally {
           await disconnectGatewayClient(gateway.client);
           await gateway.server.close({ reason: "cron cli handoff proof complete" });
