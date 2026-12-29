@@ -28,6 +28,7 @@ export type DesktopSetupScope = {
     result: Promise<boolean | undefined>,
     outcome: DesktopCommitOutcome,
     recovery: string,
+    notice?: string,
   ) => void;
 };
 const permissionGuidance: Record<DesktopPermissionId, string> = {
@@ -207,6 +208,7 @@ async function readDesktopTarget(
                 result,
                 current.desktop?.computer === "off" ? "off" : "cleared",
                 recovery,
+                desktopOffNotice(current, true),
               );
             }
           },
@@ -238,7 +240,12 @@ async function readDesktopTarget(
                           await import("../config/runtime-snapshot.js");
                         assertSetupCurrent();
                         signal.addEventListener("abort", incomplete, { once: true });
-                        scope?.onDesktopCommit?.(off.promise, "off", recovery);
+                        scope?.onDesktopCommit?.(
+                          off.promise,
+                          "off",
+                          recovery,
+                          desktopOffNotice(next),
+                        );
                         await beforeCommit?.();
                         assertSetupCurrent();
                         unsubscribe = registerRuntimeConfigWriteListener((event) => {

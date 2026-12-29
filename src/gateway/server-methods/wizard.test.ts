@@ -344,6 +344,39 @@ function useFullDesktopSetup(context: WizardTestContext, file: string) {
   };
 }
 
+it.each(["cancelled", "error"])("reports settled inline Off on %s", async (status) => {
+  await withHostedDesktop(async ({ context, file, start, rpc }) => {
+    const disabled = status === "cancelled";
+    if (disabled) {
+      const cfg = JSON.parse(await fs.readFile(file, "utf8"));
+      cfg.gateway.reload = { mode: "off" };
+      await fs.writeFile(file, JSON.stringify(cfg));
+    }
+    useFullDesktopSetup(context, file);
+    const run = context.wizardRunner;
+    context.wizardRunner = async (...args) => {
+      await run(...args);
+      throw new Error("Fixture finalization failed");
+    };
+    const setup = await start();
+    let view = await setup.next("allow");
+    while (view.step?.type === "progress") {
+      view = await setup.next();
+    }
+    expect(view.step?.initialValue).toBe("continue");
+    const notice = (await setup.next("off")).step?.message;
+    expect(notice).toContain(disabled ? "Restart the Gateway" : "until it reloads");
+    expect(JSON.parse(await fs.readFile(file, "utf8")).desktop.computer).toBe("off");
+    const terminal = disabled
+      ? await rpc("wizard.cancel", { sessionId: setup.sessionId })
+      : await setup.next();
+    expect(terminal.status).toBe(status);
+    expect(terminal.error).toContain("Saved Gateway desktop control as Off.");
+    expect(terminal.error).toContain(disabled ? "Restart the Gateway" : "until it reloads");
+    expect(terminal.error).not.toContain("was turned off");
+  });
+});
+
 it("releases a saved desktop grant for a different administrator to revoke", async () => {
   await withHostedDesktop(async ({ context, client, start, file, passiveStatus, check }) => {
     const { hasStoredComputerConsent } = await import("../desktop/computer-consent.js");

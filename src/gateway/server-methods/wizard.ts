@@ -182,8 +182,7 @@ export const wizardHandlers: GatewayRequestHandlers = {
           const desktopSetupScope: NonNullable<OnboardOptions["desktopSetupScope"]> = {
             canOffer,
             onTest: (target, path, result) => service?.desktopTests.record(target, path, result),
-            onDesktopCommit: (result, outcome, recovery) =>
-              wizardSession.trackDesktopCommit(result, outcome, recovery),
+            onDesktopCommit: (...args) => wizardSession.trackDesktopCommit(...args),
             signal: authority ? AbortSignal.any([signal, authority]) : signal,
             assertCurrent() {
               authority?.throwIfAborted();

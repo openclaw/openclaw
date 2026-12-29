@@ -307,6 +307,7 @@ export class WizardSession {
     result: Promise<boolean | undefined>,
     outcome: DesktopCommitOutcome,
     recovery: string,
+    notice?: string,
   ) {
     this.desktopCommit = result.then((committed) => {
       if (this.desktopResult !== undefined) {
@@ -328,7 +329,7 @@ export class WizardSession {
               " and choose Turn off Gateway desktop control."
             : outcome === "cleared"
               ? "The previous local desktop approval was cleared."
-              : "Gateway desktop control was turned off.";
+              : (notice ?? "Saved Gateway desktop control as Off.");
       }
     });
   }
