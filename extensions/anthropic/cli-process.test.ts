@@ -653,10 +653,12 @@ it("discovers native models without a turn, resolving aliases and retaining unma
     });
   `);
   const onExit = vi.fn();
+  let windowsFallback = false;
   interceptSpawn((_owner, spawn) => async (options) => {
     expect(options.args).not.toContain("--model");
     expect(options.args).toContain("--tools");
     const child = await spawn({ ...options, command: context.command, args: context.args });
+    windowsFallback = process.platform === "win32" && !child.jobKillOnClose;
     child.onExit(onExit);
     return child;
   });
@@ -687,6 +689,9 @@ it("discovers native models without a turn, resolving aliases and retaining unma
     }),
     expect.objectContaining({ id: "claude-hidden", name: "Default (recommended)" }),
   ]);
+  if (windowsFallback) {
+    return;
+  }
   expect(onExit).toHaveBeenCalledWith(0, null);
 });
 

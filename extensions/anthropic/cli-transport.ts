@@ -17,7 +17,7 @@ const REPLY_USAGE_GRACE_MS = 2_000;
 
 export type ClaudeCliTransport = {
   close(): void;
-  finishDiscovery(): Promise<void>;
+  finishDiscovery(): Promise<void> | undefined;
   drainReplyUsage(emit: (frame: Record<string, unknown>) => Promise<void>): Promise<unknown>;
   waitForExit(): Promise<void>;
   send(message: Record<string, unknown>): Promise<void>;
@@ -320,11 +320,12 @@ export async function createClaudeCliTransport({
   void reading.catch(fail);
   return {
     close,
-    async finishDiscovery() {
+    finishDiscovery() {
       if (child.jobKillOnClose && !closed && !hasExited) {
         child.stdin?.end();
-        await raceWithTimeout(exited, DISCOVERY_EXIT_GRACE_MS, () => undefined);
+        return raceWithTimeout(exited, DISCOVERY_EXIT_GRACE_MS, () => undefined);
       }
+      return undefined;
     },
     async drainReplyUsage(emit) {
       const result = createDeferred<unknown>();
