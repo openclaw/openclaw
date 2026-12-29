@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
+import android.os.SystemClock
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -19,7 +20,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -31,9 +31,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 private const val REPLY_HANDOFF_TIMEOUT_MS = 2_000L
@@ -72,7 +69,10 @@ internal class ChatReaderAnchors(
     val character: Int,
     val targetY: Float,
     val truncated: Boolean,
-  )
+  ) {
+    val deadline = SystemClock.uptimeMillis() + REPLY_HANDOFF_TIMEOUT_MS
+    var revealed = false
+  }
 
   private var pendingReply by mutableStateOf<ReplyPosition?>(null)
   val hasPendingReply: Boolean get() = pendingReply != null
@@ -166,55 +166,44 @@ internal class ChatReaderAnchors(
     return Reading(point, coordinates, glyph.topLeft, layout.layoutInput.text.text, character, targetY, view.size, glyph.height)
   }
 
-  suspend fun settleReply(layout: () -> ChatReaderLayout) {
-    val reply = pendingReply ?: return
+  fun settleReply(layout: ChatReaderLayout): Pair<Int, Int>? {
+    val reply = pendingReply ?: return null
     val state = checkNotNull(listState)
-    try {
-      withTimeoutOrNull(REPLY_HANDOFF_TIMEOUT_MS) {
-        val targetLayout = layout()
-        val index = targetLayout.timeline.items.indexOfFirst { chatTimelineItemKey(it) == reply.rowKey }
-        if (index < 0) return@withTimeoutOrNull
-        if (layoutInfo?.visibleItemsInfo?.none { it.key == reply.rowKey } != false) {
-          state.scrollToItem(targetLayout.index(index))
-        }
-        val positions =
-          snapshotFlow { Triple(revision, layoutInfo, pendingReply to layout()) }.map { (_, info, target) ->
-            if (target.first !== reply) return@map null
-            if (target.second.timeline.items.none { chatTimelineItemKey(it) == reply.rowKey } ||
-              viewport?.let { it.isAttached && it.size.width > 0 && it.size.height > 0 } != true
-            ) {
-              clearReading()
-              return@map null
-            }
-            if (info?.visibleItemsInfo?.none { it.key == reply.rowKey } != false) return@map null
-            val row = rows[reply.rowKey] ?: return@map null
-            if (reply.findPoint(row) == null && row.points.all { it.measurement === info }) {
-              clearReading()
-              return@map null
-            }
-            current()?.takeIf { it.first.point.row === row }
-          }
-        val (point, y) = positions.first { pendingReply !== reply || it != null } ?: return@withTimeoutOrNull
-        val row = layoutInfo?.visibleItemsInfo?.firstOrNull { it.key == reply.rowKey } ?: return@withTimeoutOrNull
-        val delta = (y - point.targetY).roundToInt()
-        if (delta != 0) {
-          point.awaitingPlacement = point.point.placement
-          state.scrollToItem(row.index, -row.offset + delta)
-          val (settled, actualY) =
-            positions.first { position ->
-              if (pendingReply !== reply) return@first true
-              val (candidate, currentY) = position ?: return@first false
-              val remaining = (currentY - candidate.targetY).roundToInt()
-              remaining == 0 || (remaining > 0 && !state.canScrollForward) || (remaining < 0 && !state.canScrollBackward)
-            } ?: return@withTimeoutOrNull
-          if (pendingReply !== reply) return@withTimeoutOrNull
-          if ((actualY - settled.targetY).roundToInt() != 0) settled.targetY = actualY
-        }
-        if (pendingReply === reply) pendingReply = null
-      }
-    } finally {
-      if (pendingReply === reply) clearReading()
+    val index = layout.timeline.items.indexOfFirst { chatTimelineItemKey(it) == reply.rowKey }
+    if (index < 0 || SystemClock.uptimeMillis() >= reply.deadline ||
+      viewport?.let { it.isAttached && it.size.width > 0 && it.size.height > 0 } != true
+    ) {
+      clearReading()
+      return null
     }
+    val info = state.layoutInfo
+    val item = info.visibleItemsInfo.firstOrNull { it.key == reply.rowKey }
+    if (item == null) {
+      if (reply.revealed || reading?.awaitingPlacement != null) return null
+      reply.revealed = true
+      return layout.index(index) to 0
+    }
+    val row = rows[reply.rowKey] ?: return null
+    if (reply.findPoint(row) == null && row.points.isNotEmpty() &&
+      row.points.all { it.measurement === info && it.coordinates?.isAttached == true }
+    ) {
+      clearReading()
+      return null
+    }
+    val (point, y) = current()?.takeIf { it.first.point.row === row } ?: return null
+    val delta = (y - point.targetY).roundToInt()
+    if (delta == 0 || point.awaitingPlacement != null) {
+      if (delta == 0 || (delta > 0 && !state.canScrollForward) || (delta < 0 && !state.canScrollBackward)) {
+        if (delta != 0) point.targetY = y
+        point.awaitingPlacement = null
+        pendingReply = null
+      } else {
+        clearReading()
+      }
+      return null
+    }
+    point.awaitingPlacement = point.point.placement
+    return item.index to -item.offset + delta
   }
 
   fun invalidate() {
@@ -346,7 +335,6 @@ internal class ChatReaderAnchors(
       // measured too, so a caption/Thinking gap cannot shorten the reading distance.
       selected.pins = visible.take(index + 1).mapNotNull { rows[it.key]?.container?.pin() }
       reading = selected
-      if (restored != null) revision++
       return
     }
   }
@@ -364,12 +352,14 @@ internal class ChatReaderAnchors(
     }
     val y = previous?.let { position(it, view) }
     if (previous == null || y == null) {
+      if (pendingReply != null && reading?.awaitingPlacement != null) return null
       acquire(view)
-      return null
     }
-    if (previous.awaitingPlacement?.let { previous.point.placement <= it } == true) return null
-    previous.awaitingPlacement = null
-    return previous to y
+    val point = reading ?: return null
+    if (point.point.measurement !== layoutInfo || point.awaitingPlacement?.let { point.point.placement <= it } == true) return null
+    val actualY = if (point === previous) y ?: return null else position(point, view) ?: return null
+    if (pendingReply == null) point.awaitingPlacement = null
+    return point to actualY
   }
 
   fun needsCorrection(): Boolean = current()?.let { (point, y) -> (point.targetY - y).roundToInt() != 0 } == true

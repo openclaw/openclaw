@@ -426,25 +426,27 @@ internal fun rememberChatReaderScrollController(
       object : ViewTreeObserver.OnPreDrawListener {
         override fun onPreDraw(): Boolean {
           if (anchors.hasPendingReply &&
-            (!readerState.initialized || readerState.followTarget != null || restoring || (listState.isScrollInProgress && !navigation.isNavigating))
+            (!readerState.initialized || readerState.followTarget != null || restoring || navigation.isNavigating || listState.isScrollInProgress)
           ) {
             anchors.clearReading()
           }
+          var snapped = false
+          while (anchors.hasPendingReply) {
+            val (index, offset) = anchors.settleReply(currentLayout) ?: break
+            val request = navigation.launch(scope, automatic = true) { listState.scrollToItem(index, offset) }
+            if (!request.isCompleted || request.isCancelled) {
+              request.cancel()
+              navigation.retire()
+              anchors.clearReading()
+              break
+            }
+            snapped = true
+          }
           if (!anchors.hasPendingReply) {
             if (observer.isAlive) observer.removeOnPreDrawListener(this)
-            return true
+          } else if (snapped) {
+            view.requestLayout()
           }
-          if (!navigation.isNavigating) {
-            navigation.launch(scope, automatic = true) {
-              try {
-                anchors.settleReply { currentLayout }
-              } finally {
-                if (!anchors.hasPendingReply && observer.isAlive) observer.removeOnPreDrawListener(this)
-                view.invalidate()
-              }
-            }
-          }
-          if (anchors.hasPendingReply) view.requestLayout()
           return !anchors.hasPendingReply
         }
       }
