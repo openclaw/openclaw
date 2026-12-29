@@ -1444,6 +1444,149 @@ it.each(
 );
 
 it.each(
+  ["completed", "failed"].flatMap((producer) =>
+    ["before", "queued", "drain"].flatMap((reader) =>
+      ["none", "admitted", "denied"].flatMap((tool) =>
+        [false, true].flatMap((projected) =>
+          [false, true].map((raw) => ({ producer, reader, tool, projected, raw })),
+        ),
+      ),
+    ),
+  ),
+)(
+  "Responses reader settlement: $producer / $reader / $tool / projected=$projected / raw=$raw",
+  async ({ producer, reader, tool, projected, raw }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const { model, source, stream, requestObservation } = await observeInterruptedResponses();
+    if (!requestObservation) {
+      throw new Error("missing request observer");
+    }
+    requestObservation.allowsToolTiming = (index) => tool === "admitted" && index === 1;
+    const deferred = tool !== "none";
+    const pending = { type: "reasoning", id: "thought", summary: [] };
+    const call = {
+      type: "function_call",
+      id: "tool",
+      call_id: "call",
+      name: "read",
+      async: true,
+      arguments: '{"q":"read"}',
+      status: "completed",
+    };
+    const text = {
+      type: "message",
+      id: "text",
+      role: "assistant",
+      content: [{ type: "output_text", text: "visible", annotations: [] }],
+    };
+    const reasoning = { ...pending, summary: raw ? [{ type: "summary_text", text: "kept" }] : [] };
+    const closeAfterStart = async () => {
+      const iterator = stream[Symbol.asyncIterator]();
+      expect((await iterator.next()).value).toMatchObject({
+        type: "thinking_start",
+        contentIndex: 0,
+      });
+      await iterator.return?.();
+    };
+    async function* wire() {
+      clock.mockReturnValue(start + 20);
+      yield { type: "response.output_item.added", output_index: 0, item: pending };
+      if (deferred) {
+        clock.mockReturnValue(start + 40);
+        yield {
+          type: "response.output_item.added",
+          output_index: 1,
+          item: { ...call, arguments: "", status: "in_progress" },
+        };
+        yield { type: "response.output_item.done", output_index: 1, item: call };
+      }
+      if (projected) {
+        clock.mockReturnValue(start + 50);
+        const output_index = deferred ? 2 : 1;
+        yield { type: "response.output_item.added", output_index, item: text };
+        yield { type: "response.output_item.done", output_index, item: text };
+      }
+      clock.mockReturnValue(start + 60);
+      if (raw) {
+        yield {
+          type: "response.reasoning_text.done",
+          output_index: 0,
+          item_id: "thought",
+          text: "kept",
+        };
+      }
+      yield { type: "response.output_item.done", output_index: 0, item: reasoning };
+      if (reader === "before") {
+        await closeAfterStart();
+      }
+      clock.mockReturnValue(start + 100);
+      if (producer === "failed") {
+        yield {
+          type: "response.failed",
+          response: {
+            id: "resp",
+            status: "failed",
+            error: { code: "server_error", message: "interrupted" },
+          },
+        };
+        return;
+      }
+      yield {
+        type: "response.completed",
+        response: {
+          id: "resp",
+          status: "completed",
+          output: [reasoning, ...(deferred ? [call] : []), ...(projected ? [text] : [])],
+        },
+      };
+    }
+    const message = makeAssistantMessageFixture({
+      content: [],
+      stopReason: "stop",
+      errorMessage: undefined,
+    });
+    const parsing = processResponsesStream(wire(), message, source, model, {
+      requestObservation,
+      asyncToolExecution: true,
+      projectSnapshotText: (value) => value,
+    });
+    if (producer === "failed") {
+      const error = await parsing.catch((reason: unknown) => reason);
+      expect(String(error)).toContain("interrupted");
+      failTransportStream({ stream: source, output: message, error });
+    } else {
+      const { terminalAt } = await parsing;
+      finalizeTransportStream({ stream: source, output: message, terminalAt });
+    }
+    if (reader === "queued") {
+      await closeAfterStart();
+    }
+    if (reader === "drain") {
+      const ends = [];
+      for await (const event of stream) {
+        if (event.type === "toolcall_end") {
+          ends.push(event.toolCall.arguments);
+        } else if (event.type === "text_end" || event.type === "thinking_end") {
+          ends.push(event.content);
+        }
+      }
+      expect(ends).toEqual([
+        ...(projected ? ["visible"] : []),
+        raw ? "kept" : "",
+        ...(deferred ? [{ q: "read" }] : []),
+      ]);
+      expect((await stream.result()).stopReason).toBe(
+        producer === "failed" ? "error" : deferred ? "toolUse" : "stop",
+      );
+    }
+    const bound =
+      tool === "admitted" ? 40 : reader === "drain" && projected ? 50 : raw ? 60 : undefined;
+    expect(await exportedTiming()).toEqual({ bound, first: undefined, generation: undefined });
+  },
+);
+
+it.each(
   [
     "return",
     "error",

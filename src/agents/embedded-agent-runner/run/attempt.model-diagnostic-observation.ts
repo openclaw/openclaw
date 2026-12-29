@@ -330,6 +330,7 @@ function observeOutputMessageContent(
   state: ModelCallObservationState,
   chunk: unknown,
   elapsed: number,
+  deferredTools?: ReadonlySet<number>,
 ): void {
   if (!isRecord(chunk)) {
     return;
@@ -355,7 +356,7 @@ function observeOutputMessageContent(
   }
   if (message !== undefined) {
     observeModelCallTerminalMessage(state, message);
-    if (!state.firstOutput && modelCallResultOutput(message)) {
+    if (!state.firstOutput && modelCallResultOutput(message, deferredTools)) {
       state.terminalBoundMs = elapsed;
     }
     if (state.contentCapture?.outputMessages) {
@@ -442,6 +443,7 @@ function observeModelResponse(
   kind: "chunk" | "result",
   captureByteStats: boolean,
   observeTiming = false,
+  deferredTools?: ReadonlySet<number>,
 ): number {
   const now = Date.now();
   const timing = kind === "chunk" && isRecord(value) ? getAssistantEventTimes(value) : undefined;
@@ -521,7 +523,7 @@ function observeModelResponse(
         });
       }
     } else {
-      observeOutputMessageContent(state, value, elapsed);
+      observeOutputMessageContent(state, value, elapsed, deferredTools);
     }
   } else {
     observeModelCallTerminalMessage(state, value);
@@ -540,6 +542,7 @@ function observeModelResponse(
 
 function modelCallResultOutput(
   result: unknown,
+  deferredTools?: ReadonlySet<number>,
 ): "semantic" | "reasoning" | "async-tool" | undefined {
   try {
     if (
@@ -552,7 +555,10 @@ function modelCallResultOutput(
       return undefined;
     }
     const hasExecutableToolCall =
-      result.stopReason === "toolUse" && result.content.some(isNormalizedToolCall);
+      result.stopReason === "toolUse" &&
+      result.content.some(
+        (item: unknown, index: number) => !deferredTools?.has(index) && isNormalizedToolCall(item),
+      );
     if (
       hasExecutableToolCall ||
       result.content.some(
@@ -567,7 +573,11 @@ function modelCallResultOutput(
     }
     if (
       result.content.some(
-        (item: unknown) => isRecord(item) && item.async === true && isNormalizedToolCall(item),
+        (item: unknown, index: number) =>
+          !deferredTools?.has(index) &&
+          isRecord(item) &&
+          item.async === true &&
+          isNormalizedToolCall(item),
       )
     ) {
       return "async-tool";
@@ -633,6 +643,7 @@ export function createModelObserver(params: {
         "chunk",
         params.captureByteStats,
         observeTiming,
+        request.deferredToolIndices,
       );
       if (
         !output ||
@@ -675,7 +686,10 @@ export function createModelObserver(params: {
       );
       const output = modelCallResultOutput(result);
       state.resultObserved = true;
-      state.terminalBoundMs = output ? (state.terminalBoundMs ?? elapsed) : undefined;
+      const independent = request.deferredToolIndices
+        ? modelCallResultOutput(result, request.deferredToolIndices)
+        : output;
+      state.terminalBoundMs = independent ? (state.terminalBoundMs ?? elapsed) : undefined;
       if (!state.semanticProgressEmitted && output === "semantic") {
         state.semanticProgressEmitted = true;
         emitCoreSemanticRunProgressDiagnosticEvent(
@@ -726,7 +740,9 @@ export function createModelObserver(params: {
           return request.allowsToolTiming?.(index) === true;
         }
         if (!state.retainedTools) {
-          return true;
+          return (
+            !request.deferredToolIndices?.has(index) || request.allowsToolTiming?.(index) !== false
+          );
         }
         const id = state.retainedTools.get(index);
         return id !== undefined && request.allowsToolTiming?.(index, id) !== false;
@@ -759,12 +775,16 @@ export function createModelObserver(params: {
       if (state.terminalBoundMs !== undefined) {
         selected = earlierOutput(selected, { elapsed: state.terminalBoundMs, buffered: true });
       }
+      const confirmed = !settled ? request.confirmedSnapshot : undefined;
       const snapshot =
-        settled && request.retainedTextEndAt !== undefined
-          ? { kind: "subsequent", timestamp: request.retainedTextEndAt, projected: true }
-          : settled || !request.snapshot?.projected
+        confirmed ??
+        (settled && request.retainedTextEndAt !== undefined
+          ? { kind: "subsequent", timestamp: request.retainedTextEndAt }
+          : request.snapshot?.contentIndex === undefined &&
+              (settled || !request.snapshot?.projected)
             ? request.snapshot
-            : undefined;
+            : undefined);
+      const snapshotOrdinal = confirmed?.ordinal ?? request.snapshotOrdinal;
       const considerSnapshot = (
         timestamp: number,
         ordinal?: number,
@@ -786,7 +806,7 @@ export function createModelObserver(params: {
         const timestamp = startedAt + chunk.elapsed;
         considerSnapshot(
           timestamp,
-          snapshot?.timestamp === timestamp ? request.snapshotOrdinal : undefined,
+          snapshot?.timestamp === timestamp ? snapshotOrdinal : undefined,
           chunk.delivery,
           chunk.order,
         );
@@ -794,7 +814,7 @@ export function createModelObserver(params: {
       if (snapshot && (snapshot.kind !== "buffered" || selected)) {
         considerSnapshot(
           snapshot.timestamp,
-          request.snapshotOrdinal,
+          snapshotOrdinal,
           snapshot.kind !== "subsequent" || snapshot.timestamp === selected?.pendingSnapshotAtMs
             ? 0
             : undefined,

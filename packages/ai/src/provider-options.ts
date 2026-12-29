@@ -59,8 +59,10 @@ export type ProviderRequestObservation = {
   deferredToolIndices?: Set<number>;
   retainedTextEndAt?: number;
   toolSnapshots?: { contentIndex: number; ordinal: number; timestamp: number }[];
+  confirmedSnapshot?: { kind: "initial" | "subsequent"; timestamp: number; ordinal: number };
   snapshotOrdinal?: number;
   snapshot?: {
+    contentIndex?: number;
     kind: "buffered" | "initial" | "subsequent";
     timestamp: number;
     projected?: true;

@@ -278,7 +278,9 @@ export function createResponsesOutputTracker(
   let observedOutput = false;
   let observedLiveOutput = false;
   let snapshot: Snapshot | undefined;
-  let deferredTool: Snapshot | undefined;
+  let deferredTool:
+    | { contentIndex: number; ordinal: number; timestamp: number; kind: "initial" | "subsequent" }
+    | undefined;
   let snapshotCount = 0;
   let candidates: Set<Snapshot> | undefined;
   const byItem = new WeakMap<object, Snapshot[]>();
@@ -438,15 +440,12 @@ export function createResponsesOutputTracker(
       const timestamp = Date.now();
       const ordinal = ++snapshotCount;
       (request.toolSnapshots ??= []).push({ contentIndex, ordinal, timestamp });
-      if (!deferredTool) {
-        deferredTool = {
-          ordinal,
-          timestamp,
-          kind: observedOutput ? "subsequent" : "initial",
-          confirmed: false,
-        };
-        (candidates ??= new Set()).add(deferredTool);
-      }
+      deferredTool ??= {
+        contentIndex,
+        ordinal,
+        timestamp,
+        kind: observedOutput ? "subsequent" : "initial",
+      };
     },
     observeSnapshot(item: ResponsesOutputIdentityItem, part: SnapshotPart, compactable = false) {
       if (
@@ -564,7 +563,10 @@ export function createResponsesOutputTracker(
           candidate.confirmed = true;
           if (!snapshot?.confirmed || candidate.ordinal <= snapshot.ordinal) {
             snapshot = candidate;
-            publishSnapshot(candidate);
+            if (options?.requestObservation) {
+              const { kind, timestamp, ordinal } = candidate;
+              options.requestObservation.confirmedSnapshot = { kind, timestamp, ordinal };
+            }
           }
         }
       }
@@ -572,14 +574,11 @@ export function createResponsesOutputTracker(
       if (earliest?.confirmed) {
         candidates = undefined;
       } else if (!snapshot?.confirmed) {
-        snapshot = earliest === deferredTool ? undefined : earliest;
+        snapshot = earliest;
       }
     },
     settleSnapshots() {
       if (candidates) {
-        if (deferredTool && message.stopReason === "toolUse") {
-          deferredTool.confirmed = true;
-        }
         const visibility: TextVisibility = new Map();
         if (options?.projectSnapshotText) {
           for (const [key, ranges] of groups) {
@@ -610,6 +609,18 @@ export function createResponsesOutputTracker(
         } else {
           publishSnapshot(first);
         }
+      } else if (snapshot?.confirmed) {
+        publishSnapshot(snapshot);
+      }
+      const request = options?.requestObservation;
+      if (
+        request &&
+        deferredTool &&
+        message.stopReason === "toolUse" &&
+        request.snapshotOrdinal === undefined
+      ) {
+        request.snapshot = deferredTool;
+        request.snapshotOrdinal = deferredTool.ordinal;
       }
     },
     trackStream(sink: ResponsesEventSink) {
