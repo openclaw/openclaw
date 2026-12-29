@@ -399,9 +399,12 @@ suite.define(() => {
           agentId: "main",
           authChoice: "qwen-cn",
           apiKey: "qwen-test-secret",
+          selectModel: false,
         });
-        await page.getByRole("heading", { name: "Model verified" }).waitFor();
-        await page.getByText("qwen/qwen3-coder-plus", { exact: true }).waitFor();
+        const confirmation = page
+          .getByRole("dialog")
+          .filter({ has: page.getByRole("heading", { name: "Account added" }) });
+        await confirmation.waitFor();
 
         await page.setViewportSize({ height: 844, width: 390 });
         await expect
@@ -412,10 +415,14 @@ suite.define(() => {
           )
           .toBe(false);
         await page.setViewportSize({ height: 1000, width: 1440 });
-        await expectText(page.locator(".model-setup-success"), "Verified in", true);
+        await confirmation.getByRole("button", { name: "Close", exact: true }).click();
+        await providerTrigger.waitFor();
 
         const detectCountBeforeDismiss = (await gateway.getRequests(rpc.detect)).length;
-        await page.getByRole("button", { name: "Back to Models" }).click();
+        await page
+          .locator(".model-setup-discovery")
+          .getByRole("button", { name: "Close", exact: true })
+          .click();
         await page.locator("[data-models-login-discover]").click();
         await pollRequestCount(gateway, rpc.detect).toBe(detectCountBeforeDismiss + 1);
         await openProviderMenu();

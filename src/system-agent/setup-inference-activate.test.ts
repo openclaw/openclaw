@@ -1012,6 +1012,78 @@ describe("setup activation credentials and configuration", () => {
     },
   );
 
+  it.each([undefined, "fixture-original-key"])(
+    "adds an agent account without changing the provider binding (%s)",
+    async (originalKey) => {
+      const setup = await fixture({ authMethod: "api_key" });
+      const { agents, models } = setup.config;
+      assert(agents && models?.providers?.openai);
+      agents.ownership = "explicit";
+      agents.entries = { research: { model: modelRef }, ops: { model: modelRef } };
+      models.providers.openai.apiKey = originalKey;
+      await writeConfig(setup, setup.config);
+
+      const result = await setup.activate("api-key", true, {
+        agentId: "research",
+        apiKey: credential.key,
+        selectModel: false,
+      });
+
+      expect(result).toMatchObject({ ok: true });
+      const saved = (await readSnapshot()).sourceConfig;
+      const profile = setup.readProfile(resolveAgentDir(saved, "research"));
+      assert(profile);
+      expect(setup.run.mock.calls[0]?.[0].authProfileId).toBe(profile[0]);
+      expect(saved.agents?.entries).toEqual(agents.entries);
+      expect(saved.models?.providers?.openai?.apiKey).toBe(originalKey);
+      if (originalKey) {
+        const auth = await setup.resolveAuth({
+          provider: "openai",
+          cfg: saved,
+          agentDir: resolveAgentDir(saved, "ops"),
+          modelId: "gpt-5.4-mini",
+          modelApi: "openai-responses",
+        });
+        expect(auth.apiKey).toBe(originalKey);
+      }
+    },
+  );
+
+  it.each(["api-key", "provider-auth"] as const)(
+    "preserves the primary when %s requests a different endpoint",
+    async (kind) => {
+      const setup = await fixture({
+        authMethod: kind === "api-key" ? "api_key" : "oauth",
+        primaryModel: "stable/working-model",
+      });
+      const provider = setup.config.models!.providers!.openai!;
+      const baseUrl = "https://other.example/v1";
+      setup.login.mockResolvedValueOnce({
+        profiles: [{ profileId: "openai:fixture", credential }],
+        defaultModel: modelRef,
+        configPatch: { models: { providers: { openai: { ...provider, baseUrl } } } },
+      });
+      const result = await setup.activate(kind, undefined, {
+        ...(kind === "api-key" ? { apiKey: credential.key } : {}),
+        selectModel: false,
+      });
+      if (kind === "api-key") {
+        expect(result).toMatchObject({
+          ok: false,
+          error: expect.stringContaining("different endpoint"),
+        });
+        expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
+        expect(setup.readProfile()).toBeUndefined();
+        expect(setup.run).not.toHaveBeenCalled();
+      } else {
+        expect(result).toMatchObject({ ok: true });
+        const config = (await readSnapshot()).sourceConfig;
+        expect(config.models?.providers?.openai?.baseUrl).toBe(baseUrl);
+        expect(config.agents?.defaults?.model).toEqual(setup.config.agents?.defaults?.model);
+      }
+    },
+  );
+
   it("keeps distinct model rows added by setup and a concurrent editor", async () => {
     const setup = await fixture();
     const provider = setup.config.models!.providers!.openai!;

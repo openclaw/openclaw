@@ -64,7 +64,7 @@ it("requires a session id and does not accept client capability acknowledgments"
   acceptsParams(protocol.validateSystemAgentSetupActivateParams, activation);
   check(
     protocol.validateSystemAgentSetupActivateStartParams,
-    [start],
+    [start, { ...start, selectModel: false }],
     [activation, { ...start, reviewToken: "client-token" }, { ...start, acceptCapabilities: true }],
   );
 });

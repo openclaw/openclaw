@@ -358,7 +358,7 @@ export function createModelSetup(
     state.manualError = null;
     state.activationState = { phase: "testing", targetId };
     pendingPrepareOption = null;
-    state.wizardMode = "activate";
+    state.wizardMode = params.selectModel === false ? "auth" : "activate";
     const returnToDiscovery = routeData()?.firstRun !== true || props.discoveryOpen === true;
     await runWizardMutation((reportRefusal) =>
       wizard.activate(
@@ -379,7 +379,13 @@ export function createModelSetup(
       state.manualError = t("modelSetup.manual.required");
       return;
     }
-    void activate(activation, `manual:${state.manualProviderId}`, "toast");
+    void activate(
+      routeData()?.firstRun === true || activation.modelTarget === "utility"
+        ? activation
+        : { ...activation, selectModel: false },
+      `manual:${state.manualProviderId}`,
+      "toast",
+    );
   }
 
   function selectManualProvider(providerId: string): void {

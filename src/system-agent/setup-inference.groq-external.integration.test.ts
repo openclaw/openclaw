@@ -105,7 +105,11 @@ export default defineSingleProviderPluginEntry({
       }
       await fs.mkdir(path.join(pluginDir, "node_modules"), { recursive: true });
       await fs.symlink(hostRoot, path.join(pluginDir, "node_modules", "openclaw"), "junction");
-      const config = { plugins: { entries: { groq: { enabled: true } } } };
+      const previousModel = { primary: "openai/previous" };
+      const config = {
+        plugins: { entries: { groq: { enabled: true } } },
+        ...(selectModel === false ? { agents: { defaults: { model: previousModel } } } : {}),
+      };
       await state.writeConfig(config);
       setRuntimeConfigSnapshot(config, config);
       onTestFinished(clearRuntimeConfigSnapshot);
@@ -193,7 +197,7 @@ export default defineSingleProviderPluginEntry({
         expect(requests).toEqual([{ method: "POST", url: "/openai/v1/chat/completions" }]);
         if (selectModel === false) {
           const committed = await readConfigFileSnapshot();
-          expect(committed.sourceConfig.agents?.defaults?.model).toBeUndefined();
+          expect(committed.sourceConfig.agents?.defaults?.model).toEqual(previousModel);
           const profiles = (
             await loadAuthProfileStoreWithoutExternalProfilesAsync(state.agentDir())
           ).profiles;
