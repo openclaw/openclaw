@@ -123,7 +123,7 @@ function expectSuccess({ result, context }: Awaited<ReturnType<typeof runMediaTu
 
 async function runMediaTurn(
   state: OpenClawTestState,
-  authoredMessage: AssistantMessage,
+  authoredMessage: AssistantMessage | undefined,
   final: MediaFinal = {},
 ) {
   const { runId, sessionKey, entry, context } = createTrackedDispatch();
@@ -244,31 +244,33 @@ async function runMediaTurn(
   });
   mocks.embedded.mockImplementationOnce(async (options) => {
     try {
-      await withOwnedSessionTranscriptWrites(
-        {
-          sessionTarget: scope,
-          assertCommitAllowed: () => entry.input.abortSignal.throwIfAborted(),
-          withTranscriptWrite: (operation) => lifecycle.withTranscriptWrite(operation),
-        },
-        async () => {
-          if (final.committedMirror) {
-            expect(
-              appendTranscriptMessageSync(scope, {
-                eventId: "delivery-mirror",
-                message: final.committedMirror,
-              }),
-            ).toMatchObject({ ok: true });
-          }
-          const message = runAgentHarnessBeforeMessageWriteHook({
-            message: attachSessionTranscriptRunId(authoredMessage, runId),
-            prepareAssistantTranscriptMessage: options.prepareAssistantTranscriptMessage,
-          });
-          assert(message, "Expected a commentary message");
-          const appended = appendTranscriptMessageSync(scope, { eventId: "progress", message });
-          expect(appended).toMatchObject({ ok: true });
-          await publishTranscriptUpdate(scope, { message, messageId: "progress", runId });
-        },
-      );
+      if (authoredMessage) {
+        await withOwnedSessionTranscriptWrites(
+          {
+            sessionTarget: scope,
+            assertCommitAllowed: () => entry.input.abortSignal.throwIfAborted(),
+            withTranscriptWrite: (operation) => lifecycle.withTranscriptWrite(operation),
+          },
+          async () => {
+            if (final.committedMirror) {
+              expect(
+                appendTranscriptMessageSync(scope, {
+                  eventId: "delivery-mirror",
+                  message: final.committedMirror,
+                }),
+              ).toMatchObject({ ok: true });
+            }
+            const message = runAgentHarnessBeforeMessageWriteHook({
+              message: attachSessionTranscriptRunId(authoredMessage, runId),
+              prepareAssistantTranscriptMessage: options.prepareAssistantTranscriptMessage,
+            });
+            assert(message, "Expected a commentary message");
+            const appended = appendTranscriptMessageSync(scope, { eventId: "progress", message });
+            expect(appended).toMatchObject({ ok: true });
+            await publishTranscriptUpdate(scope, { message, messageId: "progress", runId });
+          },
+        );
+      }
     } finally {
       await lifecycle.dispose();
     }
@@ -482,6 +484,21 @@ it.each([true, false])(
       }
     }),
 );
+
+it("rejects completed final media without an assistant transcript owner", () =>
+  withImage(async (state, { imagePath }) => {
+    const turn = await runMediaTurn(state, undefined, {
+      payloads: [{ mediaUrl: imagePath, mediaUrls: [imagePath] }],
+    });
+    expect(turn.result.terminalOutcome).toMatchObject({
+      status: "error",
+      error: expect.stringContaining(
+        "WebChat final media has no owning assistant transcript message",
+      ),
+    });
+    expect(turn.messageAtFinal).toBeUndefined();
+    expect(await listManagedImageRecordEntries({ sessionKey: turn.sessionKey })).toEqual([]);
+  }));
 
 it.each<MediaFinal & { name: string; payload?: Partial<ReplyPayload> }>([
   { name: "sensitive media", payload: { sensitiveMedia: true } },

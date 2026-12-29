@@ -31,6 +31,7 @@ type ToolMediaBatch = {
 type ToolMediaMergeParams = ToolMediaBatch & {
   payloads?: EmbeddedRunPayload[];
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
+  allowImplicitToolMedia?: boolean;
 };
 
 function selectToolMedia(params: ToolMediaMergeParams) {
@@ -42,6 +43,7 @@ function selectToolMedia(params: ToolMediaMergeParams) {
     params.sourceReplyDeliveryMode === "message_tool_only" &&
     visiblePayload &&
     getReplyPayloadMetadata(visiblePayload)?.sourceReplyTranscriptMirror;
+  let explicitlySelected = false;
   if (visiblePayload?.text && mediaUrls.length > 0 && !isSourceReplyTranscriptMirror) {
     const selected = splitMediaFromOutput(visiblePayload.text, {
       extractAudioDirectives: false,
@@ -49,6 +51,7 @@ function selectToolMedia(params: ToolMediaMergeParams) {
       markdownImageAllowlist: mediaUrls,
     });
     if (selected.mediaUrls?.length) {
+      explicitlySelected = true;
       const selectedMediaUrls = new Set(selected.mediaUrls);
       mediaUrls = mediaUrls.filter((url) => selectedMediaUrls.has(url));
       payloads[payloadIndex] = copyReplyPayloadMetadata(visiblePayload, {
@@ -56,6 +59,17 @@ function selectToolMedia(params: ToolMediaMergeParams) {
         text: selected.text,
       });
     }
+  }
+  // A paused turn has no final reply to own generic tool output. Explicit
+  // selections and artifacts with their own delivery contract still survive.
+  if (params.allowImplicitToolMedia === false && !explicitlySelected) {
+    const owned = new Set(
+      normalizeUniqueTrimmedStringList([
+        ...(params.hostOwnedToolMediaUrls ?? []),
+        ...(params.toolAutoDeliveryMediaUrls ?? []),
+      ]),
+    );
+    mediaUrls = mediaUrls.filter((url) => owned.has(url));
   }
   return { payloads, mediaUrls, payloadIndex, isSourceReplyTranscriptMirror };
 }
@@ -83,8 +97,8 @@ function mergeSelectedToolMedia(
   if (
     mediaUrls.length === 0 &&
     autoDeliveryMediaUrls.length === 0 &&
-    !params.toolAudioAsVoice &&
-    !params.toolTrustedLocalMedia
+    (params.allowImplicitToolMedia === false ||
+      (!params.toolAudioAsVoice && !params.toolTrustedLocalMedia))
   ) {
     return params.payloads;
   }
@@ -302,6 +316,17 @@ export function createPendingToolMediaCarry() {
       const selected = selectToolMedia({
         ...params,
         toolMediaUrls: allBatches.flatMap((batch) => batch.toolMediaUrls ?? []),
+        // A host-owned claim belongs to its producing batch, not another
+        // batch that happens to contain the same URL.
+        hostOwnedToolMediaUrls: allBatches.flatMap((batch) => {
+          const produced = new Set(normalizeUniqueTrimmedStringList(batch.toolMediaUrls));
+          return normalizeUniqueTrimmedStringList(batch.hostOwnedToolMediaUrls).filter((url) =>
+            produced.has(url),
+          );
+        }),
+        toolAutoDeliveryMediaUrls: allBatches.flatMap(
+          (batch) => batch.toolAutoDeliveryMediaUrls ?? [],
+        ),
       });
       const selectedUrls = new Set(selected.mediaUrls);
       const projected = allBatches.map((batch) =>
@@ -373,6 +398,7 @@ export function createPendingToolMediaCarry() {
             hostOwnedToolMediaUrls: owned(batch.hostOwnedToolMediaUrls),
             payloads: first ? selected.payloads : undefined,
             sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+            allowImplicitToolMedia: params.allowImplicitToolMedia,
           },
           {
             ...current,

@@ -3,6 +3,7 @@ import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
+import { markCoreTtsAttemptResult } from "../../tools/tts-tool-result-provenance.js";
 import { buildEmbeddedRunPayloads } from "./payloads.js";
 import {
   createPendingToolMediaCarry,
@@ -286,3 +287,145 @@ describe("pending tool media carry", () => {
     },
   );
 });
+
+describe.each(["current", "carried"] as const)("explicit %s tool media", (source) => {
+  const mergeExplicit = (params: MergeParams) => {
+    if (source === "current") {
+      return mergeAttemptToolMediaPayloads({ ...params, allowImplicitToolMedia: false }) ?? [];
+    }
+    const { payloads, sourceReplyDeliveryMode, ...batch } = params;
+    return (
+      pending(batch).merge({ payloads, sourceReplyDeliveryMode, allowImplicitToolMedia: false }) ??
+      []
+    );
+  };
+
+  it.each<{ name: string; input: MergeParams; expected: Payload[] }>([
+    {
+      name: "unselected files without a reply",
+      input: { ...voiceBatch, toolMediaUrls: [imageUrl] },
+      expected: [],
+    },
+    {
+      name: "unselected files beside waiting commentary",
+      input: { toolMediaUrls: [imageUrl], payloads: [{ text: "Waiting.", isCommentary: true }] },
+      expected: [{ text: "Waiting.", isCommentary: true }],
+    },
+    {
+      name: "one selected image, separate from waiting commentary",
+      input: {
+        toolMediaUrls: [imageUrl, "https://example.test/unused.png"],
+        payloads: [{ text: `Waiting.\n![chosen](${imageUrl})`, isCommentary: true }],
+      },
+      expected: [{ text: "Waiting.", isCommentary: true }, media(imageUrl)],
+    },
+    {
+      name: "an explicit structured attachment without promoting another file",
+      input: {
+        toolMediaUrls: [imageUrl, "https://example.test/unused.png"],
+        payloads: [media(imageUrl)],
+      },
+      expected: [media(imageUrl)],
+    },
+    {
+      name: "an unrelated Markdown image without granting it tool ownership",
+      input: {
+        toolMediaUrls: [imageUrl],
+        payloads: [{ text: "Waiting.\n![other](/tmp/other.png)", isCommentary: true }],
+      },
+      expected: [{ text: "Waiting.\n![other](/tmp/other.png)", isCommentary: true }],
+    },
+    {
+      name: "only the host-owned subset without a final reply",
+      input: {
+        toolMediaUrls: [imageUrl, "https://example.test/unused.png"],
+        hostOwnedToolMediaUrls: [imageUrl, "https://example.test/not-produced.png"],
+        toolTrustedLocalMedia: true,
+      },
+      expected: [media(imageUrl, { trustedLocalMedia: true })],
+    },
+    {
+      name: "explicit selection ahead of another host-owned artifact",
+      input: {
+        toolMediaUrls: [imageUrl, "https://example.test/unused.png"],
+        hostOwnedToolMediaUrls: ["https://example.test/unused.png"],
+        payloads: [{ text: `Waiting.\n![chosen](${imageUrl})`, isCommentary: true }],
+      },
+      expected: [{ text: "Waiting.", isCommentary: true }, media(imageUrl)],
+    },
+    {
+      name: "selected image trust without an unrelated voice setting",
+      input: {
+        ...voiceBatch,
+        toolMediaUrls: [imageUrl, ...voiceBatch.toolMediaUrls],
+        toolVoiceMediaUrls: voiceBatch.toolMediaUrls,
+        payloads: [{ text: `Waiting.\n![chosen](${imageUrl})`, isCommentary: true }],
+      },
+      expected: [
+        { text: "Waiting.", isCommentary: true },
+        media(imageUrl, { trustedLocalMedia: true }),
+      ],
+    },
+  ])("keeps $name", ({ input, expected }) => {
+    expect(mergeExplicit(input)).toEqual(expected);
+  });
+});
+
+it.each([true, false])(
+  "keeps carried TTS delivery only for its admitted run (same run: %s)",
+  (sameRun) => {
+    const operationalRunInstance = {};
+    const batch = markCoreTtsAttemptResult(
+      { ...voiceBatch },
+      voiceBatch.toolMediaUrls,
+      sameRun ? operationalRunInstance : {},
+    );
+    const output = pending(batch).merge(
+      { allowImplicitToolMedia: false, sourceReplyDeliveryMode: "message_tool_only" },
+      operationalRunInstance,
+    );
+    expect(output ?? []).toEqual(sameRun ? [voicePayload] : []);
+    if (sameRun) {
+      expectSuppressionDelivery(output?.[0]);
+    }
+  },
+);
+
+it.each(["carried", "current"] as const)(
+  "does not borrow an unmatched %s host claim for another batch's URL",
+  (hostSource) => {
+    const generic = { toolMediaUrls: [imageUrl] };
+    const unmatched = {
+      toolMediaUrls: ["https://example.test/other.png"],
+      hostOwnedToolMediaUrls: [` ${imageUrl} `],
+      toolTrustedLocalMedia: true,
+    };
+    const carry = pending(hostSource === "carried" ? unmatched : generic);
+    expect(
+      carry.merge({
+        ...(hostSource === "current" ? unmatched : generic),
+        allowImplicitToolMedia: false,
+      }),
+    ).toEqual([]);
+  },
+);
+
+it.each(["carried", "current"] as const)(
+  "keeps a valid %s host owner when another batch repeats its URL",
+  (hostSource) => {
+    const generic = { toolMediaUrls: [imageUrl] };
+    const owned = {
+      toolMediaUrls: [` ${imageUrl} `],
+      hostOwnedToolMediaUrls: [imageUrl],
+      toolTrustedLocalMedia: true,
+    };
+    const carry = pending(hostSource === "carried" ? owned : generic);
+    const output = carry.merge({
+      ...(hostSource === "current" ? owned : generic),
+      allowImplicitToolMedia: false,
+      sourceReplyDeliveryMode: "message_tool_only",
+    });
+    expect(output).toEqual([media(imageUrl, { trustedLocalMedia: true })]);
+    expectSuppressionDelivery(output?.[0]);
+  },
+);

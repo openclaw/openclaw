@@ -20,6 +20,7 @@ import {
 } from "./terminal-preparation.test-support.js";
 import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
 import { expectComplete, makeTerminalInput } from "./terminal-resolution.test-support.js";
+import { createPendingToolMediaCarry } from "./tool-media-payloads.js";
 
 function hardTimeoutState(): NonNullable<Parameters<typeof prepareAttempt>[0]["terminalState"]> {
   return {
@@ -638,6 +639,108 @@ describe("prepareEmbeddedRunTerminal", () => {
       expect(result.result.meta).toMatchObject({ yielded: true, livenessState: "paused" });
       expect(result.result.payloads).toBeUndefined();
     });
+    it.each([false, true])(
+      "keeps selected media separate from yield narration (carried: %s)",
+      async (carried) => {
+        const selected = "https://example.test/selected.png";
+        const media = { toolMediaUrls: [selected, "https://example.test/unused.png"] };
+        const carry = createPendingToolMediaCarry();
+        if (carried) {
+          carry.capture(media);
+        }
+        const prepared = await prepareAttempt({
+          attempt: attemptResult({
+            assistantTexts: [`Waiting.\n![chosen](${selected})`],
+            yieldDetected: true,
+            ...(carried ? {} : media),
+          }),
+          ...(carried ? { mergeToolMedia: carry.merge } : {}),
+        });
+        expect(prepared.payloadsWithToolMedia).toEqual([
+          expect.objectContaining({ text: "Waiting.", isCommentary: true }),
+          expect.objectContaining({ mediaUrl: selected, mediaUrls: [selected] }),
+        ]);
+        expect(prepared.payloadsForVisibleCompletion).toEqual([
+          expect.objectContaining({ mediaUrl: selected, mediaUrls: [selected] }),
+        ]);
+      },
+    );
+    it.each(["current", "carried", "foreign"] as const)(
+      "preserves only core-attested yield TTS (%s)",
+      async (source) => {
+        const admittedRunContext = createTestAdmittedRunContext("yield-tts");
+        const media = {
+          toolMediaUrls: ["/tmp/yield-tts.opus"],
+          toolAudioAsVoice: true,
+          toolTrustedLocalMedia: true,
+        };
+        const attempt = attemptResult({
+          yieldDetected: true,
+          assistantTexts: [],
+          ...(source === "carried" ? {} : media),
+        });
+        const carry = createPendingToolMediaCarry();
+        const provenance = source === "foreign" ? {} : admittedRunContext.operationalRunInstance;
+        if (source === "carried") {
+          carry.capture(markCoreTtsAttemptResult(media, media.toolMediaUrls, provenance));
+        } else {
+          markCoreTtsAttemptResult(attempt, media.toolMediaUrls, provenance);
+        }
+        const prepared = await prepareAttempt({
+          attempt,
+          admittedRunContext,
+          sourceReplyDeliveryMode: "message_tool_only",
+          ...(source === "carried" ? { mergeToolMedia: carry.merge } : {}),
+        });
+        const payloads = prepared.payloadsWithToolMedia ?? [];
+        expect(payloads).toEqual(
+          source === "foreign"
+            ? []
+            : [
+                expect.objectContaining({
+                  mediaUrls: media.toolMediaUrls,
+                  audioAsVoice: true,
+                  trustedLocalMedia: true,
+                }),
+              ],
+        );
+        if (source !== "foreign") {
+          expect(getReplyPayloadMetadata(payloads[0]!)).toMatchObject({
+            deliverDespiteSourceReplySuppression: true,
+          });
+        }
+      },
+    );
+    it("preserves a host-owned yield artifact on a source-suppressed route", async () => {
+      const artifact = "https://example.test/native-artifact.png";
+      const prepared = await prepareAttempt({
+        attempt: attemptResult({
+          yieldDetected: true,
+          assistantTexts: [],
+          toolMediaUrls: [artifact, "https://example.test/generic.png"],
+          hostOwnedToolMediaUrls: [artifact],
+        }),
+        sourceReplyDeliveryMode: "message_tool_only",
+      });
+      expect(prepared.payloadsWithToolMedia).toEqual([
+        expect.objectContaining({ mediaUrl: artifact, mediaUrls: [artifact] }),
+      ]);
+      expect(getReplyPayloadMetadata(prepared.payloadsWithToolMedia![0]!)).toMatchObject({
+        deliverDespiteSourceReplySuppression: true,
+      });
+    });
+    it.each([false, true])(
+      "does not merge media while source custody is pending (yield: %s)",
+      async (yieldDetected) => {
+        const mergeToolMedia = vi.fn(() => []);
+        await prepareAttempt({
+          attempt: attemptResult({ yieldDetected, toolMediaUrls: ["/tmp/pending.png"] }),
+          sourceReplyDeliveryState: "pending",
+          mergeToolMedia,
+        });
+        expect(mergeToolMedia).not.toHaveBeenCalled();
+      },
+    );
     it("still attaches tool media to a genuine final reply", async () => {
       const prepared = await prepareAttempt({
         attempt: attemptResult({
