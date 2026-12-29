@@ -427,6 +427,46 @@ describe("self-woken continuation projection", () => {
     ]);
   });
 
+  it("keeps a background wake in the answered block from its first live event", () => {
+    const sessionKey = "agent:main:dashboard:live-wake";
+    const blocks = (messages: unknown[], stream: string | null) => {
+      const items = buildChatItems(
+        createProps({
+          sessionKey,
+          messages,
+          runId: "late",
+          soleActiveRunId: "late",
+          liveContinuation: { runId: "late", source: "exec" },
+          stream,
+          streamStartedAt: 3 * 60_000,
+          runWorking: true,
+          showToolCalls: true,
+        }),
+      );
+      return frames(
+        projectTranscriptChain(items, {
+          sessionKey,
+          messages,
+          activeRunId: "late",
+          activeRunIds: ["late"],
+          runWorking: true,
+          searchActive: false,
+        }),
+      ).map(({ key }) => key);
+    };
+    const saved = [...answeredTurn(), wake("exec", 3, "late"), result(4, "late")];
+    const [block] = blocks(saved, null);
+    expect(blocks(answeredTurn(), null)).toEqual([block]);
+    expect(blocks(answeredTurn(), "Command finished.")).toEqual([block]);
+    expect(blocks(saved, "Command finished.")).toEqual([block]);
+
+    const steered = [
+      ...answeredTurn(),
+      row("next", 3, "next", { role: "user", content: "Also check the docs" }),
+    ];
+    expect(blocks(steered, "Command finished.")).toHaveLength(2);
+  });
+
   it("opens an agent turn for a completion that arrives after the answer", () => {
     const completion = { runId: "child", sessionKey: "agent:main:subagent:w", label: "W" };
     const messages = [

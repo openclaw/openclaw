@@ -17,6 +17,7 @@ import {
 } from "../../lib/chat/message-normalizer.ts";
 import { readPreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import type { ChatThreadDisplayProps } from "./chat-thread-display.ts";
 import {
   buildMessageItems,
   hasRenderableNormalizedMessage,
@@ -381,9 +382,35 @@ function keepsRowWithToolsHidden(item: ChatItem): boolean {
   );
 }
 
-function projectContinuations(items: ChatItem[]): ChatItem[] {
+type LiveWake = Pick<ChatThreadDisplayProps, "liveContinuation" | "soleActiveRunId">;
+
+function projectContinuations(items: ChatItem[], live: LiveWake = {}): ChatItem[] {
   let continued: string | undefined | null = null;
+  let wake = live.liveContinuation;
+  let answered = false;
+  const opensLiveWake = (item: ChatItem) => {
+    const starts = chatItemStartsUserTurn(item);
+    const runId =
+      item.kind === "message"
+        ? transcriptRunId(item.message)
+        : item.kind === "stream" || item.kind === "reading-indicator"
+          ? (item.runId ?? live.soleActiveRunId)
+          : undefined;
+    const reached = !starts && runId !== undefined && runId === wake?.runId;
+    const opens =
+      reached &&
+      answered &&
+      !(item.kind === "message" && readProjectedContinuation(item.message) !== undefined);
+    if (reached) {
+      wake = null;
+    }
+    answered = starts ? false : answered || item.kind === "message";
+    return opens;
+  };
   return items.flatMap<ChatItem>((item) => {
+    if (opensLiveWake(item)) {
+      return [projectedContinuationBoundary(item.key, 0), item];
+    }
     if (item.kind !== "message") {
       return [item];
     }
@@ -401,9 +428,10 @@ export function projectSessionsYieldItems(
   items: ChatItem[],
   showToolCalls = true,
   complete?: readonly ChatItem[],
+  live?: LiveWake,
 ): ChatItem[] {
   const shown = showToolCalls ? items : items.filter(keepsRowWithToolsHidden);
-  const projected = scanSessionsYieldItems(projectContinuations(shown), showToolCalls).items;
+  const projected = scanSessionsYieldItems(projectContinuations(shown, live), showToolCalls).items;
   const status = complete?.find(isTurnStatus);
   const completeKeys = complete && new Set(complete.map((item) => item.key));
   const visible = completeKeys

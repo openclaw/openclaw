@@ -126,6 +126,16 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     expect(host.fallbackStatus).toBeNull();
   });
 
+  it("records a background wake from its start event only for the open chat", () => {
+    const host = createTimedHost({ chatRunId: null });
+    const start = { phase: "start", continuation: { source: "exec" } };
+    emitEvent(host, "other", 1, "lifecycle", start, "agent:other:main");
+    emitEvent(host, "prompt", 1, "lifecycle", { phase: "start" });
+    expect(host.chatRunContinuation ?? null).toBeNull();
+    emitEvent(host, "wake", 1, "lifecycle", start);
+    expect(host.chatRunContinuation).toEqual({ runId: "wake", source: "exec" });
+  });
+
   it("keeps a run's live context handoff until a failed run or a session reset retires it", () => {
     const host = createTimedHost({ chatRunId: "run-1" });
     const handoff = { previousModel: "fixture/a", omitted: 3 };
