@@ -449,7 +449,7 @@ describe("doctor model catalog credential migration", () => {
     });
   });
 
-  it("checks a second agent folder only while agentDir names it", async () => {
+  it("still checks an unused agent folder for keys, but not its database", async () => {
     const state = createState();
     const dirOf = (folder: string) => path.join(state.stateDir, "agents", folder, "agent");
     for (const folder of ["ext", "formerext"]) {
@@ -457,12 +457,9 @@ describe("doctor model catalog credential migration", () => {
       openOpenClawAgentDatabase({ agentId: "ext", env: state.env, path: database });
     }
     await closeOpenClawAgentDatabasesAsync();
+    const agents = agentConfig(state, "ext", dirOf("ext"));
+    expect(await state.migrate({ agents })).toEqual(migrationResult());
     writeCatalog(dirOf("formerext"), "second-folder-key");
-
-    const inUse = await state.migrate({ agents: agentConfig(state, "ext", dirOf("formerext")) });
-    const unused = await state.migrate({ agents: agentConfig(state, "ext", dirOf("ext")) });
-
-    expect(inUse.detected).toBe(1);
-    expect(unused).toEqual(migrationResult());
+    expect((await state.migrate({ agents })).detected).toBe(1);
   });
 });

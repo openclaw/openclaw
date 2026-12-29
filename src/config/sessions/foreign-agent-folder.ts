@@ -42,8 +42,7 @@ async function moveFolderBack(env: NodeJS.ProcessEnv, log: (message: string) => 
   const statePath = resolveOpenClawStateSqlitePath(env);
   using state = openNodeSqliteDatabase(statePath, { readOnly: true });
   const rows = readAgentDatabasePreflightTargets(state, statePath);
-  const ids = rows.map((row) => row.agentId);
-  const lost = ids.filter((id) => !fs.existsSync(path.dirname(dirOf(id))));
+  const lost = rows.map((it) => it.agentId).filter((id) => !fs.existsSync(path.dirname(dirOf(id))));
   if (agentEngineInput() || lost.length === 0) {
     return false;
   }
@@ -59,11 +58,10 @@ async function moveFolderBack(env: NodeJS.ProcessEnv, log: (message: string) => 
       }
     }
   }
-  const [moved] = found;
-  if (!moved || found.length > 1) {
+  if (found.length !== 1) {
     return false;
   }
-  const { agentId, db, folder } = moved;
+  const { agentId, db, folder } = found[0]!;
   const { createConfigIO } = await import("../io.js");
   const { config, valid } = await createConfigIO({ env, observe: false }).readConfigFileSnapshot();
   const name = path.basename(folder);
