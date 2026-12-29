@@ -55,7 +55,7 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { resetSessionControllerStateForTest } from "../../sessions/session-lifecycle-admission.test-support.js";
-import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
+import { closeAgentAndStateDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -77,7 +77,7 @@ const sessionKey = "agent:main:slack:group:g12345678";
 
 beforeAll(() => dirs.setup());
 afterAll(async () => {
-  await closeOpenClawAgentDatabasesAsync();
+  await closeAgentAndStateDatabasesForTest();
   await dirs.cleanup();
 });
 afterEach(() => {

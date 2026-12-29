@@ -47,6 +47,7 @@ export type ClientRecoveryTrustSource = {
   binding?: LocalBindingOwner;
   publication?: GrantPublisher;
   resetOwner?: PublicationResetOwner;
+  stopPredecessorWork?: (lineage: GenerationLineage) => Promise<void>;
   authenticatedAccount(connection: object): string | null;
   approvedRegistration(accountId: string): Registration | null;
   liveGrant(binding: Binding, accountId: string): Grant | null;
@@ -303,6 +304,8 @@ export function createClientRecoveryOperations(owner: {
     }
     const local = trustSource.resetOwner;
     const publisher = trustSource.publication;
+    await trustSource.stopPredecessorWork?.(intent.lineage);
+    signal.throwIfAborted();
     const { accepted, registered } = await reconcileReset(
       resetting,
       trustSource,

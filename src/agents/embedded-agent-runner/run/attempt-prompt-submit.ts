@@ -253,12 +253,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
               assertRequestCurrent();
               if (fitted) {
                 requestContext = fitted;
+                declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
                 await input.onModelRequest?.(
                   model,
                   fitted,
                   options?.signal,
                   input.prepareRequestTokenPressure?.(fitted, model),
                 );
+                declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
                 assertRequestCurrent();
               }
             };

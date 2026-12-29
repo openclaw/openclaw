@@ -1,4 +1,4 @@
---- telegram-direct-codex-message-tool.md	sha256=4f45392fb69bfb2963daf926b9879f65e33c4f54cc374ce94a12c65115a9e014
+--- telegram-direct-codex-message-tool.md	sha256=82812735c1f87534109dfa671686e6b055023a04e99064d9f63c3ee08a239599
 +++ discord-group-codex-message-tool.md	sha256=e8efe12323c8fdaeac1ee44d56748c20a6891a8b9b1241714a6f900efec7a4ef
 @@ -1,1 +1,1 @@
 -# Telegram Direct Codex Message Tool Turn
@@ -39,18 +39,18 @@
 +    "chars": 103550,
 +    "roughTokens": 25888
 @@ -258,2 +258,2 @@
--    "chars": 3736,
--    "roughTokens": 934
+-    "chars": 3874,
+-    "roughTokens": 969
 +    "chars": 4242,
 +    "roughTokens": 1061
 @@ -266,2 +266,2 @@
--    "chars": 12153,
--    "roughTokens": 3039
+-    "chars": 12291,
+-    "roughTokens": 3073
 +    "chars": 13052,
 +    "roughTokens": 3263
 @@ -270,2 +270,2 @@
--    "chars": 118469,
--    "roughTokens": 29618
+-    "chars": 118607,
+-    "roughTokens": 29652
 +    "chars": 116604,
 +    "roughTokens": 29151
 @@ -274,2 +274,2 @@
@@ -60,7 +60,7 @@
 +    "roughTokens": 319
 @@ -374,3 +373,0 @@
 -## UI Presentation
--`message`: For app setup, an install request, explicit plugin/skill discovery, or a missing capability, follow the ClawHub skill when available. Never install a plugin or skill yourself: offer it with `message(action="send", clawhub={query:"capability"})` and let the user install it (omit channel/target; skip for routine tasks/errors/permissions).
+-`message`: For app setup, install or update requests, explicit plugin/skill discovery, or a missing capability, follow the ClawHub skill when available. Preview plugin updates on the target profile. Get owner approval for source or permission changes. For installs, use the skill’s exact handoff when required. Otherwise offer a card with `message(action="send", clawhub={query:"capability"})` and let the user install it (omit channel/target; skip for routine tasks/errors/permissions).
 -
 @@ -388,4 +385,4 @@
 -  "channel": "telegram",

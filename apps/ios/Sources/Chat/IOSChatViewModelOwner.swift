@@ -88,7 +88,9 @@ final class IOSChatViewModelOwner {
     @ObservationIgnored private var needsInitialLoad = false
     @ObservationIgnored private var recoveriesBeforeReconnect: UInt64 = 0
     @ObservationIgnored private var hydratedComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
-    @ObservationIgnored private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
+    // The same chat can acquire its first connection inputs without replacing the
+    // model. A pending desktop must see isCurrent change when that sync finishes.
+    private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
     @ObservationIgnored private var isObservingPendingSend = false
 
     private var hasPendingSend: Bool {

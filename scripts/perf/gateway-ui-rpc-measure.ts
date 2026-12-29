@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, connect as connectTcp, type Socket } from "node:net";
 import { availableParallelism, loadavg } from "node:os";
@@ -17,10 +17,7 @@ import {
   resolveGatewaySystemdServiceName,
   resolveGatewayWindowsTaskName,
 } from "../../src/daemon/constants.ts";
-import {
-  publicKeyRawBase64UrlFromEd25519Pem,
-  signEd25519Payload,
-} from "../../src/infra/ed25519-signature.ts";
+import { signEd25519Payload } from "../../src/infra/ed25519-signature.ts";
 import { readBuildIdFromBuildInfoForModuleUrl } from "../../src/version.ts";
 import { stopChild, stopGatewayGracefully } from "../lib/gateway-bench-child.ts";
 import {
@@ -32,6 +29,7 @@ import {
   waitForInitialProbe,
 } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
+import { createSyntheticDevice } from "./synthetic-gateway-device.ts";
 
 const controlUiCapabilities = [
   "agent-kind",
@@ -324,15 +322,7 @@ const pickerGitCount = () =>
 const negotiatedExtensions = new Set<string>();
 const records: Sample[] = [];
 let proxy: Awaited<ReturnType<typeof startProxy>> | undefined;
-const pair = generateKeyPairSync("ed25519");
-const publicKey = publicKeyRawBase64UrlFromEd25519Pem(
-  pair.publicKey.export({ type: "spki", format: "pem" }),
-);
-const device = {
-  id: createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex"),
-  publicKey,
-  privateKey: pair.privateKey.export({ type: "pkcs8", format: "pem" }),
-};
+const device = createSyntheticDevice();
 const buildId = readBuildIdFromBuildInfoForModuleUrl(pathToFileURL(entry).href) ?? "dev";
 const rpcCases = [
   {
@@ -873,7 +863,7 @@ async function connectPeer(
       caps: controlUiCapabilities,
       device: {
         id: device.id,
-        publicKey,
+        publicKey: device.publicKey,
         signedAt: signed.ts,
         nonce: signed.nonce,
         signature: signEd25519Payload(device.privateKey, payload),
