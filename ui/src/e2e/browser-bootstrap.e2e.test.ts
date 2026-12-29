@@ -1,19 +1,28 @@
 import type { Route } from "playwright";
 import { expect, it } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
+import { CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import { escapeHtml } from "../../../src/shared/html-escape.js";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
 import { makeBootRecord } from "../app/bootstrap.test-support.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  createControlUiMockBootstrapConfig,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI browser bootstrap" });
 
 suite.define(() => {
-  const scenario =
-    "preserves early input through automatic HTTPS sign-in and reuses pairing on reload (saved account: %s)";
-  it.each([false, true])(scenario, async (saved) => {
+  const scenario = "preserves early input and hides saved chats on reload after HTTPS sign-in (%s)";
+  const entries = ["new", "saved", "launcher", "saved-denied", "saved-matched"];
+  it.each(entries)(scenario, async (entry) => {
+    const identityCase = entry === "saved-denied" || entry === "saved-matched";
+    const saved = entry === "saved" || identityCase;
+    const launcher = entry === "launcher";
     const handoff = createDeferred();
     const pendingRoutes = new Set<Promise<void>>();
     const trackRoute = (handle: (route: Route) => Promise<void>) => async (route: Route) => {
@@ -35,7 +44,7 @@ suite.define(() => {
       async ({ page }) => {
         const origin = "https://gateway.example";
         const sessionKey = "agent:main:browser-bootstrap-proof";
-        const deepLink = `${controlUiSessionUrl(`${origin}/`, sessionKey)}?keep=yes#section`;
+        const deepLink = `${controlUiSessionUrl(`${origin}/`, sessionKey)}?keep=yes${launcher ? "" : "#section"}`;
         const bootstrapToken = "synthetic-owner-bootstrap";
         const deviceToken = "synthetic-paired-browser";
         const scope = origin.replace("https:", "wss:");
@@ -52,7 +61,7 @@ suite.define(() => {
               record: makeBootRecord(scope, {
                 authMethod: "trusted-proxy",
                 credential: "",
-                recoveryScope: "e2e-recovery-scope",
+                recoveryScope: identityCase ? "previous-scope" : "e2e-recovery-scope",
               }),
             },
           );
@@ -79,7 +88,20 @@ suite.define(() => {
               suite.server.baseUrl,
             );
             const response = await route.fetch({ url: upstream.href, maxRetries: 1 });
-            await route.fulfill({ response });
+            if (identityCase && route.request().isNavigationRequest()) {
+              const bootstrap = createControlUiMockBootstrapConfig({
+                bootstrapPreferences: { profileId: "profile-a" },
+              });
+              await route.fulfill({
+                response,
+                body: (await response.text()).replace(
+                  "<html",
+                  `<html ${CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE}="${escapeHtml(JSON.stringify(bootstrap))}"`,
+                ),
+              });
+            } else {
+              await route.fulfill({ response });
+            }
           }),
         );
         const gateway = await installMockGateway(page, {
@@ -87,10 +109,16 @@ suite.define(() => {
           deviceToken,
           authMethod: "device-token",
           sessions: [
-            { key: sessionKey, sessionId: "travel", kind: "direct", label, updatedAt: Date.now() },
+            {
+              key: sessionKey,
+              sessionId: "travel",
+              kind: "direct",
+              label,
+              updatedAt: Date.now(),
+            },
           ],
-          presenceUsers: [{ id: "profile-a", self: true }],
-          heldMethods: ["connect"],
+          presenceUsers: identityCase ? [] : [{ id: "profile-a", self: true }],
+          heldMethods: identityCase ? ["connect", "users.self"] : ["connect"],
           historyMessages: [
             {
               role: "assistant",
@@ -114,29 +142,39 @@ suite.define(() => {
           }),
         );
 
-        await page.goto(deepLink);
-        const initialConnect = await gateway.waitForRequest("connect");
+        const url = new URL(deepLink);
+        if (launcher) {
+          url.hash = new URLSearchParams({
+            bootstrapToken,
+            bootstrapProfile: "owner",
+            gatewayUrl: scope,
+          }).toString();
+        }
+        await page.goto(url.href);
+        let signIn = await gateway.waitForRequest("connect");
         const draft = "Review when signed in";
         const boot = page.locator("#openclaw-boot-composer");
         await boot.fill(draft);
         await boot.press("Enter");
-        expect(initialConnect.params).not.toHaveProperty("auth.bootstrapToken");
-        expect(initialConnect.params).not.toHaveProperty("auth.deviceToken");
-        await gateway.rejectDeferred("connect", {
-          code: "INVALID_REQUEST",
-          message: "The Gateway needs a matching token or password.",
-          details: {
-            code: ConnectErrorDetailCodes.AUTH_TOKEN_MISSING,
-            authReason: "token_missing",
-          },
-        });
-        await page.getByText("This Gateway expects its token", { exact: true }).waitFor();
-        await expect.poll(() => helperCalls).toBe(1);
+        expect(signIn.params).not.toHaveProperty("auth.deviceToken");
+        if (!launcher) {
+          expect(signIn.params).not.toHaveProperty("auth.bootstrapToken");
+          await gateway.rejectDeferred("connect", {
+            code: "INVALID_REQUEST",
+            message: "The Gateway needs a matching token or password.",
+            details: {
+              code: ConnectErrorDetailCodes.AUTH_TOKEN_MISSING,
+              authReason: "token_missing",
+            },
+          });
+          await page.getByText("This Gateway expects its token", { exact: true }).waitFor();
+          await expect.poll(() => helperCalls).toBe(1);
 
-        await gateway.deferNext("connect");
-        handoff.resolve();
-        const recoveredConnect = await gateway.waitForRequest("connect", { after: 1 });
-        expect(recoveredConnect.params).toMatchObject({
+          await gateway.deferNext("connect");
+          handoff.resolve();
+          signIn = await gateway.waitForRequest("connect", { after: 1 });
+        }
+        expect(signIn.params).toMatchObject({
           auth: { bootstrapToken },
           device: { id: expect.any(String), signature: expect.any(String) },
         });
@@ -151,11 +189,37 @@ suite.define(() => {
             scopes: ["operator.admin"],
           },
         });
-        const pairedConnect = await gateway.waitForRequest("connect", { after: 2 });
+        const pairedConnect = await gateway.waitForRequest("connect", {
+          after: launcher ? 1 : 2,
+        });
         expect(pairedConnect.params).toMatchObject({ auth: { deviceToken } });
         expect(pairedConnect.params).not.toHaveProperty("auth.bootstrapToken");
         expect(await gateway.getRequests("chat.send")).toEqual([]);
         await gateway.resolveDeferred("connect");
+        if (identityCase) {
+          await gateway.waitForRequest("users.self");
+          expect(await gateway.getRequests("chat.send")).toEqual([]);
+          if (entry === "saved-denied") {
+            await gateway.rejectDeferred("users.self", {
+              code: "FORBIDDEN",
+              message: "Profile unavailable",
+            });
+          } else {
+            await gateway.resolveDeferred("users.self", {
+              profile: { id: "profile-a", displayName: "Profile A", emails: [], updatedAt: 1 },
+            });
+          }
+          const composer = page.locator(".agent-chat__composer-combobox textarea");
+          await composer.waitFor();
+          if (entry === "saved-matched") {
+            await gateway.waitForRequest("chat.send");
+          }
+          await expect.poll(() => composer.inputValue()).toBe("");
+          expect(await gateway.getRequests("chat.send")).toMatchObject(
+            entry === "saved-matched" ? [{ params: { sessionKey, message: draft } }] : [],
+          );
+          return;
+        }
         await expectConnected();
         const composer = page.locator(".agent-chat__composer-combobox textarea");
         if (saved) {
@@ -172,7 +236,7 @@ suite.define(() => {
             recordKey,
           );
         await waitForDeviceRecord();
-        if (!saved) {
+        if (entry === "new") {
           await page.evaluate((key) => localStorage.removeItem(key), recordKey);
           await page.reload();
           const renewed = await gateway.waitForRequest("connect");
@@ -199,7 +263,7 @@ suite.define(() => {
         await gateway.resolveDeferred("connect");
         await expectConnected();
         expect(await gateway.getRequests("chat.send")).toEqual([]);
-        expect(helperCalls).toBe(1);
+        expect(helperCalls).toBe(launcher ? 0 : 1);
       },
       async ({ page }) => {
         handoff.resolve();

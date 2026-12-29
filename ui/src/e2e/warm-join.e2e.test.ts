@@ -291,13 +291,14 @@ suite.define(() => {
   });
 
   const scenario =
-    "reveals the usable critical skeleton at the deadline, then hands off its draft (queued: $queued, viewer: $viewer)";
+    "reveals the usable critical skeleton at the deadline, then hands off its draft (queued: $queued, viewer: $viewer, pairing: $pairing)";
   const cases = [
     { queued: false, viewer: false },
     { queued: true, viewer: false },
     { queued: true, viewer: true },
+    { queued: true, viewer: false, pairing: true },
   ];
-  it.each(cases)(scenario, async ({ queued, viewer }) => {
+  it.each(cases)(scenario, async ({ queued, viewer, pairing }) => {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
       const { gateway, sessionKey } = await prepareWarmPage(page, viewer);
       const pane = await holdModuleResponse(
@@ -331,6 +332,37 @@ suite.define(() => {
         expect(await gateway.getRequests("chat.send")).toEqual([]);
         if (queued) {
           await page.clock.resume();
+          if (pairing) {
+            const { params } = await gateway.waitForRequest("connect");
+            if (
+              !isRecord(params) ||
+              !isRecord(params.device) ||
+              typeof params.device.id !== "string"
+            ) {
+              throw new Error("Expected the paired browser identity");
+            }
+            const pair = { requestId: "renewal", deviceId: params.device.id };
+            await gateway.rejectDeferred("connect", {
+              code: "NOT_PAIRED",
+              message: "Pairing required",
+              details: {
+                ...pair,
+                code: "PAIRING_REQUIRED",
+                waitForResolution: true,
+                pauseReconnect: false,
+              },
+            });
+            await page.getByRole("button", { name: "Cancel queued send" }).waitFor();
+            expect(await boot.inputValue()).toBe(draft);
+            expect(await gateway.getRequests("chat.send")).toEqual([]);
+            await gateway.deferNext("connect");
+            await gateway.emitGatewayEvent("device.pair.resolved", {
+              ...pair,
+              decision: "approved",
+              ts: Date.now(),
+            });
+            await gateway.waitForRequest("connect", { after: 1 });
+          }
           await gateway.resolveDeferred("connect");
           await gateway.waitForRequest("chat.send");
           await expect.poll(() => composer.inputValue()).toBe("");

@@ -36,6 +36,7 @@ import {
 import { mapThinkingLevelToReasoningEffort } from "../llm/providers/stream-wrappers/reasoning-effort-utils.js";
 import {
   REASONING_GENERATION_KEYS,
+  resolveRequestThinking,
   streamWithPayloadPatch,
   streamWithPayloadPolicy,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
@@ -496,6 +497,7 @@ export function resolveOpenAICompatibleEffortTiers<
   tiers: readonly T[],
   selectedLevel = level,
   extraParams?: ProviderWrapStreamFnContext["extraParams"],
+  options?: Parameters<StreamFn>[2],
 ) {
   const map = model.thinkingLevelMap;
   const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
@@ -558,7 +560,7 @@ export function resolveOpenAICompatibleEffortTiers<
     disabled,
     override,
     clearsEffort,
-    configuredThinking: body?.thinking,
+    configuredThinking: resolveRequestThinking(options, body?.thinking),
     configuredSwitch,
     declared: efforts !== undefined,
     // A proxy may advertise its own identifiers. A native tier still has

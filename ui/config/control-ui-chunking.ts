@@ -106,6 +106,10 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/widget-sandbox-host.ts":
     case "ui/src/lib/reactive/window-message.ts":
       return "widget-sandbox-runtime";
+    case "ui/src/pages/chat/route-loader-session-reference.ts":
+    case "ui/src/pages/chat/route-loader-short-resolve.ts":
+    case "ui/src/pages/chat/route-loader-ambiguous.ts":
+      return "chat-short-resolution";
     case "ui/src/app/browser-auth-recovery-dialog.tsx":
     case "ui/src/components/modal-dialog.tsx":
     case "ui/src/components/solid/modal-dialog.tsx":

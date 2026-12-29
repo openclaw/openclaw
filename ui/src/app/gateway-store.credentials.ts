@@ -79,7 +79,9 @@ export function createGatewayCredentials(ownsWarmBoot: boolean, pending: Pending
       }
       const credential = boot && !boot.proxy ? boot.credential : "";
       return {
-        confirmDeviceOnBoot: connection.bootstrapToken ? automaticBootstrap : boot?.proxy,
+        confirmDeviceOnBoot: connection.bootstrapToken
+          ? (automaticBootstrap ?? (connection.bootstrapProfile === "owner" ? true : undefined))
+          : boot?.proxy,
         offlineRecoveryAuth: boot && { authMethod: boot.authMethod, credential },
         offlineRecoveryScope:
           canOwnWarmBoot && !credentialsChanged

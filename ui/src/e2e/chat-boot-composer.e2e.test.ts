@@ -25,7 +25,13 @@ const phoneOptions = {
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
 };
 
-async function bootGateway(page: Page, heldMethods: string[], viewer?: string, user = viewer) {
+async function bootGateway(
+  page: Page,
+  heldMethods: string[],
+  viewer?: string,
+  user = viewer,
+  paired = false,
+) {
   if (viewer) {
     await installControlUiMockBootstrapDocument(
       page,
@@ -34,6 +40,7 @@ async function bootGateway(page: Page, heldMethods: string[], viewer?: string, u
   }
   return installMockGateway(page, {
     sessionKey,
+    authMethod: paired ? "device-token" : "token",
     presenceUsers: user && !heldMethods.includes("users.self") ? [{ id: user, self: true }] : [],
     sessions: [{ key: sessionKey, kind: "direct", sessionId: "boot-composer-session" }],
     historyMessages: [{ role: "assistant", content: "Earlier reply", timestamp: 1 }],
@@ -198,20 +205,55 @@ suite.define(() => {
     { action: "Enter", viewer: undefined, user: "reader", outcome: "review" },
     { action: "Queue send", viewer: undefined, user: "reader", outcome: "review" },
     { action: "Queue send", viewer: "reader", user: "reader", outcome: "send" },
-    { action: "queue with stale cache", viewer: "reader", user: "reader", outcome: "send" },
+    {
+      action: "queue with stale cache",
+      viewer: "reader",
+      owner: "previous",
+      user: "reader",
+      outcome: "send",
+    },
+    { action: "Enter", owner: "reader", user: "reader", outcome: "send" },
+    { action: "Enter", owner: null, user: "reader", sameScope: true, outcome: "review" },
+    {
+      action: "Enter",
+      owner: "reader",
+      user: "other",
+      outcome: "discard",
+      delayed: true,
+      denied: true,
+    },
+    { action: "Queue send", owner: "reader", user: "reader", outcome: "send", delayed: true },
+    { action: "Queue send", owner: "reader", user: "other", outcome: "discard", delayed: true },
+    {
+      action: "Queue send",
+      owner: "reader",
+      user: "other",
+      outcome: "discard",
+      delayed: true,
+      sameScope: true,
+    },
+    {
+      action: "Queue send",
+      owner: "reader",
+      user: "reader",
+      outcome: "review",
+      delayed: true,
+      sameScope: true,
+      denied: true,
+    },
     { action: "start during pairing", viewer: "reader", user: "reader", outcome: "send" },
     { action: "cancel", viewer: "reader", user: "reader", outcome: "review" },
     { action: "edit", viewer: "reader", user: "reader", outcome: "review" },
   ])(
-    "cold pairing: $action as $viewer, connected as $user → $outcome (delayed: $delayed)",
-    async ({ action, viewer, user, outcome, delayed }) => {
+    "cold pairing: $action as $viewer, saved $owner, connected as $user → $outcome (delayed: $delayed, same scope: $sameScope)",
+    async ({ action, viewer, owner, user, outcome, delayed, sameScope, denied }) => {
       await suite.withPage({ viewport }, async ({ page }) => {
         const held = ["connect", "sessions.resolve"];
         if (delayed) {
           held.push("users.self");
         }
-        const gateway = await bootGateway(page, held, viewer, user);
-        if (action === "queue with stale cache") {
+        const gateway = await bootGateway(page, held, viewer, user, owner !== undefined && !viewer);
+        if (owner !== undefined) {
           await page.addInitScript(
             (record) => {
               localStorage.setItem(
@@ -222,8 +264,8 @@ suite.define(() => {
             makeBootRecord(controlUiBundledGatewayUrl(suite.server.baseUrl), {
               authMethod: "trusted-proxy",
               credential: "",
-              profileId: "previous",
-              recoveryScope: "previous-scope",
+              profileId: owner,
+              recoveryScope: sameScope ? "e2e-recovery-scope" : "previous-scope",
             }),
           );
         }
@@ -276,7 +318,7 @@ suite.define(() => {
         await gateway.resolveDeferred("connect");
         await gateway.waitForRequest("sessions.resolve");
         expect(await gateway.getRequests("chat.send")).toEqual([]);
-        if (action === "queue with stale cache") {
+        if (owner && outcome === "send") {
           expect(await boot.count()).toBe(1);
           expect(await boot.inputValue()).toBe(draft);
         }
@@ -288,9 +330,16 @@ suite.define(() => {
           await gateway.waitForRequest("users.self");
           expect(await boot.inputValue()).toBe(draft);
           expect(await gateway.getRequests("chat.send")).toEqual([]);
-          await gateway.resolveDeferred("users.self", {
-            profile: { id: user, displayName: user, emails: [], updatedAt: 1 },
-          });
+          if (denied) {
+            await gateway.rejectDeferred("users.self", {
+              code: "FORBIDDEN",
+              message: "Profile unavailable",
+            });
+          } else {
+            await gateway.resolveDeferred("users.self", {
+              profile: { id: user, displayName: user, emails: [], updatedAt: 1 },
+            });
+          }
         }
         const composer = page.locator(".agent-chat__composer-combobox textarea");
         await composer.waitFor();

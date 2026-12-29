@@ -84,9 +84,9 @@ An unreachable Gateway shows **Gateway unreachable** guidance.
 ## Warm reload
 
 After a successful sign-in, the browser can reopen its cached sidebar,
-conversation, and drafts offline with a matching token or directly paired device.
-Password and external sign-ins need confirmation even if paired. Passwords are never
-saved.
+conversation, and drafts offline with a matching token or a device paired by code or
+approval request. One-time dashboard links, password, and external sign-ins need
+confirmation even if paired. Passwords are never saved.
 
 - You can read, draft, and queue input offline. Everything else waits for the
   Gateway.
@@ -178,6 +178,11 @@ Reloading or closing the tab can lose those edits, including entered credentials
 Configuration form edits resume autosave after reconnect, unless the configuration
 changed in the meantime. Then autosave pauses for you to review. Raw
 configuration edits save only when you choose **Save**.
+
+Plugin pages and panels that follow connection changes stay open too. Other
+plugin views, pages a plugin shows in a frame, and **Logbook** load again once the
+connection returns. All of this closes and loads again if the Gateway accepts a
+different account, gives you fewer permissions, or has been replaced.
 
 If a conversation no longer exists after reconnect, for example an Incognito
 conversation after a Gateway restart, the page shows **Session not found**.

@@ -278,6 +278,16 @@ export function retirePendingBootRecord(scope: string | undefined, owner: BootRe
   }
 }
 
+export function retirePairedDeviceBoot(scope: string, token: string): void {
+  const record = readBootRecord(scope, (method) => (method === "device-token" ? token : null));
+  if (record) {
+    retirePendingBootRecord(scope, bootRecordOwner(record));
+    try {
+      getSafeLocalStorage()?.removeItem(bootRecordKey(scope));
+    } catch {}
+  }
+}
+
 export function removeOwnedBootRecord(scope: string | undefined, owner: BootRecordOwner): void {
   for (const key of bootRecordKeys(scope)) {
     try {

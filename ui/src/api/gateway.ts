@@ -4,6 +4,7 @@ import {
   GATEWAY_CLIENT_NAMES,
   GatewayProtocolClient,
   GatewayProtocolRequestError,
+  gatewayCredentialScope,
   isGatewayProtocolResponseError,
   LONG_OPERATION_RECEIPTS,
   type GatewayProtocolRequestOptions,
@@ -28,14 +29,22 @@ import {
   CONTROL_UI_ROLE_REFRESH_CAP,
   SESSION_REPLY_PARTS,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
-import { requiresLiveBootConfirmation, resolveBootRecordAuth } from "../app/boot-record.ts";
+import {
+  requiresLiveBootConfirmation,
+  resolveBootRecordAuth,
+  retirePairedDeviceBoot,
+} from "../app/boot-record.ts";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
 import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-contract.ts";
 import { isNativeMobileHost } from "../app/native-web-chrome.ts";
 import { isRemoteControlUiIngress } from "../app/remote-ingress.ts";
 import { formatConnectionErrorSummary } from "../lib/connection-error.ts";
-import { clearDeviceAuthToken, storeDeviceAuthToken } from "../lib/nodes/index.ts";
+import {
+  clearDeviceAuthToken,
+  loadDeviceAuthToken,
+  storeDeviceAuthToken,
+} from "../lib/nodes/index.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import { generateUUID } from "../lib/uuid.ts";
@@ -88,6 +97,7 @@ const WAKE_REPLY_GRACE_MS = 500;
 const WAKE_DIAL_TIMEOUT_MS = 1_500;
 const SLEEP_LOSES_REQUESTS_MS = 15_000;
 const STALE_OPENING_MS = 8_000;
+const RECONNECT_INITIAL_MS = 800;
 
 const REPEATABLE_REQUESTS = new Set([
   "agent.identity.get",
@@ -212,7 +222,7 @@ export class GatewayBrowserClient {
   #pairingFailure: GatewayRequestError | null = null;
   #catalogRetryAbort?: AbortController;
   #openingStartedAt = watchTime();
-  #startupRetryPending = false;
+  #gatewayRetryPending = false;
 
   #opts: GatewayBrowserClientOptions;
   offlineRecoveryPending: boolean;
@@ -238,7 +248,7 @@ export class GatewayBrowserClient {
     this.#client = new GatewayProtocolClient<ConnectPlan>({
       createSocket: (handlers) => {
         this.#openingStartedAt = watchTime();
-        this.#startupRetryPending = false;
+        this.#gatewayRetryPending = false;
         this.#opts.onConnecting?.();
         this.#pairingFailure = null;
         this.#reachabilityProbe?.abort();
@@ -350,6 +360,12 @@ export class GatewayBrowserClient {
       onClose: (context, decision) => {
         this.#retireConnection(context.generation + 1);
         const error = decision.pendingError;
+        // The client owns this pause even when boot delivered the close before
+        // the page subscribed. A new socket releases it before hello arrives.
+        this.#gatewayRetryPending ||=
+          decision.retry &&
+          error instanceof GatewayRequestError &&
+          resolveGatewayErrorDetailCode(error) === ConnectErrorDetailCodes.OPERATOR_ACCESS_DENIED;
         if (decision.notify && !this.#roleRefreshScopes) {
           const info = {
             code: context.code,
@@ -428,7 +444,7 @@ export class GatewayBrowserClient {
       onCallbackError: (label, error) => console.error(`[gateway] ${label} handler error:`, error),
       handshake: { mode: "require-challenge", timeoutMs },
       connectTimeoutMs: timeoutMs,
-      reconnect: { initialMs: 800, multiplier: 1.7, maxMs: 15_000 },
+      reconnect: { initialMs: RECONNECT_INITIAL_MS, multiplier: 1.7, maxMs: 15_000 },
       nowMs: () => performance.now(),
     });
   }
@@ -528,11 +544,15 @@ export class GatewayBrowserClient {
     return this.#controlUiHandshake && !this.#retrying && this.#client.opening;
   }
 
+  get gatewayRetryPending() {
+    return this.#gatewayRetryPending;
+  }
+
   get needsWakeReconnect() {
     if (
       this.#pendingPairing ||
       this.#pairingFailure ||
-      this.#startupRetryPending ||
+      this.#gatewayRetryPending ||
       this.#client.opening
     ) {
       return false;
@@ -549,7 +569,7 @@ export class GatewayBrowserClient {
       this.#reachabilityProbe ||
       this.#pendingPairing ||
       this.#pairingFailure ||
-      this.#startupRetryPending
+      this.#gatewayRetryPending
     ) {
       return false;
     }
@@ -657,14 +677,26 @@ export class GatewayBrowserClient {
         [];
       const confirmOnBoot =
         this.#opts.confirmDeviceOnBoot || requiresLiveBootConfirmation(auth.method);
+      const directBootstrap =
+        role === binding.role && auth.method === "bootstrap-token" && !confirmOnBoot;
+      const previous = directBootstrap
+        ? loadDeviceAuthToken({ deviceId: binding.deviceId, gatewayUrl: this.#opts.url, role })
+        : null;
       const stored = storeDeviceAuthToken({
         deviceId: binding.deviceId,
         gatewayUrl: this.#opts.url,
         role,
         token: auth.deviceToken,
         scopes,
-        confirmOnBoot: role === binding.role && confirmOnBoot ? true : undefined,
+        confirmOnBoot: directBootstrap
+          ? false
+          : role === binding.role && confirmOnBoot
+            ? true
+            : undefined,
       });
+      if (previous) {
+        retirePairedDeviceBoot(gatewayCredentialScope(this.#opts.url), previous.token);
+      }
       this.#opts.confirmDeviceOnBoot = stored.confirmOnBoot;
       if (auth.method === "bootstrap-token") {
         // The handoff pairs the device; publish readiness only on its durable connection.
@@ -1003,7 +1035,7 @@ export class GatewayBrowserClient {
     }
     const startupRetryAfterMs = resolveGatewayStartupRetryAfterMs(err);
     if (startupRetryAfterMs !== null) {
-      this.#startupRetryPending = true;
+      this.#gatewayRetryPending = true;
       return {
         closeCode: STARTUP_RETRY_CLOSE_CODE,
         closeReason: "gateway starting",
@@ -1176,5 +1208,12 @@ export class GatewayBrowserClient {
 
   forceReconnect(reason: string): void {
     this.#client.closeSocket(4000, reason);
+  }
+
+  reconnectNow(reason: string): void {
+    this.forceReconnect(reason);
+    this.#client.resetReconnectBackoff(RECONNECT_INITIAL_MS);
+    this.#retrying = false;
+    this.#client.start();
   }
 }

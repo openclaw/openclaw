@@ -4,6 +4,7 @@ import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "s
 import type { ChannelsPairingRequest } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { ShimmerLight } from "../../components/solid/shimmer-light.tsx";
 import { resolveChannelConfigValue, type ChannelCapability } from "../../lib/channels/index.ts";
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
 import type { GatewayPageChange } from "../../lib/gateway-page-binding.ts";
@@ -169,7 +170,10 @@ function WhatsAppLink(props: { controls: ChannelsProps }) {
 function WaitingStatus(props: { label: string; children?: string }) {
   return (
     <div class="whatsapp-setup__status" role="status" aria-live="polite">
-      <span class="text-shimmer">{props.label}</span>
+      <span class="text-shimmer">
+        {props.label}
+        <ShimmerLight active text={props.label} />
+      </span>
       <Show when={props.children}>
         <span class="whatsapp-setup__detail">{props.children}</span>
       </Show>

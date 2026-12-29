@@ -111,6 +111,52 @@ describe("prepared short-route identity", () => {
   beforeEach(() => {
     h = fixture();
   });
+  it.each(["connected", "reconnecting", "pending profile", "changed profile"] as const)(
+    "resolves a short link without reusing a pre-reconnect snapshot: %s",
+    async (stage) => {
+      const hello = gatewayHelloForMethods(["sessions.resolve"]);
+      const delayed = stage === "pending profile" || stage === "changed profile";
+      const reconnect = () =>
+        h.publishGateway({
+          phase: "connected",
+          hello,
+          selfUser: delayed ? undefined : { id: "reader" },
+        });
+      h.context.gateway.loadSelfProfile = async () => {
+        h.publishGateway({ selfUser: { id: stage === "changed profile" ? "other" : "reader" } });
+        return null;
+      };
+      vi.doMock(import("./route-loader-session-reference.ts"), async (importOriginal) => {
+        h.emit();
+        h.publishGateway({ phase: "reconnecting", hello: null, selfUser: undefined });
+        if (stage !== "reconnecting") {
+          reconnect();
+        }
+        return importOriginal();
+      });
+      try {
+        const pending = h.load();
+        if (stage === "reconnecting") {
+          await Promise.race([pending, vi.dynamicImportSettled()]);
+          expect(h.request).not.toHaveBeenCalled();
+          reconnect();
+        }
+        if (stage === "changed profile") {
+          await expect(pending).rejects.toThrow("The Gateway connection changed");
+          expect(h.context.gateway.snapshot.selfUser?.id).toBe("other");
+          expect(h.request.mock.calls.map(([method]) => method)).not.toContain("sessions.resolve");
+          return;
+        }
+        await Promise.race([pending, h.started()]);
+        expect(h.context.gateway.snapshot.hello).toBe(hello);
+        h.reply.resolve({ ...resolved, key: otherKey });
+        await expect(pending).resolves.toMatchObject({ kind: "session", sessionKey: otherKey });
+      } finally {
+        vi.doUnmock("./route-loader-session-reference.ts");
+      }
+    },
+  );
+
   it.each(["prepared event", "RPC response"] as const)(
     "reuses canonical identity from a %s when the original route began before hello",
     async (source) => {

@@ -7,6 +7,7 @@ import * as nodes from "../lib/nodes/index.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import * as boot from "./boot-composer.ts";
 import { clearBootRecords, readBootRecord } from "./boot-record.ts";
+import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import { makeBootRecord } from "./bootstrap.test-support.ts";
 import { bootstrapApplication, type ApplicationRuntime } from "./bootstrap.ts";
 import { captureGatewayClients } from "./gateway-store.test-support.ts";
@@ -124,6 +125,29 @@ it.each([{ token: "another-sign-in" }, { gatewayUrl: "wss://other.example.test" 
   },
 );
 
+it("does not transfer queued text when another tab replaces the profile in the same scope", () => {
+  window.history.replaceState({}, "", "/chat/main");
+  persistSessionToken(loadSettings().gatewayUrl, "");
+  const record = { ...mainRecord(), authMethod: "trusted-proxy", credential: "" };
+  localStorage.setItem(key, JSON.stringify(record));
+  const initial = prepareApplicationStartup();
+  initial.prewarmChatSnapshot();
+  const draft = queueDraft();
+  const user = { id: "other-profile" };
+  localStorage.setItem(key, JSON.stringify({ ...record, profileId: user.id }));
+  const runtime = bootstrapApplication(initial);
+  runtimes.push(runtime);
+  runtime.context.gateway.connect();
+  const opts = connections.at(-1)!;
+  admit(opts, "main-device", undefined, {
+    presence: [{ ts: 0, instanceId: opts.instanceId, user }],
+  });
+  expect(runtime.context.gateway.snapshot.selfUser?.id).toBe(user.id);
+  expect(runtime.context.bootDraftAccount).toBe("changed");
+  expect(draft?.isConnected).toBe(false);
+  expect(boot.takeBootComposer()).toBeNull();
+});
+
 it("keeps new text for review without admitting a legacy cache when the profile is unavailable", () => {
   persistSessionToken(loadSettings().gatewayUrl, "");
   vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue({ token: "test-token" });
@@ -145,6 +169,49 @@ it("keeps new text for review without admitting a legacy cache when the profile 
   expect(draft?.value).toBe("Send later");
 });
 
+it.each([
+  { scope: "main-device", expected: "unknown" },
+  { scope: "", expected: "unknown" },
+  { scope: "other-device", expected: "changed" },
+])(
+  "holds a known draft until the unavailable profile's scope resolves: $expected",
+  async ({ scope, expected }) => {
+    localStorage.setItem(key, JSON.stringify({ ...mainRecord(), proxy: true }));
+    const ready = vi
+      .spyOn(browserGateway.GatewayBrowserClient.prototype, "recoveryScopeReady", "get")
+      .mockReturnValue(false);
+    const currentScope = vi
+      .spyOn(browserGateway.GatewayBrowserClient.prototype, "recoveryScope", "get")
+      .mockReturnValue("");
+    const self = createDeferred<unknown>();
+    replies.set("users.self", () => self.promise);
+    try {
+      const { runtime, opts } = open("/chat/main");
+      const draft = queueDraft();
+      opts.onHello?.({
+        type: "hello-ok",
+        protocol: 1,
+        auth: { role: "operator", scopes: ["operator.read"], method: "token" },
+        snapshot: { authMode: "token", presence: [] },
+      });
+      const loaded = runtime.context.gateway.loadSelfProfile();
+      self.reject(new Error("Profile unavailable"));
+      await expect(loaded).rejects.toThrow("Profile unavailable");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runtime.context.gateway.snapshot.selfProfileFailed).toBe(true);
+      expect(runtime.context.bootDraftAccount).toBe("pending");
+      expect(boot.bootComposerElement()).toBe(draft);
+      ready.mockReturnValue(true);
+      currentScope.mockReturnValue(scope);
+      opts.onRecoveryScopeChange?.();
+      expect(runtime.context.bootDraftAccount).toBe(expected);
+    } finally {
+      self.resolve({});
+      replies.delete("users.self");
+    }
+  },
+);
+
 it.each(["main-device", "other-device"])("settles a pairing draft for %s", (scope) => {
   const { opts } = open("/chat/main");
   const draft = queueDraft();
@@ -155,6 +222,60 @@ it.each(["main-device", "other-device"])("settles a pairing draft for %s", (scop
   expect(readBootRecord(mainRecord().scope, () => "test-token")).toBeNull();
   admit(opts, scope);
   expect(boot.takeBootComposer()?.submit).toBe(scope === "main-device" ? true : undefined);
+});
+
+it.each(["same-profile", "other-profile"])(
+  "starts a fresh approval without carrying an expired send into %s",
+  (id) => {
+    persistSessionToken(loadSettings().gatewayUrl, "");
+    vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue({ token: "test-token" });
+    localStorage.setItem(key, JSON.stringify({ ...mainRecord(), authMethod: "device-token" }));
+    const { runtime, opts } = open("/chat/main");
+    const draft = queueDraft();
+    const pair = { requestId: "approval", deviceId: "device" };
+    for (const code of ["PAIRING_REQUIRED", "PAIRING_EXPIRED"]) {
+      opts.onClose?.({
+        code: 1008,
+        reason: "Pairing",
+        willRetry: code === "PAIRING_REQUIRED",
+        error: { code: "NOT_PAIRED", message: "Pairing", details: { ...pair, code } },
+      });
+    }
+    expect(runtime.warmBoot).toBe(false);
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(boot.bootComposerElement()).toBe(draft);
+    expect(draft?.hasAttribute("data-submit-queued")).toBe(false);
+    runtime.context.gateway.connect();
+    const retry = connections.at(-1)!;
+    admit(retry, "renewed-device", undefined, {
+      presence: [{ ts: 0, instanceId: retry.instanceId, user: { id } }],
+    });
+    const recovered = boot.takeBootComposer();
+    if (id === "same-profile") {
+      expect(recovered).toMatchObject({ text: "Send later", submit: false });
+    } else {
+      expect(recovered).toBeNull();
+    }
+  },
+);
+
+it("keeps a queued first-paint draft available through offline pairing", () => {
+  const { runtime, opts } = open("/chat/main");
+  const draft = queueDraft();
+  expect(runtime.context.bootDraftAccount).toBe("pending");
+  const details = { code: "PAIRING_REQUIRED", requestId: "request", deviceId: "device" };
+  opts.onClose?.({
+    code: 1008,
+    reason: "Pairing",
+    willRetry: true,
+    error: { code: "NOT_PAIRED", message: "Pairing", details },
+  });
+  expect(boot.bootComposerElement()).toBe(draft);
+  admit(opts, "main-device", undefined, {
+    presence: [{ ts: 0, instanceId: opts.instanceId, user: { id: "same-profile" } }],
+  });
+  expect(runtime.context.bootDraftAccount).toBe("matched");
+  expect(boot.takeBootComposer()).toMatchObject({ text: "Send later", submit: true });
 });
 
 function checkRetry(legacy: boolean, pairing: boolean, reason: object, result: string) {
@@ -178,7 +299,7 @@ function checkRetry(legacy: boolean, pairing: boolean, reason: object, result: s
 
   const close = (code: string, details: object, willRetry = true) => {
     const error = { code, message: "Retry", retryable: willRetry, details };
-    opts.onClose?.({ code: 1013, reason: error.message, willRetry, error });
+    connections.at(-1)!.onClose?.({ code: 1013, reason: error.message, willRetry, error });
   };
   close("UNAVAILABLE", reason);
   expect(gateway.snapshot.lastError).toBeNull();
@@ -207,9 +328,22 @@ function checkRetry(legacy: boolean, pairing: boolean, reason: object, result: s
   } else {
     const same = result === "same";
     const user = { id: same ? "same-profile" : "other-profile" };
-    const presence = [{ ts: 0, instanceId: opts.instanceId, user }];
     const scope = legacy || same ? "main-device" : "other-device";
-    admit(opts, scope, undefined, legacy || pairing ? { presence } : undefined);
+    const acceptRetry = () => {
+      const current = connections.at(-1)!;
+      const presence = [{ ts: 0, instanceId: current.instanceId, user }];
+      admit(current, scope, undefined, legacy || pairing ? { presence } : undefined);
+    };
+    acceptRetry();
+    if (legacy) {
+      expect(gateway.snapshot.accessLost).toBe(true);
+      expect(connections.at(-1)).not.toBe(opts);
+      expect(gateway.snapshot.client?.offlineRecoveryPending).toBe(true);
+      expect(runtime.context.bootDraftAccount).toBe("pending");
+      expect(sessions.state.groupSettings).toEqual([]);
+      expect(boot.bootComposerElement()).toBe(draft);
+      acceptRetry();
+    }
     expect(gateway.snapshot.client?.offlineRecoveryPending).toBe(false);
     if (same) {
       expect(boot.takeBootComposer()).toMatchObject({ text: "Send later", submit: true });
@@ -219,6 +353,73 @@ function checkRetry(legacy: boolean, pairing: boolean, reason: object, result: s
   }
   expect(boot.takeBootComposer()).toBeNull();
 }
+
+it.each([
+  { id: "same-profile", delayed: false },
+  { id: "same-profile", delayed: true },
+  { id: "other-profile", delayed: true },
+  { id: "other-profile", delayed: true, sameScope: true },
+])(
+  "keeps a pairing draft until the renewed device identifies $id (delayed: $delayed)",
+  async ({ id, delayed, sameScope }) => {
+    persistSessionToken(loadSettings().gatewayUrl, "");
+    vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue({
+      token: "test-token",
+      confirmOnBoot: true,
+    });
+    localStorage.setItem(
+      key,
+      JSON.stringify({ ...mainRecord(), authMethod: "device-token", proxy: true }),
+    );
+    const self = createDeferred<unknown>();
+    if (delayed) {
+      replies.set("users.self", () => self.promise);
+    }
+    try {
+      const { runtime, opts } = open("/chat/main");
+      const draft = queueDraft();
+      const details = { code: "PAIRING_REQUIRED", requestId: "request", deviceId: "device" };
+      opts.onClose?.({
+        code: 1008,
+        reason: "Pairing",
+        willRetry: true,
+        error: { code: "NOT_PAIRED", message: "Pairing", details },
+      });
+      expect(boot.bootComposerElement()).toBe(draft);
+      opts.onHello?.({
+        type: "hello-ok",
+        protocol: 1,
+        auth: {
+          role: "operator",
+          scopes: ["operator.read"],
+          method: "device-token",
+          deviceToken: "renewed-token",
+          recoveryScope: sameScope ? "main-device" : "renewed-device",
+        },
+        snapshot: {
+          presence: delayed ? [] : [{ ts: 0, instanceId: opts.instanceId, user: { id } }],
+        },
+      });
+      if (delayed) {
+        expect(runtime.context.bootDraftAccount).toBe("pending");
+        expect(boot.bootComposerElement()).toBe(draft);
+        const loaded = runtime.context.gateway.loadSelfProfile();
+        self.resolve({ profile: { id, displayName: id, emails: [], updatedAt: 1 } });
+        await loaded;
+      }
+      if (id === "same-profile") {
+        expect(runtime.context.bootDraftAccount).toBe("matched");
+        expect(boot.takeBootComposer()).toMatchObject({ text: "Send later", submit: true });
+      } else {
+        expect(runtime.context.bootDraftAccount).toBe("changed");
+        expect(boot.takeBootComposer()).toBeNull();
+      }
+    } finally {
+      self.resolve({});
+      replies.delete("users.self");
+    }
+  },
+);
 
 const outcomes = ["same", "changed", "rejected", "stopped", "expired", "denied"] as const;
 const retries = [

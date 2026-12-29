@@ -106,8 +106,19 @@ export function hasForwardedSource(group: MessageGroup): boolean {
 
 export type ProjectedContinuationSource = "exec" | "restart" | "subagent";
 
-export function projectedContinuationBoundary(key: string, timestamp: number): ChatItem {
-  return { kind: "notice", key: `resume:${key}`, handoffBoundary: true, text: "", timestamp };
+export function projectedContinuationBoundary(
+  key: string,
+  timestamp: number,
+  continuationSource: ProjectedContinuationSource,
+): ChatItem {
+  return {
+    kind: "notice",
+    key: `resume:${key}`,
+    handoffBoundary: true,
+    continuationSource,
+    text: "",
+    timestamp,
+  };
 }
 
 export function readContinuationSource(value: unknown): ProjectedContinuationSource | undefined {

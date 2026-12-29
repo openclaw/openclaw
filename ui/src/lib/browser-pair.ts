@@ -4,13 +4,7 @@ import {
   buildBrowserPairPayload,
   type BrowserPairAction,
 } from "../../../src/shared/browser-pair.js";
-import {
-  bootRecordKey,
-  bootRecordOwner,
-  readBootRecord,
-  retirePendingBootRecord,
-} from "../app/boot-record.ts";
-import { getSafeLocalStorage } from "../local-storage.ts";
+import { retirePairedDeviceBoot } from "../app/boot-record.ts";
 import {
   loadDeviceAuthToken,
   loadOrCreateDeviceIdentity,
@@ -55,16 +49,6 @@ type BrowserPairReply = {
   role?: string;
   scopes?: string[];
 };
-
-function retirePairedDeviceBoot(scope: string, token: string): void {
-  const record = readBootRecord(scope, (method) => (method === "device-token" ? token : null));
-  if (record) {
-    retirePendingBootRecord(scope, bootRecordOwner(record));
-    try {
-      getSafeLocalStorage()?.removeItem(bootRecordKey(scope));
-    } catch {}
-  }
-}
 
 async function postBrowserPair(params: {
   basePath: string;

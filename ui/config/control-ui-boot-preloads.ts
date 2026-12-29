@@ -9,6 +9,7 @@ const chatInteractionEntries = new Set([
   "ui/src/pages/chat/tool-stream.ts",
 ]);
 const offlineEntries = new Set([
+  "ui/src/pages/chat/route-loader-session-reference.ts",
   "ui/src/components/login-gate-solid.tsx",
   "ui/src/lib/chat/composer-draft-store.runtime.ts",
   "ui/src/lib/protocol-validators.generated/history-state.js",

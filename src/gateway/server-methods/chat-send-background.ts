@@ -7,7 +7,9 @@ import {
   stripReplyPayloadResponsePrefix,
 } from "../../auto-reply/reply-payload.js";
 import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
+import { selectBySessionId } from "../../config/sessions/session-entry-view.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
+import { matchesSessionTranscriptAddress } from "../../config/sessions/transcript-store-identity.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
@@ -33,6 +35,8 @@ type DashboardSessionTitleRequest = {
   confirmedRecording?: boolean;
   trackTitle?: (work: Promise<unknown>) => void;
   admittedSessionId: string;
+  admittedOccurrence?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
+  recordedInputStorePath?: string;
   agentId: string;
   cfg: OpenClawConfig;
   context: GatewayRequestContext;
@@ -77,6 +81,10 @@ export function scheduleCreatedDashboardSessionTitle(
   }
   scheduleChatDashboardSessionTitle({
     admittedSessionId: created.entry.sessionId,
+    admittedOccurrence: {
+      sessionId: created.entry.sessionId,
+      lifecycleRevision: created.entry.lifecycleRevision,
+    },
     agentId: created.agentId,
     cfg,
     context,
@@ -132,7 +140,7 @@ function openingReplyText(replies: readonly DeliveredChatSendReply[] | void) {
 export function scheduleChatDashboardSessionTitle(
   params: DashboardSessionTitleRequest,
   retryAfter?: Promise<readonly DeliveredChatSendReply[] | void>,
-  inputAnchor?: Pick<TranscriptEntryAnchor, "activeMessagePosition">,
+  inputAnchor?: TranscriptEntryAnchor,
 ): void {
   const titleSource = buildDashboardSessionTitleSource({
     message: params.request.rawMessage,
@@ -153,13 +161,31 @@ export function scheduleChatDashboardSessionTitle(
   ) {
     return;
   }
+  const recorded = params.recordedInputStorePath === undefined ? undefined : inputAnchor;
+  const sessionId = recorded?.sessionId ?? params.admittedSessionId;
+  const storePath = recorded?.storePath ?? params.storePath;
+  const expectedOccurrence =
+    !recorded ||
+    [params.storePath, params.recordedInputStorePath].some(
+      (candidate) =>
+        candidate !== undefined &&
+        matchesSessionTranscriptAddress(recorded, {
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          sessionId: params.admittedSessionId,
+          storePath: candidate,
+        }),
+    )
+      ? selectBySessionId(params.admittedOccurrence, params.admittedSessionId)
+      : undefined;
   const work = runWithGatewayIndependentRootWorkContinuation(async () => {
     await maybeGenerateDashboardSessionTitle({
       cfg: params.cfg,
       agentId: params.agentId,
-      sessionId: params.admittedSessionId,
+      sessionId,
+      expectedOccurrence,
       sessionKey: params.sessionKey,
-      storePath: params.storePath,
+      storePath,
       currentUserMessage: params.request.rawMessage,
       userMessage: titleSource,
       ...(retryAfter ? { retryAfter } : {}),
@@ -171,7 +197,7 @@ export function scheduleChatDashboardSessionTitle(
       onTitleStateChanged: () =>
         emitSessionTitleChanged(params.context, {
           sessionKey: params.sessionKey,
-          sessionId: params.admittedSessionId,
+          sessionId,
           agentId: params.agentId,
         }),
     });

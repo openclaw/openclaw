@@ -16,7 +16,15 @@ export async function prepareAdoptedDurableProcessNotification(
   session: ProcessSession,
 ): Promise<void> {
   session.operatorSource ??= { kind: "unavailable", reason: "no-source" };
-  session.notifySessionTarget = undefined;
+  session.notifySessionTarget = await resolveNotificationTarget(session);
+  if (!session.notifySessionTarget) {
+    session.notifyOnExit = false;
+  }
+}
+
+async function resolveNotificationTarget(
+  session: ProcessSession,
+): Promise<ProcessSession["notifySessionTarget"]> {
   const { agentId, sessionKey } = session;
   if (
     !session.notifyOnExit ||
@@ -25,8 +33,7 @@ export async function prepareAdoptedDurableProcessNotification(
     !sessionKey ||
     isCronSessionKey(sessionKey)
   ) {
-    session.notifyOnExit = false;
-    return;
+    return undefined;
   }
   const assertNotificationsEnabled = () => {
     if (session.mcpTask) {
@@ -56,8 +63,7 @@ export async function prepareAdoptedDurableProcessNotification(
       assertNotificationsEnabled,
     );
     if (!entry || entry.archivedAt !== undefined || entry.incognito) {
-      session.notifyOnExit = false;
-      return;
+      return undefined;
     }
     if (
       session.resumesYieldedRun === undefined &&
@@ -68,15 +74,14 @@ export async function prepareAdoptedDurableProcessNotification(
         await import("./subagents/registry/subagent-registry-read.js");
       const run = getLatestLiveSubagentRunByChildSessionKey(sessionKey, undefined, agentId);
       if (run?.pauseReason !== "sessions_yield" || run.killIntent || run.killReconciliation) {
-        session.notifyOnExit = false;
-        return;
+        return undefined;
       }
       if (session.resumesYieldedRun === undefined) {
         await markProcessAwaitedByYield(session, run.runId);
       }
     }
-    session.notifySessionTarget = target;
+    return target;
   } catch {
-    session.notifyOnExit = false;
+    return undefined;
   }
 }

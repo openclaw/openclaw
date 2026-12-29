@@ -178,3 +178,19 @@ it.each(["global literal", "uncached short"] as const)(
     expect(request).toHaveBeenCalledOnce();
   },
 );
+
+it("opens an explicit key when the linked-session resolver is unavailable", async () => {
+  const { load, request } = warmRoute();
+  vi.doMock(import("./route-loader-session-reference.ts"), () => {
+    throw new Error("Resolver unavailable");
+  });
+  try {
+    await expect(load("/chat/demo/~key/project")).resolves.toMatchObject({
+      kind: "session",
+      sessionKey: "agent:demo:project",
+    });
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    vi.doUnmock("./route-loader-session-reference.ts");
+  }
+});

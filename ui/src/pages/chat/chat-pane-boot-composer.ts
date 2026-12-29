@@ -1,4 +1,4 @@
-import { hasBootDraft, takeBootComposer } from "../../app/boot-composer.ts";
+import { bootComposerElement, takeBootComposer } from "../../app/boot-composer.ts";
 import {
   composerInputHasFocus,
   focusComposerInput,
@@ -15,32 +15,49 @@ export function adoptBootComposer(
   >,
 ): void {
   const state = pane.state;
-  if (!pane.ownsRouteComposer || !state) {
+  if (!pane.ownsRouteComposer || !state || !bootComposerElement()) {
     return;
   }
   const { context } = pane;
-  const account = hasBootDraft() ? context.bootDraftAccount : undefined;
+  const account = context.offlineSessionDefaults ? "cached" : context.bootDraftAccount;
   if (account === "pending") {
     return;
   }
-  const boot = takeBootComposer();
+  const composer = getChatComposerState(pane.presentationId);
+  const existing = state.chatMessage.trim() ? state.chatMessage : "";
+  const { sessionKey } = state;
+  const revision = context.gateway.connectionRevision;
+  const current = () =>
+    pane.ownsRouteComposer &&
+    pane.state === state &&
+    state.sessionKey === sessionKey &&
+    context.gateway.connectionRevision === revision;
+  const boot = takeBootComposer(
+    account === "cached" && !existing
+      ? (field) => {
+          if (!current() || state.chatMessage !== field.value) {
+            return false;
+          }
+          const queued = composer.presentation.queuedSubmit;
+          if (!queued?.account || queued.draft !== field.value) {
+            field.removeAttribute("data-submit-queued");
+          }
+          queueComposerSubmit(composer, null);
+          return true;
+        }
+      : undefined,
+  );
   if (!boot || account === "changed") {
     return;
   }
-  const composer = getChatComposerState(pane.presentationId);
-  const saved = state.chatMessage.trim() ? state.chatMessage : "";
+  const saved = existing === boot.previous ? "" : existing;
   const draft = saved && boot.text !== saved ? `${saved}\n${boot.text}` : boot.text;
-  if (boot.text) {
+  if (boot.text || (existing && existing === boot.previous)) {
     state.handleChatDraftChange(draft, saved ? (state.chatMentions ?? []) : []);
     if (boot.submit && !saved && (account === "matched" || account === "cached")) {
-      const { sessionKey } = state;
-      const revision = context.gateway.connectionRevision;
       queueComposerSubmit(composer, {
         draft,
-        account: () =>
-          state.sessionKey === sessionKey && context.gateway.connectionRevision === revision
-            ? context.bootDraftAccount
-            : "changed",
+        account: () => (current() ? context.bootDraftAccount : "changed"),
       });
     }
   }

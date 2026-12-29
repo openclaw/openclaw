@@ -57,6 +57,7 @@ export type SessionTranscriptMaintenanceFacts = {
   previous?: TranscriptEvent;
   seq?: number;
   version?: SessionTranscriptContextVersion;
+  rewrittenAt?: number;
   appendParentId?: string | null;
   lifecycleRevision?: SessionTranscriptWriteScope["expectedLifecycleRevision"];
   events?: TranscriptEvent[];

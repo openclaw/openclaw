@@ -2,13 +2,16 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { mountFailure } from "../components/login-gate.test-support.ts";
+import { createApplicationGatewaySnapshot } from "../test-helpers/application-context-fixtures.ts";
 import {
   adoptBootComposer,
+  bootDraftAccount,
   bootComposerElement,
   retireBootComposer,
   settleBootComposer,
   takeBootComposer,
 } from "./boot-composer.ts";
+import { makeBootRecord } from "./bootstrap.test-support.ts";
 import { canReloadControlUiDocument } from "./document-reload-guard.ts";
 
 function bootDocument(chat = true) {
@@ -25,6 +28,37 @@ afterEach(() => {
 });
 
 describe("boot composer", () => {
+  it.each([
+    { viewer: "profile-a", profile: null, scope: "scope-b", expected: "changed" },
+    { viewer: undefined, profile: null, scope: "scope-b", expected: "changed" },
+    { viewer: "profile-a", profile: { id: "profile-a" }, scope: "scope-b", expected: "matched" },
+    { viewer: "profile-a", profile: null, scope: "scope-a", expected: "unknown" },
+    { viewer: "profile-b", profile: null, scope: "scope-b", expected: "unknown" },
+    { viewer: "profile-a", profile: null, scope: undefined, expected: "pending" },
+    { viewer: undefined, profile: null, scope: undefined, expected: "pending" },
+    { viewer: "profile-b", profile: null, scope: undefined, expected: "unknown" },
+    { viewer: "profile-a", profile: { id: "profile-a" }, scope: undefined, expected: "matched" },
+  ])(
+    "classifies an unavailable or confirmed viewer after sign-in: $expected",
+    ({ viewer, profile, scope, expected }) => {
+      const record = makeBootRecord("wss://gateway.example.test", {
+        profileId: "profile-a",
+        recoveryScope: "scope-a",
+      });
+      const snapshot = createApplicationGatewaySnapshot({
+        phase: "connected",
+        selfUser: profile,
+        selfProfileFailed: profile === null,
+        hello: {
+          type: "hello-ok",
+          protocol: 1,
+          auth: { role: "operator", scopes: [], recoveryScope: scope },
+        },
+      });
+      expect(bootDraftAccount(snapshot, record, viewer)).toBe(expected);
+    },
+  );
+
   it.each([false, true])("hands off the boot composer (pairing=%s)", async (pairing) => {
     const textarea = bootDocument();
     textarea.value = "Ship it";

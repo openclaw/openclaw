@@ -105,6 +105,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       !client?.offlineRecoveryPending &&
       (!runtime.ownsRouteComposer ||
         !hasBootDraft() ||
+        runtime.context.offlineSessionDefaults ||
         runtime.context.bootDraftAccount !== "pending") &&
       (runtime.isConnected || gatewayPresentationScope(runtime.context.gateway) === initialScope)
     );

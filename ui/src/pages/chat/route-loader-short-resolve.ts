@@ -4,6 +4,7 @@ import type {
   SessionsResolveResult,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
+import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { SessionPathTarget } from "../../app-session-route-paths.ts";
 import { waitForGatewayClient } from "../../app/gateway-readiness.ts";
@@ -37,6 +38,7 @@ export async function resolveShortSessionReference(
   target: Extract<SessionPathTarget, { kind: "short" }>,
   location: RouteLocation,
   signal: AbortSignal,
+  initialPublication?: () => GatewayEventFrame | undefined,
 ): Promise<ResolvedShortSessionReference | PreparedShortSessionReference> {
   const client = await waitForGatewayClient(context.gateway, signal);
   signal.throwIfAborted();
@@ -88,7 +90,7 @@ export async function resolveShortSessionReference(
     retire();
     prepared.reject(signal.aborted ? signal.reason : lifecycleSignal?.reason);
   };
-  stopEvents = gateway.subscribeEvents((event) => {
+  const onEvent = (event: GatewayEventFrame) => {
     if (event.event !== "models.snapshot" || !isCurrent()) {
       return;
     }
@@ -115,7 +117,12 @@ export async function resolveShortSessionReference(
       resolution,
       isCurrent,
     });
-  });
+  };
+  stopEvents = gateway.subscribeEvents(onEvent);
+  const publication = initialPublication?.();
+  if (publication) {
+    onEvent(publication);
+  }
   stopGateway = gateway.subscribe(() => {
     if (!isCurrent()) {
       retire();

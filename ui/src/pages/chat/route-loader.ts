@@ -1,8 +1,8 @@
 import type { RouteLoaderOptions, RouteLocation, RouteMatch } from "@openclaw/uirouter";
 import { notFound } from "@openclaw/uirouter";
+import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { INTERNAL_SESSION_PATH_PARAM } from "../../app-route-paths.ts";
-import { pathForSession } from "../../app-session-path-builder.ts";
-import { sessionRefFromPath, type SessionPathTarget } from "../../app-session-route-paths.ts";
+import { sessionRefFromPath } from "../../app-session-route-paths.ts";
 import type { ApplicationContext as FullApplicationContext } from "../../app/context.ts";
 import { waitForGatewayClient } from "../../app/gateway-readiness.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
@@ -11,122 +11,22 @@ import {
   homeSessionRequiresConfirmation,
   resolveHomeSession,
 } from "../../lib/sessions/home-session.ts";
-import { prepareSessionNavigationHandoff } from "../../lib/sessions/navigation-handoff.ts";
-import {
-  findUiSessionRow,
-  resolveSessionPreferredFace,
-  SESSION_FACE_PREFERENCE_PARAM,
-  SESSION_NAVIGATION_KEY_PARAM,
-} from "../../lib/sessions/route-navigation.ts";
-import {
-  buildAgentMainSessionKey,
-  isUiGlobalSessionKey,
-  parseAgentSessionKey,
-  resolveAgentIdFromSessionKey,
-  resolveUiConfiguredMainKey,
-} from "../../lib/sessions/session-key.ts";
+import { SESSION_FACE_PREFERENCE_PARAM } from "../../lib/sessions/route-navigation.ts";
 import { PendingSessionCreate } from "./pending-session-create-lazy.ts";
 import { sessionRouteHints } from "./route-draft.ts";
 import { loadCatalogShareRouteFromLocation } from "./route-loader-catalog-share.ts";
-import type { SessionRouteContext as ApplicationContext } from "./route-loader-context.ts";
 import {
-  missingSessionRouteData,
-  querySessionReference,
-} from "./route-loader-session-reference.ts";
-import {
-  findCachedShortSession,
-  findLocalSessionReference,
-  findSnapshotSessionReference,
-} from "./route-loader-short-cache.ts";
-import {
-  resolveShortSessionReference,
-  type SessionRoutePresentation,
-} from "./route-loader-short-resolve.ts";
+  configuredMainKey,
+  hasConfiguredMainKey,
+  literalSessionRoute,
+  locationWithoutNavigationHints,
+  locationWithoutSearchParam,
+  mainSessionKey,
+  type SessionRouteContext as ApplicationContext,
+} from "./route-loader-context.ts";
 import type { ChatRouteData } from "./session-route-data.ts";
 
 export type { ChatRouteData, SessionChatRouteData } from "./session-route-data.ts";
-
-function locationWithoutSearchParam(location: RouteLocation, ...keys: string[]): RouteLocation {
-  const params = new URLSearchParams(location.search);
-  for (const key of keys) {
-    params.delete(key);
-  }
-  const search = params.toString();
-  return { ...location, search: search ? `?${search}` : "" };
-}
-
-function locationWithoutNavigationHints(location: RouteLocation): RouteLocation {
-  return locationWithoutSearchParam(
-    location,
-    SESSION_FACE_PREFERENCE_PARAM,
-    SESSION_NAVIGATION_KEY_PARAM,
-  );
-}
-
-function configuredMainKey(context: ApplicationContext): string {
-  if (!hasConfiguredMainKey(context) && context.sessions.cachedRoutingDefaults) {
-    return context.sessions.cachedRoutingDefaults.mainKey;
-  }
-  return (
-    context.offlineSessionDefaults?.mainKey ??
-    resolveUiConfiguredMainKey({
-      agentsList: context.agents.state.agentsList,
-      hello: context.gateway.snapshot.hello,
-    })
-  );
-}
-
-function hasConfiguredMainKey(context: ApplicationContext): boolean {
-  return Boolean(
-    context.offlineSessionDefaults?.mainKey.trim() ||
-    context.agents.state.agentsList?.mainKey?.trim() ||
-    (context.gateway.snapshot.phase === "connected" && context.gateway.snapshot.hello),
-  );
-}
-
-function canonicalMainLocation(
-  context: ApplicationContext,
-  location: RouteLocation,
-  face: BoardFace,
-  sessionKey: string,
-): RouteLocation | null {
-  const parsed = parseAgentSessionKey(sessionKey);
-  if (!parsed) {
-    return null;
-  }
-  const mainKey = configuredMainKey(context).toLowerCase();
-  const rest = parsed.rest.toLowerCase();
-  if (rest !== mainKey) {
-    return null;
-  }
-  const pathname = pathForSession(face, parsed.agentId, sessionKey, context.basePath, { mainKey });
-  return pathname && pathname !== location.pathname
-    ? { ...locationWithoutNavigationHints(location), pathname }
-    : null;
-}
-
-function canonicalSessionLocation(params: {
-  context: ApplicationContext;
-  location: RouteLocation;
-  face: BoardFace;
-  row: SessionRoutePresentation;
-  shortIdLength?: number;
-}): RouteLocation | null | undefined {
-  const face = params.face;
-  const agentId = resolveAgentIdFromSessionKey(params.row.key);
-  const pathname = pathForSession(face, agentId, params.row.key, params.context.basePath, {
-    displayName: params.row.displayName,
-    mainKey: configuredMainKey(params.context),
-    shortIdLength: params.shortIdLength,
-  });
-  if (!pathname) {
-    return undefined;
-  }
-  const location = locationWithoutNavigationHints(params.location);
-  const changed =
-    pathname !== params.location.pathname || location.search !== params.location.search;
-  return changed ? { ...location, pathname } : null;
-}
 
 export function sessionRouteTargetFromLocation(
   context: ApplicationContext,
@@ -153,70 +53,6 @@ export function sessionRouteTargetFromLocation(
     : null;
 }
 
-function mainSessionKey(
-  context: ApplicationContext,
-  target: Extract<SessionPathTarget, { kind: "main" }>,
-): string {
-  return buildAgentMainSessionKey({
-    agentId: target.agentId,
-    mainKey: configuredMainKey(context),
-  });
-}
-
-function resolvedSessionRouteData(params: {
-  context: ApplicationContext;
-  location: RouteLocation;
-  face: BoardFace;
-  row: SessionRoutePresentation;
-  preferenceDerived: boolean;
-  isResolutionSourceCurrent: () => boolean;
-  cachedRoster?: boolean;
-  shortId?: string;
-  mainTarget?: Extract<SessionPathTarget, { kind: "main" }>;
-}): Extract<ChatRouteData, { kind: "session" }> | null {
-  const face = params.preferenceDerived ? resolveSessionPreferredFace(params.row) : params.face;
-  const mainTarget = isUiGlobalSessionKey(params.row.key) ? params.mainTarget : undefined;
-  const canonicalLocation = canonicalSessionLocation({
-    context: params.context,
-    location: params.location,
-    face,
-    row: mainTarget ? { key: mainSessionKey(params.context, mainTarget) } : params.row,
-    ...(params.shortId ? { shortIdLength: params.shortId.length } : {}),
-  });
-  if (canonicalLocation === undefined) {
-    return null;
-  }
-  if (
-    !params.cachedRoster &&
-    !mainTarget &&
-    canonicalLocation &&
-    params.isResolutionSourceCurrent()
-  ) {
-    prepareSessionNavigationHandoff(
-      params.context.gateway,
-      canonicalLocation.pathname,
-      params.row.key,
-    );
-  }
-  return {
-    kind: "session",
-    sessionKey: params.row.key,
-    ...(mainTarget
-      ? { agentId: mainTarget.agentId }
-      : params.row.agentId
-        ? { agentId: params.row.agentId }
-        : {}),
-    ...sessionRouteHints(params.location),
-    face,
-    ...(params.shortId && params.shortId.length > 8 ? { shortId: params.shortId } : {}),
-    ...(params.cachedRoster
-      ? { sessionResolutionFromCache: "roster" as const }
-      : canonicalLocation
-        ? { canonicalLocation, canonicalLocationSource: params.location }
-        : {}),
-  };
-}
-
 export async function loadChatRoute(
   context: ApplicationContext,
   location: RouteLocation,
@@ -227,11 +63,11 @@ export async function loadChatRoute(
     catalogProfileRelation?: Extract<ChatRouteData, { kind: "session" }>["catalogProfileRelation"];
   },
 ): Promise<ChatRouteData | ReturnType<typeof notFound>> {
-  const { client, hello } = context.gateway.snapshot;
+  const { client: initialClient, hello: initialHello } = context.gateway.snapshot;
   const isResolutionSourceCurrent = () =>
     context.gateway.snapshot.phase === "connected" &&
-    context.gateway.snapshot.client === client &&
-    context.gateway.snapshot.hello === hello;
+    context.gateway.snapshot.client === initialClient &&
+    context.gateway.snapshot.hello === initialHello;
   const catalogShareRoute =
     face === "chat" && (await loadCatalogShareRouteFromLocation(context, location, signal));
   if (catalogShareRoute) {
@@ -261,20 +97,6 @@ export async function loadChatRoute(
     face,
     preferenceDerived,
   };
-  const resolveReference = (key: string, slug?: string) =>
-    querySessionReference(
-      context,
-      { key, agentId: target.agentId, ...(slug ? { slug } : {}) },
-      signal,
-    );
-  const revalidatedResolution =
-    revalidation?.sessionKey &&
-    (target.kind === "short" || (target.kind === "literal" && target.slugCandidate))
-      ? await resolveReference(revalidation.sessionKey)
-      : undefined;
-  if (revalidatedResolution === null) {
-    throw new Error("The Gateway connection changed while resolving the session.");
-  }
   const defaultsUsable =
     hasConfiguredMainKey(context) &&
     (context.offlineSessionDefaults?.scope ?? context.agents.state.agentsList?.scope) !== "global";
@@ -294,20 +116,23 @@ export async function loadChatRoute(
     );
   }
 
-  if (target.kind === "main") {
-    if (
-      preferenceDerived ||
+  if (
+    target.kind === "main" &&
+    (preferenceDerived ||
       !defaultsUsable ||
-      context.offlineSessionDefaults?.homeRequiresConfirmation
-    ) {
-      await waitForGatewayClient(context.gateway, signal);
-    }
-    const sessionKey = mainSessionKey(context, target);
+      context.offlineSessionDefaults?.homeRequiresConfirmation)
+  ) {
+    await waitForGatewayClient(context.gateway, signal);
+  }
+  const reference =
+    target.kind === "main" ? { ...target, sessionKey: mainSessionKey(context, target) } : target;
+  if (reference.kind === "main") {
+    const { sessionKey } = reference;
     const homeSnapshot = context.gateway.snapshot;
     if (homeSessionRequiresConfirmation(homeSnapshot)) {
       const available = await resolveHomeSession(homeSnapshot, {
         sessionKey,
-        agentId: target.agentId,
+        agentId: reference.agentId,
         mainKey: configuredMainKey(context),
       });
       signal.throwIfAborted();
@@ -318,250 +143,59 @@ export async function loadChatRoute(
         throw new Error("The Gateway connection changed while resolving Home.");
       }
       if (!available) {
-        return { kind: "unavailable-home", agentId: target.agentId, face };
+        return { kind: "unavailable-home", agentId: reference.agentId, face };
       }
     }
-    if (preferenceDerived) {
-      const resolution = await resolveReference(sessionKey);
-      if (resolution?.kind === "unique") {
-        const resolved = resolvedSessionRouteData({
-          ...presentation,
-          row: resolution.session,
-          mainTarget: target,
-        });
-        return resolved ?? notFound({ routeId: face });
-      }
+    if (!preferenceDerived) {
+      return { kind: "session", sessionKey, ...sessionRouteHints(routeLocation), face };
     }
-    const canonicalLocation = preferenceDerived
-      ? locationWithoutNavigationHints(routeLocation)
-      : null;
-    return {
-      kind: "session",
-      sessionKey,
-      ...sessionRouteHints(routeLocation),
-      face,
-      ...(canonicalLocation && canonicalLocation.search !== routeLocation.search
-        ? { canonicalLocation, canonicalLocationSource: routeLocation }
-        : {}),
-    };
   }
+  const defaultsKnown =
+    defaultsUsable ||
+    (target.kind === "literal" &&
+      (context.sessions.cachedRoutingDefaults?.scope === "per-sender" ||
+        (context.gateway.snapshot.phase === "connected" && hasConfiguredMainKey(context))));
   if (target.kind === "literal") {
-    let defaultsKnown =
-      defaultsUsable ||
-      context.sessions.cachedRoutingDefaults?.scope === "per-sender" ||
-      (context.gateway.snapshot.phase === "connected" && hasConfiguredMainKey(context));
-    const needsGatewayResolution = preferenceDerived || Boolean(target.slugCandidate);
-    if (!defaultsKnown && needsGatewayResolution) {
+    if (!preferenceDerived && !target.slugCandidate) {
+      return literalSessionRoute(context, target, routeLocation, defaultsKnown, signal);
+    }
+    if (!defaultsKnown) {
       await waitForGatewayClient(context.gateway, signal);
-      defaultsKnown = hasConfiguredMainKey(context);
-      if (defaultsKnown) {
+      if (hasConfiguredMainKey(context)) {
         return await loadChatRoute(context, routeLocation, face, signal, revalidation);
       }
     }
-    if (needsGatewayResolution) {
-      const cachedRow =
-        defaultsKnown && !revalidation
-          ? (findUiSessionRow(context, target.sessionKey, target.agentId) ??
-            (context.sessions.state.resultCached && !preferenceDerived
-              ? findLocalSessionReference(
-                  context.sessions.state.result?.sessions ?? [],
-                  target,
-                  configuredMainKey(context),
-                )
-              : undefined))
-          : undefined;
-      const resolution =
-        revalidatedResolution ??
-        (cachedRow
-          ? ({ kind: "unique", session: cachedRow } as const)
-          : await resolveReference(target.sessionKey, target.slugCandidate));
-      if (resolution?.kind === "unique") {
-        const resolved = resolvedSessionRouteData({
-          ...presentation,
-          row: resolution.session,
-          cachedRoster: Boolean(cachedRow && context.sessions.state.resultCached),
-        });
-        return resolved ?? notFound({ routeId: face });
-      }
-      if (target.slugCandidate) {
-        if (resolution?.kind === "not-found") {
-          return missingSessionRouteData(context, face, target.agentId);
-        }
-        if (resolution?.kind === "ambiguous") {
-          const { ambiguousSessionRouteData } = await import("./route-loader-ambiguous.ts");
-          return ambiguousSessionRouteData(
-            context.basePath,
-            configuredMainKey(context),
-            face,
-            resolution,
-            routeLocation,
-            preferenceDerived,
-            target.slugCandidate,
-          );
-        }
-      }
-    }
-    const canonicalLocation = defaultsKnown
-      ? canonicalMainLocation(context, routeLocation, face, target.sessionKey)
-      : null;
-    const parsed = parseAgentSessionKey(target.sessionKey);
-    const canonicalLocationReady =
-      !defaultsKnown && parsed
-        ? waitForGatewayClient(context.gateway, signal)
-            .then(() => canonicalMainLocation(context, routeLocation, face, target.sessionKey))
-            .catch(() => null)
-        : undefined;
-    const navigationLocation = locationWithoutNavigationHints(routeLocation);
-    return {
-      kind: "session",
-      sessionKey: target.sessionKey,
-      ...sessionRouteHints(routeLocation),
-      face,
-      ...(canonicalLocation
-        ? { canonicalLocation, canonicalLocationSource: routeLocation }
-        : navigationLocation.search !== routeLocation.search
-          ? { canonicalLocation: navigationLocation, canonicalLocationSource: routeLocation }
-          : {}),
-      ...(canonicalLocationReady
-        ? { canonicalLocationReady, canonicalLocationSource: routeLocation }
-        : {}),
-    };
   }
-  const cached = revalidation ? undefined : findCachedShortSession(context, routeLocation, target);
-  if (cached && !cached.row) {
-    const canonicalLocation = locationWithoutNavigationHints(routeLocation);
-    const canonicalLocationChanged = canonicalLocation.search !== routeLocation.search;
-    return {
-      kind: "session",
-      sessionKey: cached.sessionKey,
-      agentId: target.agentId,
-      ...sessionRouteHints(routeLocation),
-      face,
-      ...(target.shortId.length > 8 ? { shortId: target.shortId } : {}),
-      ...(canonicalLocationChanged
-        ? { canonicalLocation, canonicalLocationSource: routeLocation }
-        : {}),
-    };
+  const { gateway, sessions } = context;
+  if (target.kind === "short" && gateway.snapshot.client?.offlineRecoveryPending) {
+    await waitForGatewayClient(gateway, signal);
   }
-  let localRow = cached?.row;
-  if (!cached && !preferenceDerived && !revalidation) {
-    await context.sessions.whenCachedRosterSettled();
-    signal.throwIfAborted();
-    if (
-      context.gateway.snapshot.phase !== "connected" &&
-      (defaultsUsable || context.sessions.cachedRoutingDefaults?.scope === "per-sender") &&
-      context.sessions.state.resultCached
-    ) {
-      localRow = findLocalSessionReference(
-        context.sessions.state.result?.sessions ?? [],
-        target,
-        configuredMainKey(context),
-      );
-    }
-  }
-  if (!localRow && !preferenceDerived && !revalidation) {
-    if (context.gateway.snapshot.client?.offlineRecoveryPending) {
-      await waitForGatewayClient(context.gateway, signal);
-    }
-    const snapshot = await findSnapshotSessionReference(context, target);
-    signal.throwIfAborted();
-    if (snapshot) {
-      return {
-        kind: "session",
-        sessionKey: snapshot.key,
-        agentId: snapshot.agentId,
-        ...sessionRouteHints(routeLocation),
-        face,
-        sessionResolutionFromCache: "snapshot",
-      };
-    }
-  }
-  const resolution = revalidatedResolution
-    ? { ...revalidatedResolution, isCurrent: isResolutionSourceCurrent }
-    : localRow
-      ? { kind: "unique" as const, session: localRow, isCurrent: isResolutionSourceCurrent }
-      : await resolveShortSessionReference(context, target, routeLocation, signal);
-  if (resolution.kind === "prepared") {
-    const data: Extract<ChatRouteData, { kind: "session" }> = {
-      kind: "session",
-      sessionKey: resolution.session.key,
-      agentId: resolution.session.agentId,
-      face,
-      routeLoadingSkeleton: true,
-      ...(target.shortId.length > 8 ? { shortId: target.shortId } : {}),
-      canonicalLocationSource: routeLocation,
-    };
-    data.canonicalLocationReady = resolution.resolution
-      .then((resolved) => {
-        if (
-          !resolution.isCurrent() ||
-          resolved.kind !== "unique" ||
-          resolved.session.key !== resolution.session.key ||
-          (resolved.session.agentId ?? resolveAgentIdFromSessionKey(resolved.session.key)) !==
-            resolution.session.agentId
-        ) {
-          return null;
-        }
-        const canonical = resolvedSessionRouteData({
-          ...presentation,
-          isResolutionSourceCurrent: resolution.isCurrent,
-          row: resolved.session,
-          preferenceDerived: false,
-          shortId: target.shortId,
-        });
-        const confirmedLocation = canonical ? (canonical.canonicalLocation ?? routeLocation) : null;
-        if (confirmedLocation) {
-          data.canonicalLocation = confirmedLocation;
-          delete data.canonicalLocationReady;
-        }
-        return confirmedLocation;
-      })
-      .catch(() => null);
-    return data;
-  }
-  if (resolution.kind === "not-found") {
-    if (revalidatedResolution) {
-      return missingSessionRouteData(context, face, target.agentId);
-    }
-    const literalResolution = await resolveReference(target.literalSessionKey);
-    if (literalResolution?.kind === "unique") {
-      const literal = resolvedSessionRouteData({
-        ...presentation,
-        row: literalResolution.session,
-      });
-      return literal ?? notFound({ routeId: face });
-    }
-    return literalResolution?.kind === "not-found"
-      ? missingSessionRouteData(context, face, target.agentId)
-      : notFound({ routeId: face });
-  }
-  if (resolution.kind === "ambiguous") {
-    const { ambiguousSessionRouteData } = await import("./route-loader-ambiguous.ts");
-    return ambiguousSessionRouteData(
-      context.basePath,
-      configuredMainKey(context),
-      face,
-      resolution,
-      routeLocation,
-      preferenceDerived,
-      target.shortId,
-    );
-  }
-  const resolved = resolvedSessionRouteData({
-    ...presentation,
-    isResolutionSourceCurrent: resolution.isCurrent,
-    row: resolution.session,
-    cachedRoster: Boolean(
-      localRow && !cached?.fromCurrentNavigation && context.sessions.state.resultCached,
-    ),
-    shortId: target.shortId,
-  });
-  return resolved
-    ? {
-        ...resolved,
-        ...(!localRow ? { routeLoadingSkeleton: true as const } : {}),
-      }
-    : notFound({ routeId: face });
+  const readSource = () => {
+    const { phase, client, hello, selfUser } = gateway.snapshot;
+    return { phase, client, hello, profileId: selfUser?.id };
+  };
+  const owner = { ...readSource(), sessions, revision: gateway.connectionRevision };
+  let prepared: (ReturnType<typeof readSource> & { event: GatewayEventFrame }) | undefined;
+  const stop =
+    target.kind === "short" && !revalidation
+      ? gateway.subscribeEvents((event) => {
+          if (event.event === "models.snapshot" && gateway.snapshot.phase === "connected") {
+            prepared = { ...readSource(), event };
+          }
+        })
+      : undefined;
+  const { loadSessionReferenceRoute } = await import("./route-loader-session-reference.ts").finally(
+    () => stop?.(),
+  );
+  return loadSessionReferenceRoute(
+    presentation,
+    reference,
+    signal,
+    defaultsKnown,
+    owner,
+    revalidation,
+    prepared,
+  );
 }
 
 export async function loadSessionPage(
@@ -632,12 +266,12 @@ export async function verifyChatSessionRoute(
     await revalidate();
     return;
   }
-  const resolution = await querySessionReference(
+  const { verifySessionReference } = await import("./route-loader-session-reference.ts");
+  return verifySessionReference(
     context,
     { key: data.sessionKey, agentId: reference.agentId },
     target.abortController.signal,
+    current,
+    revalidate,
   );
-  if (resolution?.kind === "not-found" && current()) {
-    await revalidate();
-  }
 }
