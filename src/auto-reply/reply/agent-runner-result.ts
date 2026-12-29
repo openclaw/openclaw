@@ -137,9 +137,7 @@ export async function finalizeReplyAgentRun(
           preflightCompactionApplied: context.preflightCompactionApplied,
         });
         const entry = (await completion?.complete()) ?? accounting.activeSessionEntry;
-        if (accounting.runResult.meta?.yielded) {
-          await scheduleMaintenance(context, accounting, entry);
-        }
+        await scheduleMaintenance(context, accounting, entry);
         if (!diagnostics) {
           return { result: prepared.value, accounting };
         }
