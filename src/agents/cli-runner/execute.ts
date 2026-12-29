@@ -63,6 +63,7 @@ import { resolveCliChildEnv } from "./execution-env.js";
 import { readCliStreamRefusalOutput, recordCliStreamRefusalToolEffects } from "./exit-error.js";
 import {
   buildCliArgs,
+  isBundledGeminiCliBackend,
   isClaudeCliBackendId,
   prepareCliPromptImagePayload,
   resolveCliRunQueueKey,
@@ -261,6 +262,7 @@ export async function executePreparedCliRun(
   const imagePayloadInput = {
     backend,
     escapeFileReferences: Boolean(params.cliToolAvailability) && backend.imageArg === "@",
+    geminiImageReferences: isBundledGeminiCliBackend(backendResolved),
     imagePrompt: params.imagePrompt,
     workspaceDir: context.workspaceDir,
     agentId: params.agentId,

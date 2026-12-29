@@ -1,15 +1,23 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createBoardWidget } from "../lib/board/widget.test-support.ts";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiSessionUrl,
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
-import { requireRecord, requireString } from "./chat-flow.test-support.ts";
+import {
+  captureUiProofEnabled,
+  chatMessage,
+  requireRecord,
+  requireString,
+} from "./chat-flow.test-support.ts";
 import { board } from "./chat-layout-fixtures.test-support.ts";
 import { expectTranscriptFailure } from "./chat-presentation.test-support.ts";
 import { focusChatSidePanel, restoreChatAsMain } from "./chat-side-panel.test-support.ts";
@@ -174,6 +182,93 @@ async function returnFromCustomizeUi(page: Page) {
 }
 
 suite.define(() => {
+  it("mounts a native file preview for a selected workspace file and retires it on unload", async () => {
+    await withPluginPage(async ({ page }) => {
+      const name = "bracket.GLB";
+      const url = "/api/artifacts/download/file-fixture/bracket.glb";
+      const gateway = await mockPlugin(page, "preview", {
+        historyMessages: [
+          chatMessage("assistant", "Open [bracket.GLB](/workspace/bracket.GLB).", { timestamp: 1 }),
+        ],
+        methodResponses: {
+          "fixture.ready": { ok: true },
+          "fixture.released": { ok: true },
+          "sessions.files.get": {
+            sessionKey: "agent:main:main",
+            root: "/workspace",
+            file: {
+              name,
+              path: name,
+              workspacePath: name,
+              kind: "read",
+              missing: false,
+              previewKind: "unsupported",
+              size: 4,
+            },
+          },
+          "sessions.files.download": {
+            url,
+            filename: name,
+            mimeType: "model/gltf-binary",
+            expiresAt: "2099-01-01T00:00:00Z",
+          },
+        },
+      });
+      await page.route("**" + url, (route) =>
+        route.fulfill({ body: Buffer.from([103, 108, 0, 255]) }),
+      );
+      await routePlugin(
+        page,
+        `export default { id: "ui-fixture", activate(host) {
+        host.onEvent("fixture.enable", () => {
+          const unregister = host.ui.registerFilePreviewRenderer({id:"model", extensions:["glb"], mount(container, {name, bytes, signal}) {
+            const output = document.createElement("output");
+            output.textContent = name + " · " + bytes.constructor.name + " [" + bytes.join(", ") + "]";
+            container.append(output);
+            return () => { void host.request("fixture.released", { aborted: signal.aborted }); };
+          }});
+          host.onEvent("fixture.disable", unregister);
+        });
+        void host.request("fixture.ready");
+      }}`,
+      );
+      await page.goto(suite.server.baseUrl + "chat");
+      await expect.poll(async () => (await gateway.getRequests("fixture.ready")).length).toBe(1);
+      await page.locator('.chat-thread a[data-file-path="/workspace/bracket.GLB"]').click();
+      const panel = page.locator("openclaw-chat-detail-panel");
+      const fallback = panel.locator("openclaw-panel-empty-state");
+      const capture = async (stage: string, target: Locator) => {
+        await target.waitFor();
+        if (captureUiProofEnabled) {
+          const frame = await takeControlUiScreenshotFrame(page, panel, [target], {
+            elements: [panel],
+            animations: "disabled",
+          });
+          await writeFile(join(suite.artifactDir, `preview-${stage}.png`), frame.png);
+        }
+      };
+      await capture("before", fallback);
+      expect(await gateway.getRequests("sessions.files.download")).toHaveLength(0);
+      await gateway.emitGatewayEvent("fixture.enable", {});
+      const preview = panel.getByText("bracket.GLB · Uint8Array [103, 108, 0, 255]", {
+        exact: true,
+      });
+      await capture("after", preview);
+      expect(await gateway.getRequests("sessions.files.download")).toHaveLength(1);
+      expect(await panel.getByRole("button", { name: "Download file", exact: true }).count()).toBe(
+        1,
+      );
+      await gateway.emitGatewayEvent("fixture.disable", {});
+      await fallback.waitFor();
+      expect(await preview.count()).toBe(0);
+      await expect
+        .poll(async () =>
+          (await gateway.getRequests("fixture.released")).map((event) => event.params),
+        )
+        .toEqual([{ aborted: true }]);
+    });
+  });
+
   it("activates plugin navigation on a cold New Session without loading Chat assets", async () => {
     await withPluginPage(async ({ page }) => {
       const gateway = await mockPlugin(page, "one");

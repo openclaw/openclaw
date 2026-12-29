@@ -49,7 +49,9 @@ revoked pairing). **Retry** does not fix a sign-in failure or a required refresh
 | Request with no reply or acceptance                          | Connection treated as failed after 60 seconds         |
 
 A missing reply to a presence or viewer update does not disconnect an otherwise
-responsive tab. The browser still checks for a silent connection.
+responsive tab. If a chat history request stalls, the browser checks the
+connection before the deadline. A successful check keeps live replies flowing
+while history recovers.
 
 Hidden tabs do not check the connection. They recover when you return to them or
 when the network comes back.

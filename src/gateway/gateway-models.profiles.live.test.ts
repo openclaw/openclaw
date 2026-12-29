@@ -802,9 +802,6 @@ function isMeaningful(text: string): boolean {
     return false;
   }
   const trimmed = text.trim();
-  if (trimmed.toLowerCase() === "ok") {
-    return false;
-  }
   if (trimmed.length < 60) {
     return false;
   }
@@ -5139,29 +5136,6 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 thinkingLevel,
                 context: `${progressLabel}: prompt`,
               });
-              if (!text) {
-                logProgress(`${progressLabel}: empty response, retrying`);
-                text = await requestGatewayAgentText({
-                  client,
-                  sessionKey,
-                  idempotencyKey: `idem-${randomUUID()}-retry`,
-                  modelKey,
-                  message:
-                    "Explain in 2-3 sentences how the JavaScript event loop handles microtasks vs macrotasks. Must mention both words: microtask and macrotask.",
-                  thinkingLevel,
-                  context: `${progressLabel}: prompt-retry`,
-                });
-              }
-              if (
-                !text &&
-                shouldSkipEmptyResponseForLiveModel({
-                  provider: model.provider,
-                  allowNotFoundSkip: params.allowNotFoundSkip,
-                })
-              ) {
-                logProgress(`${progressLabel}: skip (${model.provider} empty response)`);
-                return "skip";
-              }
               if (
                 isEmptyStreamText(text) &&
                 shouldSkipEmptyResponseForLiveModel({

@@ -20,7 +20,7 @@ import {
   resolveFamilyForwardCompatModel,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
-  streamWithPayloadPatch,
+  streamWithOpenAICompatibleReasoningPatch,
   resolveOpenAICompatibleEffortTiers,
   createToolStreamWrapper,
   defaultToolStreamExtraParams,
@@ -179,7 +179,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         !offTarget &&
         !effort &&
         (override === "none" || override === "off"));
-    return streamWithPayloadPatch(
+    return streamWithOpenAICompatibleReasoningPatch(
       streamFn,
       model,
       context,
