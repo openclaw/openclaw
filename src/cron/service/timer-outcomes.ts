@@ -543,12 +543,15 @@ export function applyJobResult(
     } else if (
       job.schedule.kind === "on-exit" &&
       opts.onExitWatcherCompletion &&
-      result.status === "error" &&
-      result.failureNotificationDetail?.kind !== "sender-not-owner"
+      result.status === "error"
     ) {
-      job.enabled = false;
+      job.enabled = result.failureNotificationDetail?.kind === "sender-not-owner";
       job.state.nextRunAtMs = undefined;
-      terminalOneShot = result.errorClassification?.kind !== "aborted";
+      if (job.enabled) {
+        delete job.state.oneShotEnded;
+      } else {
+        terminalOneShot = result.errorClassification?.kind !== "aborted";
+      }
     } else if (opts.scheduleMode === "preserve") {
       const { nextRunAtMs, lastRunAtMs, lastRunIncomplete, forcePreservedNextRunAtMs } =
         previousScheduleState;

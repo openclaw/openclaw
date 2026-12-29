@@ -262,9 +262,12 @@ writeFileSync(${JSON.stringify(ended)}, "");
   },
 );
 
-it.each(["command", "watched command"] as const)(
+it.each(["command", "watched command", "watched turn"] as const)(
   "checks owner access before a chat owner's %s starts",
   async (kind) => {
+    const runIsolatedTurn = vi
+      .spyOn(isolatedAgent, "runCronIsolatedAgentTurn")
+      .mockResolvedValue({ status: "ok" });
     try {
       await withOpenClawTestState(
         { scenario: "minimal", prepareProfileCatalog: true },
@@ -292,7 +295,8 @@ it.each(["command", "watched command"] as const)(
           };
           const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
           context.resolveGatewayContext = () => context;
-          const watched = kind === "watched command";
+          const watched = kind !== "command";
+          const turn = kind === "watched turn";
           const started = state.path("watched-started");
           const release = state.path("watched-release");
           const watch = await state.writeText(
@@ -312,8 +316,18 @@ while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setT
             resolveGatewayContext: () => context,
           });
           context.cron = cron;
-          const save = async (senderId?: string, at?: string, channel = "telegram") =>
-            (
+          const save = async (senderId?: string, at?: string, channel = "telegram") => {
+            const sender = senderId
+              ? {
+                  channelRequester: {
+                    version: 1 as const,
+                    channel,
+                    accountId: "default",
+                    senderId,
+                  },
+                }
+              : {};
+            return (
               await cron.add(
                 {
                   name: kind,
@@ -330,25 +344,25 @@ while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setT
                   sessionTarget: "isolated",
                   wakeMode: "next-heartbeat",
                   delivery: { mode: "none" },
-                  payload: { kind: "command", argv: [process.execPath, "--version"] },
+                  payload: turn
+                    ? { kind: "agentTurn", message: "Review the build." }
+                    : { kind: "command", argv: [process.execPath, "--version"] },
                 },
                 {
-                  saver: {
-                    profileId: owner.id,
-                    ...(senderId
-                      ? {
-                          channelRequester: {
-                            version: 1,
-                            channel,
-                            accountId: "default",
-                            senderId,
-                          },
-                        }
-                      : {}),
-                  },
+                  saver: { profileId: owner.id, ...sender },
+                  ...(turn
+                    ? {
+                        toolsAllowProvenance: {
+                          version: 1,
+                          source: "authenticated-requester",
+                          ...sender,
+                        },
+                      }
+                    : {}),
                 },
               )
             ).id;
+          };
           const run = async (id: string) => {
             await cron.run(id, "force");
             const { enabled, state: result } = expectDefined(
@@ -365,20 +379,27 @@ while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setT
           try {
             if (watched) {
               await cron.start();
+              if (turn) {
+                allow(["telegram:7"]);
+              }
               const id = await save("42");
               const read = async () => {
                 const job = expectDefined(await cron.readJob(id), "saved automation");
                 return { enabled: job.enabled, ...job.state };
               };
-              await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 15_000 });
-              allow(["telegram:7"]);
-              rmSync(started);
+              if (!turn) {
+                await vi.waitFor(() => expect(existsSync(started)).toBe(true), {
+                  timeout: 15_000,
+                });
+                allow(["telegram:7"]);
+                rmSync(started);
+              }
               writeFileSync(release, "");
               await vi.waitFor(
                 async () =>
                   expect(await read()).toMatchObject({
                     enabled: true,
-                    lastStatus: "error",
+                    ...(turn ? {} : { lastStatus: "error" }),
                     lastError: expect.stringContaining("cron on-exit watcher spawn failed"),
                   }),
                 { timeout: 15_000 },
@@ -393,6 +414,7 @@ while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setT
                 { timeout: 15_000 },
               );
               expect(existsSync(started)).toBe(true);
+              expect(runIsolatedTurn).toHaveBeenCalledTimes(turn ? 1 : 0);
               return;
             }
             const id = await save("42");
@@ -436,6 +458,7 @@ while (!existsSync(${JSON.stringify(release)})) await new Promise((done) => setT
         },
       );
     } finally {
+      runIsolatedTurn.mockRestore();
       clearRuntimeConfigSnapshot();
     }
   },
