@@ -762,6 +762,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   }
 
   const transport = await prepareEmbeddedAttemptTransport({
+    getAdmittedInputs: resources.getUserTranscriptContexts,
     attempt,
     assertCronRootCurrent: sessionLock.assertCronRootCurrent,
     session: activeSession,

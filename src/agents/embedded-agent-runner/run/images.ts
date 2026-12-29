@@ -57,6 +57,7 @@ import {
 } from "../../tool-images.js";
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
+import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import {
   audioUploadText,
   mediaFactToImageRef,
@@ -590,6 +591,7 @@ type PromptMediaOptions = {
   provider?: boolean;
   supportsNativeAudio?: boolean;
   sendOggVoiceNotes?: boolean;
+  admittedInputs?: readonly UserTranscriptContext[];
   preserveAudioHistory?: boolean;
   supportsNativeVideo?: boolean;
   signal?: AbortSignal;
@@ -667,13 +669,20 @@ async function materializeAudioFact(
   return { type: "audio", data: loaded.buffer.toString("base64"), mimeType };
 }
 
+function voiceNoteUri(fact: MediaFact) {
+  if (fact.source || normalizeMimeType(fact.contentType) !== "audio/ogg") {
+    return undefined;
+  }
+  return [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
+}
+
 async function loadOggVoiceNote(
   fact: MediaFact,
   options: PromptMediaOptions,
   budget: { remaining: number },
 ): Promise<ModelInputContent[]> {
-  const uri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
-  if (!uri || fact.source || normalizeMimeType(fact.contentType) !== "audio/ogg") {
+  const uri = voiceNoteUri(fact);
+  if (!uri) {
     return [];
   }
   const loaded = await loadMediaFromRef(
@@ -909,21 +918,42 @@ async function materializePromptMediaMessages(
     hydrated[index] = hydratedMessage;
   }
   beforeHistory?.(audioBudget);
-  if (options.sendOggVoiceNotes) {
-    // Recordings that the model already accepts, also earlier ones, use the size limit first.
-    // Several messages can arrive together, so include every one since the last model output.
-    for (let index = activeUserIndex; messages[index]?.role === "user"; index -= 1) {
+  if (options.sendOggVoiceNotes && options.admittedInputs?.length) {
+    // Only this run's admitted messages authorize an original. Tool results do not end a turn.
+    const admitted = new Map<string, MediaFact>();
+    for (const { transcriptMessage } of options.admittedInputs) {
+      for (const fact of readPersistedMediaFacts(transcriptMessage) ?? []) {
+        const uri = voiceNoteUri(fact);
+        if (uri) {
+          admitted.set(uri, fact);
+        }
+      }
+    }
+    for (let index = activeUserIndex; index >= 0 && admitted.size; index -= 1) {
       const source = messages[index];
       const current = hydrated?.[index];
-      if (!source || current?.role !== "user" || !Array.isArray(current.content)) {
+      if (
+        !source ||
+        !isMediaUserMessage(source) ||
+        current?.role !== "user" ||
+        !Array.isArray(current.content)
+      ) {
         continue;
       }
-      const facts = readRuntimePromptMediaFacts(source) ?? readPersistedMediaFacts(source) ?? [];
+      // Steering can project only images into the runtime list after transcription.
+      const facts = readPersistedMediaFacts(source) ?? readRuntimePromptMediaFacts(source) ?? [];
       const notes: ModelInputContent[] = [];
       for (const fact of facts) {
-        notes.push(...(await loadOggVoiceNote(fact, options, audioBudget)));
+        const uri = voiceNoteUri(fact);
+        const original = uri && admitted.get(uri);
+        if (uri && original) {
+          admitted.delete(uri);
+          notes.push(...(await loadOggVoiceNote(original, options, audioBudget)));
+        }
       }
-      current.content = [...current.content, ...notes] as typeof current.content;
+      if (notes.length) {
+        current.content = [...current.content, ...notes] as typeof current.content;
+      }
     }
   }
   return hydrated ?? messages;

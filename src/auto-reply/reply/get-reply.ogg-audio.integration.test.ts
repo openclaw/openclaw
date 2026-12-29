@@ -11,6 +11,7 @@ import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { attachRuntimePromptMediaFacts } from "../../media/media-facts.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 import { getReplyFromConfig } from "./get-reply.js";
@@ -290,18 +291,22 @@ it("keeps a note with its message when another message reaches the model with it
         media: [{ url: "media://inbound/note.ogg", contentType: "audio/ogg", kind: "audio" }],
       },
     });
+    const current = note("new");
+    const correction = { role: "user" as const, content: "and a correction", timestamp: 2 };
+    const admitted = { runtimeMessage: current, transcriptMessage: current };
     const { messages } = await materializeProviderContext({
       context: {
         messages: [
           note("answered"),
           makeAssistantMessageFixture({ content: [{ type: "text", text: "Done." }] }),
-          note("new"),
-          { role: "user", content: "and a correction", timestamp: 1 },
+          current,
+          correction,
         ],
       },
       workspaceDir: state.stateDir,
       supportsNativeAudio: true,
       sendOggVoiceNotes: true,
+      admittedInputs: [admitted],
     });
     const audio = messages.map(
       ({ content }) =>
@@ -310,3 +315,65 @@ it("keeps a note with its message when another message reaches the model with it
     expect(audio).toEqual([false, false, true, false]);
   });
 });
+
+for (const scenario of ["unanswered history", "tool continuation", "steered with image"]) {
+  it(`forwards only admitted notes: ${scenario}`, async () => {
+    await withOpenClawTestState({ label: "ogg-turn" }, async (state) => {
+      const inbound = path.join(state.stateDir, "media", "inbound");
+      await fs.mkdir(inbound, { recursive: true });
+      await fs.writeFile(path.join(inbound, "note.ogg"), voiceNote);
+      const note = {
+        role: "user" as const,
+        content: "spoken words",
+        timestamp: 1,
+        __openclaw: {
+          media: [
+            {
+              url: "media://inbound/note.ogg",
+              contentType: "audio/ogg",
+              kind: "audio",
+              transcribed: true,
+            },
+          ],
+        },
+      };
+      const next = { role: "user" as const, content: "next", timestamp: 2 };
+      const admitted = scenario === "unanswered history" ? next : note;
+      if (scenario === "steered with image") {
+        attachRuntimePromptMediaFacts(note, [
+          { kind: "image", url: "media://inbound/image.png", hydrationSuppressed: true },
+        ]);
+      }
+      const continuation = makeAssistantMessageFixture({
+        content: [{ type: "toolCall", id: "call", name: "read", arguments: {} }],
+      });
+      const result = await materializeProviderContext({
+        context: {
+          messages:
+            scenario === "tool continuation"
+              ? [
+                  note,
+                  continuation,
+                  {
+                    role: "toolResult",
+                    toolCallId: "call",
+                    toolName: "read",
+                    content: [{ type: "text", text: "ok" }],
+                    isError: false,
+                    timestamp: 3,
+                  },
+                ]
+              : [note, next],
+        },
+        workspaceDir: state.stateDir,
+        supportsNativeAudio: true,
+        sendOggVoiceNotes: true,
+        admittedInputs: [{ runtimeMessage: admitted, transcriptMessage: admitted }],
+      });
+      const audio = result.messages.flatMap((m) =>
+        Array.isArray(m.content) ? m.content.filter((b) => b.type === "audio") : [],
+      );
+      expect(audio).toHaveLength(scenario === "unanswered history" ? 0 : 1);
+    });
+  });
+}

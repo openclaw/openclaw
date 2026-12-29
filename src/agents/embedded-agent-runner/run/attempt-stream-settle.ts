@@ -88,6 +88,7 @@ import {
   findLatestUncompactedAttemptUsageSnapshot,
   resolvePromptCacheTouchTimestamp,
 } from "./attempt-context-engine-helpers.js";
+import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import type { AttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { appendAttemptCacheTtlIfNeeded } from "./attempt-thread-helpers.js";
 import { normalizeCompactionRecoveryTranscriptTail } from "./attempt-transcript-helpers.js";
@@ -377,6 +378,7 @@ export async function settleEmbeddedAttemptStream(input: {
 }
 
 export async function prepareEmbeddedAttemptTransport(input: {
+  getAdmittedInputs?: () => readonly UserTranscriptContext[] | undefined;
   assertCronRootCurrent?: () => void;
   attempt: EmbeddedRunAttemptParams;
   session: AgentSession;
@@ -628,6 +630,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
             ? input.abortSignal
             : undefined,
         supportsNativeAudio,
+        admittedInputs: supportsNativeAudio ? input.getAdmittedInputs?.() : undefined,
         sendOggVoiceNotes:
           supportsNativeAudio &&
           mayReceiveOggVoiceNotes({
