@@ -712,7 +712,8 @@ final class ChatTypingFocusTests: XCTestCase {
             return try XCTUnwrap(Self.desktopWebView(in: controller.view))
         }
         _ = try showCommand("first-command")
-        try replacement.upsertQuestion(Self.desktopQuestion(source: "desktop-c"))
+        let first = try Self.desktopQuestion(source: "desktop-c")
+        replacement.upsertQuestion(first)
         let blockingDesktop = try showCommand("next-command")
         try embeddedBack(blockingDesktop)
         ChatTypingMainRunLoop.settle {
@@ -722,6 +723,35 @@ final class ChatTypingFocusTests: XCTestCase {
         XCTAssertEqual(replacement.pendingDesktopHandoffs.first?.sourceID, "desktop-c")
         ChatTypingMainRunLoop.settle {
             renderedOwner.desktopProbe.renderedPhase == 1 && Self.desktopWebView(in: controller.view)?.isHidden == false
+        }
+        let visible = try XCTUnwrap(Self.desktopWebView(in: controller.view))
+        let delegate = try XCTUnwrap(visible.navigationDelegate as? AuthenticatedControlUIWebViewCoordinator)
+        let expected = ControlUIHubPage.desktop(source: "desktop-c", session: replacement.sessionKey)
+        let other = ControlUIHubPage.desktop(source: "desktop-d", session: replacement.sessionKey)
+        let current = app.activeGatewayConnectConfig
+        let firstURL = try XCTUnwrap(expected.url(config: current))
+        let nextURL = try XCTUnwrap(other.url(config: current))
+        XCTAssertEqual(delegate.navigationDecision(to: firstURL, isMainFrame: true), .allow)
+        XCTAssertEqual(delegate.navigationDecision(to: nextURL, isMainFrame: true), .cancelAndExitScope)
+        try embeddedBack(visible)
+        ChatTypingMainRunLoop.settle { visible.isHidden && renderedOwner.desktopProbe.renderedPhase == 0 }
+        let card = try XCTUnwrap(replacement.visibleQuestionCards.first { $0.id == first.id })
+        XCTAssertTrue(card.beginSkip())
+        XCTAssertEqual(replacement.pendingDesktopHandoffs.first?.sourceID, "desktop-d")
+        // Wait for Chat to process the submission in the same render as an unrelated, stale command.
+        app.pendingDesktopCommand = .init(
+            sourceID: "stale-command",
+            open: true,
+            sessionKey: replacement.sessionKey,
+            agentID: "main",
+            authorityGeneration: app.operatorAuthorityGeneration &- 1)
+        ChatTypingMainRunLoop.settle { app.pendingDesktopCommand == nil }
+        XCTAssertEqual(renderedOwner.desktopProbe.renderedPhase, 0)
+        XCTAssertTrue(Self.desktopWebView(in: controller.view) === visible)
+        card.markSkippedLocally()
+        ChatTypingMainRunLoop.settle {
+            guard let next = Self.desktopWebView(in: controller.view) else { return false }
+            return next !== visible && !next.isHidden && renderedOwner.desktopProbe.renderedPhase == 1
         }
     }
 

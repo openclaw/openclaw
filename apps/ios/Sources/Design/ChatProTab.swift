@@ -29,16 +29,14 @@ extension EnvironmentValues {
     @Entry var openClawChatDrawerTrailingInset: CGFloat?
 }
 
-private struct ChatPendingDesktopAction: ViewModifier {
+private struct ChatUncoveredAction: ViewModifier {
     @OpenClawChatObscured private var isObscured
-    let handoff: OpenClawQuestionDesktopHandoff?
+    let isReady: Bool
     let action: () -> Void
 
     func body(content: Content) -> some View {
-        // A request can become eligible while the sidebar is open. Observe the request
-        // and the cover together here so a drawer change need not redraw the transcript.
-        content.onChange(of: self.isObscured ? nil : self.handoff, initial: true) { _, handoff in
-            if handoff != nil { self.action() }
+        content.onChange(of: self.isReady && !self.isObscured, initial: true) { _, canAct in
+            if canAct { self.action() }
         }
     }
 }
@@ -276,7 +274,9 @@ struct ChatProTab: View {
         .onChange(of: self.isQuestionDesktopVisible, initial: true) { _, isVisible in
             self.onDesktopVisibilityChange?(isVisible)
         }
-        .modifier(ChatPendingDesktopAction(handoff: self.eligibleDesktopHandoffs.first) {
+        // Active handoffs advance the queue. Starting a submission changes only the
+        // pending list and must not open the next desktop after Back.
+        .modifier(ChatUncoveredAction(isReady: !self.eligibleDesktopHandoffs.isEmpty) {
             self.presentPendingDesktopIfNeeded()
         })
         .task {
