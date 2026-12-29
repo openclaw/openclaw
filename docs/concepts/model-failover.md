@@ -44,7 +44,7 @@ Fallback lasts one turn, except after a rate limit or safety refusal ([session s
 
 After tools finish, if a usage limit blocks the next step before any output and a fallback remains, OpenClaw can try one more eligible account on the same model first.
 
-Fallbacks reuse finished tool results without repeating actions. OpenClaw stops if an unsafe action may still be running. It skips CLI backends and native runtimes that cannot reuse them.
+Fallbacks reuse finished tool results without repeating actions. OpenClaw stops if an unsafe action may still be running.
 
 ## Automatic cyber-policy escalation
 
