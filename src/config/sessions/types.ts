@@ -530,6 +530,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     runId: string;
     updatedAt: number;
     origin: SubagentLaunchOrigin | null;
+    restrictedOrigin?: SubagentLaunchOrigin;
   }>;
   forkSource?: InternalSessionForkSource;
   pendingFirstRunWelcome?: {

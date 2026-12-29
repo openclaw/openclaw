@@ -122,16 +122,36 @@ type LaunchEntry = Pick<
   "sessionId" | "subagentLaunchTurns" | "subagentTaskLaunches" | "subagentLaunchHistoryPruned"
 >;
 
-function inheritedOrigin(entry: LaunchEntry, agentId: string, sessionKey: string, runId: string) {
+type LaunchBinding = Pick<
+  NonNullable<LaunchEntry["subagentLaunchTurns"]>[number],
+  "origin" | "restrictedOrigin"
+>;
+
+type ContinuationTurn = LaunchTurn & {
+  restrictedOrigin?: SubagentLaunchOrigin;
+  isReplay?: () => boolean;
+};
+
+function restrictedBinding(origin?: SubagentLaunchOrigin): LaunchBinding {
+  return origin ? { origin: null, restrictedOrigin: origin } : { origin: null };
+}
+
+function inheritedBinding(
+  entry: LaunchEntry,
+  agentId: string,
+  sessionKey: string,
+  runId: string,
+): LaunchBinding | undefined {
   const saved = entry.subagentLaunchTurns?.find((row) => row.runId === runId);
   if (saved || entry.subagentLaunchHistoryPruned === "untracked-turn") {
-    return saved?.origin;
+    return saved;
   }
   const registered = subagentRuns.get(runId);
-  return registered?.childSessionKey === sessionKey &&
+  return registered?.launchOrigin &&
+    registered.childSessionKey === sessionKey &&
     registered.childAgentId === agentId &&
     registered.childSessionIdentity?.sessionId === entry.sessionId
-    ? registered.launchOrigin
+    ? { origin: registered.launchOrigin }
     : undefined;
 }
 
@@ -202,11 +222,10 @@ function resolveLaunchTask(entry: LaunchEntry, turn: PreparedLaunchTurn, predece
     (!run.agentId || run.agentId === agentId)
       ? run.resumesRunId
       : undefined);
-  const binding = inheritedOrigin(entry, agentId, sessionKey, runId);
-  const inherited =
-    binding === undefined && resumes
-      ? inheritedOrigin(entry, agentId, sessionKey, resumes)
-      : binding;
+  const binding = inheritedBinding(entry, agentId, sessionKey, runId);
+  const source =
+    binding ?? (resumes ? inheritedBinding(entry, agentId, sessionKey, resumes) : undefined);
+  const inherited = source?.origin;
   const origin = inherited ?? { agentId, sessionKey, sessionId, taskId: resumes ?? runId };
   const known =
     Boolean(inherited) || entry.subagentTaskLaunches?.some((row) => row.taskId === origin.taskId);
@@ -214,6 +233,7 @@ function resolveLaunchTask(entry: LaunchEntry, turn: PreparedLaunchTurn, predece
     origin,
     known,
     inherited: Boolean(inherited),
+    restrictedOrigin: source?.restrictedOrigin,
     untracked:
       inherited === null ||
       (!known && !turn.userTurn && entry.subagentLaunchHistoryPruned === "untracked-turn"),
@@ -228,13 +248,9 @@ function canInitializeTask(
   return !task.inherited && (!task.needsBinding || !entry.subagentLaunchHistoryPruned);
 }
 
-function appendLaunchBinding(
-  entry: InternalSessionEntry,
-  runId: string,
-  origin: SubagentLaunchOrigin | null,
-) {
+function appendLaunchBinding(entry: InternalSessionEntry, runId: string, binding: LaunchBinding) {
   const turns = entry.subagentLaunchTurns ?? [];
-  if (!origin && entry.subagentTaskLaunches?.some((row) => row.taskId === runId)) {
+  if (!binding.origin && entry.subagentTaskLaunches?.some((row) => row.taskId === runId)) {
     return null;
   }
   const next = retainReplayable(turns, (row) => row.runId);
@@ -245,7 +261,7 @@ function appendLaunchBinding(
     ...(next.length < turns.length && !entry.subagentLaunchHistoryPruned
       ? { subagentLaunchHistoryPruned: true as const }
       : {}),
-    subagentLaunchTurns: [...next, { runId, origin, updatedAt: Date.now() }],
+    subagentLaunchTurns: [...next, { ...binding, runId, updatedAt: Date.now() }],
   };
 }
 
@@ -298,15 +314,16 @@ type PreparedLaunchTurn = LaunchTurn & {
   agentId: string;
   userTurn?: boolean;
   sharedWith?: LaunchPeer;
+  liveRestriction?: () => SubagentLaunchOrigin | undefined;
   admittedTarget?: SessionTarget;
 };
 
 export async function prepareLaunchTurn(turn: PreparedLaunchTurn, resumesRunId?: string) {
-  return (await prepareLaunchContinuation(turn, resumesRunId)) ?? undefined;
+  return (await prepareLaunchContinuation(turn, resumesRunId))?.origin ?? undefined;
 }
 
 export async function prepareLaunchContinuation(turn: PreparedLaunchTurn, resumesRunId?: string) {
-  let owner: SubagentLaunchOrigin | null | undefined;
+  let owner: LaunchBinding | undefined;
   const { admittedTarget, agentId, sessionKey } = turn;
   const scope =
     admittedTarget?.physicalStorePath &&
@@ -323,24 +340,29 @@ export async function prepareLaunchContinuation(turn: PreparedLaunchTurn, resume
     if (!origin) {
       return null;
     }
+    const related = task.untracked
+      ? (task.restrictedOrigin ?? turn.liveRestriction?.())
+      : task.known
+        ? origin
+        : undefined;
     if (turn.sharedWith) {
-      const shared = task.untracked
-        ? sharesRetainedTask({ agentId, sessionKey, entry }, turn.sharedWith)
-        : task.known && sharesLaunchTask(turn.sharedWith, origin);
+      const shared = related
+        ? sharesLaunchTask(turn.sharedWith, related)
+        : task.untracked && sharesRetainedTask({ agentId, sessionKey, entry }, turn.sharedWith);
       if (!shared) {
         return null;
       }
     }
-    owner = task.untracked ? null : origin;
+    owner = task.untracked ? restrictedBinding(related) : { origin };
     const binding = task.needsBinding ? appendLaunchBinding(entry, turn.runId, owner) : null;
     if (binding === "full") {
-      owner = null;
+      owner = restrictedBinding(related);
       return markUntrackedTurn(entry);
     }
-    if (!owner || task.known || !canInitializeTask(entry, task)) {
+    if (!owner.origin || task.known || !canInitializeTask(entry, task)) {
       return binding;
     }
-    const history = taskHistoryPatch(entry, owner, []);
+    const history = taskHistoryPatch(entry, owner.origin, []);
     return binding ? { ...binding, ...history } : history;
   });
   return owner;
@@ -350,23 +372,25 @@ export async function bindLaunchTurn(origin: SubagentLaunchOrigin, turn: LaunchT
   await writeTurnBinding(origin, turn, "launch");
 }
 
-export function bindContinuationTurn(origin: SubagentLaunchOrigin | null, turn: LaunchTurn) {
+export function bindContinuationTurn(origin: SubagentLaunchOrigin | null, turn: ContinuationTurn) {
   return writeTurnBinding(origin, turn, "continuation");
 }
 
 async function writeTurnBinding(
   origin: SubagentLaunchOrigin | null,
-  turn: LaunchTurn,
+  turn: ContinuationTurn,
   purpose: "launch" | "continuation",
 ) {
   const scope = await launchScope(turn);
-  const boundOrigin = origin === null ? null : scopedOrigin(origin, scope);
+  const source = origin ?? turn.restrictedOrigin;
+  const scoped = source ? scopedOrigin(source, scope) : null;
   if (
-    boundOrigin === undefined ||
-    (origin && isIncognitoSessionKey(origin.sessionKey) !== isIncognitoSessionKey(turn.sessionKey))
+    scoped === undefined ||
+    (source && isIncognitoSessionKey(source.sessionKey) !== isIncognitoSessionKey(turn.sessionKey))
   ) {
     throw new Error(missingTask);
   }
+  const boundOrigin = origin && scoped;
   let bound: boolean | undefined;
   await patchLaunchEntry(scope, (entry) => {
     if (entry.sessionId !== turn.sessionId) {
@@ -393,7 +417,19 @@ async function writeTurnBinding(
       bound = true;
       return null;
     }
-    const patch = appendLaunchBinding(entry, turn.runId, boundOrigin);
+    if (
+      purpose === "continuation" &&
+      entry.subagentLaunchHistoryPruned === "untracked-turn" &&
+      turn.isReplay?.()
+    ) {
+      bound = false;
+      return null;
+    }
+    const patch = appendLaunchBinding(
+      entry,
+      turn.runId,
+      boundOrigin ? { origin: boundOrigin } : restrictedBinding(scoped ?? undefined),
+    );
     if (patch === "full") {
       if (purpose === "launch") {
         throw new Error(historyFull);
@@ -441,7 +477,7 @@ export async function reserveTaskLaunch(params: {
   const resolved = resolveLaunchTask(entry, turn);
   if (resolved.untracked) {
     if (resolved.needsBinding) {
-      await bindContinuationTurn(null, turn);
+      await bindContinuationTurn(null, { ...turn, restrictedOrigin: resolved.restrictedOrigin });
     }
     return { error: untrackedTurn };
   }

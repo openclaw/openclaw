@@ -364,12 +364,13 @@ export async function prepareAgentRunDispatch(
       });
     }
     if (params.resolvedSessionKey) {
-      const delivery = readSessionSendDeliveryAdmission({
+      const sendAdmission = readSessionSendDeliveryAdmission({
         runId: params.runId,
         sessionKey: params.resolvedSessionKey,
         sessionId: params.getAdmittedSessionId(),
         agentId: params.activeSessionAgentId,
-      })?.delivery;
+      });
+      const delivery = sendAdmission?.delivery;
       const replyOwnedByPeerSession =
         delivery !== undefined &&
         (delivery.source.sessionKey !== delivery.target.sessionKey ||
@@ -382,7 +383,7 @@ export async function prepareAgentRunDispatch(
       if (trackTaskLaunches && entry?.sessionId === params.getAdmittedSessionId()) {
         activeRunAbort.entry.adapter.subagentLaunchOrigin =
           entry.subagentLaunchTurns?.find((turn) => turn.runId === params.runId)?.origin ??
-          undefined;
+          sendAdmission?.restrictedOrigin;
       }
       claimAgentRunContext(params.runId, {
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),

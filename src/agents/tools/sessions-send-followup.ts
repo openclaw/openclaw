@@ -1,5 +1,13 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import type { InternalSessionEntry, SubagentLaunchOrigin } from "../../config/sessions/types.js";
+import {
+  withSessionSendLaunchRestriction,
+  type SessionSendLaunchRestriction,
+} from "../../gateway/session-send-delivery.js";
+import {
+  getRpcSourceForGateway,
+  getRpcSourceIdentity,
+} from "../../sessions/session-controller.rpc-sources.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
@@ -30,8 +38,12 @@ export async function startSessionsSendFollowup(
     Parameters<typeof startSessionsSendReplyFlow>[0],
     "runId" | "skip" | "completion" | "reply"
   >,
+  restriction?: SessionSendLaunchRestriction,
 ) {
-  const dispatch = () => startSessionsSendAgentRun(params);
+  const submit = () => startSessionsSendAgentRun(params);
+  const dispatch = restriction
+    ? () => withSessionSendLaunchRestriction(restriction, submit)
+    : submit;
   const start = request ? await withFollowupRequest(request, dispatch) : await dispatch();
   const completion = request?.completion;
   if (!start.ok) {
@@ -136,6 +148,7 @@ export async function dispatchSessionsSendFollowup(
       ? options.targetSession
       : undefined;
   let launchOrigin: SubagentLaunchOrigin | undefined;
+  let restriction: SessionSendLaunchRestriction | undefined;
   if (
     !("ok" in active) &&
     options.nativeChild &&
@@ -157,21 +170,44 @@ export async function dispatchSessionsSendFollowup(
       sessionId: sender.sessionId,
       storePath: options.requesterSession?.storePath,
       runId: options.requesterTurnRunId,
+      liveRestriction: () => {
+        if (!instance || instance.runId !== options.requesterTurnRunId) {
+          return undefined;
+        }
+        const live = getRpcSourceForGateway(instance.runId, caller?.gatewayContextResolver);
+        if (live?.adapter.operationalRunInstance !== instance) {
+          return undefined;
+        }
+        const identity = getRpcSourceIdentity(live);
+        return identity.sessionKey === options.requesterSessionKey &&
+          identity.sessionId === sender.sessionId &&
+          identity.agentId === options.requesterAgentId
+          ? live.adapter.subagentLaunchOrigin
+          : undefined;
+      },
       sharedWith: peer ? { agentId, sessionKey, entry: peer } : undefined,
     });
     if (prepared === undefined && options.ownChild) {
       throw new Error("Child followup requires its original task session.");
     }
-    launchOrigin = prepared ?? undefined;
+    launchOrigin = prepared?.origin ?? undefined;
     if (prepared !== undefined) {
       params.assertSendCurrent?.();
-      await bindContinuationTurn(prepared, {
-        agentId,
-        sessionKey,
-        sessionId: options.targetSession.sessionId,
+      const target = { agentId, sessionKey, sessionId: options.targetSession.sessionId };
+      const bound = await bindContinuationTurn(prepared.origin, {
+        restrictedOrigin: prepared.restrictedOrigin,
+        isReplay: () =>
+          getInProcessGatewayToolContext(caller?.gatewayContextResolver)?.dedupe.has(
+            `agent:${params.runId}`,
+          ) === true,
+        ...target,
         storePath: options.targetStorePath ?? params.sessionStoreTarget.storePath,
         runId: params.runId,
       });
+      const related = prepared.origin ?? prepared.restrictedOrigin;
+      if (!bound && related) {
+        restriction = { runId: params.runId, target, origin: related };
+      }
     }
   }
   const completionTurn = isCronRequester ? undefined : registryTurn;
@@ -213,6 +249,7 @@ export async function dispatchSessionsSendFollowup(
               : {}),
           },
           replyContext,
+          restriction,
         );
   try {
     if (start.ok && registryTurn) {

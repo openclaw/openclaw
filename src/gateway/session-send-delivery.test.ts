@@ -4,6 +4,7 @@ import {
   bindSessionSendDeliveryContext,
   readSessionSendDeliveryAdmission,
   withSessionSendDelivery,
+  withSessionSendLaunchRestriction,
 } from "./session-send-delivery.js";
 
 const delivery: Parameters<typeof withSessionSendDelivery>[0]["delivery"] = {
@@ -16,6 +17,25 @@ const delivery: Parameters<typeof withSessionSendDelivery>[0]["delivery"] = {
 };
 
 describe("live peer input identity", () => {
+  it("limits overflow lineage to the admitted run and target without changing the delivery", () => {
+    const origin = { ...delivery.source, taskId: "root" };
+    const read = (runId: string, target: typeof delivery.target) =>
+      withSessionSendDelivery(
+        { delivery: { ...delivery, runId, target } },
+        () => readSessionSendDeliveryAdmission({ ...target, runId })?.restrictedOrigin,
+      );
+    const { runId, target } = delivery;
+    withSessionSendLaunchRestriction({ runId, target, origin }, () => {
+      expect(readSessionSendDeliveryAdmission({ ...target, runId })).toBeUndefined();
+      expect(read(runId, target)).toEqual(origin);
+      expect(read("different", target)).toBeUndefined();
+      expect(read(runId, { ...target, sessionId: "replacement" })).toBeUndefined();
+      expect(read(runId, { ...target, sessionKey: delivery.source.sessionKey })).toBeUndefined();
+      expect(read(runId, { ...target, agentId: "other" })).toBeUndefined();
+    });
+    expect(read(runId, target)).toBeUndefined();
+  });
+
   it("binds private admission to the exact target and run only", () => {
     const target = {
       agentId: "main",
