@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { retryAsync } from "@openclaw/retry";
 import { getRuntimeConfig } from "../../config/config.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -15,6 +16,7 @@ import type { GatewayContextResolver } from "../../gateway/server-methods/types.
 import type { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { readLocalFileSafely } from "../../infra/fs-safe.js";
+import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { stageQueuePayloadMedia } from "../../infra/outbound/delivery-queue-media-spool.js";
 import { cancelDeliveryQueueMediaRetention } from "../../infra/outbound/delivery-queue-media-staging.js";
 import {
@@ -76,7 +78,10 @@ export type MediaGenerationTaskHandle = {
   requesterTranscript?: SessionTranscriptTargetBinding & { lifecycleRevision: string | null };
   requesterSettlement?: Promise<void>;
   resolveGatewayContext?: GatewayContextResolver;
-  requester?: Awaited<ReturnType<typeof captureOperatorToolGatewayContinuationContext>>;
+  requester?: Pick<
+    NonNullable<Awaited<ReturnType<typeof captureOperatorToolGatewayContinuationContext>>>,
+    "release" | "runWithRequester"
+  >;
   taskLabel: string;
 };
 
@@ -579,16 +584,39 @@ async function wakeMediaGenerationTaskCompletionOnce(
   const completionOrigin = threadOrigin ?? handle.requesterOrigin;
   const sourceSessionKey = `${params.toolName}:${handle.taskId}`;
   const requester = handle.requester;
+  let accepted = false;
+  let refusal: unknown;
   const announcement = {
     ...(requester
       ? {
+          onAccepted: () => {
+            accepted = true;
+          },
+          onDeliveryError: (error: unknown) => {
+            refusal = error;
+          },
           runTurn: async (
             run: () => Promise<SubagentAnnounceDeliveryResult>,
             filesSent: boolean,
           ) => {
             let failure: unknown;
             try {
-              const result = await requester.runWithRequester(run, handle.requesterAgentId);
+              const result = await retryAsync(
+                async () => {
+                  refusal = undefined;
+                  const reply = await requester.runWithRequester(run, handle.requesterAgentId);
+                  if (!accepted && !reply.delivered && isOperatorAuthorityUnavailable(refusal)) {
+                    throw refusal;
+                  }
+                  return reply;
+                },
+                {
+                  attempts: 12,
+                  minDelayMs: 250,
+                  maxDelayMs: 10_000,
+                  shouldRetry: isOperatorAuthorityUnavailable,
+                },
+              );
               if (!filesSent || result.delivered || result.path === "queued") {
                 return result;
               }

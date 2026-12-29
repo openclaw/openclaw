@@ -1,13 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { getActiveMediaGenerationRunCount } from "../agents/media-generation-activity.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import { operatorRefusalText } from "./operator-refusal.js";
+import * as operatorAdmission from "./operator-run-recovery.js";
 import { disconnectGatewayClient } from "./test-helpers.e2e.js";
 
 const image = createSolidPngBuffer(4, 4, { r: 200, g: 10, b: 10 }).toString("base64");
@@ -212,3 +214,41 @@ it("refuses administrator tools in a finished image's reply after its requester 
     },
   );
 });
+
+it.for([
+  { check: "before the reply starts", failing: 1 },
+  { check: "while the reply is admitted", failing: 2 },
+])(
+  "replies once after access could not be read for a moment $check",
+  async ({ failing }, { signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (gateway) => {
+        const { generate, filesIn } = await prepareImages(gateway, signal);
+        const later = await generate(gateway.sender, "Later image");
+        const requestsBefore = gateway.providerRequests.length;
+        const read = operatorAdmission.captureGatewayOperatorContinuation;
+        let reads = 0;
+        const admission = vi
+          .spyOn(operatorAdmission, "captureGatewayOperatorContinuation")
+          .mockImplementation(async (...args) => {
+            reads += 1;
+            if (reads === failing) {
+              throw new GatewayOperatorAccessUnavailableError();
+            }
+            return await read(...args);
+          });
+        try {
+          later.finish();
+          expect(await withinTest(later.result.promise, signal)).toContain("creator note");
+          expect(reads).toBeGreaterThan(failing);
+          expect(await filesIn(later.target)).toHaveLength(1);
+          expect(gateway.providerRequests).toHaveLength(requestsBefore + 2);
+        } finally {
+          admission.mockRestore();
+        }
+      },
+      imageGateway,
+    );
+  },
+);

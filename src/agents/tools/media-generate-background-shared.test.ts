@@ -22,6 +22,7 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { createContext as createGatewayContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
@@ -77,7 +78,6 @@ import {
   createDefaultMediaGenerateBackgroundScheduler,
   createMediaGenerationTaskLifecycle,
   scheduleMediaGenerationTaskCompletion,
-  type MediaGenerationTaskHandle,
 } from "./media-generate-background-shared.js";
 
 function expectCall(mock: unknown, fields: Record<string, unknown>) {
@@ -202,6 +202,8 @@ describe("media generation detachment admission", () => {
     expect(handle?.detach).toBe(detach);
   });
 });
+
+const unavailable = new GatewayOperatorAccessUnavailableError();
 
 it.each([true, false])("needs a Gateway to start a job for an operator: %s", async (operator) => {
   const lifecycle = createImageMediaLifecycle();
@@ -694,40 +696,57 @@ describe("createMediaGenerationTaskLifecycle", () => {
   );
 
   it.each([
-    { suffix: "before-start", filesSent: true, admitted: false, outcome: "delivered" },
-    { suffix: "during-start", filesSent: true, admitted: true, outcome: "delivered" },
-    { suffix: "files-not-sent", filesSent: false, admitted: true, outcome: "permanent_failure" },
-  ] as const)(
-    "reports a refused reply turn as delivered only after its files were sent: $suffix",
-    async ({ suffix, filesSent, admitted, outcome }) => {
-      const refused = { delivered: false, path: "none", error: "access ended" };
-      const requester: Pick<
-        NonNullable<MediaGenerationTaskHandle["requester"]>,
-        "release" | "runWithRequester"
-      > = {
-        release: () => {},
-        runWithRequester: async (run) => {
-          if (!admitted) {
-            throw new Error("access ended");
-          }
-          return await run();
-        },
-      };
-      subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mockImplementationOnce(
-        async ({ runTurn }: Parameters<typeof deliverSubagentAnnouncement>[0]) =>
-          await runTurn?.(async () => refused as SubagentAnnounceDeliveryResult, filesSent),
-      );
-      await expect(
-        createImageMediaLifecycle().wakeTaskCompletion({
+    { suffix: "before-start", filesSent: true, refusals: [new Error("access ended")], runs: 0 },
+    { suffix: "during-start", filesSent: true, refusals: [], runs: 1 },
+    { suffix: "files-not-sent", filesSent: false, refusals: [], runs: 1 },
+    { suffix: "unavailable-once", filesSent: false, refusals: [unavailable], runs: 1 },
+    {
+      suffix: "unavailable",
+      filesSent: true,
+      refusals: Array.from({ length: 20 }, () => unavailable),
+      runs: 0,
+    },
+  ])(
+    "settles a refused reply turn as delivered only after its files were sent: $suffix",
+    async ({ suffix, filesSent, refusals, runs }) => {
+      vi.useFakeTimers();
+      try {
+        const run = vi.fn(async (): Promise<SubagentAnnounceDeliveryResult> => ({
+          delivered: false,
+          path: "none",
+          error: "access ended",
+        }));
+        const pending = [...refusals];
+        subagentAnnounceDeliveryMocks.deliverSubagentAnnouncement.mockImplementationOnce(
+          async ({ runTurn }: Parameters<typeof deliverSubagentAnnouncement>[0]) =>
+            await runTurn?.(run, filesSent),
+        );
+        const woken = createImageMediaLifecycle().wakeTaskCompletion({
           handle: imageHandle(suffix, {
-            requester: requester as MediaGenerationTaskHandle["requester"],
+            requester: {
+              release: () => {},
+              runWithRequester: async (reply) => {
+                const refusal = pending.shift();
+                if (refusal) {
+                  throw refusal;
+                }
+                return await reply();
+              },
+            },
           }),
           status: "ok",
           statusLabel: "finished",
           result: "generated",
           mediaUrls: ["/tmp/proof.png"],
-        }),
-      ).resolves.toEqual({ status: outcome });
+        });
+        await vi.runAllTimersAsync();
+        await expect(woken).resolves.toEqual({
+          status: filesSent ? "delivered" : "permanent_failure",
+        });
+        expect(run).toHaveBeenCalledTimes(runs);
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 
