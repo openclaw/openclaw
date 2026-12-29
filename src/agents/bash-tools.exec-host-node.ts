@@ -130,7 +130,6 @@ async function reviewNodeHostCommand(
     remoteAllowlistSatisfied,
     durableApprovalSatisfied,
     nodeApprovalPolicyKnown,
-    renewalHint = "",
     nodeSecurity,
     nodeAsk,
     inlineEvalHit,
@@ -139,6 +138,12 @@ async function reviewNodeHostCommand(
     autoReviewArgv,
     allowAlwaysPersistence,
   } = approvalAnalysis;
+  const upgradeHint =
+    allowAlwaysPersistence.kind === "one-shot" &&
+    allowAlwaysPersistence.reasons.includes("node-upgrade-required")
+      ? "Update the node and Gateway before saving a permanent approval. Then review the command in an interactive session."
+      : undefined;
+  const renewalHint = upgradeHint ? `\n${upgradeHint}` : (approvalAnalysis.renewalHint ?? "");
   const approvalDecisionAsk =
     nodeApprovalPolicyKnown && nodeAsk !== undefined ? maxAsk(hostAsk, nodeAsk) : "always";
   // A placed command never reaches node system.run, which is what records an
@@ -205,7 +210,7 @@ async function reviewNodeHostCommand(
       workdir: prepared.cwd,
       host: "node",
       nodeId: target.nodeId,
-      ...(target.machine ? { warningText: `Run on SSH machine ${target.machine.name}` } : {}),
+      warningText: target.machine ? `Run on SSH machine ${target.machine.name}` : upgradeHint,
       trigger: params.trigger,
       toolCallId: params.toolCallId,
       security: hostSecurity,

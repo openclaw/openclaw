@@ -12,7 +12,10 @@ import type {
 import type { ExecApprovalsFile } from "./exec-approvals-core.js";
 import { maxAsk, minSecurity } from "./exec-approvals-policy.js";
 import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
-import { isGeneratedHashedArgPattern } from "./exec-command-resolution.js";
+import {
+  isGeneratedHashedArgPattern,
+  requiresExecApprovalRenewal,
+} from "./exec-command-resolution.js";
 
 export function assertCurrentUsageAuthorization(params: {
   file: ExecApprovalsFile;
@@ -89,20 +92,18 @@ export function assertCurrentUsageAuthorization(params: {
     }
     return;
   }
-  if (params.authorization.requireDurableAllowlistApproval) {
-    const durableKeys = new Set(
-      current.allowlist
-        .filter((entry) => entry.source === "allow-always")
-        .map(buildAllowlistEntryMatchKey),
-    );
-    if (params.matchKeys.size === 0 || [...params.matchKeys].some((key) => !durableKeys.has(key))) {
-      throw new Error("Exec approval changed before execution");
-    }
-  }
-  if (!params.authorization.allowlistSatisfied) {
+  const durable = params.authorization.requireDurableAllowlistApproval;
+  if (!params.authorization.allowlistSatisfied || (durable && params.matchKeys.size === 0)) {
     throw new Error("Exec approval changed before execution");
   }
-  const currentKeys = new Set(current.allowlist.map(buildAllowlistEntryMatchKey));
+  const currentKeys = new Set(
+    current.allowlist
+      .filter(
+        (entry) =>
+          (!durable || entry.source === "allow-always") && !requiresExecApprovalRenewal(entry),
+      )
+      .map(buildAllowlistEntryMatchKey),
+  );
   if ([...params.matchKeys].some((key) => !currentKeys.has(key))) {
     throw new Error("Exec approval changed before execution");
   }

@@ -71,7 +71,9 @@ let printfRealPath: string;
 let invokeCount: number;
 let rawPolicyReadable: boolean;
 let legacyPrepare: boolean;
-let afterPrepare: () => Promise<void>;
+let afterPrepare: (payload: {
+  allowAlwaysCoverage?: { complete: boolean; patterns: ExecAllowlistEntry[] };
+}) => Promise<void>;
 let request: ExecuteNodeHostCommandParams & { workdir: string };
 let resolveDecision: (result: { decision: string }) => void;
 let decisionEntered: Deferred;
@@ -176,12 +178,12 @@ beforeEach(async ({ onTestFinished }) => {
         details: { nodeError: response?.error },
       });
     }
-    if (params.command === "system.run.prepare") {
-      await afterPrepare();
-    }
     const payload = JSON.parse(response.payloadJSON ?? "{}");
-    if (legacyPrepare && params.command === "system.run.prepare") {
-      delete payload.plan.policySnapshot;
+    if (params.command === "system.run.prepare") {
+      await afterPrepare(payload);
+      if (legacyPrepare) {
+        delete payload.plan.policySnapshot;
+      }
     }
     return { payload };
   });
@@ -1460,6 +1462,37 @@ it.each(["exact-command", "patterns"] as const)(
     expect(calledRpc("exec.approval.request")).toBe(false);
   },
 );
+
+it("offers one-time use and explains how to update a node with older approval coverage", async () => {
+  const rule = {
+    pattern: printfRealPath,
+    argPattern: buildCwdBoundHashedArgPattern(
+      ["/usr/bin/printf", "node-policy-proof"],
+      request.workdir,
+      "darwin",
+    ).replace(":v2:", ":v1:"),
+  };
+  saveRules([{ ...rule, source: "allow-always" }]);
+  afterPrepare = async (payload) => {
+    payload.allowAlwaysCoverage = { complete: true, patterns: [rule] };
+  };
+  resolveDecision({ decision: "allow-once" });
+  expect((await executeWithApproval()).details.status).toBe("completed");
+  const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+  expect(approval).toMatchObject({
+    unavailableDecisions: ["allow-always"],
+    warningText: expect.stringContaining("Update the node and Gateway"),
+  });
+  const repeat = await executeWithApproval({ nonInteractiveApproval: true });
+  expect(repeat.details).toMatchObject({
+    failureKind: "approval_required",
+    aggregated: expect.stringContaining("Update the node and Gateway"),
+  });
+  expect(repeat.details).not.toMatchObject({
+    aggregated: expect.stringContaining("Always allow here"),
+  });
+  expect(invokeCount).toBe(1);
+});
 
 it("explains how to renew a saved node approval before an unattended run", async () => {
   const argv = ["/usr/bin/printf", "node-policy-proof"];

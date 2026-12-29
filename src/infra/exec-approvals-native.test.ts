@@ -147,6 +147,56 @@ describe.each(["sqlite", ...(connection ? ["postgres"] : [])])(
       });
     });
 
+    it.skipIf(process.platform === "win32")(
+      "rechecks manual authority when a matching saved approval remains",
+      async () => {
+        const manual = {
+          ...entry,
+          argPattern:
+            "sha256:cwd-argv:v1:a2bd9cb51129dbd16e8bd653ae0eaafd990108a84abf4da7af2e76dbfdfc7fff",
+        };
+        const saved = { ...manual, id: "saved", source: "allow-always" as const };
+        const replace = async (includeManual: boolean) => {
+          const snapshot = await loadSnapshotLocal();
+          await saveSnapshotLocal(
+            {
+              version: 1,
+              defaults: { security: "allowlist", ask: "on-miss", askFallback: "allowlist" },
+              agents: { main: { allowlist: includeManual ? [saved, manual] : [saved] } },
+            },
+            snapshot.hash,
+          );
+          return createExecApprovalPolicySnapshot({
+            file: (await loadSnapshotLocal()).file,
+            agentId: "main",
+          });
+        };
+        const policySnapshot = await replace(true);
+        const use = { ...input(), uses: [{ match: manual }] };
+        await expect(commitNativeExecLocal(use)).resolves.toEqual({ authorized: true });
+        const next = await replace(false);
+        for (const source of ["current-policy", "ask-fallback", "explicit-approval"] as const) {
+          await expect(
+            commitNativeExecLocal({
+              ...use,
+              authorization: { ...use.authorization, source, policySnapshot },
+            }),
+          ).rejects.toThrow(/changed before execution/u);
+        }
+        await expect(
+          commitNativeExecLocal({
+            ...use,
+            uses: [],
+            authorization: {
+              ...use.authorization,
+              source: "explicit-approval",
+              policySnapshot: next,
+            },
+          }),
+        ).resolves.toEqual({ authorized: true });
+      },
+    );
+
     it("binds delayed approvals to current policy and records grant usage atomically", async () => {
       const snapshot = await loadSnapshotLocal();
       const authorization = {

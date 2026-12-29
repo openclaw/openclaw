@@ -22,6 +22,20 @@ import {
 import { buildCwdBoundHashedArgPattern, matchAllowlist } from "./exec-command-resolution.js";
 import * as windowsInstallRoots from "./windows-install-roots.js";
 
+it.each(["win32", "linux"])(
+  "uses the node platform for older prepared approval rules on %s",
+  async (platform) => {
+    const pattern = "C:\\Tools\\report.exe";
+    const argPattern = buildCwdBoundHashedArgPattern([pattern], "C:\\Tools", "win32");
+    const decision = await resolveAllowAlwaysPersistenceDecision({
+      segments: [],
+      platform,
+      preparedCoverage: { complete: true, patterns: [{ pattern, argPattern }] },
+    });
+    expect(decision.kind).toBe(platform === "win32" ? "patterns" : "one-shot");
+  },
+);
+
 it("preserves script grants for physical installed Git for Windows shells", async () => {
   const root = makeExecApprovalsTempDir();
   const git = path.join(root, "Git");
