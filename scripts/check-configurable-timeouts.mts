@@ -779,11 +779,11 @@ const commandOptions = new Map([
   ["nice", /^(?:-n|--adjustment)$/u],
   [
     "curl",
-    /^(?:-[fsSLkqvNIOi046g]*[aAbcCdDeEFhHKmoPQrtTuUwxXyYz]|--(?:data(?:-\w+)?|form(?:-string)?|json|header|output|url(?:-query)?|user(?:-agent)?|config|request|cookie|referer|proxy|upload-file|write-out|connect-timeout|max-time))$/u,
+    /^--(?:data(?:-\w+)?|form(?:-string)?|json|header|output|url(?:-query)?|user(?:-agent)?|config|request|cookie|referer|proxy|upload-file|write-out|connect-timeout|max-time)$/u,
   ],
   [
     "wget",
-    /^(?:-[aeioOtxTUBP]|--(?:header|post-data|post-file|body-data|body-file|user-agent|output-document|output-file|execute|config|(?:read-|dns-|connect-)?timeout))$/u,
+    /^--(?:header|post-data|post-file|body-data|body-file|user-agent|output-document|output-file|execute|config|(?:read-|dns-|connect-)?timeout)$/u,
   ],
 ]);
 
@@ -960,18 +960,20 @@ const wgetPeriod = /^\+?(\d+(?:\.\d*)?|\.\d+)([smhdw]?)$/iu;
 const namedTimeoutOption =
   /^(--(?:(?:[a-z\d]+-)*timeout(?:-(?:ms|seconds))?|max-time))(?:=(.*))?$/u;
 
-function shellDeadlineOption(executable: string, value: string) {
-  const short =
-    executable === "curl"
-      ? /^-([fsSLkqvNIOi046g]*)m(.*)$/u.exec(value)
-      : executable === "wget"
-        ? /^-([qv]*)T(.*)$/u.exec(value)
-        : undefined;
-  if (short) {
+const transferShortOptions = new Map([
+  ["curl", /^-([#0146aBfgGiIjJklLnNOpqRsSvZ]*)(?:([:AbcCdDeEFhHKmoPQrtTuUwxXyYz])(.*))?$/su],
+  ["wget", /^-([46bcdEFHkKLmNpqrSvx]*)(?:([aABDeIilnoOPQRtTUwXY])(.*))?$/su],
+]);
+const wgetTimeoutRoles = ["--dns-timeout", "--connect-timeout", "--read-timeout"];
+
+function shellDeadlineOption(executable: string, value: string, short?: RegExpExecArray | null) {
+  if (
+    (executable === "curl" && short?.[2] === "m") ||
+    (executable === "wget" && short?.[2] === "T")
+  ) {
     return {
       option: executable === "curl" ? "--max-time" : "--timeout",
-      flags: short[1] && "-" + short[1],
-      attached: short[2] || undefined,
+      attached: short[3] || undefined,
       format: executable === "curl" ? decimalOption : wgetPeriod,
     };
   }
@@ -1061,9 +1063,14 @@ async function shellScanner(resources: DisposableStack) {
       const originalLength = words.length;
       const deadlines = new Map<
         number,
-        { owner: ShellWord; command: { from: number; to?: number }; hits: ShellFinding[] }
+        {
+          owner: ShellWord;
+          command: { from: number; to?: number };
+          hits: ShellFinding[];
+          roles?: Set<string>;
+        }
       >();
-      const curlOptions = new Map<string, number>();
+      const effectiveOptions = new Map<string, Set<string>>();
       const timeoutOperands = new Map<ShellWord, ShellWord[]>();
       const operationWords = (command: ShellWord[]) =>
         command.flatMap((word) => timeoutOperands.get(word) ?? [word]);
@@ -1199,22 +1206,25 @@ async function shellScanner(resources: DisposableStack) {
           if (option === "--") {
             break;
           }
-          if (executable === "curl" && (option === "--next" || option === "-:")) {
-            request.to = index;
-            request = { from: index + 1, to: words.length };
-            curlOptions.clear();
+          const short = transferShortOptions.get(executable)?.exec(option);
+          const switches = Array.from(short?.[1] ?? "", (flag) => ({ value: "-" + flag, start }));
+          if (switches.length && !short?.[2]) {
+            timeoutOperands.set(word, switches);
             continue;
           }
-          const binding = shellDeadlineOption(executable, option);
-          if (binding) {
-            if (executable === "curl") {
-              const previous = curlOptions.get(binding.option);
-              if (previous !== undefined) {
-                deadlines.delete(previous);
-                argumentsAt.set(previous, []);
-              }
-              curlOptions.set(binding.option, start);
+          if (executable === "curl" && (option === "--next" || short?.[2] === ":")) {
+            if (switches.length) {
+              words.splice(index, 0, ...switches);
+              index += switches.length;
             }
+            timeoutOperands.set(word, [{ value: "--next", start }]);
+            request.to = index;
+            request = { from: index + 1, to: words.length };
+            effectiveOptions.clear();
+            continue;
+          }
+          const binding = shellDeadlineOption(executable, option, short);
+          if (binding) {
             const next = binding.attached === undefined ? words[index + 1] : undefined;
             const argument = next
               ? next.node?.type === "number"
@@ -1228,17 +1238,37 @@ async function shellScanner(resources: DisposableStack) {
               (typeof argument !== "string" && next) ||
               binding.attached?.includes("$")
             ) {
-              timeoutOperands.set(word, binding.flags ? [{ value: binding.flags, start }] : []);
+              timeoutOperands.set(word, switches);
               if (next) {
                 timeoutOperands.set(next, []);
                 index++;
+              }
+              let roles: Set<string> | undefined;
+              if (executable === "wget" || executable === "curl") {
+                roles = new Set(
+                  executable === "wget" && binding.option === "--timeout"
+                    ? wgetTimeoutRoles
+                    : [binding.option],
+                );
+                for (const role of roles) {
+                  effectiveOptions.get(role)?.delete(role);
+                  effectiveOptions.set(role, roles);
+                }
+                argumentsAt.set(start, []);
               }
               if (duration && duration.amount !== "0") {
                 const label = next ? value + " " + duration.literal : value;
                 deadlines.set(start, {
                   owner: words[commandAt]!,
                   command: request,
-                  hits: [{ label, api: "shell.option." + binding.option, amount: duration.amount }],
+                  roles,
+                  hits: [
+                    {
+                      label,
+                      api: roles ? "shell.option" : "shell.option." + binding.option,
+                      amount: duration.amount,
+                    },
+                  ],
                 });
               }
               continue;
@@ -1247,10 +1277,12 @@ async function shellScanner(resources: DisposableStack) {
           const next = words[index + 1];
           if (
             next &&
-            (takesValue?.test(option) ??
-              (shellWordIdentity(next) !== "--" &&
-                (/^--[^=]+$/u.test(option) ||
-                  (executable === "openclaw" && /^-\w$/u.test(option)))))
+            (short?.[2]
+              ? !short[3]
+              : (takesValue?.test(option) ??
+                (shellWordIdentity(next) !== "--" &&
+                  (/^--[^=]+$/u.test(option) ||
+                    (executable === "openclaw" && /^-\w$/u.test(option))))))
           ) {
             index++;
           }
@@ -1268,11 +1300,16 @@ async function shellScanner(resources: DisposableStack) {
           script.script = shellOperation(owner, command);
         }
       }
-      for (const [at, { hits, owner, command }] of deadlines) {
+      for (const [at, { hits, owner, command, roles }] of deadlines) {
+        if (roles?.size === 0) {
+          continue;
+        }
         const inputs = words.slice(command.from, command.to);
         const operation = shellOperation(owner, operationWords(inputs));
         for (const hit of hits) {
-          hit.consumers = [{ api: operation, advisory: false }];
+          hit.consumers = roles
+            ? Array.from(roles, (role) => ({ api: operation + role, advisory: false }))
+            : [{ api: operation, advisory: false }];
         }
         argumentsAt.set(at, hits);
       }
