@@ -82,6 +82,7 @@ export interface StreamOptions {
   onProviderWait?: (reason: "response" | "slot" | null) => void;
   onActiveResponse?: (control: {
     steer(messages: readonly UserMessage[]): Promise<boolean>;
+    prepareSteer?(messages: readonly UserMessage[]): Promise<(() => Promise<boolean>) | undefined>;
     needsContinuation?: () => boolean;
   }) => (() => void) | void;
   asyncToolExecution?: boolean;
@@ -110,6 +111,7 @@ export interface ImagesOptions {
 export type ProviderImagesOptions = ImagesOptions & Record<string, unknown>;
 
 export interface SimpleStreamOptions extends StreamOptions {
+  openclawProviderRetryManaged?: boolean;
   serviceTier?: "default" | "priority";
   reasoning?: ModelThinkingLevel;
   thinkingBudgets?: ThinkingBudgets;
@@ -164,6 +166,7 @@ export interface ProviderReplayState {
   baseUrlHash?: string;
   sessionHash?: string;
   authProfileHash?: string;
+  resolvedModel?: string;
 }
 
 export interface ImageContent {
@@ -222,8 +225,17 @@ export type PricingTier = ModelCostRates & {
 
 export type RawPricingTier = ModelDataRawPricingTier;
 
-export type ModelCostConfig = ModelCostRates & { tieredPricing?: PricingTier[] };
-export type RawModelCostConfig = ModelCostRates & { tieredPricing?: RawPricingTier[] };
+type ModelCostCoverage = {
+  /** Numeric transport placeholders for these buckets do not declare a price. */
+  unpriced?: (keyof ModelCostRates)[];
+};
+/** Normalized pricing used by token accounting and usage summaries. */
+export type ModelCostConfig = ModelCostRates &
+  ModelCostCoverage & { tieredPricing?: PricingTier[] };
+export type RawModelCostConfig = ModelCostRates &
+  ModelCostCoverage & {
+    tieredPricing?: RawPricingTier[];
+  };
 
 export type StopReason = "stop" | "length" | "toolUse" | "error" | "aborted";
 
@@ -579,6 +591,7 @@ export interface VercelGatewayRouting {
 
 export interface Model<TApi extends Api = Api> {
   id: string;
+  wireModelId?: string;
   name: string;
   api: TApi;
   provider: Provider;

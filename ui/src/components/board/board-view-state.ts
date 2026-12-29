@@ -14,6 +14,7 @@ import {
   resize,
   type BoardGridItem,
 } from "../../lib/board/grid.ts";
+import { isPluginPage } from "../../lib/board/plugin-page.ts";
 import type { BoardOp, BoardSnapshot, BoardWidget } from "../../lib/board/types.ts";
 import type { BoardViewCallbacks, BoardWidgetFrameUrl } from "../../lib/board/view-types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -366,7 +367,14 @@ export function createBoardViewState(
           : undefined;
       return moveWidget(widget, position, tabId, preview);
     },
-    resizeTo: (widget, w, h, source) => resizeWidget(widget, w, h, "fixed", source === "preset"),
+    resizeTo: (widget, w, h, source) =>
+      resizeWidget(
+        widget,
+        w,
+        h,
+        source === "preset" && isPluginPage([{ ...widget, sizeW: w }]) ? "auto" : "fixed",
+        source === "preset",
+      ),
     setHeightMode: async (widget, mode) => {
       const sizeH =
         mode === "fixed"

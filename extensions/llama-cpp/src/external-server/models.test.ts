@@ -123,14 +123,49 @@ it("ignores invalid totals and never derives size from quantization, context or 
   }
 });
 
-it("preserves image input advertised by router rows or runtime properties", () => {
+it("preserves image and audio input advertised by router rows or runtime properties", () => {
   expect(
     mapLlamaServerModel({
       ...row("router-vision"),
       architecture: { input_modalities: ["text", "image"] },
     })?.config.input,
   ).toEqual(["text", "image"]);
+  expect(
+    mapLlamaServerModel({
+      ...row("router-omni"),
+      architecture: { input_modalities: ["text", "image", "audio"] },
+    })?.config.input,
+  ).toEqual(["text", "image", "audio"]);
+  expect(
+    mapLlamaServerModel({
+      ...row("top-level-audio"),
+      input_modalities: ["text", "audio"],
+    })?.config.input,
+  ).toEqual(["text", "audio"]);
+  expect(
+    mapLlamaServerModel({
+      ...row("capability-audio"),
+      capabilities: { audio_input: { supported: true } },
+    })?.config.input,
+  ).toEqual(["text", "audio"]);
+  expect(
+    mapLlamaServerModel({
+      ...row("modalities-input-audio"),
+      modalities: { input: ["text", "audio"] },
+    })?.config.input,
+  ).toEqual(["text", "audio"]);
+  expect(
+    mapLlamaServerModel(
+      {
+        ...row("denied-audio"),
+        architecture: { input_modalities: ["text", "audio"] },
+        capabilities: { audio_input: { supported: false } },
+      },
+      { modalities: { audio: true } },
+    )?.config.input,
+  ).toEqual(["text"]);
   expect(mapProps({ modalities: { vision: true } })?.config.input).toEqual(["text", "image"]);
+  expect(mapProps({ modalities: { audio: true } })?.config.input).toEqual(["text", "audio"]);
 });
 
 it("uses the tool-call capability for fallback tool descriptions", () => {
@@ -264,4 +299,55 @@ it("keeps explicit model rows ahead of discovered rows", () => {
     discoveredModels: [discovered],
   });
   expect(differentRoute.models[0]?.compat?.toolSchemaProfile).toBeUndefined();
+});
+
+it("carries runtime audio=false denials over stale configured audio while keeping absent properties distinct", () => {
+  const staleConfigured = {
+    id: "local-audio",
+    name: "Local Audio",
+    reasoning: false,
+    input: ["text", "audio"] as Array<"text" | "image" | "audio">,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 8192,
+    maxTokens: 2048,
+  };
+  const denied = mapLlamaServerModel(row("local-audio"), { modalities: { audio: false } });
+  const deniedOverListing = mapLlamaServerModel(
+    { ...row("local-audio"), input_modalities: ["text", "audio"] },
+    { modalities: { audio: false } },
+  );
+  const silent = mapLlamaServerModel(row("local-audio"), { modalities: { vision: false } });
+  if (!denied || !deniedOverListing || !silent) {
+    throw new Error("expected llama-server models to map");
+  }
+  expect(denied.config.input).toEqual(["text"]);
+  expect(denied.config.inference).toEqual({ chat: true, audioInput: false });
+  expect(deniedOverListing.config.input).toEqual(["text"]);
+  expect(deniedOverListing.config.inference).toEqual({ chat: true, audioInput: false });
+  expect(silent.config.input).toEqual(["text"]);
+  expect(silent.config.inference).toBeUndefined();
+
+  const mergedDenied = buildLlamaServerProviderConfig({
+    configured: { baseUrl: "http://localhost:8080/v1", models: [staleConfigured] },
+    discoveredModels: [denied],
+  });
+  expect(mergedDenied.models[0]?.input).toEqual(["text"]);
+  expect(mergedDenied.models[0]?.inference).toEqual({ chat: true, audioInput: false });
+
+  const mergedSilent = buildLlamaServerProviderConfig({
+    configured: { baseUrl: "http://localhost:8080/v1", models: [staleConfigured] },
+    discoveredModels: [silent],
+  });
+  expect(mergedSilent.models[0]?.input).toEqual(["text", "audio"]);
+  expect(mergedSilent.models[0]?.inference).toBeUndefined();
+
+  const differentRoute = buildLlamaServerProviderConfig({
+    configured: {
+      baseUrl: "http://localhost:8080/v1",
+      models: [{ ...staleConfigured, baseUrl: "http://localhost:9001/v1" }],
+    },
+    discoveredModels: [denied],
+  });
+  expect(differentRoute.models[0]?.input).toEqual(["text", "audio"]);
+  expect(differentRoute.models[0]?.inference).toBeUndefined();
 });

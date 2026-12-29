@@ -71,7 +71,10 @@ export type ComposerDictationDelivery = {
 };
 
 type DictationDestination = ComposerDictationDelivery & {
-  onError: (message: string, failure: { kind: "interrupted"; preservesText: boolean }) => void;
+  onError: (
+    message: string,
+    failure: { kind: "interrupted" | "recovering"; preservesText: boolean },
+  ) => void;
 };
 
 export class ComposerDictationSessions {
@@ -174,13 +177,30 @@ export class ComposerDictationSessions {
     return settled;
   }
 
-  markGatewayDisconnected(): boolean {
+  markGatewayDisconnected(notify?: DictationDestination): void {
     let recovering = false;
     for (const session of this.sessions) {
       session.markGatewayDisconnected();
       recovering ||= Boolean(session.recoveryRecordingId);
     }
-    return recovering;
+    if (notify && (recovering || this.current?.recoveryRecordingId)) {
+      notify.onError(t("chat.composer.dictationDisconnected"), {
+        kind: "recovering",
+        preservesText: false,
+      });
+    }
+  }
+
+  interruptCurrent() {
+    const recovering = this.current?.recoveryRecordingId;
+    if (this.current?.markGatewayDisconnected() && !recovering) {
+      return (options: DictationDestination) =>
+        options.onError(t("chat.composer.dictationDisconnected"), {
+          kind: "interrupted",
+          preservesText: true,
+        });
+    }
+    return undefined;
   }
 
   retire(preserveRecovery: boolean): void {
@@ -246,11 +266,17 @@ export function describeDictationStartError(error: unknown): [string, "busy" | "
     : [formatDictationError(error), "start"];
 }
 
-export function showDictationUnavailable(ready: false | undefined, openSettings?: () => void) {
+export function showDictationUnavailable(
+  ready: false | "deferred" | undefined,
+  openSettings?: () => void,
+) {
   const setup = ready === false ? openSettings : undefined;
   showToast({
     severity: "warning",
-    message: t(ready === false ? "chat.dictation.notSetUp" : "chat.composer.talkCapabilityUnknown"),
+    message:
+      ready === "deferred"
+        ? t("chat.composer.dictationDeferred")
+        : t(ready === false ? "chat.dictation.notSetUp" : "chat.composer.talkCapabilityUnknown"),
     actionLabel: setup ? t("chat.dictation.setUp") : undefined,
     onAction: setup,
   });

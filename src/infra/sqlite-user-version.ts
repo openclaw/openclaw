@@ -77,9 +77,7 @@ export function createNewerSqliteSchemaVersionError(
   const newerWriter = isNewerSqliteWriterVersion(writerAppVersion);
   const writerDetail = newerWriter
     ? `; it is newer than this Gateway (${VERSION}).`
-    : context === "runtime"
-      ? "; run openclaw doctor --fix to inspect this database."
-      : ".";
+    : ", a different build with a newer schema (such as a source or development build).";
   return new SqliteSchemaVersionError(
     "This OpenClaw build cannot open your existing data.\n" +
       `${databaseLabel} ${pathname} uses newer schema version ${schemaVersion}; this build supports ${supportedVersion}.\n` +

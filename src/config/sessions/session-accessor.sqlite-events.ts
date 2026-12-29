@@ -24,7 +24,7 @@ export function emitArchivedTranscriptUpdates(
 
 export async function publishTranscriptUpdate(
   scope: SessionTranscriptWriteScope,
-  update: TranscriptUpdatePayload = {},
+  update: TranscriptUpdatePayload & { modelPromptProjectionOnly?: true } = {},
   readSource?: SessionEntryReadSource,
 ): Promise<void> {
   const target = readSource

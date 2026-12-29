@@ -53,7 +53,7 @@ installer_error() {
   log "Support: https://community.openclaw.ai/"
 }
 installer_npm_version_error() {
-  log "ERROR: unable to determine npm version; no package changes were made"
+  log "ERROR: unable to determine npm version; no package changes were made" >&2
   log "Support: https://community.openclaw.ai/" >&2
 }
 installer_clone_error() {
@@ -322,7 +322,7 @@ prepare_tmpdir() {
 require_bin() {
   local name="$1"
   if ! command -v "$name" >/dev/null 2>&1; then
-    fail "Missing required binary: $name"
+    fail "Missing required binary: $name. Install it with your system package manager, then rerun the installer."
   fi
 }
 
@@ -1534,18 +1534,30 @@ main() {
       bash|zsh)
         echo "  For this shell, run:"
         printf "    export PATH=%s:\"\$PATH\"; hash -r\n" "$quoted_dir"
+        if [[ "$shell_name" == zsh ]]; then
+          echo "  For future shells, add the same line to ~/.zshrc (or \$ZDOTDIR/.zshrc if you set ZDOTDIR)."
+        else
+          local bash_login_rc=".profile"
+          if [[ -n "${HOME:-}" && -r "$HOME/.bash_profile" ]]; then
+            bash_login_rc=".bash_profile"
+          elif [[ -n "${HOME:-}" && -r "$HOME/.bash_login" ]]; then
+            bash_login_rc=".bash_login"
+          fi
+          echo "  For future shells, add the same line to ~/.bashrc and ~/${bash_login_rc}."
+        fi
         ;;
       fish)
         echo "  For this shell, run:"
         printf "    set -gx PATH \"%s\" \$PATH\n" "$fish_dir"
+        echo "  For future shells, add the same line to ~/.config/fish/config.fish (or \$XDG_CONFIG_HOME/fish/config.fish if you set XDG_CONFIG_HOME)."
         ;;
       *)
         echo "  Add this directory to PATH using your shell's syntax. Examples:"
         printf "    Bash/zsh: export PATH=%s:\"\$PATH\"; hash -r\n" "$quoted_dir"
         printf "    Fish: set -gx PATH \"%s\" \$PATH\n" "$fish_dir"
+        echo "  For future shells, check your shell startup file."
         ;;
     esac
-    echo "  For future shells, check your shell startup file."
 
     if [[ "$RUN_ONBOARD" -eq 0 || "$RUNTIME_ONLY" -eq 1 ]]; then
       local quoted_claw=""

@@ -907,6 +907,11 @@ jobs:
   cross_os_release_checks:
     name: "${{ matrix.display_name }} / ${{ matrix.suite_label }}"
     needs: prepare
+    env:
+      CROSS_OS_HARNESS_PATHS: |-
+        scripts
+        packages/normalization-core
+        .github/actions/setup-pnpm-store-cache
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
@@ -920,6 +925,7 @@ jobs:
         with:
           repository: ${{ env.OPENCLAW_REPOSITORY }}
           ref: ${{ needs.prepare.outputs.workflow_ref }}
+          sparse-checkout: ${{ needs.prepare.outputs.workflow_ref == github.sha && env.CROSS_OS_HARNESS_PATHS || '' }}
           path: workflow
           fetch-depth: 1
           persist-credentials: false

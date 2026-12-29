@@ -53,6 +53,7 @@ describe("worker environment runtime upgrades", () => {
     state: "idle" | "attached" = "attached",
     bootstrapReceipt: WorkerAdmissionHandshake = support.BOOTSTRAP_RECEIPT,
     targetReceipt: WorkerAdmissionHandshake = currentReceipt,
+    providerId = "fake",
   ) {
     const environmentId = "worker-runtime-upgrade";
     type Transition = Parameters<typeof testState.store.transition>[0];
@@ -64,7 +65,7 @@ describe("worker environment runtime upgrades", () => {
     const node = transport === "node";
     await testState.store.createIntent({
       environmentId,
-      providerId: "fake",
+      providerId,
       profileId: "development",
       profileSnapshot: { settings: { region: "test", desktop: true } },
       provisionOperationId: `provision:${environmentId}`,
@@ -150,6 +151,7 @@ describe("worker environment runtime upgrades", () => {
       });
       const service = support.createService(
         support.createProvider({
+          id: providerId,
           supportedExecutionModes: ["worker-turn", "remote-exec"],
           ...provider,
         }),
@@ -213,6 +215,15 @@ describe("worker environment runtime upgrades", () => {
       expect(h.readEnvironment()).toEqual({ ...previous, sharedHost: false });
     },
   );
+
+  it("leaves a paired device on its recorded build after a Gateway update", async () => {
+    const h = await setupUpgrade("node", "attached", undefined, undefined, "device");
+    await h.service.reconcileOnce();
+    expect(testState.prepareInstallation).not.toHaveBeenCalled();
+    expect(h.ensureNodeWorkerBundle).not.toHaveBeenCalled();
+    expect(h.events).toEqual([]);
+    h.expectRetained({ bootstrapReceipt: h.environment.bootstrapReceipt, lastError: null });
+  });
 
   it("does not rotate a matching node credential while nodes are off", async () => {
     switches.nodes = false;

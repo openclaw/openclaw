@@ -117,6 +117,11 @@ describe.each([false, true])("worker mirror policy (recovery: %s)", (recoverPers
         ),
       ),
     });
+    if (recoverPersistedBatch && result.ok) {
+      for (const message of result.messages) {
+        expect(message).not.toHaveProperty("messageSeq");
+      }
+    }
   });
 });
 

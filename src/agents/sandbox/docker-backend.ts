@@ -6,7 +6,6 @@ import { createContainerEnvFile } from "../../infra/container-env-file.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import { carryShellScript, SHELL_SCRIPT_ENV } from "../../infra/shell-script-carrier.js";
 import { stripGatewayAllocatorEnv } from "../../process/child-env.js";
-import { MATERIALIZED_SANDBOX_DOCS } from "../../shared/sandbox-workspace-paths.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { buildGitHubExecLaunchArgv } from "../github-exec-launch.js";
 import { CLEARED_GITHUB_CREDENTIALS } from "../github-host.js";
@@ -66,6 +65,24 @@ export function getDockerSandboxProvisioningCheck(backend: SandboxBackendHandle)
   return dockerSandboxReadiness.get(backend);
 }
 
+/** The parts of a container backend that are known before its container runs. */
+export function describeContainerSandboxBackend(
+  id: SandboxContainerEngine["id"],
+  containerName: string,
+  docker: CreateSandboxBackendParams["cfg"]["docker"],
+) {
+  return {
+    id,
+    runtimeId: containerName,
+    runtimeLabel: containerName,
+    workdir: docker.workdir,
+    env: docker.env,
+    configLabel: docker.image,
+    configLabelKind: "Image",
+    capabilities: { browser: id === "docker", readOnlyResourceMounts: true },
+  };
+}
+
 async function createContainerSandboxBackend(
   engine: SandboxContainerEngine,
   params: CreateSandboxBackendParams,
@@ -100,7 +117,6 @@ async function createContainerSandboxBackend(
       agentWorkspaceDir: params.agentWorkspaceDir,
       skillsWorkspaceDir: params.skillsWorkspaceDir,
       readOnlyResourceMounts: params.readOnlyResourceMounts,
-      beforeCreate: params.beforeCreate,
       cfg: params.cfg,
       ...(params.requireCurrentConfig !== undefined
         ? { requireCurrentConfig: params.requireCurrentConfig }
@@ -126,25 +142,12 @@ async function createContainerSandboxBackend(
         assertCurrent,
         mounts,
       });
-      const documentationTarget = path.posix.join(
-        params.cfg.docker.workdir,
-        MATERIALIZED_SANDBOX_DOCS,
-      );
-      if (
-        !currentConfig &&
-        params.readOnlyResourceMounts?.some(
-          (mount) => mount.containerPath === documentationTarget,
-        ) &&
-        !mounts?.some((mount) => mount.type === "bind" && mount.destination === documentationTarget)
-      ) {
-        containerOnlyMounts.push(documentationTarget);
-      }
       assertCurrent();
       phases.mark("attempt.setup.sandbox.backend.bridge_import");
       const { createSandboxFsBridge } = await import("./fs-bridge.js");
       assertCurrent();
       phases.mark("attempt.setup.sandbox.backend.handle");
-      const { workdir: defaultWorkdir, env: configuredEnv, image } = params.cfg.docker;
+      const { workdir: defaultWorkdir, env: configuredEnv } = params.cfg.docker;
       const tempDir =
         params.cfg.workspaceAccess === "ro"
           ? "/tmp"
@@ -196,17 +199,7 @@ async function createContainerSandboxBackend(
         await run({ script: prepareGit }, assertCurrent);
       }
       const handle: SandboxBackendHandle = {
-        id: boundEngine.id,
-        runtimeId: containerName,
-        runtimeLabel: containerName,
-        workdir: defaultWorkdir,
-        env: configuredEnv,
-        configLabel: image,
-        configLabelKind: "Image",
-        capabilities: {
-          browser: boundEngine.id === "docker",
-          readOnlyResourceMounts: true,
-        },
+        ...describeContainerSandboxBackend(boundEngine.id, containerName, params.cfg.docker),
         async buildExecSpec({ command, workdir, env: requestedEnv, usePty, stdin }) {
           if (boundEngine.id === "docker") {
             await validateSandboxContainerEngineTarget(boundEngine, engineTarget);

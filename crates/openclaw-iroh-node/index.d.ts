@@ -26,6 +26,8 @@ export declare class Connection {
   closed(): Promise<CloseInfo>
   /** "direct" if the selected path is UDP, "relay" if it goes through the relay, else "none". */
   pathKind(): string
+  /** UDP datagrams received on this connection, including keep-alive acknowledgements. */
+  receivedDatagrams(): number
   /** Round-trip time of the selected path in milliseconds, if known. */
   rttMs(): number | null
 }

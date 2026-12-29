@@ -295,6 +295,42 @@ it.each(["mirror", "receipt", "delivered-failure"] as const)(
   },
 );
 
+it.each([
+  { name: "known subtotal", usage: { input: 1_000_000, cacheWrite: 10 }, total: 2 },
+  { name: "no known price", usage: { cacheWrite: 10 }, total: undefined },
+  { name: "missing child", usage: { input: 1_000_000 }, total: 2, childMissing: true },
+])("hands the reply an incomplete cost for a turn with $name", async (turn) => {
+  const { context, messages } = await createTurn();
+  const model = {
+    id: context.modelId,
+    name: context.modelId,
+    input: ["text" as const],
+    reasoning: false,
+    maxTokens: 64,
+    contextWindow: 200000,
+    cost: { input: 2, output: 0, cacheRead: 0, cacheWrite: 0, unpriced: ["cacheWrite" as const] },
+  };
+  context.params.config = {
+    models: {
+      providers: { "claude-cli": { baseUrl: "https://unused.invalid", models: [model] } },
+    },
+  };
+  executePreparedCliRunMock.mockResolvedValue({
+    text: "done",
+    usage: turn.usage,
+    diagnosticUsage: turn.usage,
+    ...(turn.childMissing ? { toolSummary: { calls: 1, tools: ["Agent"] } } : {}),
+  });
+  const { meta } = await runPreparedCliAgent(context);
+  const costStatus = turn.total === undefined ? "unavailable" : "partial";
+  expect(meta.agentMeta?.usage).toMatchObject({ ...turn.usage, costStatus });
+  expect(meta.agentMeta?.usage?.cost?.total).toBe(turn.total);
+  expect(meta.agentMeta?.costUsd).toBeUndefined();
+  expect((await messages()).at(-1)).toMatchObject({
+    usage: { cost: { total: turn.total ?? 0, status: costStatus } },
+  });
+});
+
 it("keeps partial parent usage unavailable after a foreground Agent call", async () => {
   const { context } = await createTurn();
   const usage = { input: 10, output: 1 };
@@ -314,6 +350,7 @@ it.each([
   ["complete", 36, 36],
   ["missing child", 36, undefined],
   ["unpriced child", 36, 36],
+  ["skill config root", 36, 36],
   ["partial parent", 36, undefined],
   ["aggregate without context", 36, 36],
   ["missing parent", 24, undefined],
@@ -324,7 +361,13 @@ it.each([
     const { context } = await createTurn();
     const project = { workspaceDir: context.workspaceDir, configDir: context.workspaceDir };
     context.executionTarget = { kind: "plugin", execute: vi.fn() };
-    context.preparedBackend.env = { CLAUDE_CONFIG_DIR: project.configDir };
+    const skillRoot = scenario === "skill config root";
+    if (skillRoot) {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+      context.preparedBackend.skillEnv = { CLAUDE_CONFIG_DIR: project.configDir };
+    } else {
+      context.preparedBackend.env = { CLAUDE_CONFIG_DIR: project.configDir };
+    }
     const zero = scenario === "measured zero";
     const dir = path.join(resolveClaudeCliProjectDirForWorkspace(project), "native", "subagents");
     mkdirSync(dir, { recursive: true });

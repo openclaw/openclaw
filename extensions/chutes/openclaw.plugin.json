@@ -1,6 +1,9 @@
 {
   "id": "chutes",
   "categories": ["models"],
+  "homepage": "https://chutes.ai/",
+  "privacyPolicyUrl": "https://chutes.ai/privacy/",
+  "termsOfServiceUrl": "https://chutes.ai/terms/",
   "activation": {
     "onStartup": false
   },

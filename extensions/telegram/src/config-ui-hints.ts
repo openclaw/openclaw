@@ -58,11 +58,11 @@ export const telegramChannelConfigUiHints = {
         "Enable normal Telegram block replies. This takes precedence over editable preview delivery.",
       "block.coalesce": "Merge streamed Telegram block replies before sending final delivery.",
       "preview.chunk.minChars":
-        'Minimum chars before emitting a Telegram block preview chunk when channels.telegram.streaming.mode="block".',
+        "Does not affect Telegram previews. Use streaming.preview.chunk.maxChars for block preview size.",
       "preview.chunk.maxChars":
         'Target max size for a Telegram block preview chunk when channels.telegram.streaming.mode="block".',
       "preview.chunk.breakPreference":
-        "Preferred breakpoints for Telegram draft chunks (paragraph | newline | sentence).",
+        "Does not affect Telegram previews. Use streaming.preview.chunk.maxChars for block preview size.",
       "preview.toolProgress":
         "Show tool/progress activity in the live draft preview message (default: true when preview streaming is active). Set false to keep tool updates out of the edited Telegram preview.",
       "preview.commandText":

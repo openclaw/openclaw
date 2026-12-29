@@ -877,8 +877,8 @@ class NodeRuntimeAgentSelectionTest {
           }
         }
         val talk = ReflectionHelpers.callInstanceMethod<TalkModeManager>(runtime, "getTalkMode")
-        talk.refreshConfig()
-        assertEquals("de", talk.resolveRealtimeLanguageHint("fr"))
+        gateway.whilePumping { talk.refreshConfig() }
+        assertEquals("de", gateway.whilePumping { talk.resolveRealtimeLanguageHint("fr") })
         runtime.selectChatAgent("scout")
         speechLocale.set("en-US")
         reconnectOperator(gateway)
@@ -889,7 +889,7 @@ class NodeRuntimeAgentSelectionTest {
         // Talk can start as soon as hello publishes connection readiness, before metadata returns.
         assertEquals("scout", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
         assertEquals(runtime.mainSessionKey.value, runtime.chat.sessionKey.value)
-        assertEquals("en", talk.resolveRealtimeLanguageHint("fr"))
+        assertEquals("en", gateway.whilePumping { talk.resolveRealtimeLanguageHint("fr") })
 
         releaseList.complete(Unit)
         gateway.await { refresh.isCompleted }
@@ -2375,10 +2375,97 @@ class NodeRuntimeAgentSelectionTest {
       ReflectionHelpers.setField(runtime, "operatorConnected", true)
     }
 
-  private suspend fun createGateway(): NodeRuntimeGatewayTestFixture {
+  @Test
+  fun talkCallRouteRetriesMissingConfigThenReusesSuccessfulDiscovery() =
+    runBlocking {
+      val gateway = createGateway(setOf("talk.config", "talk.catalog", "talk.client.create"))
+      val runtime = gateway.runtime
+      try {
+        val readiness = ReflectionHelpers.getField<MutableStateFlow<GatewayTalkSetupReadiness>>(runtime, "_talkSetupReadiness")
+        readiness.value = talkSetupReadinessFromGateway(null, null)
+        var reads = 0
+        gateway.respond = { request ->
+          when (request.method) {
+            "talk.catalog" -> {
+              "{}"
+            }
+
+            "talk.config" -> {
+              reads += 1
+              """{"config":{"talk":{"realtime":{"provider":"openai","model":"gpt-live-1.2","transport":"webrtc"}}}}"""
+            }
+
+            else -> {
+              null
+            }
+          }
+        }
+        val target = runtime.chat.selectedTalkTarget()
+        assertTrue(gateway.whilePumping { runtime.shouldStartWebRtcTalk(target) })
+        assertTrue(gateway.whilePumping { runtime.shouldStartWebRtcTalk(target) })
+        assertEquals(1, reads)
+      } finally {
+        gateway.close()
+      }
+    }
+
+  @Test
+  fun talkCallRoutePreservesVoiceWithoutClientCreationCapability() =
+    runBlocking {
+      val gateway = createGateway(setOf("talk.config", "talk.catalog"))
+      val runtime = gateway.runtime
+      try {
+        val readiness = ReflectionHelpers.getField<MutableStateFlow<GatewayTalkSetupReadiness>>(runtime, "_talkSetupReadiness")
+        readiness.value = talkSetupReadinessFromGateway(null, Json.parseToJsonElement("""{"talk":{"realtime":{"provider":"openai","model":"gpt-live-1.2","transport":"webrtc"}}}""").jsonObject)
+        assertFalse(runtime.shouldStartWebRtcTalk(runtime.chat.selectedTalkTarget()))
+        assertFalse(gateway.requests.any { it.method == "talk.client.create" })
+      } finally {
+        gateway.close()
+      }
+    }
+
+  @Test
+  fun canceledTalkRouteDiscoveryDoesNotRunTheVoiceFallback() =
+    runBlocking {
+      val gateway = createGateway(setOf("talk.config", "talk.catalog", "talk.client.create"))
+      val runtime = gateway.runtime
+      val requested = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      try {
+        ReflectionHelpers.getField<MutableStateFlow<GatewayTalkSetupReadiness>>(runtime, "_talkSetupReadiness").value = talkSetupReadinessFromGateway(null, null)
+        gateway.respond = { request ->
+          when (request.method) {
+            "talk.catalog" -> {
+              "{}"
+            }
+
+            "talk.config" -> {
+              requested.complete(Unit)
+              release.await()
+              """{"config":{}}"""
+            }
+
+            else -> {
+              null
+            }
+          }
+        }
+        var fallback = false
+        val launch = async { fallback = !runtime.shouldStartWebRtcTalk(runtime.chat.selectedTalkTarget()) }
+        withTimeout(5_000) { requested.await() }
+        launch.cancelAndJoin()
+        assertFalse(fallback)
+        assertTrue(launch.isCancelled)
+      } finally {
+        release.complete(Unit)
+        gateway.close()
+      }
+    }
+
+  private suspend fun createGateway(methods: Set<String>? = null): NodeRuntimeGatewayTestFixture {
     val gateway = NodeRuntimeGatewayTestFixture(createTestRuntime())
     try {
-      gateway.connect(capabilities = setOf("session-scoped-model-catalog"))
+      gateway.connect(methods = methods, capabilities = setOf("session-scoped-model-catalog"))
       gateway.controlRuntimeTime()
       gateway.awaitWire()
       gateway.requests.clear()

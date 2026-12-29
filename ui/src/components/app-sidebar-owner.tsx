@@ -1,9 +1,9 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, lazy, Match, onSettled, Show, Switch } from "solid-js";
-import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
 import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
+import type { UnreadSessionsSource } from "../app/native-gateway-health.runtime.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
 import { listSelectableAgents } from "../lib/agents/display.ts";
@@ -37,7 +37,6 @@ import {
   sidebarSessionPagination,
   storeSidebarCatalogGrouping,
   type SidebarRecentSession,
-  type SidebarToolActivity,
 } from "./app-sidebar-session-types.ts";
 import { loadSidebarPagination } from "./session-data-events.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
@@ -81,20 +80,10 @@ function SidebarReady() {
   return null;
 }
 
-export class AppSidebarOwner extends AppSidebarSessionNavigationElement implements SessionListHost {
-  private readonly emptyNarrationLines = new Map<string, string>();
-  private readonly emptyNarrationTools = new Map<string, SidebarToolActivity>();
-  private readonly emptyObserverDigests = new Map<string, SessionObserverDigest>();
-  override get sidebarNarrationLines() {
-    return this.narration?.read().lines ?? this.emptyNarrationLines;
-  }
-  override get sidebarTools() {
-    return this.narration?.read().tools ?? this.emptyNarrationTools;
-  }
-  override get sidebarObserverDigests() {
-    return this.narration?.read().observerDigests ?? this.emptyObserverDigests;
-  }
-
+export class AppSidebarOwner
+  extends AppSidebarSessionNavigationElement
+  implements SessionListHost, UnreadSessionsSource
+{
   isOrdinaryPinRoot(pin: SidebarRecentSession): boolean {
     if (pin.offPageRoot && !this.sessionInvolvingMeFilterActive) {
       return !this.catalogOnlySessionKeys()?.has(pin.key);
@@ -107,7 +96,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   override readonly sessionOrganizer = new SessionOrganizer(this, () => this.invalidate());
   override readonly sidebarMenus = createSidebarMenus({
     host: this,
-    element: this.hostElement,
     commit: () => {
       this.invalidate();
       return this.updateComplete;
@@ -117,7 +105,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   readonly people = new SidebarPeoplePreferences(() => this.invalidate());
   peopleView?: ReturnType<typeof createSidebarPeople>;
   readonly snapshot = createSidebarSnapshot(this);
-  scroll?: ReturnType<typeof createSidebarScroll>;
 
   override shouldPublishSessionData(): boolean {
     this.snapshot.synchronize();
@@ -236,7 +223,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.isConnected ? this.narrationSyncInput() : null,
   );
 
-  get narration() {
+  override get narration() {
     return this.narrationLoader.read();
   }
 
@@ -360,9 +347,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       this.selectedAgentSessionRows(this.getSessionNavigationState()),
     ).sections;
     const disclosure = this.sessionProjection.children;
+    const { highlightedKey } = this.sidebarRouteSelection();
     for (const section of sections) {
       for (const row of section.rows) {
-        if (row.key !== disclosure.selectedRootKey || row.visuallyActive) {
+        if (row.key !== disclosure.selectedRootKey || row.key === highlightedKey) {
           continue;
         }
         if (
@@ -476,6 +464,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     const navigationState = createMemo(() => host().getSessionNavigationState());
     const visibleSessions = createMemo(() => host().selectedAgentSessionRows(navigationState()));
     const groups = createMemo(() => host().zonedVisibleSections(visibleSessions()));
+    const roster = createMemo(() => host().sessionData.rosterSnapshot);
     const expandedAgentId = createMemo(() => host().expandedAgentId());
     const catalogs = createMemo(() => host().sidebarSessionCatalogs());
     const catalogRouteSessionKey = createMemo(() => {
@@ -552,6 +541,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
                 host().navigationView === "sessions" &&
                 !host().contextualSidebar
               }
+              roster={roster()}
               sections={groups().sections}
             />
           </SidebarViewBoundary>

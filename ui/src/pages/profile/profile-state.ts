@@ -81,6 +81,15 @@ export class ProfileState {
   avatarPreview: string | null = null;
   identityError: string | null = null;
   attributionError: string | null = null;
+  private identityReadError: string | null = null;
+  private attributionReadError: string | null = null;
+
+  get identityFeedback() {
+    return [this.identityError, this.identityReadError].filter(Boolean).join(" ") || null;
+  }
+  get attributionFeedback() {
+    return [this.attributionError, this.attributionReadError].filter(Boolean).join(" ") || null;
+  }
 
   client: GatewayBrowserClient | null = null;
   connected = false;
@@ -179,6 +188,8 @@ export class ProfileState {
       this.avatarPreview = null;
       this.identityError = null;
       this.attributionError = null;
+      this.identityReadError = null;
+      this.attributionReadError = null;
     }
     let hydratedFromCache = false;
     if (identitySourceChanged) {
@@ -249,8 +260,8 @@ export class ProfileState {
     const hasUnsavedDisplayName =
       currentProfile !== null && displayNameDraft.trim() !== (currentProfile.displayName ?? "");
     this.identityLoading = true;
-    this.identityError = null;
-    this.attributionError = null;
+    this.identityReadError = null;
+    this.attributionReadError = null;
     const result = this.readIdentity(client, requestId, hasUnsavedDisplayName, displayNameDraft);
     this.identityReceipt = { result };
     this.publish();
@@ -299,9 +310,9 @@ export class ProfileState {
         settingsOutcome = classifyControlUiErrorOutcome(error) ?? "error";
         const message = formatUiError(error, t("profilePage.identity.profileUnavailable"));
         if (profileLoaded) {
-          this.attributionError = message;
+          this.attributionReadError = message;
         } else {
-          this.identityError = message;
+          this.identityReadError = message;
         }
       }
     } finally {
@@ -522,6 +533,8 @@ export class ProfileState {
         invalidateUserPreferences(this.client);
       }
       this.context.gateway.invalidateSelfProfile?.();
+      this.identityError = null;
+      this.attributionError = null;
       this.loadIdentity();
       this.refreshAccounts?.();
     }

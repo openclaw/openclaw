@@ -163,24 +163,59 @@ function readEditorMentions(state: EditorState, changes?: ChangeDesc) {
   return mentions;
 }
 
-const rememberMentionHistory = invertedEffects.of((transaction) => {
-  const chips = transaction.startState.field(mentionDecorations, false);
-  if (
-    !chips ||
-    (!transaction.docChanged && !transaction.effects.some((effect) => effect.is(restoreMentions)))
-  ) {
-    return [];
+function withCurrentAccess(
+  restored: readonly HumanMention[],
+  current: readonly HumanMention[],
+): HumanMention[] {
+  const mentions: HumanMention[] = [];
+  for (const mention of restored) {
+    const access = (
+      current.find((entry) => entry.profileId === mention.profileId && entry.access) ??
+      restored.find((entry) => entry.profileId === mention.profileId && entry.access)
+    )?.access;
+    mentions.push(access ? { ...mention, access } : mention);
   }
-  const previous = readEditorMentions(transaction.startState);
-  const removed = previous.some(
-    ({ start, end }) =>
-      transaction.changes.mapPos(start, 1, MapMode.TrackAfter) === null ||
-      transaction.changes.mapPos(end, -1, MapMode.TrackBefore) === null,
-  );
-  return removed || transaction.effects.some((effect) => effect.is(restoreMentions))
-    ? [restoreMentions.of(previous)]
-    : [];
-});
+  return mentions;
+}
+
+function rememberMentionHistory(
+  draft: HTMLTextAreaElement,
+  selected: () => readonly HumanMention[],
+) {
+  return invertedEffects.of((transaction) => {
+    const chips = transaction.startState.field(mentionDecorations, false);
+    if (
+      !chips ||
+      (!transaction.docChanged && !transaction.effects.some((effect) => effect.is(restoreMentions)))
+    ) {
+      return [];
+    }
+    const { changes, startState } = transaction;
+    const previous = readEditorMentions(startState);
+    const removed = previous.some(
+      ({ start, end }) =>
+        changes.mapPos(start, 1, MapMode.TrackAfter) === null ||
+        changes.mapPos(end, -1, MapMode.TrackBefore) === null,
+    );
+    if (!removed && !transaction.effects.some((effect) => effect.is(restoreMentions))) {
+      return [];
+    }
+    const current = draft.value === startState.doc.toString();
+    const draftMentions = selected();
+    for (const mention of previous) {
+      const start = current ? mention.start : changes.mapPos(mention.start, 1);
+      const end = current ? mention.end : changes.mapPos(mention.end, -1);
+      const access = draftMentions.find(
+        (entry) =>
+          entry.profileId === mention.profileId && entry.start === start && entry.end === end,
+      )?.access;
+      if (access) {
+        mention.access = access;
+      }
+    }
+    return [restoreMentions.of(previous)];
+  });
+}
 const mentionDecorations = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(value, transaction) {
@@ -326,7 +361,7 @@ export function mountMentionComposerEditor(
         MENTION_AFTER,
         canEdit,
       ),
-      rememberMentionHistory,
+      rememberMentionHistory(input, mentions),
       EditorState.transactionFilter.of((transaction) => {
         const copied = pendingTransfer;
         if (
@@ -361,7 +396,9 @@ export function mountMentionComposerEditor(
         const admitted = pasted.slice(0, Math.max(0, MAX_HUMAN_MENTIONS - kept.length));
         return {
           effects: restoreMentions.of(
-            [...kept, ...admitted].toSorted((left, right) => left.start - right.start),
+            withCurrentAccess([...kept, ...admitted], mentions()).toSorted(
+              (left, right) => left.start - right.start,
+            ),
           ),
         };
       }),
@@ -429,7 +466,14 @@ export function mountMentionComposerEditor(
         .flatMap((transaction) => transaction.effects)
         .findLast((effect) => effect.is(restoreMentions));
       if (update.docChanged || historical) {
-        publish((edit, emit, next) => withHumanMentionEdit(next, historical?.value, edit, emit));
+        const replayed = update.transactions.some(
+          (transaction) => transaction.isUserEvent("undo") || transaction.isUserEvent("redo"),
+        );
+        const restored =
+          historical && replayed
+            ? withCurrentAccess(historical.value, mentions())
+            : historical?.value;
+        publish((edit, emit, next) => withHumanMentionEdit(next, restored, edit, emit));
       }
     },
   };

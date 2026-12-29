@@ -17,7 +17,10 @@ import {
   runWithSqliteCleanup,
 } from "../infra/sqlite-lifecycle-errors.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
-import { configureSqliteWalMaintenance, type SqliteWalMaintenance } from "../infra/sqlite-wal.js";
+import {
+  configureStateSqliteWalMaintenance,
+  type SqliteWalMaintenance,
+} from "../infra/sqlite-wal.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 import { assertOpenClawStateDatabaseForMaintenance } from "./openclaw-state-db-maintenance.js";
@@ -117,7 +120,7 @@ function repairMalformedOwnershipClaim(
     assertOpenClawStateDatabaseForMaintenance(database, { pathname: databasePath });
     walMaintenance =
       existing?.walMaintenance ??
-      configureSqliteWalMaintenance(database, {
+      configureStateSqliteWalMaintenance(database, {
         busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
         checkpointIntervalMs: 0,
         checkpointMode: "TRUNCATE",
