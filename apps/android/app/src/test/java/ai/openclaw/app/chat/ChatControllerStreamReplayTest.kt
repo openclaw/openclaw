@@ -508,6 +508,73 @@ class ChatControllerStreamReplayTest {
 
   @Test
   @OptIn(ExperimentalCoroutinesApi::class)
+  fun viewAllShowsOnlyTheAnswerWhenHistoryCutsOffInsideThePreToolText() =
+    runTest {
+      for (keyed in listOf(true, false)) {
+        withPendingRunReplay("claude-cli") {
+          val start = "Starting.".padEnd(9_000, 'x')
+          val clipped = start.take(8_000) + CHAT_HISTORY_TRUNCATION_SUFFIX
+          val answer = "$start\n\nDone."
+          assertTrue(send("a"))
+          emit("a", start)
+          tool("a", "one")
+          val note = noteId
+          assertTrue(send("b"))
+          emit("a", answer)
+
+          fun row(text: String) =
+            buildJsonObject {
+              put("role", JsonPrimitive("assistant"))
+              put("content", JsonPrimitive(text))
+              if (keyed) put("idempotencyKey", JsonPrimitive("cli-assistant:a")) else put("runId", JsonPrimitive("a"))
+              put("phase", JsonPrimitive("final_answer"))
+              put(
+                "__openclaw",
+                buildJsonObject {
+                  put("id", JsonPrimitive("final"))
+                  put("truncated", JsonPrimitive(text == clipped))
+                },
+              )
+            }
+          gateway.respondWith(
+            "chat.history",
+            """{"sessionId":"session-concurrent","messages":[
+              {"role":"user","content":"a","idempotencyKey":"a:user"},
+              {"role":"user","content":"b","idempotencyKey":"b:user"},
+              ${row(clipped)}
+            ]}""",
+          )
+          controller.handleGatewayEvent("chat", chatTerminalPayload(owner.sessionKey, "a", 3, assistantText = answer))
+          runCurrent()
+
+          fun checkPreview(): ChatMessage {
+            val rows = visibleRows()
+            val texts = rows.map { it.content.single().text }
+            assertEquals(1, texts.count { it?.startsWith("Starting.") == true })
+            assertEquals(listOf("a", start, "b", CHAT_HISTORY_TRUNCATION_SUFFIX.trimStart()), texts)
+            assertEquals(note, rows[1].id)
+            assertTrue(controller.refreshingReplies.value.isEmpty())
+            val saved = controller.messages.value.single { it.role == "assistant" }
+            assertEquals(clipped, saved.content.single().text)
+            return rows.last().also { assertTrue(it.canReadFullMessage) }
+          }
+          val preview = checkPreview()
+          gateway.respondWith("chat.message.get", """{"ok":true,"message":${row(answer)}}""")
+          val stale = preview.copy(narrationPrefix = emptyList())
+          assertNull(controller.prepareFullMessageRead(owner, controller.selectionGeneration.value, 0L, stale))
+          val read = checkNotNull(controller.prepareFullMessageRead(owner, controller.selectionGeneration.value, 0L, preview))
+          read.execute()
+          assertEquals("Done.", (read.state.value as ChatFullMessageState.Loaded).content.single().text)
+          advanceTimeBy(120_001)
+          controller.refresh()
+          runCurrent()
+          assertEquals(preview.id, checkPreview().id)
+        }
+      }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
   fun expandingAndUpdatingTheFinalRowDoesNotRepeatTheTextAboveTheFollowup() =
     runTest {
       withPendingRunReplay("claude-cli") {

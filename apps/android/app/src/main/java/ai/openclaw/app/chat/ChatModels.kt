@@ -80,7 +80,7 @@ data class ChatMessage(
   internal val canReadFullMessage: Boolean
     get() = role == "assistant" && truncated && !isSyntheticDisplay && !entryId.isNullOrBlank()
 
-  internal fun matchesFullRead(other: ChatMessage): Boolean = canReadFullMessage && other.canReadFullMessage && entryId == other.entryId && content == other.content
+  internal fun matchesFullRead(other: ChatMessage): Boolean = canReadFullMessage && other.canReadFullMessage && entryId == other.entryId && content == other.content && narrationPrefix == other.narrationPrefix
 }
 
 @Serializable

@@ -2061,7 +2061,7 @@ class ChatController internal constructor(
     if (parsed.content.none { it.type == "text" && !it.text.isNullOrBlank() }) {
       return ChatFullMessageState.Failed
     }
-    return ChatFullMessageState.Loaded(parsed.content.afterNarration(preview.narrationPrefix) ?: parsed.content)
+    return ChatFullMessageState.Loaded(parsed.afterNarration(preview.narrationPrefix) ?: parsed.content)
   }
 
   private fun isCurrentBranchSwitch(
@@ -10294,7 +10294,7 @@ private fun adoptCanonicalChatMessage(
   return incoming.copy(
     id = previous.id,
     narrationAfterId = previous.narrationAfterId,
-    narrationPrefix = previous.narrationPrefix.takeIf { it.isNotEmpty() && incoming.isFinalFor(it.first().runId) && incoming.content.afterNarration(it) != null }.orEmpty(),
+    narrationPrefix = previous.narrationPrefix.takeIf { it.isNotEmpty() && incoming.isFinalFor(it.first().runId) && incoming.afterNarration(it) != null }.orEmpty(),
     content = if (retainPrivate) previous.content else preserveOptimisticAudioDuration(previous, incoming),
     privateCommandRedactedContent = if (retainPrivate) incoming.content else incoming.privateCommandRedactedContent,
   )
@@ -10331,15 +10331,28 @@ private fun ChatMessage.isFinalFor(run: String?): Boolean {
   return idempotencyKey == "cli-assistant:$run" || (idempotencyKey == null && runId == run && content.none { it.toolActivity != null })
 }
 
-private fun List<ChatMessageContent>.afterNarration(prefix: List<ChatMessage>): List<ChatMessageContent>? {
-  if (prefix.isEmpty()) return this
-  val tail = toMutableList()
+private fun ChatMessage.cutsOffNarration(
+  text: String,
+  full: String,
+): Boolean {
+  if (!truncated) return false
+  val preview = text.removeSuffix(CHAT_HISTORY_TRUNCATION_SUFFIX)
+  return preview.isNotBlank() && full.startsWith(preview)
+}
+
+private fun ChatMessage.afterNarration(prefix: List<ChatMessage>): List<ChatMessageContent>? {
+  if (prefix.isEmpty()) return content
+  val tail = content.toMutableList()
   for (note in prefix) {
     val index = tail.indexOfFirst { it.type == "text" && it.toolActivity == null && !it.text.isNullOrBlank() }
     if (index < 0) return null
     val block = tail[index]
     val text = checkNotNull(block.text).trimStart()
     val part = note.content.single().text ?: return null
+    if (text != part && cutsOffNarration(text, part)) {
+      tail[index] = block.copy(text = CHAT_HISTORY_TRUNCATION_SUFFIX.trimStart())
+      break
+    }
     if (!text.startsWith(part) || text.getOrNull(part.length)?.isWhitespace() == false) return null
     val rest = text.drop(part.length).trimStart()
     if (rest.isEmpty()) tail.removeAt(index) else tail[index] = block.copy(text = rest)
@@ -10359,7 +10372,7 @@ private fun MutableList<ChatMessage>.settleFinalNarration(
         pending.filter { row.isFinalFor(it.message.runId) }.map { it.message.copy(narrationAfterId = it.afterId) }
       }
     if (prefix.isEmpty()) continue
-    val tail = row.content.afterNarration(prefix) ?: continue
+    val tail = row.afterNarration(prefix) ?: continue
     pending.removeAll { note -> prefix.any { it.id == note.message.id } }
     if (!display) {
       this[index] = row.copy(narrationPrefix = prefix)
@@ -10416,10 +10429,7 @@ internal fun withStreamingNotes(
             .text ?: return@filter false
         val parts = source.content.filter { it.type == "text" && it.toolActivity == null }.mapNotNull { it.text }
 
-        fun matches(text: String): Boolean {
-          val preview = text.removeSuffix(CHAT_HISTORY_TRUNCATION_SUFFIX)
-          return text == full || (source.truncated && preview.isNotBlank() && full.startsWith(preview))
-        }
+        fun matches(text: String): Boolean = text == full || source.cutsOffNarration(text, full)
         matches(parts.joinToString("").trim()) || (parts.size > 1 && matches(parts.joinToString("\n").trim()))
       }
     if (candidates.isNotEmpty()) segments.getOrPut(candidates) { mutableListOf() }.add(index)
