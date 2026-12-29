@@ -391,13 +391,59 @@ it.each([
       reply: expect.objectContaining({
         replyToId: quoted ? undefined : thread,
         replyToIdFull: thread,
-        messageThreadId: quoted ? thread : undefined,
       }),
       supplemental: expect.objectContaining({
         quote: quoted ? expect.objectContaining({ body: "move order 42" }) : undefined,
       }),
     }),
   );
+});
+
+it.each([
+  { replyToMode: "all", route: { replyToId: "thread", threadId: "thread" } },
+  { replyToMode: "off", route: { replyToId: null } },
+] as const)("delivers a quoted space reply with replyToMode $replyToMode", async (testCase) => {
+  const { runTurn, dispatch } = createHarness();
+  const thread = "spaces/fixture/threads/topic";
+  const source = "spaces/fixture/messages/quoting";
+  await dispatch(
+    {
+      type: "MESSAGE",
+      space: { name: "spaces/fixture", type: "ROOM" },
+      message: {
+        name: source,
+        thread: { name: thread },
+        sender: { name: "users/fixture", type: "HUMAN" },
+        text: "can you do this now?",
+        quotedMessageMetadata: { quotedMessageSnapshot: { sender: "Bea", text: "move order 42" } },
+      },
+    },
+    {
+      account: {
+        ...googleChatMediaTestAccount,
+        config: { ...googleChatMediaTestAccount.config, replyToMode: testCase.replyToMode },
+      },
+    },
+  );
+
+  const runArg = runTurn.mock.calls[0]?.[0] as {
+    adapter: {
+      resolveTurn: () => {
+        delivery: {
+          durable: (
+            payload: { text: string; replyToId: string },
+            info: { kind: "final" },
+          ) => unknown;
+        };
+      };
+    };
+  };
+  const { delivery } = runArg.adapter.resolveTurn();
+
+  expect(delivery.durable({ text: "done", replyToId: source }, { kind: "final" })).toEqual({
+    to: "spaces/fixture",
+    ...(testCase.route.replyToId ? { replyToId: thread, threadId: thread } : testCase.route),
+  });
 });
 
 it("keeps an explicitly empty argumentText from becoming a turn via formattedText", async () => {

@@ -281,10 +281,9 @@ async function processGoogleChatEvent(
       to: `googlechat:${spaceId}`,
       originatingTo: `googlechat:${spaceId}`,
       // ReplyToId is shown to the agent as the quoted message's id, so a quote reply
-      // must not put the thread there. The thread stays in the two routing fields.
+      // must not put the thread there. ReplyToIdFull keeps carrying it for delivery.
       replyToId: quotedBody ? undefined : replyThreadName,
       replyToIdFull: replyThreadName,
-      messageThreadId: quotedBody ? replyThreadName : undefined,
     },
     message: {
       body,
