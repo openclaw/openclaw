@@ -188,8 +188,10 @@ suite.define(() => {
               permissions: ["clipboard-read", "clipboard-write"],
             },
             async ({ page }) => {
+              const delayedStatus = signedIn && width === 1280;
               const scenario = {
                 sessionKey: "agent:main:menu-proof",
+                heldMethods: delayedStatus ? ["openclawId.status"] : [],
                 featureMethods: [
                   ...defaultControlUiFeatureMethods,
                   "openclawId.status",
@@ -265,6 +267,31 @@ suite.define(() => {
               const menu = page.locator('.sidebar-identity-menu[data-phase="open"]');
               await menu.waitFor();
               await gateway.waitForRequest("openclawId.status");
+              if (delayedStatus) {
+                const target = page.evaluate(
+                  () =>
+                    new Promise((resolve) => {
+                      const animate = Element.prototype.animate;
+                      Element.prototype.animate = function (...args) {
+                        if (this.matches(".sidebar-identity-menu")) {
+                          Element.prototype.animate = animate;
+                          queueMicrotask(() => {
+                            const profile = this.querySelector('[data-value="command:profile"]')!;
+                            const edge = profile.getBoundingClientRect();
+                            const hit = document.elementFromPoint(
+                              edge.x + edge.width / 2,
+                              edge.bottom - 2,
+                            );
+                            resolve(hit?.closest("[data-value]")?.getAttribute("data-value"));
+                          });
+                        }
+                        return animate.apply(this, args);
+                      };
+                    }),
+                );
+                await gateway.resolveDeferred("openclawId.status");
+                expect(await target).toBe("command:profile");
+              }
               await menu
                 .getByText(signedIn ? "Remote access on" : label, { exact: true })
                 .waitFor();
@@ -425,6 +452,8 @@ suite.define(() => {
                   const before = await menu.boundingBox();
                   const settings = menu.locator('[data-value="command:settings"]');
                   const restingTop = (await settings.boundingBox())!.y;
+                  const link = menu.locator('[data-value="openclaw-id:copy-link"]');
+                  const restingLinkTop = (await link.boundingBox())!.y;
                   const motion =
                     reducedMotion === "no-preference"
                       ? page.waitForFunction(() => {
@@ -439,6 +468,12 @@ suite.define(() => {
                           if (!height) {
                             return null;
                           }
+                          surface!.getAnimations({ subtree: true }).forEach((animation) => {
+                            animation.currentTime = 0;
+                          });
+                          const linkTop = surface
+                            ?.querySelector('[data-value="openclaw-id:copy-link"]')
+                            ?.getBoundingClientRect().top;
                           const settingsTop = surface
                             ?.querySelector('[data-value="command:settings"]')
                             ?.getBoundingClientRect().top;
@@ -457,7 +492,12 @@ suite.define(() => {
                                   ? animation.effect.getKeyframes()
                                   : [],
                             }));
-                          return { animations, settingsTop };
+                          return {
+                            animations,
+                            linkTop,
+                            settingsTop,
+                            timing: height.effect?.getTiming(),
+                          };
                         })
                       : null;
                   publication = {
@@ -471,15 +511,14 @@ suite.define(() => {
                     .waitFor();
                   if (motion) {
                     const growth = (await (await motion).jsonValue())!;
+                    expect(growth.linkTop).toBeCloseTo(restingLinkTop, 0);
                     expect(growth.settingsTop).toBeCloseTo(restingTop, 0);
+                    expect(growth.timing).toMatchObject({
+                      duration: 240,
+                      easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
+                    });
                     expect(growth.animations).toEqual(
                       expect.arrayContaining([
-                        expect.objectContaining({
-                          timing: expect.objectContaining({
-                            duration: 240,
-                            easing: "cubic-bezier(0.2, 0.8, 0.2, 1)",
-                          }),
-                        }),
                         expect.objectContaining({
                           timing: expect.objectContaining({
                             duration: 220,

@@ -194,8 +194,9 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
   const controls = createMenuControls();
   const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)");
   let menu: MenuHandle | undefined;
-  let previousContent: string | undefined;
-  let previousHeight = 0;
+  let previousContent: (string | null)[] | undefined;
+  let previousGap = 0;
+  let growth = 0;
   let heightAnimation: Animation | undefined;
   let rowAnimations: Animation[] = [];
   const stopMotion = () => {
@@ -220,46 +221,62 @@ export function renderSidebarIdentityMenu(params: SidebarIdentityMenuParams): So
       for (let i = 0; row && i < (state.entries?.length ?? 0); i++, row = row.nextElementSibling) {
         rows.push(row);
       }
-      const content = rows.map((element) => element.textContent).join("\n");
-      const changed = previousContent !== undefined && content !== previousContent;
+      const gap = () =>
+        profile && row
+          ? row.getBoundingClientRect().top - profile.getBoundingClientRect().bottom
+          : 0;
+      const content = rows.map((element) => element.textContent);
+      const previous = previousContent;
+      const changed = previous !== undefined && content.join("\n") !== previous.join("\n");
       if (!changed) {
         previousContent = content;
         if (state.reduced) {
           stopMotion();
         }
         if (!heightAnimation) {
-          previousHeight = surface.getBoundingClientRect().height;
+          previousGap = gap();
         }
         return undefined;
       }
-      const from = heightAnimation ? surface.getBoundingClientRect().height : previousHeight;
+      const remaining = growth * (1 - (heightAnimation?.effect?.getComputedTiming().progress ?? 1));
+      const visibleGap = previousGap + remaining;
       stopMotion();
-      const to = surface.getBoundingClientRect().height;
-      const animate = changed && surface.dataset.phase === "open" && !state.reduced;
+      previousGap = gap();
+      const offset = visibleGap - previousGap;
+      growth = offset;
+      const height = surface.getBoundingClientRect().height;
+      const scrolls = surface.scrollHeight > surface.clientHeight + 1;
+      const firstChange = content.findIndex((text, index) => text !== previous[index]);
+      const changedRows = firstChange < 0 ? [] : rows.slice(firstChange);
+      const edgeRows = profile ? [profile, ...rows.slice(0, rows.length - changedRows.length)] : [];
+      const edge = edgeRows.at(-1);
+      const edgeMargin = edge ? Number.parseFloat(getComputedStyle(edge).marginBottom) : 0;
+      const animate = surface.dataset.phase === "open" && !state.reduced;
       previousContent = content;
-      previousHeight = to;
       return () => {
         if (!animate) {
           return;
         }
-        rowAnimations = rows.map((element) =>
+        rowAnimations = changedRows.map((element) =>
           element.animate([{ opacity: 0 }, { opacity: 1 }], {
             duration: 220,
             delay: 80,
             fill: "backwards",
           }),
         );
-        if (Math.abs(to - from) < 1) {
+        if (!edge || scrolls || Math.abs(offset) < 1) {
           return;
         }
         surface.style.overflow = "hidden";
         const timing = { duration: 240, easing: "cubic-bezier(.2,.8,.2,1)" };
-        heightAnimation = surface.animate([{ height: `${from}px` }, { height: `${to}px` }], timing);
-        if (profile) {
-          rowAnimations.push(
-            profile.animate([{ marginBottom: `${from - to}px` }, { marginBottom: "0px" }], timing),
-          );
-        }
+        heightAnimation = surface.animate(
+          [{ height: `${height + offset}px` }, { height: `${height}px` }],
+          timing,
+        );
+        rowAnimations.push(
+          ...edgeRows.map((element) => element.animate({ zIndex: [1, 1] }, timing)),
+          edge.animate({ marginBottom: [`${edgeMargin + offset}px`, `${edgeMargin}px`] }, timing),
+        );
         heightAnimation.onfinish = () => {
           heightAnimation = undefined;
           surface.style.overflow = "";
