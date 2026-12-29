@@ -105,7 +105,7 @@ export const hasUsableWebSearchProviderMock = vi.fn();
 const resolveBootstrapWarningSignaturesSeenMock = vi.fn<() => string[]>();
 const resolveCronStyleNowMock = vi.fn();
 export const resolveCronAgentLaneMock = vi.fn();
-const resolveAgentTimeoutMsMock = vi.fn();
+export const resolveAgentTimeoutMsMock = vi.fn();
 export const deriveSessionTotalTokensMock = vi.fn();
 export const ensureAgentWorkspaceMock = vi.fn();
 const normalizeThinkLevelMock = vi.fn();
@@ -428,7 +428,8 @@ vi.mock("./helpers.js", async (importOriginal) => ({
   resolveCronPayloadOutcome: resolveCronPayloadOutcomeMock,
 }));
 
-vi.mock("../../channels/plugins/index.js", () => ({
+vi.mock("../../channels/plugins/index.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../channels/plugins/index.js")>()),
   getChannelPlugin: getChannelPluginMock,
   getLoadedChannelPlugin: getChannelPluginMock,
   normalizeChannelId: normalizeAnyChannelId,

@@ -398,11 +398,7 @@ it("cleans an unbound private recall helper selected through its configured dura
       cleanupSessionLifecycleArtifacts({
         ...scope,
         storePath,
-        sessionKeySegmentPrefix: "subagent:incognito-helper",
-        transcriptContentMarker: '"runId":"helper"',
-        archiveRemovedEntryTranscripts: false,
-        orphanTranscriptMinAgeMs: 0,
-        nowMs: Date.now(),
+        sessionKey,
       }),
     ).resolves.toEqual({ removedEntries: 1, archivedTranscriptArtifacts: 0 });
     await expect(getSessionEntryAsync({ ...scope, sessionKey })).resolves.toBeUndefined();

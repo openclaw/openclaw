@@ -353,6 +353,7 @@ export async function runMemoryFlushIfNeeded(
         const result = await runtime.runEmbeddedAgent({
           preparedRunAdmission,
           ...runBaseParams,
+          requestedThinkLevel: runOptions.plan.requestedThinkLevel,
           awaitSessionDiffBaseline: params.followupRun.runObservers?.awaitSessionDiffBaseline,
           ...memorySession,
           ...stallGuard?.runObservers(deferredLifecycle.signal),
@@ -421,9 +422,13 @@ export async function runMemoryFlushIfNeeded(
     ) {
       throw new Error("no persistence tool call succeeded");
     }
-    return params.compactionPending
+    return params.compactionPending && entry?.memoryFlush?.kind !== "failed"
       ? { sessionEntry: entry, outcome: "completed" }
-      : await recordMemoryFlushSuccess(params, flushedCompactionCount, entry);
+      : await recordMemoryFlushSuccess(
+          params,
+          params.compactionPending ? undefined : flushedCompactionCount,
+          entry,
+        );
   } catch (error) {
     if (error instanceof MemoryFlushToolsUnavailableError) {
       memoryFlushLog.debug(error.message);

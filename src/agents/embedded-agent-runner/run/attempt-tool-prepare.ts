@@ -44,6 +44,7 @@ import {
 import { supportsModelTools } from "../../model-tool-support.js";
 import { resolveNativeWebSearchRoute } from "../../native-web-search.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "../../prepared-model-runtime-auth.js";
+import { createReadAudioReceiver } from "../../read-audio.js";
 import { recordAgentCleanupFailure, runOwnedAgentCleanup } from "../../run-cleanup-timeout.js";
 import { prepareRunSessionPermissionPolicy } from "../../session-permission-policy.js";
 import { resolveSessionPlacementComputer } from "../../session-placement-computer.js";
@@ -55,7 +56,7 @@ import {
   isSessionEventSteerEligible,
   promptToolsAllowRestrictsTools,
 } from "../../tool-policy-scope.js";
-import { isToolExecutionAllowed } from "../../tool-policy-shared.js";
+import { isToolExecutionAllowed, readToolAllowlistIntersection } from "../../tool-policy-shared.js";
 import { toolPolicyRestrictsTools } from "../../tool-policy.js";
 import { listsFixedToolSet } from "../../tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
@@ -107,6 +108,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   skillUsagePaths: SkillUsagePaths;
   skillReadResources?: Parameters<typeof createOpenClawCodingToolsInternalAsync>[1];
   skillsSnapshot: EmbeddedRunAttemptParams["skillsSnapshot"];
+  skillEnv: OpenClawCodingToolsOptions["skillEnv"];
   codeModeSkills: readonly CodeModeSkill[];
   installedSkills?: OpenClawCodingToolsOptions["installedSkills"];
   getCurrentUserMessages?: OpenClawCodingToolsOptions["getCurrentUserMessages"];
@@ -154,6 +156,18 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const toolsAllowWithForcedRuntimeTools = exact?.allow ?? toolRunContext.runtimeToolAllowlist;
   const toolsEnabled = supportsModelTools(attempt.model);
   const isRawModelRun = attempt.modelRun === true || attempt.promptMode === "none";
+  const usesSessionListing =
+    attempt.trigger !== "memory" &&
+    !attempt.disableToolSearch &&
+    listsFixedToolSet(attempt.sessionKey);
+  const emptyFixedGrant =
+    usesSessionListing &&
+    !exact &&
+    toolsAllowWithForcedRuntimeTools?.length === 0 &&
+    !readToolAllowlistIntersection(toolsAllowWithForcedRuntimeTools)?.every(
+      (allow) => allow.length > 0,
+    );
+  const runSessionKey = attempt.sessionKey?.trim() || attempt.sessionId;
   const toolSurfaceRuntime = createAgentHarnessToolSurfaceRuntimeCore(
     {
       runtimePlan: attempt.runtimePlan,
@@ -162,6 +176,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       memoryFlushDispatcher: attempt.memoryFlushPin?.dispatcher,
       agentId: params.setup.sessionAgentId,
       sessionKey: params.setup.sandboxSessionKey,
+      subagentResultSource: { sessionKey: runSessionKey },
       forceMessageTool: forceDirectMessageTool,
       model: attempt.model,
       modelProvider: attempt.provider,
@@ -179,7 +194,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       modelToolsEnabled: toolsEnabled,
       disableTools: attempt.disableTools,
       isRawModelRun,
-      toolsAllow: exact?.allow ?? attempt.toolsAllow,
+      toolsAllow: emptyFixedGrant ? undefined : (exact?.allow ?? attempt.toolsAllow),
       exactToolGrant: exact,
       runtimeToolAllowlist: toolsAllowWithForcedRuntimeTools,
       sessionId: attempt.sessionId,
@@ -192,15 +207,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const {
     codeModeControlsEnabled: codeModeControlsEnabledForRun,
     toolSearchConfig,
+    toolSearchEnabledOverride,
     toolSearchProfileDefaults,
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
-  const fixedListing =
-    attempt.trigger !== "memory" &&
-    !attempt.disableToolSearch &&
-    !toolSurfaceRuntime.plan.exactGrantDisabledControls &&
-    listsFixedToolSet(attempt.sessionKey);
+  const fixedListing = usesSessionListing && !toolSurfaceRuntime.plan.exactGrantDisabledControls;
   const toolsAllowGated = grant !== undefined && fixedListing;
   const toolConstructionPlan = resolveHostToolConstructionPlan({
     disableTools: attempt.disableTools,
@@ -230,7 +242,10 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const effectiveToolsAllow =
     exact?.allow ??
     mergeForcedEmbeddedAttemptToolsAllow(toolsAllowWithForcedRuntimeTools, {
-      forceToolNames: toolSearchControlsEnabledForRun ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES] : [],
+      forceToolNames:
+        toolSearchControlsEnabledForRun && !emptyFixedGrant
+          ? [...TOOL_SEARCH_CONTROL_TOOL_NAMES]
+          : [],
     });
   const shouldConstructTools =
     toolConstructionPlan.constructTools ||
@@ -271,7 +286,12 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           resolvedWorkspace: params.setup.resolvedWorkspace,
         });
   const toolConfig = toolSearchRuntimeConfig && captureRuntimeConfig(toolSearchRuntimeConfig);
-  const runSessionKey = attempt.sessionKey?.trim() || attempt.sessionId;
+  const audioEnabled = attempt.config?.gateway?.controlUi?.experimental?.audioRecordings === true;
+  const onReadAudio = createReadAudioReceiver(
+    params.runAbortController.signal,
+    audioEnabled,
+    "pending",
+  );
   const buildConversationContext = () => ({
     ...toolRunContext,
     requireExplicitMessageTarget,
@@ -322,6 +342,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       ...buildConversationContext(),
       agentId: params.setup.sessionAgentId,
       webSearchEnabled: attempt.toolOverrides?.webSearch !== false,
+      modelSupportsTools: toolsEnabled,
       sandboxToolPolicy: params.setup.sandbox?.tools,
       authStore: attempt.authProfileStore,
       preparedRequesterPolicy: runtimeCapabilityProfile.policy,
@@ -428,6 +449,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           : {}),
         sessionEventSteerNarrowed: () => sessionEventSteerEligibility.narrowed,
         ...buildConversationContext(),
+        onReadAudio,
         toolBindings: {
           ...attempt.toolBindings,
           knowledge_remember: knowledgeRememberCallKey,
@@ -444,6 +466,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           config: attempt.config,
           elevated: attempt.bashElevated,
         },
+        skillEnv: params.skillEnv,
         sandbox: params.setup.sandbox,
         stagedMediaPaths: resolveStagedInputMediaPaths(attempt.media),
         sessionPermissionPolicy,
@@ -603,8 +626,11 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           params.runAbortController.signal,
           toolAbortController.signal,
         ]);
-        attempt.permissionMode = mode ?? undefined;
-        attempt.execOverrides = { ...baseExecOverrides };
+        const ownerReadOnly = attempt.admittedRunContext?.executionGrant?.scheduledOwnerReadOnly;
+        attempt.permissionMode = ownerReadOnly ? "read-only" : (mode ?? undefined);
+        attempt.execOverrides = ownerReadOnly
+          ? { ...baseExecOverrides, mode: "deny" }
+          : { ...baseExecOverrides };
         const permission = await prepareRunSessionPermissionPolicy({
           root: params.setup.sessionPermissionRoot,
           mode: attempt.permissionMode,
@@ -656,6 +682,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       toolSurfaceRuntime,
       fixedListing,
       toolSearchConfig,
+      ...(toolSearchEnabledOverride !== undefined ? { toolSearchEnabledOverride } : {}),
       toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun,
       toolSearchRuntimeConfig,

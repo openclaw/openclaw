@@ -18,7 +18,7 @@ import { resolveMockProviderVariant } from "../shared/mock-provider-variant.js";
 import { registerQaSessionObserver } from "../shared/session-observer-registry.js";
 import { buildMessagesPayload } from "./mock-anthropic-messages.js";
 import { adaptAnthropicToolCallIds } from "./mock-anthropic-wire.js";
-import { resolveAfterToolHttpFailure } from "./mock-openai-after-tool-failures.js";
+import { resolveQaHttpFailure } from "./mock-openai-after-tool-failures.js";
 import {
   buildAssistantText,
   buildImageGenerationCompletionReply,
@@ -1068,6 +1068,7 @@ async function buildResponsesPayload(
     if (!hasCompletedToolOutput && hasDeclaredTool(body, "message")) {
       return buildToolCallEventsWithArgs("message", {
         action: "send",
+        final: false,
         message: slackChartMatch[1],
         presentation: {
           blocks: [
@@ -1318,6 +1319,7 @@ async function buildResponsesPayload(
     currentPrompt,
     allInputText,
     hasCompletedToolOutput,
+    hasCompletedYield: completedToolName === "sessions_yield",
     providerVariant,
     scenarioState,
   };
@@ -1880,7 +1882,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       repeatedRequestRecoveryAttempts: 0,
       stalledTurnRecoveryAttempts: 0,
       toolLoopReadAttempts: 0,
-      rateLimitAfterToolInjected: false,
+      rateLimitInjected: false,
     };
     scenarioStates.set(sessionId ?? "", scenarioState);
     const compactionSummaryFaultMode = resolveCompactionSummaryFaultMode({
@@ -2021,8 +2023,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           }
         : undefined;
     const failure =
-      injectedFailure ??
-      resolveAfterToolHttpFailure(fixtureText, hasToolOutput(input), scenarioState);
+      injectedFailure ?? resolveQaHttpFailure(fixtureText, hasToolOutput(input), scenarioState);
     const recorded = requestLog.record({
       ...requestSnapshotBase,
       outcome:

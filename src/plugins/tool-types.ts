@@ -94,6 +94,7 @@ type OpenClawPluginToolContextBase = {
   assertInputCommitAllowed?: () => void;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   sandboxed?: boolean;
+  sandboxWorkspaceWritable?: boolean;
   assertCompleteResult?: (text: string) => void;
   sandbox?: OpenClawPluginToolSandbox;
   modelExecution?: OpenClawPluginToolModelExecution;

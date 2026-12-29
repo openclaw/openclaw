@@ -43,6 +43,7 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   activeProjectKeys?: string[];
   modelProviderId?: string;
   modelId?: string;
+  agentHarnessId?: string;
   messageProvider?: string;
   channel?: string;
   accountId?: string;

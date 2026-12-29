@@ -1,3 +1,4 @@
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { normalizeLowercaseStringOrEmpty as normalizeMarker } from "@openclaw/normalization-core/string-coerce";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -46,7 +47,7 @@ function isHeartbeatLikeTuiSession(session: TuiSessionList["sessions"][number]):
 export async function readTuiLastSessionKey(params: {
   scopeKey: string;
   stateDir?: string;
-}): Promise<string | null> {
+}): Promise<string | null | undefined> {
   const { executeExistingOpenClawStateRead } =
     await import("../state/openclaw-state-db-readonly.js");
   const result = await executeExistingOpenClawStateRead(stateDatabaseOptions(params.stateDir), {
@@ -56,9 +57,9 @@ export async function readTuiLastSessionKey(params: {
   if (!result?.row) {
     return null;
   }
-  const stored: unknown = JSON.parse(result.row.value_json);
+  const stored = safeParseJson(result.row.value_json);
   if (typeof stored !== "string") {
-    throw new Error("Remembered TUI session key must be a string");
+    return undefined;
   }
   const rememberedKey = stored.trim();
   return rememberedKey && !isHeartbeatSessionKey(rememberedKey) ? rememberedKey : null;

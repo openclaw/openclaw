@@ -12,11 +12,24 @@ import { resolveChannelAccountEntry } from "../../routing/account-lookup.js";
 import { resolveLinkedDirectPeerId } from "../../routing/session-key.js";
 import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 
-const THREAD_SUFFIX_REGEX = /^(.*)(?::(?:thread|topic):\d+)$/i;
+const THREAD_SUFFIX_REGEX = /^(.*)(?::(?:thread|topic):\d+(\.\d+)?)$/i;
 const SESSION_HISTORY_PRELUDE = Symbol.for("openclaw.sessionHistoryPrelude");
 
-function stripThreadSuffix(value: string): string {
-  return value.match(THREAD_SUFFIX_REGEX)?.[1] ?? value;
+function stripThreadSuffix(
+  value: string,
+  identityLinks: Record<string, string[]> | undefined,
+): string {
+  const match = value.match(THREAD_SUFFIX_REGEX);
+  if (
+    match?.[2] &&
+    Object.keys(identityLinks ?? {}).some(
+      (canonical) =>
+        normalizeLowercaseStringOrEmpty(canonical) === normalizeLowercaseStringOrEmpty(value),
+    )
+  ) {
+    return value;
+  }
+  return match?.[1] ?? value;
 }
 
 export function limitHistoryTurns<T extends { role?: string }>(
@@ -89,6 +102,17 @@ type HistoryLimitChannelConfig = {
   accounts?: Record<string, HistoryLimitChannelConfig | undefined>;
 };
 
+function historyLimitKeyParts(sessionKey: string): string[] {
+  const parts = sessionKey.split(":");
+  return parts.length >= 3 && parts[0] === "agent" ? parts.slice(2) : parts;
+}
+
+export function isHistoryLimitSessionKey(sessionKey: string): boolean {
+  return historyLimitKeyParts(sessionKey)
+    .slice(1, 3)
+    .some((part) => normalizeChatType(part) !== undefined);
+}
+
 export function getHistoryLimitFromSessionKey(
   sessionKey: string | undefined,
   config: OpenClawConfig | undefined,
@@ -98,9 +122,7 @@ export function getHistoryLimitFromSessionKey(
     return undefined;
   }
 
-  const parts = sessionKey.split(":");
-  const providerParts = parts.length >= 3 && parts[0] === "agent" ? parts.slice(2) : parts;
-
+  const providerParts = historyLimitKeyParts(sessionKey);
   const provider = normalizeProviderId(providerParts[0] ?? "");
   if (!provider) {
     return undefined;
@@ -139,7 +161,7 @@ export function getHistoryLimitFromSessionKey(
         (candidate) =>
           candidate.kind !== "direct" ||
           candidate.userId === logicalPeerId ||
-          stripThreadSuffix(candidate.userId) === logicalPeerId,
+          stripThreadSuffix(candidate.userId, config.session?.identityLinks) === logicalPeerId,
       )
     : candidates;
   const resolved = matching.length === 1 ? matching[0] : undefined;
@@ -148,7 +170,10 @@ export function getHistoryLimitFromSessionKey(
     (candidates.every((candidate) => candidate.kind === candidates[0]?.kind)
       ? candidates[0]?.kind
       : undefined);
-  const userId = resolved && (logicalPeerId ?? stripThreadSuffix(resolved.userId));
+  const rawUserId = resolved?.userId;
+  const userId =
+    resolved &&
+    (logicalPeerId ?? stripThreadSuffix(resolved.userId, config.session?.identityLinks));
   const routedAccountId =
     route?.accountId ?? (candidates.length === 1 ? candidates[0]?.accountId : resolved?.accountId);
 
@@ -172,10 +197,16 @@ export function getHistoryLimitFromSessionKey(
     : undefined;
 
   if (kind === "direct") {
+    const decimalFallback =
+      !logicalPeerId &&
+      rawUserId &&
+      rawUserId !== userId &&
+      THREAD_SUFFIX_REGEX.exec(rawUserId)?.[2];
     const perDmLimit = userId
       ? resolveChannelEntryMatchWithFallback({
           entries: accountConfig?.dms ?? providerConfig.dms,
-          keys: [userId],
+          keys: decimalFallback ? [rawUserId] : [userId],
+          ...(decimalFallback ? { parentKeys: [userId] } : {}),
           normalizeKey: normalizeLowercaseStringOrEmpty,
         }).entry?.historyLimit
       : undefined;

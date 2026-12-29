@@ -78,13 +78,17 @@ When validation fails:
 
 An invalid edit to a running Gateway is skipped, and the last accepted config stays in use.
 
-At startup the Gateway migrates legacy keys itself when the whole result validates. It does not migrate configs that use `$include`, are managed by Nix, or were written by a newer OpenClaw version. See [Legacy config key migrations](/gateway/doctor#detailed-behavior-and-rationale).
+At startup the Gateway migrates legacy keys itself when the whole result validates. It does not migrate configs that are managed by Nix or were written by a newer OpenClaw version. If you use `$include`, all legacy keys must be in the same file, and the repair must not bring back an old value from another file. See [Legacy config key migrations](/gateway/doctor#detailed-behavior-and-rationale).
 
 ### Recover a damaged config
 
 OpenClaw blocks writes that would remove `gateway.mode` or shrink the file by more than half. The active config stays unchanged, and the rejected version is saved as `<path>.rejected.<timestamp>` when possible.
 
-The Gateway keeps `.bak` copies and a last-known-good copy, but it never restores them by itself. Run `openclaw doctor --fix` to restore one. Doctor saves the file it replaces as `.clobbered.*`.
+The Gateway keeps `.bak` copies and a last-known-good copy. If you edit the file yourself, OpenClaw keeps your version, even if it is much smaller. If it looks cut off, the Gateway log and `openclaw doctor` name a copy to compare it with. To go back, open that copy and check that it has your settings. Then stop the Gateway, copy it over `openclaw.json`, and start the Gateway again. To keep your version, first check that `openclaw config validate` accepts it, that it has `gateway.mode`, and that no secret was replaced with `***`. Then copy it over `openclaw.json.last-good` and restart the Gateway, which ends the notice.
+
+When a changed file is missing `gateway.mode`, OpenClaw restores the `.bak` copy by itself if it is usable. `openclaw doctor --fix` can also restore one when the file has invalid values it cannot repair. The replaced file is saved as `.clobbered.*`.
+
+If the file has a syntax error, `openclaw doctor --fix` can only remove extra text before an otherwise valid config. It does not restore a copy. For any other syntax error, save a copy of the broken file, then fix it or copy `.last-good` or `.bak` over it.
 
 ## Configuration pages
 

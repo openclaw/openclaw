@@ -3,6 +3,7 @@ import { isValidBase64 } from "@openclaw/media-core/base64";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import { resolveAgentHarnessSelectionDecision } from "../agents/harness/selection-decision.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { createCrustaceanSlug } from "../agents/session-slug.js";
@@ -136,9 +137,11 @@ function autoTitleSessionKind(sessionKey: string): "dashboard" | "native" | unde
 export function isDashboardSessionTitleCandidate(params: {
   sessionKey: string;
   userMessage: string;
+  openingReply?: SessionTitleParams["openingReply"];
 }): boolean {
-  const sourceText = params.userMessage.trim();
-  return Boolean(sourceText && autoTitleSessionKind(params.sessionKey));
+  return Boolean(
+    (params.userMessage.trim() || params.openingReply) && autoTitleSessionKind(params.sessionKey),
+  );
 }
 
 const TITLE_LEAD_IN =
@@ -287,6 +290,7 @@ async function generateDashboardSessionTitle(params: {
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   retryAfter?: Promise<unknown>;
+  onBeforeRetry?: () => Promise<void>;
   onFallback?: () => void;
 }): Promise<string | null> {
   const sourceText = params.sourceText;
@@ -318,6 +322,7 @@ async function generateDashboardSessionTitle(params: {
     modelPolicy: params.operatorAuthority?.modelPolicy,
   });
   const utilityModelRef = "modelRef" in utility ? utility.modelRef : undefined;
+  let retryAfter = params.retryAfter;
   const generateLabel = async (): Promise<string | null> => {
     try {
       const { generateConversationLabelWithFallback } =
@@ -341,15 +346,21 @@ async function generateDashboardSessionTitle(params: {
         operatorAuthority: params.operatorAuthority,
         ...(params.utilityOnly ? { utilityOnly: true } : {}),
       });
-    } catch {
+    } catch (error) {
       params.assertCurrent?.();
       params.abortSignal?.throwIfAborted();
+      if (error instanceof AgentHarnessModelRequestPolicyError) {
+        retryAfter = undefined;
+      }
     }
     return null;
   };
   let title = await generateLabel();
-  if (!title && params.retryAfter) {
-    await params.retryAfter;
+  if (!title && retryAfter) {
+    params.assertCurrent?.();
+    params.abortSignal?.throwIfAborted();
+    await params.onBeforeRetry?.();
+    await retryAfter;
     params.assertCurrent?.();
     params.abortSignal?.throwIfAborted();
     title = await generateLabel();
@@ -488,14 +499,9 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       : false;
   }
 
-  const finish = async (
-    entry: SessionEntry,
-    generation: Promise<string | null>,
-    fallbackReady: boolean,
-  ) => {
+  const finish = async (entry: SessionEntry, title: string | null, fallbackReady: boolean) => {
     const displayName =
-      (await generation) ??
-      (autoTitleSessionKind(sessionKey) === "native" ? createCrustaceanSlug() : null);
+      title ?? (autoTitleSessionKind(sessionKey) === "native" ? createCrustaceanSlug() : null);
     if (!displayName && fallbackReady) {
       return false;
     }
@@ -544,11 +550,27 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       return false;
     }
     const deferred = Boolean(params.openingReply);
-    const preview = deferred && autoTitleSessionKind(sessionKey) === "dashboard";
-    if (preview && !entry.titleFallbackReady) {
-      await finish(entry, Promise.resolve(null), false);
+    const dashboard = autoTitleSessionKind(sessionKey) === "dashboard";
+    let fallbackReady = entry.titleFallbackReady === true;
+    const publishFallback = async () => {
+      if (!fallbackReady) {
+        try {
+          await finish(entry, null, false);
+        } catch (error) {
+          if (deferred || memory || params.commitGuard || params.withSource) {
+            throw error;
+          }
+          return;
+        }
+        fallbackReady = true;
+      }
+      markStarted(false);
+    };
+    if (deferred && dashboard) {
+      await publishFallback();
+    } else {
+      markStarted(!deferred);
     }
-    markStarted(!deferred);
     const skillCommands = await prepareTitleSkillCommands({
       cfg: params.cfg,
       agentId: params.agentId,
@@ -563,16 +585,17 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       sessionKey,
       storePath: params.storePath,
     };
-    const transcriptSource = (
-      await readSessionTitleFieldsFromTranscriptAsync(transcriptScope, { skillCommands })
-    ).firstUserMessage;
+    const replyOnly = deferred && !params.userMessage.trim();
+    const transcriptSource = replyOnly
+      ? null
+      : (await readSessionTitleFieldsFromTranscriptAsync(transcriptScope, { skillCommands }))
+          .firstUserMessage;
     assertMemoryCurrent();
     const transcriptText = transcriptSource ?? "";
     const currentText = resolveSessionTitleSource(params.currentUserMessage ?? "", skillCommands);
-    const worktreeSource = resolveSessionTitleSource(
-      entry.pendingWorktree?.titleSource ?? "",
-      skillCommands,
-    );
+    const worktreeSource = replyOnly
+      ? null
+      : resolveSessionTitleSource(entry.pendingWorktree?.titleSource ?? "", skillCommands);
     const sourceText =
       (deferred &&
       transcriptText &&
@@ -584,24 +607,26 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       (!transcriptText || (currentText && currentText === transcriptText)
         ? resolveSessionTitleSource(params.userMessage, skillCommands)
         : transcriptText);
-    if (!sourceText) {
+    if (!sourceText && !deferred) {
       return false;
     }
 
-    let titleSource = sourceText;
+    let titleSource = sourceText ?? "";
     if (deferred) {
       const reply = await params.openingReply;
       const current = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
       if (!current || !isSameSessionOccurrence(entry, current) || hasExplicitSessionName(current)) {
         return false;
       }
-      if (!reply && preview) {
+      if (!reply && (dashboard || !sourceText)) {
         return false;
       }
       markStarted();
       if (reply) {
         titleSource = truncateUtf16Safe(
-          `User: ${truncateUtf16Safe(sourceText, SESSION_TITLE_OPENING_MAX_CHARS)}\nAssistant: ${reply}`,
+          sourceText
+            ? `User: ${truncateUtf16Safe(sourceText, SESSION_TITLE_OPENING_MAX_CHARS)}\nAssistant: ${reply}`
+            : `Assistant: ${reply}`,
           SESSION_TITLE_SOURCE_MAX_CHARS,
         );
       }
@@ -613,18 +638,22 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         agentId: params.agentId,
         entry: params.entry ?? entry,
         sourceText: titleSource,
-        streamParamsMode:
-          autoTitleSessionKind(sessionKey) === "dashboard" ? "preferred" : undefined,
+        streamParamsMode: dashboard ? "preferred" : undefined,
         operatorAuthority: params.operatorAuthority,
         ...(abortSignal ? { abortSignal } : {}),
-        ...(!deferred && params.retryAfter ? { retryAfter: params.retryAfter } : {}),
+        ...(!deferred && params.retryAfter
+          ? {
+              retryAfter: params.retryAfter,
+              onBeforeRetry: dashboard ? publishFallback : undefined,
+            }
+          : {}),
         onFallback: params.onFallback,
         ...(memory ? { assertCurrent: assertMemoryCurrent } : {}),
       });
     const withSource = params.withSource;
     if (!withSource) {
       params.commitGuard?.();
-      return await finish(entry, generate(), preview || entry.titleFallbackReady === true);
+      return await finish(entry, await generate(), fallbackReady);
     }
     return await runWithAsyncWorkResources(
       async () => {
@@ -638,11 +667,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           void completion.catch(() => undefined);
           return { completion };
         });
-        return await finish(
-          entry,
-          pending.completion,
-          preview || entry.titleFallbackReady === true,
-        );
+        return await finish(entry, await pending.completion, fallbackReady);
       },
       { cancelOnError: true },
     );

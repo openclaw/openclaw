@@ -210,6 +210,28 @@ describe("handleInlineActions", () => {
     );
   });
 
+  it("answers /commands with text as a search without reaching the model", async () => {
+    const body = "/commands summarize the last reply";
+    const ctx = commandCtx(body);
+    handleCommandsMock.mockResolvedValue({ shouldContinue: false, reply: { text: "Matches" } });
+    const routing = await routeReplyDirectivesForTest(ctx, { isGroup: false });
+    const result = await runTestInlineActions({
+      ctx,
+      cleanedBody: routing.cleanedBody,
+      command: { rawBodyNormalized: body, commandBodyNormalized: body },
+      overrides: {
+        cfg: { commands: { text: true } },
+        directives: routing.directives,
+        inlineCommand: routing.inlineCommand,
+      },
+    });
+    expect(routing.inlineCommand).toBeUndefined();
+    expect(result).toEqual({ kind: "reply", reply: { text: "Matches" } });
+    expect(
+      handleCommandsMock.mock.calls.map(([params]) => params.command.commandBodyNormalized),
+    ).toEqual([body]);
+  });
+
   it("notifies session metadata changes before continuing after a command", async () => {
     const ctx = commandCtx("/goal build the thing");
     const onSessionMetadataChanges = vi.fn();
@@ -410,6 +432,30 @@ describe("handleInlineActions", () => {
     expect(commandArgs?.skillCommands).toEqual(skillCommands);
     expect(prepareSkillCommandsForWorkspaceMock).toHaveBeenCalledTimes(lazy ? 1 : 0);
   });
+
+  it.each(["claude", "cursor"] as const)(
+    "preserves the %s bundle format when rewriting inline commands",
+    async (bundleFormat) => {
+      const skillCommands: SkillCommandSpec[] = [
+        {
+          name: "charge",
+          skillName: "charge",
+          description: "Charge",
+          promptTemplate: "Charge $1.00",
+          bundleFormat,
+        },
+      ];
+      const expected =
+        bundleFormat === "claude"
+          ? "Charge new.md.00"
+          : "Charge $1.00\n\nUser input:\nold.md new.md";
+      for (const body of ["/charge old.md new.md", "/skill charge old.md new.md"]) {
+        const ctx = commandCtx(body);
+        await runTestInlineActions({ ctx, overrides: { skillCommands } });
+        expect(ctx.Body).toBe(expected);
+      }
+    },
+  );
 
   it("keeps unauthorized explicit skill references as plain text", async () => {
     const body = "Please use $office_hours to build me a deployment plan";

@@ -442,7 +442,11 @@ export function createGatewayChatUserTurnController(params: {
         }
       : {}),
   });
-  bindUserTurnInputActor(recorder, { phase: "acceptInput", acquire: admission.acquireInputActor });
+  bindUserTurnInputActor(recorder, {
+    phase: "acceptInput",
+    acquire: admission.acquireInputActor,
+    restoreSignal: admission.activeRunAbort.controller.signal,
+  });
   if (deferTranscript) {
     bindDeferredUserTurnAdmission(recorder);
   }
@@ -477,7 +481,7 @@ export function createGatewayChatUserTurnController(params: {
       if (submittedInput) {
         return submittedInput.promise.then(() => committedInput.promise);
       }
-      if (requiresRuntimeApproval) {
+      if (requiresRuntimeApproval || recordingRevision) {
         return committedInput.promise;
       }
       const anchor = recorder.getAdmissionReceipt();

@@ -145,6 +145,8 @@ export function createSessionCapability(
   const createdListeners = new Set<(key: string) => void>();
   const thinkingClaims = createSessionThinkingClaims(gateway, () => roster.requestRevision);
   let publicationRevision = 0;
+  /** Moves when a per-row fact outside the rows changes: see sidebarFactsRevision. */
+  let sidebarFacts = { key: "", revision: 0 };
   let canonicalListRevision = 0;
   let canonicalListScopeKey: number | undefined;
   let hydratedClient: SessionGateway["snapshot"]["client"] = null;
@@ -653,6 +655,21 @@ export function createSessionCapability(
     get revision() {
       return publicationRevision;
     },
+    get sidebarFactsRevision() {
+      const factsKey = [
+        ...[...pullRequestSummaries].map(
+          ([key, summary]) => `pr\0${key}\0${summary.state}\0${summary.numbers.join(",")}`,
+        ),
+        ...mutations.sidebarFacts(),
+        ...deletions.facts(),
+      ]
+        .toSorted()
+        .join("\n");
+      if (factsKey !== sidebarFacts.key) {
+        sidebarFacts = { key: factsKey, revision: sidebarFacts.revision + 1 };
+      }
+      return sidebarFacts.revision;
+    },
     get state() {
       return state;
     },
@@ -691,6 +708,7 @@ export function createSessionCapability(
     observeList: roster.observeList,
     listSnapshot: roster.listSnapshot,
     setNavigationRosterVisible: roster.setNavigationRosterVisible,
+    setBackgroundLists: roster.setBackgroundLists,
     subscribeList: (scope, listener) => {
       if (!roster.isPrimaryList(scope)) {
         return roster.subscribeList(scope, listener);
