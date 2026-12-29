@@ -488,28 +488,44 @@ final class ChatSendHydrationTests: XCTestCase {
     }
 
     func testOpeningARunningChatShowsItsMessagesBeforeTheWholeReplyArrives() async throws {
-        let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: .active)
-        let gateway = try await self.connectOpeningChat(fixture, approvals: false)
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: IOSGatewayChatTransport(gateway: gateway))
-        defer { model.detachTransport() }
-        model.pendingRunRefreshDelaysMs = [60000]
-        await fixture.armHistory()
-        model.load()
-        await fixture.waitForHeldHistory()
-        XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
-        XCTAssertEqual(model.pendingRuns, [])
-        XCTAssertEqual(model.pendingToolCalls.map(\.id), [])
-        try model.handleTransportEvent(.agent(JSONDecoder().decode(
-            OpenClawAgentEventPayload.self,
-            from: JSONSerialization.data(withJSONObject: ChatSendHydrationGateway.openingToolStart))))
-        try await fixture.releaseHistory()
-        await model.bootstrapTask?.value
-        XCTAssertEqual(model.pendingToolCalls.map(\.activity?.status), ["running"])
-        XCTAssertEqual(
-            model.pendingToolCalls.first?.args?.dictionaryValue?["command"]?.stringValue, "make")
-        XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
-        XCTAssertEqual(model.streamingAssistantText, "Buffered reply")
-        await gateway.disconnect()
+        for live in [false, true] {
+            let fixture = ChatSendHydrationGateway(initialHistory: "Stored reply", openingHistory: .active)
+            let gateway = try await self.connectOpeningChat(fixture, approvals: false)
+            let model = OpenClawChatViewModel(
+                sessionKey: "main", transport: IOSGatewayChatTransport(gateway: gateway))
+            defer { model.detachTransport() }
+            model.pendingRunRefreshDelaysMs = [60000]
+            await fixture.armHistory()
+            model.load()
+            await fixture.waitForHeldHistory()
+            XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
+            XCTAssertEqual(model.pendingRuns, [])
+            XCTAssertEqual(model.pendingToolCalls.map(\.id), [])
+            if live {
+                model.handleTransportEvent(.chat(OpenClawChatEventPayload(
+                    runId: "active-opening-run",
+                    sessionKey: "main",
+                    state: "delta",
+                    message: AnyCodable([
+                        "role": "assistant", "content": [["type": "text", "text": "Buffered reply grows"]],
+                    ]),
+                    errorMessage: nil)))
+                try model.handleTransportEvent(.agent(JSONDecoder().decode(
+                    OpenClawAgentEventPayload.self,
+                    from: JSONSerialization.data(withJSONObject: ChatSendHydrationGateway.openingToolStart))))
+                XCTAssertEqual(model.streamingAssistantText, "Buffered reply grows")
+                XCTAssertEqual(model.pendingToolCalls.map(\.id), ["call"])
+            }
+            try await fixture.releaseHistory()
+            await model.bootstrapTask?.value
+            XCTAssertEqual(model.pendingRuns, ["active-opening-run"])
+            XCTAssertEqual(model.pendingToolCalls.map(\.id), ["call"])
+            XCTAssertEqual(
+                model.pendingToolCalls.first?.args?.dictionaryValue?["command"]?.stringValue, "make")
+            XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
+            XCTAssertEqual(model.streamingAssistantText, live ? "Buffered reply grows" : "Buffered reply")
+            await gateway.disconnect()
+        }
     }
 
     func testOpeningARunningChatRetriesTheRestOfItsReply() async throws {
@@ -537,7 +553,7 @@ final class ChatSendHydrationTests: XCTestCase {
         model.load()
         await model.bootstrapTask?.value
         XCTAssertEqual(model.messages.flatMap { $0.content.compactMap(\.text) }, ["Stored reply"])
-        XCTAssertNotNil(model.chatLoadFailure)
+        XCTAssertNotNil(model.catchUpRetry(for: model.errorText))
         await gateway.disconnect()
     }
 

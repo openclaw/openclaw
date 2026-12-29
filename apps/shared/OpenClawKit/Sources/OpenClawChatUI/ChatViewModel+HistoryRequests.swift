@@ -115,8 +115,10 @@ extension OpenClawChatViewModel {
         let opened = await self.refreshHistoryRetrying(
             request: request, policy: policy, openingPage: openingPage)
         guard opened.runIsPartial, self.isCurrentSession(request.session) else { return opened }
-        return await self.refreshHistoryRetrying(
+        var rest = await self.refreshHistoryRetrying(
             request: self.beginHistoryRequest(for: request.session), policy: policy, openingPage: nil)
+        rest.runIsPartial = !rest.applied
+        return rest
     }
 
     private func refreshHistoryRetrying(
