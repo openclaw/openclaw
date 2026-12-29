@@ -6,7 +6,10 @@ import type { PluginRuntime } from "../plugins/runtime/types.js";
 import { resolveMeetingAudioRuntimeForFormat, type MeetingAudioRuntime } from "./audio-backend.js";
 import { resolveMeetingBrowserNodeInfo } from "./browser-node.js";
 import { isMeetingTalkBackMode } from "./meeting-modes.js";
-import { meetingNodeSetupRpcTimeoutMs } from "./node-audio-config.js";
+import {
+  configuredMeetingAudioTimeout,
+  meetingNodeSetupRpcTimeoutMs,
+} from "./node-audio-config.js";
 import type { MeetingPluginConfig } from "./plugin-config.js";
 import { addMeetingSetupCheck, createMeetingSetupStatus } from "./setup-checks.js";
 
@@ -77,11 +80,24 @@ export function createMeetingRuntimeSetup<Config extends MeetingPluginConfig, Mo
           if (!node.nodeId) {
             throw new Error(options.missingNodeIdMessage);
           }
+          const nodeInfo = await params.runtime.nodes
+            .invoke({
+              nodeId: node.nodeId,
+              command: options.nodeAdapter.nodeCommandName,
+              params: { action: "list", audioSetupOnly: true },
+              timeoutMs: resolveTimeoutMs(
+                "meeting-bot.chrome.node-ready",
+                5_000,
+                params.fullConfig,
+              ),
+            })
+            .catch(() => undefined);
           await params.runtime.nodes.invoke({
             nodeId: node.nodeId,
             command: options.nodeAdapter.nodeCommandName,
             params: {
               action: "setup",
+              ...configuredMeetingAudioTimeout(params.fullConfig),
               audioBackend: params.config.chrome.audioBackend,
               audioFormat: params.config.chrome.audioFormat,
               audioBufferBytes: params.config.chrome.audioBufferBytes,
@@ -97,7 +113,7 @@ export function createMeetingRuntimeSetup<Config extends MeetingPluginConfig, Mo
             },
             timeoutMs: resolveTimeoutMs(
               "meeting-bot.runtime-setup",
-              meetingNodeSetupRpcTimeoutMs(params.fullConfig),
+              meetingNodeSetupRpcTimeoutMs(params.fullConfig, nodeInfo),
               params.fullConfig,
             ),
           });

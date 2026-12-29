@@ -127,6 +127,70 @@ function shellScript(...lines: string[]) {
   return ["#!/usr/bin/env bash", "set -euo pipefail", ...lines, ""].join("\n");
 }
 
+it.for([
+  { slow: true, total: 250, probe: 3_000 },
+  { slow: true, total: 950, probe: 150 },
+  { slow: false, total: 5_000, probe: 3_000 },
+])(
+  "bounds the whole readiness CLI before accepting a late result (slow=$slow, overall=$total, attempt=$probe)",
+  async ({ slow, total, probe }, mac) => {
+    const root = mac.createTempDir("mac-ready-");
+    const cli = path.join(root, "openclaw");
+    const marker = path.join(root, "returned");
+    const node = {
+      nodeId: "node-test",
+      connected: true,
+      clientId: "openclaw-macos",
+      clientMode: "node",
+      version: "1",
+      connectedAtMs: 1,
+      caps: ["computer"],
+      commands: ["screen.snapshot", "computer.act"],
+      computerUse: {},
+    };
+    writeExecutable(
+      cli,
+      shellScript(
+        ...(slow ? ["/usr/bin/perl -e 'select undef, undef, undef, 0.8'"] : []),
+        'touch "$MARKER"',
+        "echo " + quoteCliArg(JSON.stringify({ nodes: [node] })),
+      ),
+    );
+    const script = readFileSync(scriptPath, "utf8");
+    const result = await mac.run(
+      "/bin/bash",
+      [
+        "-c",
+        [
+          "set -euo pipefail",
+          script.slice(script.indexOf("timeout_ms() {"), script.indexOf("ELEVATION_LABEL=")),
+          script.slice(
+            script.indexOf("run_openclaw_cli() {"),
+            script.indexOf("print_migration_plan() {"),
+          ),
+          'OPENCLAW_CLI=("$1")',
+          "STATE_DIR=. CONFIG_PATH=unused EXPECTED_NODE_ID=node-test BEFORE_NODE_CONNECTED_AT=0",
+          "verify_gateway_node_readiness 1",
+        ].join("\n"),
+        "bash",
+        cli,
+      ],
+      {
+        env: {
+          PATH: process.env.PATH,
+          MARKER: marker,
+          OPENCLAW_TIMEOUTS: JSON.stringify({
+            "macos.elevation-node-ready": total,
+            "macos.elevation-readiness-probe": probe,
+          }),
+        },
+      },
+    );
+    expectExit(result, slow ? 1 : 0);
+    expect(existsSync(marker)).toBe(!slow);
+  },
+);
+
 function cliScript(nodeStatus: string[], prefix: string[] = []) {
   return shellScript(
     ...prefix,

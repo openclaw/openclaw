@@ -133,6 +133,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
@@ -258,12 +259,56 @@ process.stdout.write(JSON.stringify({archivePath:request.output,verified:true}))
   });
 
   it.each([
+    { configured: undefined, expected: 10_000 },
+    { configured: 800, expected: 800 },
+    { configured: 25_000, expected: 25_000 },
+  ])("uses the configured renewal RPC budget ($configured)", async ({ configured, expected }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({ "commands.database-migration-quiescence.rpc": configured }),
+    );
+    await run(async () => {});
+    expect(mocks.rpc.mock.calls.map(([call]) => call.timeoutMs)).toEqual([expected, expected]);
+  });
+
+  it.each([false, true])(
+    "bounds renewal to the observed lease and rechecks at dispatch (late=%s)",
+    async (late) => {
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "commands.database-migration-quiescence.rpc": 120_000 }),
+      );
+      mocks.rpc.mockImplementation(async (options: CallGatewayOptions) => {
+        if (options.method === "gateway.suspend.status") {
+          options.assertDispatchCurrent?.();
+          vi.advanceTimersByTime(35_000);
+          return status({ expiresAtMs: Date.now() + 60_000 });
+        }
+        expect(options.timeoutMs).toBeGreaterThan(10_000);
+        expect(options.timeoutMs).toBeLessThanOrEqual(23_000);
+        vi.advanceTimersByTime(late ? 23_000 : 10);
+        options.assertDispatchCurrent?.();
+        return prepared();
+      });
+      const callback = vi.fn(async () => "captured");
+      if (late) {
+        await expect(run(callback)).rejects.toThrow("lacks safe dispatch runway");
+        expect(callback).not.toHaveBeenCalled();
+      } else {
+        await expect(run(callback)).resolves.toBe("captured");
+      }
+    },
+  );
+
+  it.each([
     { status: "running" },
     { status: "draining" },
     { ownerId: "another-controller" },
     { writeCustody: undefined },
     { writeCustody: [{ phase: "writes", count: 1 }] },
     { expiresAtMs: 1 },
+    { expiresAtMs: Date.parse("2026-10-29T00:00:02Z") },
+    { expiresAtMs: Date.parse("2026-10-29T00:02:01Z") },
   ])("rejects existing suspension uncertainty before prepare: %j", async (extra) => {
     mocks.rpc.mockResolvedValue(status(extra));
     const callback = vi.fn();

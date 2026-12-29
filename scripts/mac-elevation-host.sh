@@ -1813,7 +1813,30 @@ run_openclaw_cli() {
     "OPENCLAW_STATE_DIR=$STATE_DIR"
     "OPENCLAW_CONFIG_PATH=$CONFIG_PATH"
   )
-  env "${env_args[@]}" "${OPENCLAW_CLI[@]}" "$@"
+  if [[ "$1" == "--readiness-deadline" ]]; then
+    local readiness_deadline_ms="$2"
+    shift 2
+    /usr/bin/perl -MTime::HiRes=alarm,clock_gettime,CLOCK_MONOTONIC -MPOSIX=setpgid -e '
+      my $deadline = shift;
+      my $pid = fork();
+      die "fork: $!" unless defined $pid;
+      if (!$pid) {
+        setpgid(0, 0) == 0 or exit 1;
+        exec { $ARGV[0] } @ARGV or exit 1;
+      }
+      my $stop = sub { kill 9, -$pid; kill 9, $pid; waitpid($pid, 0); exit 124 };
+      local $SIG{ALRM} = $stop;
+      my $left = $deadline / 1000 - clock_gettime(CLOCK_MONOTONIC);
+      $stop->() if $left <= 0;
+      alarm($left);
+      my $waited = waitpid($pid, 0);
+      my $status = $?;
+      alarm(0);
+      exit($waited == $pid && $status == 0 ? 0 : 1);
+    ' "$readiness_deadline_ms" /usr/bin/env "${env_args[@]}" "${OPENCLAW_CLI[@]}" "$@"
+  else
+    env "${env_args[@]}" "${OPENCLAW_CLI[@]}" "$@"
+  fi
 }
 
 prepare_gateway_attestation() {
@@ -1871,18 +1894,20 @@ prepare_gateway_attestation() {
 
 verify_gateway_node_readiness() {
   local expected_version="$1" nodes_json
-  local attempt deadline remaining probe_ms request_ms
+  local attempt deadline remaining probe_ms request_ms started_ms probe_deadline
   deadline="$(poll_deadline_ms macos.elevation-node-ready)"
   probe_ms="$(timeout_ms macos.elevation-readiness-probe 3000)"
   for ((attempt=0; ; attempt++)); do
     poll_has_time "$deadline" "$attempt" 30 || return 1
+    started_ms="$(monotonic_ms)"
     request_ms="$probe_ms"
     if ((deadline)); then
-      remaining=$((deadline - $(monotonic_ms)))
+      remaining=$((deadline - started_ms))
       ((remaining > 0)) || return 1
       ((request_ms <= remaining)) || request_ms="$remaining"
     fi
-    nodes_json="$(run_openclaw_cli nodes status --connected --json --timeout "$request_ms" 2>/dev/null || true)"
+    probe_deadline=$((started_ms + request_ms))
+    nodes_json="$(run_openclaw_cli --readiness-deadline "$probe_deadline" nodes status --connected --json --timeout "$request_ms" 2>/dev/null)" || nodes_json=""
     if jq -e \
       --arg nodeId "$EXPECTED_NODE_ID" \
       --arg version "$expected_version" \
@@ -1900,7 +1925,9 @@ verify_gateway_node_readiness() {
         ($matches[0].computerUse | type) == "object"
       ' <<<"$nodes_json" >/dev/null 2>&1
     then
-      return 0
+      if (( $(monotonic_ms) < probe_deadline )); then
+        return 0
+      fi
     fi
     sleep_for_poll "$deadline" 500
   done

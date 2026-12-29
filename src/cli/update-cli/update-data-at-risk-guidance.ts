@@ -45,8 +45,8 @@ export async function observeGatewayForGuidance(params: {
       config: params.config,
       env: state.env,
       timeoutMs: Math.min(
-        params.timeoutMs ?? resolveTimeoutMs("cli.update-data-at-risk-guidance", 3_000),
-        3_000,
+        params.timeoutMs ?? Infinity,
+        resolveTimeoutMs("cli.update-data-at-risk-guidance", 3_000, params.config, params.env),
       ),
     }).catch(() => undefined);
     return { running: true, version: reachability?.gatewayVersion ?? undefined };

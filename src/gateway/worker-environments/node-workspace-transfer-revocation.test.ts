@@ -45,8 +45,9 @@ async function closeServer(server: Server) {
   });
 }
 
-const makeService = (root: string) =>
+const makeService = (root: string, now?: () => number) =>
   createNodeWorkspaceTransferService({
+    now,
     temporaryRoot: path.join(root, "transfers"),
     getOwner: () => transferOwner("session"),
   });
@@ -84,6 +85,7 @@ it.each([
   { boundary: "before handler", cancellation: "discard" },
   { boundary: "before handler", cancellation: "revoke" },
   { boundary: "after body", cancellation: "none" },
+  { boundary: "after body", cancellation: "expiry" },
   { boundary: "after body", cancellation: "owner" },
   { boundary: "after body", cancellation: "discard" },
   { boundary: "after body", cancellation: "revoke" },
@@ -94,8 +96,12 @@ it.each([
   const localPath = path.join(root, "source");
   await fs.mkdir(localPath);
   const owner = new AbortController();
-  const service = makeService(root);
-  const { snapshot } = await prepareSync(service, localPath, {
+  let now = 10_000;
+  const service = makeService(root, () => now);
+  if (cancellation === "expiry") {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "gateway.workspace.transfer": 900_000 }));
+  }
+  const { snapshot, token: downloadToken } = await prepareSync(service, localPath, {
     isAuthorized: () => !owner.signal.aborted,
     signal: owner.signal,
   });
@@ -182,7 +188,24 @@ it.each([
         expect(() => service.prepareUpload("environment", snapshot.manifestRef)).toThrow();
       }
     }
-    if (cancellation === "none" || boundary === "before handler") {
+    if (cancellation === "expiry") {
+      const download = {
+        route: {
+          kind: "manifest",
+          direction: "download",
+          environmentId: "environment",
+          manifestRef: snapshot.manifestRef,
+        },
+        token: downloadToken,
+      } as const;
+      now += 599_999;
+      expect(authorize(download)).toBeDefined();
+      expect(service.isAuthorizationCurrent(activeAuthorization!)).toBe(true);
+      now += 1;
+      expect(authorize(download)).toBeUndefined();
+      expect(service.isAuthorizationCurrent(activeAuthorization!)).toBe(false);
+    }
+    if (cancellation === "none" || cancellation === "expiry" || boundary === "before handler") {
       release.resolve();
     }
     const result = await withTestTimeout(request, 2_000, "upload response remained open");
@@ -201,7 +224,12 @@ it.each([
     } else {
       await cleanup;
     }
-    if (cancellation !== "none") {
+    if (cancellation === "expiry") {
+      expect(result).toMatchObject({ status: 400, body: { error: "workspace_transfer_invalid" } });
+      expect(() => service.takeUpload("environment", snapshot.manifestRef)).toThrow(
+        "did not complete",
+      );
+    } else if (cancellation !== "none") {
       expect(result).toBe("rejected");
       expect(() => service.takeUpload("environment", snapshot.manifestRef)).toThrow();
     } else {
@@ -223,6 +251,9 @@ it.each([
       await service.discardUpload("environment", replacement);
     }
   } finally {
+    if (cancellation === "expiry") {
+      vi.unstubAllEnvs();
+    }
     release.resolve();
     server.closeAllConnections();
     await request;

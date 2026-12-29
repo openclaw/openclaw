@@ -125,15 +125,15 @@ export async function prepareUpdate(params: {
   onProgress?: (record: UpdateRunRecord) => void;
   signal?: AbortSignal;
 }): Promise<UpdateRunOutcome> {
-  const timeoutMs = params.timeoutMs ?? prepareTimeoutMs();
+  const { env = process.env, node = process.execPath, tag, requestedChannel } = params;
+  const timeoutMs = params.timeoutMs ?? prepareTimeoutMs(env);
   const deadline = Date.now() + timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
-  const toolProbeMs = resolveTimeoutMs("update.tool-probe", 10_000);
+  const toolProbeMs = resolveTimeoutMs("update.tool-probe", 10_000, undefined, env);
   const probeBudget = () => Math.min(toolProbeMs, remainingMs());
   const probeGit = (check: typeof describeUnsupportedGit) =>
     check(runCommandWithTimeout, { timeoutMs: probeBudget() });
   const { channel, sha, signal } = params;
-  const { env = process.env, node = process.execPath, tag, requestedChannel } = params;
   const prefix = resolvePrefix(env);
   const recordStep = (step: UpdateRunStep) =>
     recordUpdateRunStepAsync(params.runId, step, { env }).then((r) => r && params.onProgress?.(r));

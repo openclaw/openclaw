@@ -27,7 +27,10 @@ import type {
   MeetingChromeTransportConfig,
   MeetingChromeTransportOptions,
 } from "./chrome-transport-types.js";
-import { meetingNodeSetupRpcTimeoutMs } from "./node-audio-config.js";
+import {
+  configuredMeetingAudioTimeout,
+  meetingNodeSetupRpcTimeoutMs,
+} from "./node-audio-config.js";
 import type { MeetingBrowserRequestCaller } from "./platform-adapter-contract.js";
 import type { MeetingRealtimeAudioTransport } from "./realtime-audio-transport.js";
 import { createBrowserMeetingRealtimeAudioTransport } from "./realtime-browser-audio-transport.js";
@@ -395,6 +398,7 @@ function createMeetingChromeTransportWithAudioPolicy<
       config: params.config,
     });
     const audioParams = {
+      ...configuredMeetingAudioTimeout(params.fullConfig),
       audioBackend: params.config.chrome.audioBackend,
       audioFormat: params.config.chrome.audioFormat,
       audioBufferBytes: params.config.chrome.audioBufferBytes,
@@ -405,8 +409,9 @@ function createMeetingChromeTransportWithAudioPolicy<
         ? { audioOutputCommand: params.config.chrome.audioOutputCommandOverride }
         : {}),
     };
+    let nodeInfo: unknown;
     try {
-      await params.runtime.nodes.invoke({
+      nodeInfo = await params.runtime.nodes.invoke({
         nodeId,
         command: options.nodeCommandName,
         params: { action: "stopByUrl", url: params.url, mode: params.mode },
@@ -430,7 +435,7 @@ function createMeetingChromeTransportWithAudioPolicy<
             },
             timeoutMs: resolveTimeoutMs(
               "meeting-bot.chrome.node-launch",
-              meetingNodeSetupRpcTimeoutMs(params.fullConfig),
+              meetingNodeSetupRpcTimeoutMs(params.fullConfig, nodeInfo),
               params.fullConfig,
             ),
           }),

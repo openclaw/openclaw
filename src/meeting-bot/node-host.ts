@@ -11,6 +11,8 @@ import { decodeMeetingAudioBase64 } from "./audio-base64.js";
 import { terminateMeetingBridgeProcess, MeetingOutputProcessOwner } from "./bridge-process.js";
 import { splitCommandArgv } from "./command-argv.js";
 import {
+  configuredMeetingAudioTimeout,
+  meetingAudioProbeMs,
   prepareMeetingNodeAudio,
   readMeetingNodeCommand,
   type MeetingNodeAudioPreparation,
@@ -428,7 +430,7 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
     if (mode && options.talkBackModes.has(mode)) {
       audioRuntime = await prepareMeetingNodeAudio(
         params,
-        Math.min(timeoutMs, resolveTimeoutMs("meeting-bot.node-host.audio", 10_000)),
+        Math.min(timeoutMs, meetingAudioProbeMs(params)),
         options,
       );
       const healthCommand = readMeetingNodeCommand(params.audioBridgeHealthCommand);
@@ -535,6 +537,9 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
   });
 
   const listSessions = (params: Record<string, unknown>) => {
+    if (params.audioSetupOnly === true) {
+      return configuredMeetingAudioTimeout();
+    }
     const urlKey = options.normalizeMeetingKey(readNonEmptyString(params.url));
     const mode = readNonEmptyString(params.mode);
     const bridges = [...sessions.values()]
@@ -571,7 +576,7 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
       }
     }
     await Promise.all(stopping);
-    return { ok: true, stopped };
+    return { ok: true, stopped, ...configuredMeetingAudioTimeout() };
   };
 
   const stopBrowser = async (params: Record<string, unknown>) => {
@@ -590,7 +595,7 @@ export function createMeetingNodeHost(options: MeetingNodeHostOptions): {
       setup: async (params: Record<string, unknown>) => {
         const audioRuntime = await prepareMeetingNodeAudio(
           params,
-          resolveTimeoutMs("meeting-bot.node-host.audio", 10_000),
+          meetingAudioProbeMs(params),
           options,
         );
         return {

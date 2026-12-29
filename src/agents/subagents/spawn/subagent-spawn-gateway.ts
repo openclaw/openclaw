@@ -340,11 +340,9 @@ export function readGatewayRunId(
 export function resolveSubagentAgentGatewayTimeoutMs(runTimeoutSeconds: number): number {
   const runTimeoutMs =
     finiteSecondsToTimerSafeMilliseconds(runTimeoutSeconds, { floorSeconds: true }) ?? 0;
-  if (runTimeoutMs <= 0) {
-    return getDefaultSubagentAgentGatewayTimeoutMs();
-  }
+  const defaultMs = getDefaultSubagentAgentGatewayTimeoutMs();
   return Math.min(
     resolveTimeoutMs("agents.max-subagent-agent-gateway", MAX_SUBAGENT_AGENT_GATEWAY_TIMEOUT_MS),
-    Math.max(getDefaultSubagentAgentGatewayTimeoutMs(), runTimeoutMs + 5_000),
+    runTimeoutMs > 0 ? Math.max(defaultMs, runTimeoutMs + 5_000) : defaultMs,
   );
 }

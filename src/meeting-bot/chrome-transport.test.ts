@@ -299,57 +299,67 @@ describe("meeting Chrome transport", () => {
     },
   );
 
-  it("forwards the node host audio cap and enables advertised output generations", async () => {
-    const { transport, nodeAudioTransport, createNodeAudioTransport } = mockTransport({}, true);
-    const invoke = vi.fn(async ({ params }: { params: { action: string } }) => {
-      return params.action === "start"
-        ? {
-            payload: {
-              audioBridge: {
-                type: "node-command-pair",
-                outputGeneration: true,
-                audioPullMaxMs: 4500,
+  it.each([
+    [20_000, undefined, 22_000],
+    [undefined, 25_000, 27_000],
+    [20_000, 500, 2_500],
+  ] as const)(
+    "forwards the node host audio cap and enables advertised output generations (Gateway %s, node %s)",
+    async (gatewayMs, nodeMs, expectedMs) => {
+      const { transport, nodeAudioTransport, createNodeAudioTransport } = mockTransport({}, true);
+      const invoke = vi.fn(async ({ params }: { params: { action: string } }) => {
+        if (params.action === "stopByUrl") {
+          return { payload: { ok: true, audioSetupTimeoutMs: nodeMs } };
+        }
+        return params.action === "start"
+          ? {
+              payload: {
+                audioBridge: {
+                  type: "node-command-pair",
+                  outputGeneration: true,
+                  audioPullMaxMs: 4500,
+                },
+                bridgeId: "bridge-1",
+                launched: true,
               },
-              bridgeId: "bridge-1",
-              launched: true,
-            },
-          }
-        : { payload: { ok: true } };
-    });
-    const runtime = { nodes: { invoke } } as unknown as PluginRuntime;
+            }
+          : { payload: { ok: true } };
+      });
+      const runtime = { nodes: { invoke } } as unknown as PluginRuntime;
 
-    const result = await transport.launchOnNode({
-      ...launchParams,
-      runtime,
-      fullConfig: { timeouts: { "meeting-bot.node-host.audio": 20_000 } },
-    });
-    expect(result.audioBridge).toMatchObject({ type: "node-command-pair", providerId: "openai" });
-    expect(createNodeAudioTransport).toHaveBeenCalledWith(
-      expect.objectContaining({ audioPullMaxMs: 4500 }),
-    );
-    expect(runtime.nodes.invoke).toHaveBeenCalledWith(
-      expect.objectContaining({
-        timeoutMs: 22_000,
-        params: expect.objectContaining({
-          action: "setup",
-          audioBackend: "auto",
-          audioBufferBytes: 4_096,
-          audioFormat: "pcm16-24khz",
+      const result = await transport.launchOnNode({
+        ...launchParams,
+        runtime,
+        fullConfig: gatewayMs ? { timeouts: { "meeting-bot.node-host.audio": gatewayMs } } : {},
+      });
+      expect(result.audioBridge).toMatchObject({ type: "node-command-pair", providerId: "openai" });
+      expect(createNodeAudioTransport).toHaveBeenCalledWith(
+        expect.objectContaining({ audioPullMaxMs: 4500 }),
+      );
+      expect(runtime.nodes.invoke).toHaveBeenCalledWith(
+        expect.objectContaining({
+          timeoutMs: expectedMs,
+          params: expect.objectContaining({
+            action: "setup",
+            audioBackend: "auto",
+            audioBufferBytes: 4_096,
+            audioFormat: "pcm16-24khz",
+          }),
         }),
-      }),
-    );
-    const startCall = vi
-      .mocked(runtime.nodes.invoke)
-      .mock.calls.find(([call]) => (call.params as { action?: string }).action === "start")?.[0];
-    expect(startCall?.params).not.toHaveProperty("audioInputCommand");
-    expect(startCall?.params).not.toHaveProperty("audioOutputCommand");
-    expect(
-      Reflect.get(
-        nodeAudioTransport,
-        Symbol.for("openclaw.internal.meeting-node-output-generation.v1"),
-      ),
-    ).toBe(true);
-  });
+      );
+      const startCall = vi
+        .mocked(runtime.nodes.invoke)
+        .mock.calls.find(([call]) => (call.params as { action?: string }).action === "start")?.[0];
+      expect(startCall?.params).not.toHaveProperty("audioInputCommand");
+      expect(startCall?.params).not.toHaveProperty("audioOutputCommand");
+      expect(
+        Reflect.get(
+          nodeAudioTransport,
+          Symbol.for("openclaw.internal.meeting-node-output-generation.v1"),
+        ),
+      ).toBe(true);
+    },
+  );
 });
 
 class InputContractProcess extends EventEmitter {

@@ -311,7 +311,8 @@ async function callAgentToolGatewayRequestBound<T>(
     request.timeoutMs === null
       ? undefined
       : (request.timeoutMs ??
-        (request.config ?? context.getRuntimeConfig?.())?.gateway?.callTimeoutMs ??
+        request.config?.gateway?.callTimeoutMs ??
+        context.getRuntimeConfig?.()?.gateway?.callTimeoutMs ??
         (positional ? undefined : DEFAULT_IN_PROCESS_GATEWAY_REQUEST_TIMEOUT_MS));
   const transfersCreatedInput =
     method === "sessions.create" &&

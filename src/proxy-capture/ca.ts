@@ -186,19 +186,21 @@ async function generateLocalProxyLeafQueued(params: {
     throw new Error("openssl is required to generate local proxy certificates");
   }
   const leafKeyPath = path.join(params.certDir, "leaf-key.pem");
-  if (!fs.existsSync(leafKeyPath)) {
-    await runExec(openssl, ["genrsa", "-out", leafKeyPath, "2048"], {
-      logOutput: false,
-      timeoutMs: getLocalProxyCertGenerationTimeoutMs(),
-    });
-    fs.chmodSync(leafKeyPath, LOCAL_PROXY_PRIVATE_KEY_MODE);
-  }
   const leafId = createHash("sha256").update(params.hostname).digest("hex");
   const stagingDir = fs.mkdtempSync(path.join(params.certDir, `.leaf-${leafId.slice(0, 12)}-`));
   const csrPath = path.join(stagingDir, "leaf.csr");
   const certPath = path.join(stagingDir, "leaf.pem");
   const extPath = path.join(stagingDir, "leaf.ext");
   try {
+    if (!fs.existsSync(leafKeyPath)) {
+      const stagedKey = path.join(stagingDir, "leaf-key.pem");
+      await runExec(openssl, ["genrsa", "-out", stagedKey, "2048"], {
+        logOutput: false,
+        timeoutMs: getLocalProxyCertGenerationTimeoutMs(),
+      });
+      fs.chmodSync(stagedKey, LOCAL_PROXY_PRIVATE_KEY_MODE);
+      fs.renameSync(stagedKey, leafKeyPath);
+    }
     const sanKind = parseCanonicalIpAddress(params.hostname) ? "IP" : "DNS";
     fs.writeFileSync(
       extPath,

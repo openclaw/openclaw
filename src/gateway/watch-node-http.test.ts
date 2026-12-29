@@ -55,11 +55,12 @@ registerWatchNodeFixtureCleanup();
 
 describe("watch node HTTP transport", () => {
   it.each([
-    [undefined, 20_000, 55_000],
-    [90_000, 75_000, 75_000],
+    [undefined, 20_000, 55_000, false],
+    [90_000, 75_000, 75_000, false],
+    [90_000, 75_000, 75_000, true],
   ] as const)(
-    "returns an empty long poll with a %s ms preference and retires an abandoned session",
-    async (preference, expectedPoll, remainingIdle) => {
+    "returns an empty long poll with a %s ms preference and retires an abandoned session (poll %s, idle %s, dropped %s)",
+    async (preference, expectedPoll, remainingIdle, dropped) => {
       const baseDir = await makeWatchNodeDir("openclaw-watch-idle-");
       vi.stubEnv("OPENCLAW_STATE_DIR", baseDir);
       vi.stubEnv(
@@ -109,6 +110,14 @@ describe("watch node HTTP transport", () => {
       try {
         const response = await request("poll", undefined, "Bearer " + sessionToken);
         expect(pollTimeoutMs).toBe(expectedPoll);
+        if (dropped) {
+          response.res.emit("close");
+          expect(disconnected).toHaveBeenCalledWith(identity.deviceId, "poll connection closed");
+          await vi.advanceTimersByTimeAsync(expectedPoll + remainingIdle);
+          expect(disconnected).toHaveBeenCalledOnce();
+          expect(response.end).not.toHaveBeenCalled();
+          return;
+        }
         await vi.advanceTimersByTimeAsync(expectedPoll - 1);
         expect(response.end).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);

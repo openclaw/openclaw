@@ -101,10 +101,19 @@ it.each([
   { configured: 800, timeoutMs: undefined, gitMs: 800, npmMs: 800 },
   { configured: 24_000, timeoutMs: undefined, gitMs: 24_000, npmMs: 24_000 },
   { configured: 24_000, timeoutMs: 6_000, gitMs: 6_000, npmMs: 5_750 },
+  { configured: 18_000, prepareMs: 8_000, timeoutMs: undefined, gitMs: 8_000, npmMs: 7_750 },
+  { configured: 27_000, prepareMs: 3_600_000, timeoutMs: undefined, gitMs: 27_000, npmMs: 27_000 },
+  { configured: 1_500, prepareMs: 800, timeoutMs: 6_000, gitMs: 1_500, npmMs: 1_500 },
 ])(
   "uses the tool probe budget (setting=$configured, remaining=$npmMs ms) and refuses before staging when npm is missing",
-  async ({ configured, timeoutMs, gitMs, npmMs }) => {
-    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "update.tool-probe": configured }));
+  async ({ configured, prepareMs, timeoutMs, gitMs, npmMs }) => {
+    vi.stubEnv(
+      "OPENCLAW_TIMEOUTS",
+      JSON.stringify({
+        "update.tool-probe": prepareMs === undefined ? configured : 900,
+        "update.prepare-deadline": prepareMs === undefined ? undefined : 2_000,
+      }),
+    );
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     const runningRoot = path.join(root, "package");
     await fs.mkdir(runningRoot);
@@ -114,6 +123,7 @@ it.each([
       vi.stubEnv("PATH", bin);
       const { command } = resolveNodeNpm(node, process.env);
       const npm = path.join("~", path.relative(root, command));
+      const lock = vi.spyOn(updateStore, "acquireUpdateLock");
       const gitProbe = vi.spyOn(macosGit, "describeUnavailableMacosSystemGit");
       const commands = vi.spyOn(processExec, "runCommandWithTimeout");
       const start = Date.now();
@@ -122,6 +132,16 @@ it.each([
       );
       const outcome = await prepareUpdate({
         timeoutMs,
+        env:
+          prepareMs === undefined
+            ? undefined
+            : {
+                ...process.env,
+                OPENCLAW_TIMEOUTS: JSON.stringify({
+                  "update.tool-probe": configured,
+                  "update.prepare-deadline": prepareMs,
+                }),
+              },
         runId: run.runId,
         runningRoot,
         runningVersion: VERSION,
@@ -130,6 +150,10 @@ it.each([
         node,
       });
       expect(outcome).toMatchObject({ status: "failed", reason: "missing-tool" });
+      expect(lock).toHaveBeenCalledWith(
+        { runId: run.runId, deadlineMs: timeoutMs ?? prepareMs ?? 2_700_000 },
+        expect.any(String),
+      );
       expect(gitProbe).toHaveBeenCalledWith(
         expect.any(Function),
         expect.objectContaining({ timeoutMs: gitMs }),

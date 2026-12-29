@@ -194,6 +194,39 @@ afterEach(() => {
 });
 
 describe("meeting node host audio backend", () => {
+  it("uses Gateway audio settings when omitted locally and advertises an explicit node limit", async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv("OPENCLAW_TIMEOUTS", undefined);
+    const prepareAudio = vi.fn(async () => PREPARED_AUDIO);
+    const host = createHost({ prepareAudio });
+    await invokeHost(host, { action: "setup", audioSetupTimeoutMs: 20_000 });
+    expect(prepareAudio).toHaveBeenLastCalledWith(expect.anything(), 20_000);
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "meeting-bot.node-host.audio": 25_000 }));
+    for (const action of ["stopByUrl", "list"]) {
+      const info = await invokeHost(host, {
+        action,
+        url: "https://meeting.example.test",
+        audioSetupOnly: true,
+      });
+      expect(info).toMatchObject({ audioSetupTimeoutMs: 25_000 });
+      expect(info).not.toHaveProperty("bridges");
+    }
+    await invokeHost(host, { action: "setup" });
+    expect(prepareAudio).toHaveBeenLastCalledWith(expect.anything(), 25_000);
+    await invokeHost(host, { action: "setup", audioSetupTimeoutMs: 500 });
+    expect(prepareAudio).toHaveBeenLastCalledWith(expect.anything(), 500);
+    const bridge = await startAudioBridge({
+      host: { prepareAudio },
+      start: { audioSetupTimeoutMs: 20_000 },
+    });
+    expect(prepareAudio).toHaveBeenLastCalledWith(expect.anything(), 20_000);
+    await rpc(bridge, "stop");
+  });
+
   it("prepares the node-local backend and uses its generated command pair", async () => {
     const prepareAudio = vi.fn(async () => ({
       ...PREPARED_AUDIO,

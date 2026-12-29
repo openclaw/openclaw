@@ -10,6 +10,7 @@ import type { ReplyToolAuthorityOverlay } from "../../sessions/session-controlle
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
+import { addSafeTimeoutDelayGraceMs } from "../../utils/timer-delay.js";
 import { log } from "../embedded-agent-runner/logger.js";
 import { reserveMcpFormQuestion } from "../mcp-form-resource-context.js";
 import { resolveRequesterPrincipalKey } from "../requester-origin.js";
@@ -670,10 +671,11 @@ async function runScopedAgentHarnessQuestion(
         throw error;
       }
       try {
+        const recoveryWaitMs = resolveTimeoutMs("agents.gateway-question", 1_000);
         const result = (await gatewayCall(
           "question.waitAnswer",
-          { timeoutMs: getQuestionRpcGraceMs() },
-          { id: questionId, timeoutMs: resolveTimeoutMs("agents.gateway-question", 1_000) },
+          { timeoutMs: addSafeTimeoutDelayGraceMs(recoveryWaitMs, getQuestionRpcGraceMs()) },
+          { id: questionId, timeoutMs: recoveryWaitMs },
         )) as QuestionWaitAnswerResult;
         return result.status === "answered" ? result : undefined;
       } catch {

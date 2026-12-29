@@ -165,7 +165,9 @@ export async function withGatewayMigrationQuiescence<T>(options: {
     if (!credentials) {
       throw new Error("Migration requires private local backend shared authentication.");
     }
-    const rpc = <R>(method: string, params: unknown) =>
+    const remainingLeaseMs = () =>
+      Math.min(expiresAtMs - Date.now(), monotonicExpiry - performance.now());
+    const rpc = <R>(method: string, params: unknown, timeoutMs: number) =>
       callGateway<R>({
         method,
         params,
@@ -181,16 +183,12 @@ export async function withGatewayMigrationQuiescence<T>(options: {
         mode: GATEWAY_CLIENT_MODES.BACKEND,
         requireLocalBackendSharedAuth: true,
         scopes: ["operator.admin"],
-        timeoutMs: getRpcTimeoutMs(),
+        timeoutMs,
         signal: controller.signal,
         assertDispatchCurrent: () => {
           if (expiresAtMs) {
             assertCurrent();
-            if (
-              method === "gateway.suspend.prepare" &&
-              Math.min(expiresAtMs - Date.now(), monotonicExpiry - performance.now()) <
-                getRpcTimeoutMs() + RENEWAL_MARGIN_MS
-            ) {
+            if (remainingLeaseMs() < timeoutMs + RENEWAL_MARGIN_MS) {
               throw abort(new Error("Migration suspension renewal lacks safe dispatch runway."));
             }
           } else {
@@ -198,7 +196,7 @@ export async function withGatewayMigrationQuiescence<T>(options: {
           }
         },
       });
-    const acceptLease = (result: SuspensionStatus, startedAt: number) => {
+    const acceptLease = (result: SuspensionStatus, startedAt: number, minimumRpcMs: number) => {
       if (
         result.status !== "ready" ||
         !Number.isSafeInteger(result.expiresAtMs) ||
@@ -209,11 +207,7 @@ export async function withGatewayMigrationQuiescence<T>(options: {
       }
       const expiry = result.expiresAtMs!;
       const remaining = expiry - Date.now();
-      if (
-        remaining < getRpcTimeoutMs() + RENEWAL_MARGIN_MS ||
-        remaining > LEASE_TTL_MS ||
-        performance.now() - startedAt >= remaining
-      ) {
+      if (remaining > LEASE_TTL_MS) {
         throw new Error("Migration suspension has insufficient or invalid bounded lease runway.");
       }
       monotonicExpiry =
@@ -221,27 +215,44 @@ export async function withGatewayMigrationQuiescence<T>(options: {
           ? Math.min(monotonicExpiry, startedAt + remaining)
           : startedAt + remaining;
       expiresAtMs = expiry;
+      if (remainingLeaseMs() < minimumRpcMs + RENEWAL_MARGIN_MS) {
+        throw new Error("Migration suspension has insufficient or invalid bounded lease runway.");
+      }
       assertCurrent();
+    };
+    const leasedRpcTimeoutMs = () => {
+      const setupAndRequestMs = remainingLeaseMs() - RENEWAL_MARGIN_MS;
+      const timeoutMs = Math.min(getRpcTimeoutMs(), Math.floor(setupAndRequestMs / 2));
+      if (timeoutMs < 1) {
+        throw new Error("Migration suspension renewal lacks safe dispatch runway.");
+      }
+      return timeoutMs;
     };
     const renew = async () => {
       try {
         assertPhysicalOwner();
         const statusStarted = performance.now();
-        const status = await rpc<SuspensionStatus>("gateway.suspend.status", {
-          suspensionId: options.suspensionId,
-          includeLifecycle: true,
-        });
-        assertPhysicalOwner();
+        const status = await rpc<SuspensionStatus>(
+          "gateway.suspend.status",
+          { suspensionId: options.suspensionId, includeLifecycle: true },
+          expiresAtMs ? leasedRpcTimeoutMs() : getRpcTimeoutMs(),
+        );
+        if (expiresAtMs) {
+          assertCurrent();
+        } else {
+          assertPhysicalOwner();
+        }
         if (status.ownerId !== options.requestId) {
           throw new Error("Migration suspension is not held by the supplied controller request.");
         }
-        acceptLease(status, statusStarted);
+        acceptLease(status, statusStarted, 1);
         const prepareStarted = performance.now();
-        const prepared = await rpc<SuspensionPrepared>("gateway.suspend.prepare", {
-          requestId: options.requestId,
-          drain: false,
-          terminalPolicy: "preserve",
-        });
+        const timeoutMs = leasedRpcTimeoutMs();
+        const prepared = await rpc<SuspensionPrepared>(
+          "gateway.suspend.prepare",
+          { requestId: options.requestId, drain: false, terminalPolicy: "preserve" },
+          timeoutMs,
+        );
         assertCurrent();
         if (
           prepared.suspensionId !== options.suspensionId ||
@@ -251,7 +262,7 @@ export async function withGatewayMigrationQuiescence<T>(options: {
         ) {
           throw new Error("Migration suspension renewal changed identity or retained active work.");
         }
-        acceptLease(prepared, prepareStarted);
+        acceptLease(prepared, prepareStarted, timeoutMs);
       } catch (error) {
         throw abort(error);
       }
