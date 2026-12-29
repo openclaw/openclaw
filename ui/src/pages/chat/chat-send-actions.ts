@@ -271,14 +271,19 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
     ) {
       return;
     }
-    const decision = owner.admissions.beginRequest(host, located.scope, item.sendRunId);
+    const route = item.routingSessionKey ?? located.scope.sessionKey;
+    const decision = owner.admissions.beginRequest(
+      host,
+      { ...located.scope, sessionKey: route },
+      item.sendRunId,
+    );
     const connected = captureChatConnectionOwner(host);
     const current = () =>
       connected() &&
       !decision.signal.aborted &&
       chatOutboxOwner(host) === owner &&
       host.currentSessionId === item.sessionId &&
-      visibleSessionMatches(host, located.scope.sessionKey, located.scope.agentId);
+      visibleSessionMatches(host, route, located.scope.agentId);
     try {
       if (
         !current() ||
@@ -289,7 +294,7 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
       const { retryStoppedChatDelivery } = await retryControlUiImport(
         () => import("./chat-outbox-readiness.ts"),
       );
-      await retryStoppedChatDelivery(host, item, located.scope, owner, current);
+      await retryStoppedChatDelivery(host, item, located.scope, owner, current, decision.signal);
     } finally {
       decision.release();
     }

@@ -2,6 +2,7 @@ import {
   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
   GatewayProtocolRequestTimeoutError,
 } from "@openclaw/gateway-client/browser";
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
@@ -159,17 +160,39 @@ export async function retryStoppedChatDelivery(
   scope: StoredChatOutboxScope,
   owner: ReturnType<typeof chatOutboxOwner>,
   current: () => boolean,
+  signal: AbortSignal,
 ) {
-  const latest = owner.locate(host, item.id);
-  if (!current() || !latest?.durable || !sameQueuedDeliveryVersion(latest.item, item)) {
-    return;
+  while (current()) {
+    const latest = owner.locate(host, item.id);
+    if (
+      !latest?.durable ||
+      !sameQueuedDeliveryVersion(latest.item, item) ||
+      (latest.item !== latest.durable && !sameQueuedDeliveryVersion(latest.durable, item))
+    ) {
+      return;
+    }
+    const predecessor = owner.admissions.deliveryBarrier(host, scope, item, false);
+    if (!predecessor) {
+      await scheduleStoredChatOutboxDrain(host, scope, chatOutboxDrainDependencies, item.id, {
+        routingSessionKey: host.sessionKey,
+        userInitiated: true,
+        canDispatch: current,
+        retryAbortedAttempt: item.retryAbortedAttempt,
+      });
+      return;
+    }
+    if (predecessor === "unverified") {
+      return;
+    }
+    try {
+      await racePromiseWithAbortSignal(predecessor.settled.promise, signal);
+    } catch (error) {
+      if (signal.aborted) {
+        return;
+      }
+      throw error;
+    }
   }
-  await scheduleStoredChatOutboxDrain(host, scope, chatOutboxDrainDependencies, item.id, {
-    routingSessionKey: host.sessionKey,
-    userInitiated: true,
-    canDispatch: current,
-    retryAbortedAttempt: item.retryAbortedAttempt,
-  });
 }
 
 export async function retryChatDelivery(

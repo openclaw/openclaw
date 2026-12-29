@@ -60,7 +60,7 @@ import { createChatPageNavigationContext, showSession } from "./chat-page.test-s
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { isChatQueueShelfItem } from "./chat-progress.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
-import { removeQueuedMessage } from "./chat-queue.ts";
+import { removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import {
   clearChatQueue,
   moveQueuedChatMessage,
@@ -1547,6 +1547,120 @@ it.for(["single PDF", "PDF Steer", "paused companion", "tied submissions"] as co
     expect(stored()).toEqual([]);
     expect(owner.allItems(host)).toEqual([]);
     expect(host.chatMessage).toBe("Keep drafting");
+  },
+);
+
+it.for(["retry", "opaque route", "Stop", "changed route", "changed row", "automatic"] as const)(
+  "keeps a stopped offline Retry behind a resumed PDF save: %s",
+  async (scenario, { signal }) => {
+    const route =
+      scenario === "retry"
+        ? "agent:main"
+        : "agent:main:matrix:direct:@alice:example.test:thread:$Ab";
+    const retryAbortedAttempt = crypto.randomUUID();
+    const send = vi.fn((params: unknown) => {
+      const { idempotencyKey: runId, retryAbortedAttempt: retry } = requireRecord(params, "send");
+      return retry
+        ? { runId, status: "started" }
+        : {
+            runId,
+            status: "timeout",
+            summary: "aborted",
+            stopReason: "rpc",
+            endedAt: Date.now(),
+            retryAbortedAttempt,
+          };
+    });
+    const host = makeChatHost({
+      chatMessage: "First PDF",
+      chatAttachments: [createStagedAttachment("pending-pdf")],
+      sessionKey: route,
+      chatRunId: "active-run",
+      chatFollowUpMode: "queue",
+      currentSessionId: "original",
+      chatDisplayedLeafEntryId: "anchor",
+      requestHandlers: { "chat.send": send, "sessions.abort": { status: "aborted" } },
+    });
+    host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const stop = () => handleAbortChat(host, { scope: "session", preserveDraft: true });
+    const drain = () =>
+      withinTest(resumeStoredChatOutboxes(host, chatOutboxDrainDependencies), signal);
+    const gate = holdPayloadWrite(true);
+    const saving = handleSendChat(host);
+    const pending: Promise<unknown>[] = [saving];
+    onTestFinished(async () => {
+      gate.release.resolve();
+      await Promise.all(pending);
+    });
+    await enteredBeforeSettling(gate.entered.promise, saving);
+    await stop();
+    expect(parkedChatQueueRows(host)?.size).toBe(1);
+    host.chatRunId = null;
+    host.connected = false;
+    expect(await withinTest(handleSendChat(host, "Offline follow-up"), signal)).toBe(true);
+    const offline = expectDefined(host.chatQueue[0], "offline follow-up");
+    host.connected = true;
+    await drain();
+    const original = expectDefined(send.mock.calls[0]?.[0], "guarded send");
+    expect(original).not.toHaveProperty("retryAbortedAttempt");
+    expect(original).toMatchObject({
+      sessionKey: route,
+      message: "Offline follow-up",
+      idempotencyKey: offline.sendRunId,
+      requireIdle: true,
+      expectedSessionId: "original",
+      expectedLeafEntryId: "anchor",
+    });
+    const held = {
+      id: offline.id,
+      sendRunId: offline.sendRunId,
+      sendState: "held",
+      retryAbortedAttempt,
+    };
+    expect(host.chatQueue[0]).toMatchObject(held);
+    resumeChatQueue(host);
+    expect(parkedChatQueueRows(host)).toBeUndefined();
+    const retry = retryQueuedChatMessage(
+      host,
+      offline.id,
+      scenario === "automatic"
+        ? { source: "automatic", canDispatch: () => true }
+        : { source: "user" },
+    );
+    pending.push(retry);
+    await vi.dynamicImportSettled();
+    await drain();
+    expect(send).toHaveBeenCalledOnce();
+    if (scenario === "Stop") {
+      await stop();
+      await withinTest(retry, signal);
+    } else if (scenario === "changed route") {
+      host.sessionKey = route.toLowerCase();
+    } else if (scenario === "changed row") {
+      expect(
+        updateQueuedMessage(host, offline.id, (row) => ({ ...row, text: "Replacement" })),
+      ).toBeTruthy();
+    }
+    gate.release.resolve();
+    expect(await withinTest(saving, signal)).toBe(false);
+    await withinTest(retry, signal);
+    host.sessionKey = route;
+    await drain();
+    if (scenario === "retry" || scenario === "opaque route") {
+      expect(send.mock.calls).toEqual([
+        [original],
+        [{ ...requireRecord(original, "original"), retryAbortedAttempt }],
+      ]);
+      expect(listStoredChatOutboxes(host)).toEqual([]);
+    } else {
+      expect(send).toHaveBeenCalledOnce();
+      expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({
+        ...held,
+        text: scenario === "changed row" ? "Replacement" : "Offline follow-up",
+      });
+    }
+    expect(host.chatMessage).toBe("First PDF");
   },
 );
 
