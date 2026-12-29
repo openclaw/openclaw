@@ -8,6 +8,8 @@ export type ReplyCompletionEvidence =
   | "empty"
   | "silent";
 
+export type ReplyDeliveryState = "delivered" | "pending" | "missing";
+
 export type ReplyCompletion = {
   readonly expectation: ReplyExpectation;
   readonly outcome: ReplyCompletionEvidence | "missing";

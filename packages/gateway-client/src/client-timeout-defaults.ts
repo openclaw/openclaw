@@ -1,4 +1,4 @@
-import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import type { GatewayClientOptions } from "./client.js";
 import {
   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,

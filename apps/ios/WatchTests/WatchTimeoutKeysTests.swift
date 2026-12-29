@@ -7,6 +7,6 @@ struct WatchTimeoutKeysTests {
         let keys = try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: url))
         #expect(Set(["ios.watch.spokenReply", "ios.watch.activation", "gateway.connect", "talk.systemSpeech"])
             .isSubset(of: keys))
-        #expect(keys.isDisjoint(with: ["ios.gateway.health", "ios.watch.operatorConnect", "chat.rpc.chat.history"]))
+        #expect(keys.isDisjoint(with: ["ios.gateway.foregroundHealth", "ios.watch.operatorConnect", "chat.rpc.chat.history"]))
     }
 }

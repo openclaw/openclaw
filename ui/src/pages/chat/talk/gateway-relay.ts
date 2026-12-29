@@ -7,11 +7,7 @@ import { t } from "../../../i18n/index.ts";
 import { registerChatTalkRelayEnglish } from "../../../i18n/locales/en-chat-talk-relay.ts";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import {
-  resolveUiRequestTimeoutMs,
-  resolveUiTimeoutMs,
-  gatewayRequestTimeouts,
-} from "../../../lib/ui-timeouts.ts";
+import { resolveUiRequestTimeoutMs, resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { RealtimeTalkAudioInputBudget } from "./audio-input-budget.ts";
 import {
   floatToPcm16,
@@ -98,15 +94,11 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
       this.handleIncomingRelayEvent(evt.payload as GatewayRelayEvent);
     });
     const catalog = await this.ctx.client
-      .request<TalkCatalogResult>(
-        "talk.catalog",
-        {
-          sessionKey: this.ctx.sessionKey,
-          provider: this.session.provider,
-          ...(this.session.model ? { model: this.session.model } : {}),
-        },
-        gatewayRequestTimeouts(),
-      )
+      .request<TalkCatalogResult>("talk.catalog", {
+        sessionKey: this.ctx.sessionKey,
+        provider: this.session.provider,
+        ...(this.session.model ? { model: this.session.model } : {}),
+      })
       .catch(() => undefined);
     if (this.closed) {
       const startupError = this.currentStartupError();

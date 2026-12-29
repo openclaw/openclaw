@@ -44,6 +44,28 @@ struct TalkChatSettingsSendTests {
         #expect((sent["message"] as? String)?.hasSuffix("What is the time?") == true)
     }
 
+    @Test func `history deadline caps reads only for a configured parent`() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date(timeIntervalSinceReferenceDate: 0)
+        let request = OpenClawChatGatewayRequests.history(sessionKey: "test", agentID: nil, timeoutMs: 15000)
+        func read(before seconds: Double?) -> OpenClawChatGatewayRequest? {
+            TalkModeManager.historyRequest(
+                request, before: seconds.map(now.addingTimeInterval), now: now, defaults: defaults)
+        }
+
+        #expect(read(before: nil) == request)
+        #expect(read(before: 4)?.timeoutMs == 4000)
+        #expect(read(before: 28)?.timeoutMs == 28000)
+        #expect(read(before: 0) == nil)
+        defaults.set(["chat.rpc.chat.history": 3000], forKey: "timeouts")
+        #expect(read(before: 28)?.timeoutMs == 3000)
+        let capped = try #require(read(before: 1))
+        #expect(capped.timeoutMs == 1000)
+        #expect(capped.method == request.method && capped.params == request.params)
+    }
+
     enum HistoryIdentity: CaseIterable, Sendable {
         case metadataRun, metadataKey, topLevelRun, topLevelKey
     }

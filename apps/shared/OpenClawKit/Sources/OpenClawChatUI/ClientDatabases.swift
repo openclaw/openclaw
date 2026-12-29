@@ -607,6 +607,7 @@ extension OpenClawClientDatabases {
         self.registerOutboxQueueModeMigration(&migrator)
         self.registerComposerDraftsMigration(&migrator)
         self.registerOutboxReplyMigration(&migrator)
+        self.registerOutboxNewChatMigration(&migrator)
         try migrator.migrate(queue)
         return queue
     }

@@ -22,11 +22,7 @@ import {
   HISTORY_CONTEXT_MARKER,
   recordPendingHistoryEntryIfEnabled,
 } from "./history.js";
-import {
-  hasAlreadyFlushedForCurrentCompaction,
-  resolveCompactionThreshold,
-  shouldRunPreflightCompaction,
-} from "./memory-flush.js";
+import { resolveCompactionThreshold, shouldRunPreflightCompaction } from "./memory-flush.js";
 import { CURRENT_MESSAGE_MARKER } from "./mentions.js";
 import { resolveContextTokens } from "./model-selection-context.js";
 import { incrementCompactionCount } from "./session-updates.js";
@@ -173,14 +169,6 @@ it("shouldRunPreflightCompaction triggers when a projected token count crosses t
       entry: { totalTokens: 10, totalTokensFresh: false },
       tokenCount: 93_000,
       threshold: 93_000,
-    }),
-  ).toBe(true);
-});
-
-it("hasAlreadyFlushedForCurrentCompaction treats missing compactionCount as 0", () => {
-  expect(
-    hasAlreadyFlushedForCurrentCompaction({
-      memoryFlush: { kind: "succeeded", compactionCount: 0 },
     }),
   ).toBe(true);
 });

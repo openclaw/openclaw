@@ -123,7 +123,17 @@ Use `timeouts` to change how long OpenClaw waits for a particular operation. For
 | ---------- | -------------------------------------------- | ------- | --------------------------------------------------------------------------- |
 | `timeouts` | Map of operation names to whole milliseconds | Unset   | Sets a default for each named operation. Related operations can inherit it. |
 
-When the Dashboard creates an unnamed automation, it also uses `session-title` for optional naming. The example above raises that wait from 5 to 45 seconds. To keep it at 5 seconds, set `"gateway.cron-add-naming": 5000` alongside `"session-title": 45000` in `timeouts`.
+These waits have their own settings in `timeouts`. Raising `session-title` does not extend them.
+
+| Operation key                    | Default  | What it controls                                                                                                  |
+| -------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------- |
+| `gateway.cron-add-naming`        | 5000 ms  | An unnamed automation is saved with its prompt-derived name if the model has not answered.                        |
+| `gateway.discussion-title-wait`  | 10000 ms | The discussion opens without waiting any longer for a title. Title generation can finish later.                   |
+| `projects.project-checkout-wait` | 30000 ms | How long to wait for a busy project checkout. Automatic naming also stops waiting when its title budget runs out. |
+
+For example, with a 45-second title budget and the default checkout setting, naming waits at most 30 seconds for the checkout. Set `"projects.project-checkout-wait": 40000` to allow up to 40 seconds if that much time remains in the title budget.
+
+Keep the automation and discussion waits well below 60 seconds when using the Dashboard. A visible browser reconnects if the request receives no first reply within 60 seconds; raising either budget does not extend that limit.
 
 Find the key and its default in the [operation timeout catalog (JSON)](https://github.com/openclaw/openclaw/blob/main/docs/reference/operation-timeouts.json). Search by key or by the affected component. Each entry identifies the setting, its unit, and where the default comes from. Some defaults depend on the caller rather than a fixed duration.
 
@@ -131,9 +141,9 @@ Use the exact operation name as one quoted key, including any dots. Values run f
 
 For a CLI or service that starts before it can read the config, set `OPENCLAW_TIMEOUTS` in its launch environment. Use a JSON object such as `{"session-title":45000}`. When both sources set the same key, the config value wins. For Gateway and CLI operations that take whole seconds, OpenClaw rounds the millisecond override up.
 
-The Control UI reads `ui.*` keys and `session-title` from the Gateway serving the page. A matching browser preference takes precedence. For native operations on Android, Wear OS, iOS, or watchOS, use **Operation timeouts** on the device. The Linux desktop app instead reads `OPENCLAW_TIMEOUTS` from its own launch environment. Changing Gateway config alone doesn't change those device settings.
+The Control UI reads `ui.*` keys and `session-title` from the Gateway serving the page. A matching [browser preference](/web/control-ui/timeouts) takes precedence. For native operations on Android, Wear OS, iOS, or watchOS, use **Operation timeouts** on the device. The Linux desktop app reads `OPENCLAW_TIMEOUTS` from its own launch environment. Changing Gateway config alone doesn't change those device settings.
 
-Use an existing feature setting or an explicit command timeout when available. For example, [`agents.defaults.timeoutSeconds`](/gateway/config-agents/models#defaults-for-each-run) controls each model attempt and accepts `0` for no limit. That setting is in seconds, not milliseconds. A longer operation timeout doesn't extend a shorter caller deadline, a permission or protocol limit, or an external service's timeout. Ending a wait doesn't necessarily cancel work already dispatched. For unauthenticated webhook reads and restricted sandbox commands, you can shorten the default wait but cannot raise the safety limit.
+Use an existing feature setting or an explicit command timeout when available. For example, [`agents.defaults.timeoutSeconds`](/gateway/config-agents/models#defaults-for-each-run) controls each model attempt and accepts `0` for no limit. That setting is in seconds, not milliseconds. A longer operation timeout doesn't extend a shorter caller deadline, a permission or protocol limit, or an external service's timeout. Ending a wait doesn't necessarily cancel work already dispatched.
 
 ## Related
 

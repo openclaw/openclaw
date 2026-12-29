@@ -195,6 +195,20 @@ and `--runtime-path`. To stop using it, reinstall with `OPENCLAW_WRAPPER` set to
 `$env:OPENCLAW_WRAPPER = " "` first; in Command Prompt, `set "OPENCLAW_WRAPPER= "`. Remove the
 variable afterwards so a later Gateway install in the same window doesn't clear its wrapper too.
 
+If the node service reads its config from a file set with `OPENCLAW_CONFIG_PATH`, set the same path
+when you reinstall the node or change its settings. A reinstall or `openclaw connect --service` from
+a shell that uses a different config file stops without changing the service and shows the command
+to run. The check is skipped for a node that starts through a wrapper, and for a relative path when
+the unit doesn't settle its working directory; for those setups, check the path before you
+reinstall.
+
+To move the node to another config file, set the variables in the message again in this shell,
+such as `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1`. If you use [Cloudflare Access](#cloudflare-access),
+set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` before you uninstall. Run
+`openclaw node uninstall`, then `openclaw node install` with the new path or without
+`OPENCLAW_CONFIG_PATH` for the default config. If the service reads the path from an environment
+file such as `node.systemd.env` in the state directory, change it there first.
+
 If an older node service starts through a file that is missing or can't be identified, the
 reinstall stops without changing the service. Set `OPENCLAW_WRAPPER` to the wrapper or to an
 empty value, then reinstall.

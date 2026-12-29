@@ -313,11 +313,7 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     );
     const startup = transport.start();
     expect(requestCallsFor(client, "talk.catalog")).toEqual([
-      [
-        "talk.catalog",
-        { sessionKey: "main", provider: "openai", model: "gpt-live-1" },
-        expect.any(Object),
-      ],
+      ["talk.catalog", { sessionKey: "main", provider: "openai", model: "gpt-live-1" }],
     ]);
     void transport.stop();
     resolveCatalog(defaultRelayResponse("talk.catalog", false));

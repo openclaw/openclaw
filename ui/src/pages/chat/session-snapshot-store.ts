@@ -85,19 +85,22 @@ function readSharedPrewarm(
   return prepared;
 }
 
-export function waitForPrewarmedChatSnapshot(cacheKey: string): Promise<void> | undefined {
+export function waitForPrewarmedChatSnapshot(
+  cacheKey: string,
+  joinDetails = true,
+): Promise<void> | undefined {
   const entry = peekPrewarmedChatSnapshot();
   if (entry?.cacheKey !== cacheKey || entry.cancelled) {
     return undefined;
   }
   if (entry.prepared?.snapshot !== undefined) {
-    return entry.prepared.snapshot ? entry.detailsReady : undefined;
+    return joinDetails && entry.prepared.snapshot ? entry.detailsReady : undefined;
   }
   return raceWithTimeout(
     entry.ready ?? Promise.resolve(),
     resolveUiTimeoutMs("ui.chat.snapshot-prewarm", 100),
     () => undefined,
-  ).then(() => (entry.prepared?.snapshot ? entry.detailsReady : undefined));
+  ).then(() => (joinDetails && entry.prepared?.snapshot ? entry.detailsReady : undefined));
 }
 
 async function readSnapshotRecord(

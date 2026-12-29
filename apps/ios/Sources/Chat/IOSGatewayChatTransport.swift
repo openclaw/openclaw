@@ -114,6 +114,9 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ios.chat.transport")
 
     static let historyPageMaxBytes = 256 * 1024
+    static var transcriptTimeoutMs: Int {
+        NativeTimeouts.milliseconds("ios.chat.transcript", default: 60000)
+    }
     let gateway: GatewayNodeSession
     private let subscriptions: IOSChatMessageSubscriptions
     private let viewers: IOSChatSessionViewers
@@ -168,12 +171,23 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         await self.gateway.currentRoute() != nil
     }
 
+    func subscriptionCanReturnHistory(sessionKey: String) async -> Bool {
+        await self.subscriptions.needsAttach(self.sessionTarget(for: sessionKey), gateway: self.gateway)
+    }
+
     func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {
+        try await self.subscribeWithOpeningPage(sessionKey: sessionKey, cursor: nil)
+    }
+
+    func subscribeWithOpeningPage(
+        sessionKey: String,
+        cursor: String?) async throws -> OpenClawChatOpeningPage?
+    {
         try await self.subscriptions.update(
             owner: self.subscriptionOwner,
             target: self.sessionTarget(for: sessionKey),
             gateway: self.gateway,
-            requestingOpeningPage: true)
+            openingPage: .init(cursor: cursor))
     }
 
     func setViewedSession(_ target: OpenClawChatSessionTarget?, owner: UUID) async {
@@ -182,6 +196,13 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
 
     func releaseActiveSessionSubscription() async {
         _ = try? await self.subscriptions.update(owner: self.subscriptionOwner, target: nil, gateway: self.gateway)
+    }
+
+    func gatewayChecksExpectedLeaf() async -> Bool? {
+        guard let outboxGatewayID,
+              let route = await gateway.currentRoute(ifGatewayID: outboxGatewayID)
+        else { return nil }
+        return await self.gateway.supportsServerCapability(.chatInputCustody, ifCurrentRoute: route)
     }
 
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
@@ -235,6 +256,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     idempotencyKey: id,
                     attachments: attachments,
                     replyToId: target.replyToId,
+                    expectedLeafEntryID: target.expectedLeafEntryID,
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },
@@ -684,8 +706,8 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             agentID: nil,
             cursor: cursor,
             inputRunIDs: inputRunIDs,
-            maxBytes: cursor == nil && !inputRunIDs.isEmpty ? nil : Self.historyPageMaxBytes,
-            timeoutMs: NativeTimeouts.milliseconds("ios.chat.transcript", default: 60000),
+            maxBytes: cursor == nil && inputRunIDs.isEmpty ? Self.historyPageMaxBytes : nil,
+            timeoutMs: Self.transcriptTimeoutMs,
             route: route)
         if let route, await self.gateway.currentRoute() != route { throw CancellationError() }
         return payload

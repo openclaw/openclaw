@@ -24,6 +24,8 @@ const INITIAL_SELECTION: &str = "initial-selection";
 const LOAD_FAILURE: &str =
     "Could not load this Gateway. Check its address and connection, then try again.";
 const STALE: &str = "This Gateway action was cancelled because the window or connection changed.";
+pub(crate) const EDITOR_CHANGED: &str =
+    "This page changed. Reopen Connection Settings and try again.";
 
 #[derive(Clone)]
 struct Route {
@@ -239,6 +241,8 @@ struct Routing {
     primary: Option<Route>,
     primary_ownership: Option<GatewayOwnership>,
     primary_generation: u64,
+    #[cfg(target_os = "linux")]
+    remote_main_owner: Option<crate::gateway_ws::GatewayGeneration>,
     windows: BTreeMap<String, WindowRoute>,
     discovered: BTreeMap<String, (String, Url)>,
     granted: HashSet<(String, String)>,
@@ -682,6 +686,15 @@ impl Routing {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn can_restore_remote_main(&self, owner: crate::gateway_ws::GatewayGeneration) -> bool {
+        !self.closing
+            && self.remote_main_owner == Some(owner)
+            && self.primary_ownership == Some(GatewayOwnership::Remote)
+            && self.primary.is_some()
+            && !self.windows.contains_key("main")
+    }
+
     fn follows_primary(&self) -> bool {
         self.windows.get("main").is_none_or(|route| {
             route.recovery.is_none() && route.target == PRIMARY && route.pending.is_none()
@@ -1013,9 +1026,18 @@ impl Routing {
         if self.closing || target == PRIMARY {
             return None;
         }
-        let mut intent = self.begin("main", &target, None).intent.clone();
-        intent.source_url = Some(source_url);
-        Some(intent)
+        let pending = self.begin("main", &target, None);
+        pending.intent.source_url = Some(source_url);
+        Some(pending.intent.clone())
+    }
+
+    fn returning_from_editor(&self, url: &Url) -> bool {
+        self.windows
+            .get("main")
+            .and_then(|route| route.pending.as_ref())
+            .is_some_and(|pending| {
+                pending.intent.source_url.as_ref() == Some(url) && self.current(&pending.intent)
+            })
     }
 
     fn source_current(&self, source: &DocumentAuthority) -> bool {
@@ -1473,6 +1495,42 @@ impl GatewayWindows {
         })
     }
 
+    pub(crate) fn check_editor(&self, url: &Url) -> Result<(), String> {
+        let routing = self.routing.lock().map_err(|_| STALE)?;
+        if routing.closing {
+            return Err(STALE.into());
+        }
+        if routing.returning_from_editor(url) {
+            return Err(
+                "Returning to the dashboard. Reopen Connection Settings to edit it.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn restore_remote_main(
+        &self,
+        app: &AppHandle,
+        client: &crate::gateway_ws::GatewayClient,
+        fallback: &Url,
+    ) -> Result<bool, String> {
+        let route = {
+            let state = self.routing.lock().map_err(|_| STALE)?;
+            if !state.can_restore_remote_main(client.generation()) {
+                return Ok(false);
+            }
+            state.primary_route(Some(client))?
+        };
+        if let Err(error) = replace_document(app, "main", PRIMARY, route) {
+            crate::restore_recovery_page(app, fallback).map_err(|recovery| {
+                format!("{error} Could not restore the recovery page: {recovery}")
+            })?;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     #[cfg(target_os = "linux")]
     pub fn present_main_dashboard(&self, app: &AppHandle) -> Result<bool, String> {
         let presentation = self.routing.lock().map_err(|_| STALE)?.main_presentation();
@@ -1612,6 +1670,11 @@ impl GatewayWindows {
             let primary_generation = (target_id == PRIMARY).then_some(state.primary_generation);
             let native_auth =
                 target_id == PRIMARY && state.primary_ownership == Some(GatewayOwnership::Remote);
+            #[cfg(target_os = "linux")]
+            if label == "main" {
+                state.remote_main_owner = native_auth
+                    .then(|| app.state::<crate::gateway_ws::GatewayClient>().generation());
+            }
             let route = state.windows.entry(label.to_string()).or_default();
             let completion = route
                 .pending
@@ -2878,7 +2941,7 @@ pub(crate) fn restore_selected_main(app: &AppHandle) -> Result<(), String> {
         .state::<crate::DesktopState>()
         .main_window_has_connection_settings_url(&url)
     {
-        return Err("The connection settings document changed.".into());
+        return Err(EDITOR_CHANGED.into());
     }
     let intent = app
         .state::<GatewayWindows>()
@@ -4001,7 +4064,9 @@ mod tests {
         assert_eq!(replacement.source_url, Some(settings.clone()));
         assert_eq!(replacement.navigation_url, Some(destination));
         assert!(state.current(&replacement));
+        assert!(state.returning_from_editor(&settings));
         assert!(state.document_navigation("main", "main", &settings));
+        assert!(!state.returning_from_editor(&settings));
         assert!(
             !state.current(&replacement),
             "a newer settings navigation wins over the deferred return"
@@ -4728,9 +4793,14 @@ mod tests {
         let local = Url::parse("tauri://localhost/index.html?mode=connectionSettings").unwrap();
         let restore = state.reserve_saved_restore(local.clone()).unwrap();
         assert_eq!(restore.target, "saved-studio");
-        assert_eq!(restore.source_url, Some(local));
+        assert_eq!(restore.source_url.as_ref(), Some(&local));
+        assert!(state.returning_from_editor(&local));
+        assert!(!state.returning_from_editor(
+            &Url::parse("tauri://localhost/index.html?mode=remoteError").unwrap()
+        ));
         assert!(state.current(&restore));
         state.begin("main", "new-choice", None);
+        assert!(!state.returning_from_editor(&local));
         assert!(
             !state.current(&restore),
             "settings completion cannot override a newer window selection"
@@ -5376,6 +5446,30 @@ mod tests {
             ["gateway-committed", "main"]
         );
         assert!(state.current(&main));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn only_a_missing_remote_main_can_be_restored_by_its_original_gateway() {
+        let mut fixture = crate::gateway_ws::tests::RpcFixture::new().await;
+        let owner = fixture.client.generation();
+        let mut state = starting_primary();
+        state.primary_ownership = Some(GatewayOwnership::Remote);
+        state.remote_main_owner = Some(owner);
+        assert!(!state.can_restore_remote_main(owner));
+        state.windows.remove("main");
+        state.primary_generation += 1;
+        assert!(state.can_restore_remote_main(owner));
+        fixture.restart().await;
+        assert!(!state.can_restore_remote_main(fixture.client.generation()));
+        state.begin("main", "saved-b", None);
+        assert!(!state.can_restore_remote_main(owner));
+        state.windows.remove("main");
+        state.primary_ownership = Some(GatewayOwnership::Local);
+        assert!(!state.can_restore_remote_main(owner));
+        state.primary_ownership = Some(GatewayOwnership::Remote);
+        state.closing = true;
+        assert!(!state.can_restore_remote_main(owner));
     }
 
     #[test]

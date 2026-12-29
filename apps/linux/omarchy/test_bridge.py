@@ -15,6 +15,13 @@ FIXTURE = Path(__file__).with_name('fixture_bridge.py').resolve()
 
 
 class BridgeContract(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.build = tempfile.TemporaryDirectory(prefix='openclaw-panel-build-')
+        cls.addClassCleanup(cls.build.cleanup)
+        cls.executable = str(Path(cls.build.name) / 'openclaw-panel')
+        subprocess.run([str(FIXTURE.with_name('build-worker.sh')), cls.executable], check=True)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='openclaw-omarchy-test-')
         self.addCleanup(self.temp.cleanup)
@@ -33,7 +40,6 @@ class BridgeContract(unittest.TestCase):
                     'XDG_CONFIG_HOME': str(self.folder / 'config'),
                     'OPENCLAW_DESKTOP_CLI': str(cli), 'FIXTURE_DIR': str(self.folder),
                     'PYTHONUNBUFFERED': '1'}
-        self.messages = queue.Queue()
         self.serial = 0
 
     def configure_desktop(self, route='remote-fixture/1', ready=True, fail=False,
@@ -45,12 +51,14 @@ class BridgeContract(unittest.TestCase):
         temporary.replace(self.config)
 
     def start(self, mode='cli'):
+        self.messages = queue.Queue()
         self.worker = subprocess.Popen(
-            ['dbus-run-session', '--', sys.executable, str(FIXTURE), 'launch', mode],
+            ['dbus-run-session', '--', sys.executable, str(FIXTURE), 'launch', mode, self.executable],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, env=self.env, start_new_session=True)
         self.addCleanup(self.stop)
-        threading.Thread(target=self.read_output, daemon=True).start()
+        self.reader = threading.Thread(target=self.read_output, daemon=True)
+        self.reader.start()
         self.state = self.receive(lambda item: item.get('op') == 'state')
         return self.state
 
@@ -63,6 +71,8 @@ class BridgeContract(unittest.TestCase):
         self.messages.put({'eof': True})
 
     def stop(self):
+        if self.worker.stdout.closed:
+            return
         self.worker.stdin.close()
         try:
             self.worker.wait(timeout=5)
@@ -75,11 +85,12 @@ class BridgeContract(unittest.TestCase):
             os.killpg(self.worker.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        self.reader.join(timeout=2)
         self.worker.stdout.close()
         self.worker.stderr.close()
 
-    def receive(self, predicate):
-        deadline = time.monotonic() + 10
+    def receive(self, predicate, timeout=10):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 item = self.messages.get(timeout=max(0.01, deadline - time.monotonic()))
@@ -129,6 +140,48 @@ class BridgeContract(unittest.TestCase):
         self.assertEqual(rows['agent:research:report']['status'], 'running')
         self.assertNotIn('private state path', json.dumps(result))
         self.assertEqual({row['method'] for row in self.calls()}, {'agents.list', 'sessions.list'})
+
+    def test_cli_timeout_settings_reach_the_child(self):
+        for setting, want in [
+            (None, 15000), ('bad JSON', 15000), ('[]', 15000),
+            ('{"omarchy.gateway.request":1,"other":NaN}', 15000),
+            *[(json.dumps({'omarchy.gateway.request': value, 'omarchy.gateway.status': 250}), want)
+              for value, want in [(1, 1), (1001, 1001), (60000, 60000),
+                                  (2147000000, 2147000000), (2147000001, 15000),
+                                  (False, 15000), (0, 15000), (-1, 15000),
+                                  (1.5, 15000), ('60', 15000)]],
+        ]:
+            with self.subTest(setting=setting):
+                if setting is not None:
+                    self.env['OPENCLAW_TIMEOUTS'] = setting
+                self.start()
+                try:
+                    self.assertTrue(self.prompt()['ok'])
+                    self.assertEqual(self.calls('timeout')[-1]['params'], str(want))
+                    args = self.calls('status')[-1]['params']
+                    self.assertEqual(args[args.index('--timeout') + 1],
+                                     '250' if 'omarchy.gateway.status' in (setting or '') else '1000')
+                finally:
+                    self.stop()
+
+    def test_process_budget_terminates_the_stalled_child(self):
+        self.env.update(FIXTURE_SLOW='1', OPENCLAW_TIMEOUTS='{"omarchy.cli.process":1000}')
+        self.assertTrue(self.start()['ready'])
+        result = self.request('snapshot')
+        self.assertFalse(result['ok'])
+        self.assertIn('Gateway did not respond', result['error'])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.calls('slow-cli')[0]['params'], 0)
+
+    def test_cli_session_ids_preserve_explicit_inferred_and_ownerless_keys(self):
+        self.env['FIXTURE_SESSION_OWNERS'] = '1'
+        self.start()
+        rows = self.request('snapshot')['sessions']
+        key = 'agent:builder:review:é'
+        self.assertCountEqual([(row['agentId'], row['key']) for row in rows],
+                              [('builder', key), ('research', key), ('', 'shared:review')])
+        for row in rows:
+            self.assertEqual(row['id'], json.dumps([row['agentId'], row['key']], separators=(',', ':')))
 
     def test_cli_prompt_preserves_literal_content_and_new_session_destination(self):
         self.start()
@@ -265,6 +318,39 @@ class BridgeContract(unittest.TestCase):
         self.assertTrue(sends[0]['params'][4])
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.calls('status'), [])
+
+    def test_claims_keep_the_same_sender_during_a_slow_desktop_snapshot(self):
+        self.env['FIXTURE_SLOW_DESKTOP'] = '1'
+        self.start('desktop')
+        self.worker.stdin.write(json.dumps({'id': 1, 'op': 'snapshot', 'routeId': self.state['routeId']}) + '\n')
+        self.worker.stdin.flush()
+        reply = self.receive(lambda item: item.get('id') == 1, timeout=17)
+        self.assertTrue(reply['ok'])
+        started, = self.calls('slow-snapshot')
+        claims = self.calls('renewals')
+        self.assertTrue(all(row['method'] == started['method'] for row in claims))
+        renewals = [row['params'] for row in claims if row['params'] > started['params']]
+        self.assertGreaterEqual(len(renewals), 2)
+        points = [started['params'], *renewals, time.monotonic()]
+        self.assertLess(max(b - a for a, b in zip(points, points[1:])), 10)
+        self.assertEqual(self.calls(), [])
+
+    def test_outstanding_claim_does_not_delay_snapshot_or_final_close(self):
+        self.env['FIXTURE_DELAY_CLAIM'] = '1'
+        self.start('desktop')
+        pending = self.folder / 'pending-claim.jsonl'
+        end = time.monotonic() + 8
+        while not pending.exists() and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertTrue(pending.exists())
+        self.worker.stdin.write(json.dumps({'id': 1, 'op': 'snapshot', 'routeId': self.state['routeId']}) + '\n')
+        self.worker.stdin.flush()
+        try:
+            self.assertTrue(self.receive(lambda item: item.get('id') == 1, timeout=3)['ok'])
+            self.worker.stdin.close()
+            self.assertEqual(self.worker.wait(timeout=2), 0)
+        finally:
+            (self.folder / 'release-claim').touch()
 
     def test_disconnected_desktop_never_falls_back_to_cli(self):
         self.configure_desktop(ready=False)

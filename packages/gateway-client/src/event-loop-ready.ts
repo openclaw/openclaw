@@ -1,4 +1,4 @@
-import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import { resolveFiniteTimeoutDelayMs } from "./timeouts.js";
 
 export type EventLoopReadyResult = {

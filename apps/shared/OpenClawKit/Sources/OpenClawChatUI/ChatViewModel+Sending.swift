@@ -84,7 +84,11 @@ extension OpenClawChatViewModel {
     var replyingRunIDs: [String]? {
         let runIDs = self.abortableRunIDs
         let held = self.gatewayHeldInputRunIDs
-        let replying = runIDs.filter { self.pendingRuns.contains($0) && !held.contains($0) || self.runStarted($0) }
+        let unconfirmed = self.runsHeldAcrossGap.map { $0.runIDs.subtracting($0.resumedRunIDs) } ?? []
+        let replying = runIDs.filter {
+            !unconfirmed.contains($0) &&
+                (self.pendingRuns.contains($0) && !held.contains($0) || self.runStarted($0))
+        }
         return replying.isEmpty ? nil : replying
     }
 
@@ -596,15 +600,23 @@ extension OpenClawChatViewModel {
     }
 
     private func restorePickedDraft(_ draft: SendDraft) {
-        _ = self.cancelInputRecall()
-        if self.input.utf8.elementsEqual(draft.input.utf8), self.composerMentionPicks == draft.mentionPicks {
-            return
+        let history = self.inputHistoriesBySession[self.visibleComposerKey]
+        let picks = if let history, history.isRecalling {
+            history.stashedPicks
+        } else {
+            self.composerMentionPicks
         }
-        let combined = OpenClawChatComposerDraft.appending(self.input, to: draft.input)
-        let offset = combined.utf16.count - self.input.utf16.count
-        let picks = draft.mentionPicks + self.composerMentionPicks.map { $0.shifted(by: offset) }
-        self.input = combined
-        self.sessionPresence.mentionPicks = picks
+        var restoredPicks = picks
+        self.editComposerDraft { current in
+            if current.utf8.elementsEqual(draft.input.utf8), picks == draft.mentionPicks {
+                return current
+            }
+            let combined = OpenClawChatComposerDraft.appending(current, to: draft.input)
+            let offset = combined.utf16.count - current.utf16.count
+            restoredPicks = draft.mentionPicks + picks.map { $0.shifted(by: offset) }
+            return combined
+        }
+        self.sessionPresence.mentionPicks = restoredPicks
     }
 
     private func captureSendDraft(
@@ -738,6 +750,7 @@ extension OpenClawChatViewModel {
         // ordering contract.
         if outbox != nil,
            draft.queueMode != nil || self.hasBlockingRunActivity ||
+           self.unappliedNewChatDraft(for: draft.session)?.settings ?? .init() != .init() ||
            shouldPersistAttachmentDraft || mustPreserveOutboxOrder
         {
             // Busy sends reuse durable delivery without replacing the active
@@ -768,7 +781,7 @@ extension OpenClawChatViewModel {
             {
                 self.flushComposerDraftText()
             }
-            self.finishAcceptedComposerSend(draft)
+            self.finishAcceptedComposerSend(draft, isQueued: true)
         }
         return accepted
     }
@@ -1077,8 +1090,8 @@ extension OpenClawChatViewModel {
         text.hasPrefix("/") && !text.hasPrefix("//")
     }
 
-    private func finishAcceptedComposerSend(_ draft: SendDraft) {
-        if self.newChatDraft?.key == draft.session.key { self.newChatDraft = nil }
+    private func finishAcceptedComposerSend(_ draft: SendDraft, isQueued: Bool = false) {
+        if !isQueued, self.newChatDraft?.key == draft.session.key { self.newChatDraft = nil }
         guard !draft.isSeparateAttachment else { return }
         self.recordSuccessfulInput(
             draft.trimmed,

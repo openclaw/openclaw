@@ -792,7 +792,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
       const talkRealtime = getRecord(getRecord(raw.talk)?.realtime);
       moveLegacyConfigKey(talkRealtime, "voice", "speakerVoice", "talk.realtime", changes);
       migrateDiscordVoice(raw, changes);
-      migrateMediaDeepgram(raw, changes);
     },
   },
 ];

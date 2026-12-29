@@ -46,7 +46,6 @@ export const publicationSourceToolingPaths = new Set([
   "scripts/lib/tsx-cli-shim.mjs",
   "scripts/lib/local-check-runtime.mts",
   "packages/normalization-core/src/number-coercion.ts",
-  "packages/normalization-core/src/timeout-defaults.ts",
   "packages/normalization-core/src/utf16-slice.ts",
   "packages/ai/src/internal/retry-after.ts",
   "packages/ai/src/utils/retryable-network-errors.ts",

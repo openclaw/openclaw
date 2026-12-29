@@ -1,4 +1,4 @@
-import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
   MermaidTooLargeError,

@@ -1,5 +1,5 @@
-import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 import createDOMPurify from "dompurify";
 import frameScriptUrl from "./frame.js?url&no-inline";
 import peleScriptUrl from "./pele-script-url.ts";

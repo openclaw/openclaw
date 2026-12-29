@@ -108,12 +108,21 @@
             settingsKey = "openclaw.control.settings.v1:" + scope;
             return JSON.parse(localStorage.getItem(settingsKey));
           }
-          if (selected) {
-            var target = new URL(selected, location.href);
-            s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
-          }
-          if (!s) s = readSettings(bootScope);
+          var freshNavigation = false;
+          try {
+            var signals = [
+              window.navigation?.activation?.navigationType,
+              performance.getEntriesByType?.("navigation")?.[0]?.type,
+              performance.navigation?.type,
+            ].filter((type) => type !== undefined);
+            freshNavigation =
+              !new URLSearchParams(location.search).has("openclaw_mount_recovery") &&
+              signals.length > 0 &&
+              signals.every((type) => ["push", "replace", "navigate", 0].includes(type));
+          } catch (e) {}
+          if (!freshNavigation) root.toggleAttribute("data-openclaw-boot-reload", true);
           if (
+            !freshNavigation &&
             bootRoute === "chat" &&
             (localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope) ||
               localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope + "#token"))
@@ -128,6 +137,11 @@
             }
             requestAnimationFrame(expireWarmFrame);
           }
+          if (selected) {
+            var target = new URL(selected, location.href);
+            s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
+          }
+          if (!s) s = readSettings(bootScope);
           if (s && typeof s.navWidth === "number" && s.navWidth >= 240 && s.navWidth <= 400) {
             root.style.setProperty("--openclaw-boot-nav-width", s.navWidth + "px");
           }
@@ -1375,7 +1389,6 @@
         height: 14px;
       }
 
-      .mount-fallback:not([data-recovery="stopped"]) .mount-fallback__actions,
       .mount-fallback__panel .mount-fallback__help[hidden],
       .mount-fallback:not([data-recovery="stopped"]) .mount-fallback__panel .mount-fallback__help {
         display: none;
@@ -1721,19 +1734,19 @@
     </section>
     <script data-cfasync="false">
       (function () {
-        function mountElement(id) {
-          return document.getElementById("openclaw-mount-" + id);
-        }
-        var fallback = mountElement("fallback");
-        if (!fallback || !document.querySelector("openclaw-app")) return;
+        var app = document.querySelector("openclaw-app");
+        var fallback = document.getElementById("openclaw-mount-fallback");
+        if (!app || !fallback) return;
 
         var panel = fallback.querySelector(".mount-fallback__panel");
-        var title = mountElement("fallback-title");
-        var summary = mountElement("fallback-summary");
+        var title = document.getElementById("openclaw-mount-fallback-title");
+        var summary = document.getElementById("openclaw-mount-fallback-summary");
         var failureSummary = summary.textContent;
-        var retry = mountElement("retry");
+        var retry = document.getElementById("openclaw-mount-retry");
+        var recoveryActions = fallback.querySelector(".mount-fallback__actions");
         function setManualRecovery(manual) {
-          fallback.dataset.recovery = manual ? "stopped" : "running";
+          if (recoveryActions) recoveryActions.style.display = manual ? "" : "none";
+          fallback.setAttribute("data-recovery", manual ? "stopped" : "running");
         }
         setManualRecovery(false);
         var timeouts;
@@ -1754,6 +1767,9 @@
         var recoveryAttempt = 0;
         var recoveryNavigation = 0;
         var bootSettled = false;
+        // Set once the app import fails, with the file's address if the page doesn't name it.
+        var failedImport;
+        var refreshFailed;
         var documentLoaded = document.readyState === "complete";
         var recoveryController;
 
@@ -1784,29 +1800,97 @@
           }
         } catch (e) {}
 
+        function hideFallback() {
+          fallback.hidden = true;
+          document.body.classList.remove("openclaw-mount-fallback-active");
+        }
+
+        function setSummary(text) {
+          if (summary) summary.textContent = text;
+        }
+
         function cancelRecovery() {
           window.clearTimeout(recoveryTimer);
-          recoveryController?.abort();
+          if (recoveryController) recoveryController.abort();
           recoveryController = undefined;
         }
 
-        async function retryCurrentDocument() {
+        function scheduleRecovery() {
+          window.clearTimeout(recoveryTimer);
+          if (bootSettled) return;
+          var retryDelay = Math.min(15000, 1000 * Math.pow(2, Math.min(recoveryAttempt - 1, 4)));
+          recoveryTimer = window.setTimeout(retryCurrentDocument, retryDelay);
+        }
+
+        function finishRecoveryAttempt() {
+          recoveryController = undefined;
+          if (bootSettled) return;
+          setSummary("Couldn’t reach OpenClaw to reload this page. Trying again automatically.");
+          scheduleRecovery();
+        }
+
+        function recoveryUrl() {
+          var url = new URL(window.location.href);
+          url.searchParams.set("openclaw_mount_recovery", recoveryNavigation + 1);
+          return url.href;
+        }
+
+        // Safari remembers a failed import across reloads until the file is fetched past its cache.
+        // The names carry their build, so fresh copies never mix two builds.
+        function reloadFresh(last) {
+          var files = new Set(failedImport);
+          // An app that is only slow keeps the connection for its own download.
+          (failedImport
+            ? document.querySelectorAll(
+                "[type=importmap],[type=module],[rel=modulepreload],[rel=stylesheet],[as=style]",
+              )
+            : []
+          ).forEach(function (file) {
+            if (file.type !== "importmap") return files.add(file.src || file.href);
+            for (var path of Object.values(JSON.parse(file.textContent).imports)) {
+              files.add(new URL(path, document.baseURI).href);
+            }
+          });
+          var controller = (recoveryController = new AbortController());
+          function navigate() {
+            if (recoveryController !== controller || controller.signal.aborted) return;
+            window.clearTimeout(recoveryTimer);
+            controller.abort();
+            window.location.replace(recoveryUrl());
+          }
+          // Files of a replaced build never arrive, so a new page is still due if OpenClaw answers.
+          recoveryTimer = window.setTimeout(
+            function () {
+              if (last) return navigate();
+              cancelRecovery();
+              refreshFailed = true;
+              retryCurrentDocument();
+            },
+            deadlineFor("ui.document.mount-probe", fallbackMs),
+          );
+          Promise.all(
+            [...files].map((file) =>
+              fetch(file, { cache: "reload", signal: controller.signal }).then((response) =>
+                response.ok ? response.arrayBuffer() : Promise.reject(),
+              ),
+            ),
+          ).then(navigate, last ? navigate : () => {});
+        }
+
+        function retryCurrentDocument() {
           if (bootSettled || recoveryController) return;
           if (typeof window.fetch !== "function") {
             setManualRecovery(true);
-            summary.textContent =
-              "This browser can’t retry automatically. Reload the page to try again.";
+            setSummary("This browser can’t retry automatically. Reload the page to try again.");
+            return;
+          }
+          if (recoveryNavigation >= maxRecoveryNavigations) {
+            setManualRecovery(true);
+            setSummary("The app didn’t load in this tab.");
             return;
           }
           setManualRecovery(false);
-          var documentUrl = new URL(window.location.href);
-          if (recoveryNavigation >= maxRecoveryNavigations) {
-            setManualRecovery(true);
-            summary.textContent = "The app didn’t load in this tab.";
-            return;
-          }
           recoveryAttempt += 1;
-          documentUrl.searchParams.set("openclaw_mount_recovery", String(recoveryNavigation + 1));
           var controller = new AbortController();
           recoveryController = controller;
           var requestTimer = window.setTimeout(
@@ -1815,29 +1899,23 @@
             },
             deadlineFor("ui.document.mount-probe", fallbackMs),
           );
-          try {
-            var response = await window.fetch(documentUrl.href, {
+          window
+            .fetch(recoveryUrl(), {
               cache: "no-store",
               credentials: "same-origin",
               signal: controller.signal,
+            })
+            .then(function (response) {
+              if (!response.ok) throw new Error("gateway unavailable");
+              if (!bootSettled && recoveryController === controller) reloadFresh(refreshFailed);
+            })
+            .catch(function () {
+              if (recoveryController !== controller) return;
+              finishRecoveryAttempt();
+            })
+            .finally(function () {
+              window.clearTimeout(requestTimer);
             });
-            if (response.ok) {
-              if (!bootSettled && recoveryController === controller)
-                window.location.replace(documentUrl.href);
-              return;
-            }
-          } catch {
-          } finally {
-            window.clearTimeout(requestTimer);
-          }
-          if (recoveryController !== controller || bootSettled) return;
-          recoveryController = undefined;
-          summary.textContent =
-            "Couldn’t reach OpenClaw to reload this page. Trying again automatically.";
-          recoveryTimer = window.setTimeout(
-            retryCurrentDocument,
-            Math.min(15000, 1000 * 2 ** (recoveryAttempt - 1)),
-          );
         }
 
         function showFallback() {
@@ -1846,7 +1924,7 @@
             ? "OpenClaw didn’t start"
             : "OpenClaw is still loading";
           fallback.setAttribute("role", documentLoaded ? "alert" : "status");
-          summary.textContent = documentLoaded ? failureSummary : "The app is still downloading.";
+          setSummary(documentLoaded ? failureSummary : "The app is still downloading.");
           if (documentLoaded) retryCurrentDocument();
           fallback.hidden = false;
           document.body.classList.add("openclaw-mount-fallback-active");
@@ -1871,17 +1949,16 @@
           function () {
             var styles = document.getElementById("openclaw-boot-styles");
             function finishDocumentLoad() {
-              documentLoaded = true;
-              if (!bootSettled) armFallbackTimer();
-            }
-            if (styles?.media === "print") {
-              var pending = new AbortController();
-              function settled() {
-                pending.abort();
-                finishDocumentLoad();
+              if (styles) {
+                styles.removeEventListener("load", finishDocumentLoad);
+                styles.removeEventListener("error", finishDocumentLoad);
               }
-              for (var event of ["load", "error"])
-                styles.addEventListener(event, settled, { signal: pending.signal });
+              documentLoaded = true;
+              if (!bootSettled && !failedImport) armFallbackTimer();
+            }
+            if (styles && styles.media === "print") {
+              styles.addEventListener("load", finishDocumentLoad, { once: true });
+              styles.addEventListener("error", finishDocumentLoad, { once: true });
             } else {
               finishDocumentLoad();
             }
@@ -1893,23 +1970,22 @@
           bootSettled = true;
           window.clearTimeout(timer);
           cancelRecovery();
-          fallback.hidden = true;
-          document.body.classList.remove("openclaw-mount-fallback-active");
+          hideFallback();
         }
 
-        for (var event of [
-          "openclaw-control-ui-rendered",
-          "openclaw-control-ui-unsupported-browser",
-        ]) {
-          window.addEventListener(event, retireMountRecovery, { once: true });
-        }
+        window.addEventListener("openclaw-control-ui-rendered", retireMountRecovery, {
+          once: true,
+        });
+        window.addEventListener("openclaw-control-ui-unsupported-browser", retireMountRecovery, {
+          once: true,
+        });
 
         window.addEventListener(
           "openclaw-control-ui-unsupported-browser-failed",
           function () {
             title.textContent = "Browser guidance didn’t load";
-            summary.textContent = "Check your connection, then reload the page.";
-            mountElement("help").hidden = true;
+            setSummary("Check your connection, then reload the page.");
+            document.getElementById("openclaw-mount-help").hidden = true;
             fallback.hidden = false;
             document.body.replaceChildren(
               document.getElementById("openclaw-wordmark-letters").ownerSVGElement,
@@ -1922,9 +1998,19 @@
           { once: true },
         );
 
+        // The app could not be imported, so waiting for the rest of the grace period can't help.
+        window.addEventListener("openclaw-control-ui-import-failed", function (event) {
+          if (bootSettled) return;
+          failedImport = event.detail ? [event.detail] : [];
+          documentLoaded = true;
+          window.clearTimeout(timer);
+          showFallback();
+        });
+
         retry.addEventListener("click", function () {
           cancelRecovery();
-          window.location.reload();
+          recoveryNavigation = 0;
+          reloadFresh(true);
         });
       })();
     </script>

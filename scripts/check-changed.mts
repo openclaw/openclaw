@@ -28,7 +28,11 @@ import {
   listStagedChangedPaths,
 } from "./changed-lanes.mts";
 import type { ChangedLaneResult } from "./changed-lanes.mts";
-import { detectChangedScope, isMacosToolingPath } from "./ci-changed-scope.mjs";
+import {
+  detectChangedScope,
+  isMacosToolingPath,
+  isSwiftBuildCacheMetadataPath,
+} from "./ci-changed-scope.mjs";
 import {
   booleanFlag,
   isOpenEndedTruthyValue,
@@ -949,7 +953,7 @@ export function createChangedCheckPlan(
   if (
     result.paths.some(
       (changedPath) =>
-        changedPath === "scripts/swift-build-cache-metadata.py" ||
+        isSwiftBuildCacheMetadataPath(changedPath) ||
         changedPath === SWIFT_BUILD_CACHE_METADATA_TEST_PATH,
     )
   ) {

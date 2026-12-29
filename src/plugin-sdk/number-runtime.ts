@@ -1,4 +1,3 @@
-export { resolveTimeoutMs, resolveTimeoutSeconds } from "../config/timeout-defaults.js";
 export { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 export { formatByteSize } from "../../packages/normalization-core/src/format.js";
 export {

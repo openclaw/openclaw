@@ -2633,13 +2633,10 @@ class TalkModeManager internal constructor(
       if (!ok) {
         Log.w(tag, "chat final timeout runId=$runId; attempting history fallback")
       }
-      // Use text cached from the final event first — avoids chat.history polling
+      val sinceSeconds = chatSendAckHistorySinceSeconds(ack, startedAt)
       val assistant =
         synchronized(completedRunsLock) { completedRunTexts.remove(runId) }
-          ?: waitForAssistantText(
-            chatSendAckHistorySinceSeconds(ack, startedAt),
-            if (ok) OperationTimeout.VoiceHistory.millis else OperationTimeout.VoiceHistoryRecovery.millis,
-          )
+          ?: pollTalkHistory(ok) { fetchLatestAssistantText(sinceSeconds) }
       if (assistant.isNullOrBlank()) {
         setTurnFailure(nativeText("No reply"))
         Log.w(tag, "assistant text timeout runId=$runId")
@@ -2964,20 +2961,6 @@ class TalkModeManager internal constructor(
   }
 
   private fun consumeRunCompletion(runId: String): Boolean? = synchronized(completedRunsLock) { completedRunStates.remove(runId) }
-
-  private suspend fun waitForAssistantText(
-    sinceSeconds: Double?,
-    timeoutMs: Long,
-  ): String? {
-    val deadline = SystemClock.elapsedRealtime() + timeoutMs
-    while (true) {
-      val remainingMs = deadline - SystemClock.elapsedRealtime()
-      if (remainingMs <= 0) return null
-      val text = withTimeoutOrNull(remainingMs) { fetchLatestAssistantText(sinceSeconds) }
-      if (!text.isNullOrBlank()) return text
-      delay(minOf(300L, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)))
-    }
-  }
 
   private suspend fun fetchLatestAssistantText(
     sinceSeconds: Double? = null,
@@ -3495,6 +3478,22 @@ class TalkModeManager internal constructor(
       if (recognizer !== owner || captureId != activePttCaptureId) return
       action()
     }
+  }
+}
+
+internal suspend fun pollTalkHistory(
+  completed: Boolean,
+  read: suspend () -> String?,
+): String? {
+  val timeout = if (completed) OperationTimeout.VoiceHistory else OperationTimeout.VoiceHistoryRecovery
+  val hardLimitMs = timeout.overrideMs
+  val deadline = SystemClock.elapsedRealtime() + (hardLimitMs ?: checkNotNull(timeout.fallbackMs))
+  while (true) {
+    val remainingMs = deadline - SystemClock.elapsedRealtime()
+    if (remainingMs <= 0) return null
+    val text = if (hardLimitMs == null) read() else withTimeoutOrNull(remainingMs) { read() }
+    if (!text.isNullOrBlank()) return text
+    delay(minOf(300L, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0)))
   }
 }
 

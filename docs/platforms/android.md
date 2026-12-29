@@ -241,15 +241,17 @@ Chat shows pending Gateway questions as native cards for operator connections wi
 
 ### Operation timeouts
 
-Open **Settings → Gateway → Operation timeouts**, **Manual setup → Operation timeouts** before pairing, or **Controls → Operation timeouts** on Wear. **Keys and defaults** shows millisecond ranges. Save `{"gatewayConnect":60000}` for one minute or `{}` to reset. Restart clients.
+Open **Operation timeouts** under **Settings → Gateway**, **Manual setup** before pairing, or **Controls** on Wear. See **Keys and defaults** for millisecond ranges. Save `{"gatewayConnect":60000}` for one minute or `{}` to reset. Restart clients.
 
-`talkCatalogWarmup` (10,000 ms) covers setup retries independently of `gatewayRequest`. Shorter caller limits win. Queued Talk requests allow `voiceAgentWait` (10,000 ms) plus `voiceAgentWaitGrace` (5,000 ms).
+`talkCatalogWarmup` (10s) covers retries independently of `gatewayRequest`. Shorter caller limits win. Queued requests allow `voiceAgentWait` (10s) plus `voiceAgentWaitGrace` (5s).
+
+Talk starts history reads for 12s after completion or 25s during recovery. Each read allows 15s. Setting `voiceHistory` or `voiceHistoryRecovery` also caps in-flight reads.
 
 ## Wear OS companion
 
-The Wear OS companion uses the paired phone's Gateway connection; the watch never stores Gateway credentials. It can select agents and sessions, read transcripts, send text or dictated replies, stop a run, start realtime Talk, and connect or disconnect the phone's Gateway. It also offers reply notifications and optional spoken replies. Update both apps for the full feature set.
+Wear OS uses the paired phone's connection without storing Gateway credentials. Update both apps to select agents and sessions, read transcripts, type or dictate replies, stop runs, start realtime Talk, control the phone's Gateway connection, receive notifications, and hear optional spoken replies.
 
-- Messages stay with the chat where you started them. If that Gateway is unavailable, the text stays as a draft.
+- Messages stay with the chat where you started them. If your phone or that Gateway is unavailable, the text stays as a draft.
 - **Reply not sent** or an unconfirmed message offers **Send again**. The first copy may still arrive, so check the chat first. If the chat confirms a failure, edit the draft and tap **Send**.
 - If a reply still shows as running after it ended elsewhere, refresh the chat.
 

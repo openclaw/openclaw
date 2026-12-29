@@ -20,7 +20,11 @@ import {
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { resolveUiTimeoutMs } from "../../lib/ui-timeouts.ts";
-import { captureChatHistoryRun, chatHistoryRequestParams } from "./chat-history-request.ts";
+import {
+  captureChatHistoryRun,
+  chatHistoryRequestParams,
+  readStartupCommands,
+} from "./chat-history-request.ts";
 import {
   CHAT_HISTORY_RETRY_WINDOW_MS,
   formatChatHistoryLoadError,
@@ -279,6 +283,10 @@ async function synchronizeSelectedSessionMessageSubscription(
           if (!(await openingDispatch) || !isCurrent()) {
             return null;
           }
+          if (!state.connected && !client.canPipelineHistory) {
+            delete paneRequests.openingSubscription;
+            return null;
+          }
         }
         const cursor = opts?.initialHistory ? readChatHistoryCursor(state) : undefined;
         const requestAgentId = isUiSelectedGlobalSessionKey(state, nextKey)
@@ -293,6 +301,7 @@ async function synchronizeSelectedSessionMessageSubscription(
               readChatInputRunIds(state),
               readChatHistoryState(state, cursor),
               shouldRequestCompactOpening(state),
+              readStartupCommands(state)?.revision,
             )
           : undefined;
         admit();
@@ -320,6 +329,7 @@ async function synchronizeSelectedSessionMessageSubscription(
         if (params && observation && subscribed.initialHistory) {
           initialHistoryReceipt = {
             paramsKey: JSON.stringify(params),
+            commandRevision: params.knownState.commands,
             result: subscribed.initialHistory,
             observation,
             owner: state,

@@ -41,6 +41,7 @@ import {
   pushToolProgress,
 } from "./bot-message-dispatch-progress.js";
 import {
+  adoptProgressDraft,
   deliverReply,
   deliverPreparedReply,
   handleReplyError,
@@ -335,7 +336,9 @@ function createTelegramDispatchReplyOptions(
             });
             return queued.then(async () => {
               const answerStream = turn.answerLane.stream;
-              await answerStream?.waitForInFlight();
+              if (answerStream && answerStream.messageId() === undefined) {
+                await answerStream.waitForInFlight();
+              }
               const providerMessageId = answerStream?.messageId();
               return typeof providerMessageId === "number" && Number.isFinite(providerMessageId);
             });
@@ -406,6 +409,8 @@ function createTelegramDispatchReplyOptions(
       turn.finalDispatchClaimed = false;
       turn.progressCompositor.beginNewTurn({ force: true });
     },
+    adoptQueuedFollowupProgressDraft: (payload, adopt) =>
+      adoptProgressDraft(turn, payload, { kind: "final", adoptProgressDraft: adopt }),
     onQueuedFollowupSettled: async () => {
       turn.progressCompositor.cancel();
       await turn.draftEventQueue;

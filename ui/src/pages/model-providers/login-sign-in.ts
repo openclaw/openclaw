@@ -22,7 +22,7 @@ import type {
   ModelSetupWizardCompletion,
   ModelSetupWizardRunner,
 } from "../model-setup/wizard-runner.ts";
-import type { LoginChoice } from "./login-providers.ts";
+import { findFreeStart, type LoginChoice } from "./login-providers.ts";
 
 type LoginScope = {
   context: ApplicationContext;
@@ -51,6 +51,7 @@ export function createLoginSignIn(
   let mode: "auth" | "activate" | "access" = "auth";
   let authProviderId: string | undefined;
   let authProviderLabel: string | undefined;
+  let free = false;
   let lastSignIn: { selectModel: boolean; restart: () => void } | undefined;
   let owner: { recoveryScope: string | null; agentId: string | null } | undefined;
   let record: FirstRunActivationReceipt | null = null;
@@ -106,11 +107,14 @@ export function createLoginSignIn(
     const kind = selected.kind;
     authProviderId = canonicalModelAuthProviderId(selected.authProvider);
     authProviderLabel = kind === "secret" ? undefined : selected.groupLabel;
+    free = selected.free === true;
     const selectModel = allowSetup && (kind !== "secret" || selected.requiresSetup === true);
     mode = selected.requiresSetup ? (selectModel ? "activate" : "access") : "auth";
     const { id, label, brandId } = selected;
     const title =
-      kind === "secret" && selected.requiresSetup ? (selected.groupLabel ?? label) : label;
+      free || (kind === "secret" && selected.requiresSetup)
+        ? (selected.groupLabel ?? label)
+        : label;
     lastSignIn = {
       selectModel,
       restart: () => {
@@ -238,12 +242,18 @@ export function createLoginSignIn(
       return;
     }
     const allowSetup = recovery.selectModel ?? host.allowSetup();
-    const selected = host
-      .loginProviders(undefined, authStatus)
-      .flatMap((group) => group.choices)
-      .find((choice) => choice.id === recovery.authChoice);
+    const freeStart = findFreeStart(authStatus);
+    const selected =
+      freeStart?.id === recovery.authChoice
+        ? freeStart
+        : host
+            .loginProviders(undefined, authStatus)
+            .flatMap((group) => group.choices)
+            .find((choice) => choice.id === recovery.authChoice);
     if (selected) {
       adopt(selected, allowSetup);
+    } else {
+      lastSignIn = undefined;
     }
     own(scope);
     startStatus = authStatus;
@@ -263,7 +273,10 @@ export function createLoginSignIn(
       adopt(selected, allowSetup);
       lastSignIn?.restart();
     },
-    restart: () => lastSignIn?.restart(),
+    /** Absent after a reload that no longer lists the sign-in's provider. */
+    get restart() {
+      return lastSignIn?.restart;
+    },
     get mode() {
       return mode;
     },
@@ -275,6 +288,10 @@ export function createLoginSignIn(
     },
     get authProviderLabel() {
       return authProviderLabel;
+    },
+    /** The sign-in promised a free model. */
+    get free() {
+      return free;
     },
     get signedInEmail(): string | undefined {
       return startStatus
@@ -289,6 +306,7 @@ export function createLoginSignIn(
       mode = "auth";
       authProviderId = undefined;
       authProviderLabel = undefined;
+      free = false;
       startStatus = undefined;
     },
   };

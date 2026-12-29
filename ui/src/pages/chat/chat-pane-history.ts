@@ -325,10 +325,10 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     return !background;
   }
 
-  #recordReaderDirection(upward: boolean): void {
+  #recordReaderDirection(upward: boolean, continued = false): void {
     if (!upward) {
       this.historyReaderIntent = false;
-    } else if (this.consumeHistoryIntent()) {
+    } else if (this.consumeHistoryIntent() || continued) {
       this.historyAutoLoadBlocked = false;
       this.historyReaderIntent = true;
     }
@@ -368,10 +368,18 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       !this.transcript.isProgrammaticScroll &&
       !this.transcript.isMaintenanceScroll
     ) {
-      this.#recordReaderDirection(
+      const upward =
         viewport.scrollTop < previousScrollTop &&
-          viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight,
-      );
+        viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight;
+      const continued = this.transcript.continuesReading;
+      if (
+        !upward ||
+        continued ||
+        this.historyReaderIntent ||
+        root?.ownerDocument.getSelection()?.isCollapsed !== false
+      ) {
+        this.#recordReaderDirection(upward, continued && !this.historyAutoLoadBlocked);
+      }
     }
     this.evaluateHistoryEdge();
     this.state?.handleChatScroll(event);
@@ -391,7 +399,9 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (!root || !this.#historyInput.isUpward(event, root)) {
       return;
     }
-    this.transcriptScrollTop = root.scrollTop;
+    if (this.historyIntentTimer === null) {
+      this.transcriptScrollTop = root.scrollTop;
+    }
     if (root.scrollTop <= CHAT_HISTORY_PREFETCH_EDGE_PX) {
       this.transcript.cancelScroll();
     }

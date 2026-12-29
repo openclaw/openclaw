@@ -1,5 +1,5 @@
 import type { IncomingMessage } from "node:http";
-import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 
 const MAX_UPGRADE_ERROR_BODY_BYTES = 2 * 1024;
 const UPGRADE_ERROR_BODY_TIMEOUT_MS = 1_000;

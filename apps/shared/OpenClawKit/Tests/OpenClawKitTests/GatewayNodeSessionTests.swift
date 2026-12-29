@@ -5,6 +5,23 @@ import Synchronization
 import Testing
 @testable import OpenClawKit
 
+private protocol ShippedGatewayTimeouts {
+    func refreshCanvasHostUrl(timeoutSeconds: Int) async -> String?
+    func refreshPluginSurfaceUrl(surface: String, timeoutSeconds: Int) async -> String?
+    func request(
+        method: String, paramsJSON: String?, timeoutSeconds: Int,
+        ifCurrentRoute: GatewayNodeSessionRoute?, distinguishPreDispatchRouteChange: Bool) async throws -> Data
+    func request(
+        method: String, params: [String: AnyCodable]?, timeoutMs: Double,
+        ifCurrentRoute: GatewayNodeSessionRoute?, distinguishPreDispatchRouteChange: Bool,
+        reportSocketLoss: Bool) async throws -> Data
+    func request<Value: Decodable & Sendable>(
+        method: String, params: [String: AnyCodable]?, timeoutMs: Double,
+        ifCurrentRoute: GatewayNodeSessionRoute?, as: Value.Type) async throws -> Value
+}
+
+extension GatewayNodeSession: ShippedGatewayTimeouts {}
+
 extension NSLock {
     fileprivate func withLock<T>(_ body: () -> T) -> T {
         lock()

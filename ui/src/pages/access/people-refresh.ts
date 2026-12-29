@@ -26,6 +26,7 @@ export function observePeople(
   host: AccessHost,
   read: (isCurrent: () => boolean) => Promise<void>,
   retire: () => void,
+  settled?: () => void,
 ) {
   let disposed = false;
   let connected = host.connection.connected;
@@ -57,6 +58,7 @@ export function observePeople(
       if (pending && !timer.pending) {
         void refresh();
       }
+      settled?.();
     });
     inFlight = request;
     return request;
@@ -96,6 +98,9 @@ export function observePeople(
   void refresh();
   return {
     refresh,
+    get refreshing() {
+      return timer.pending || inFlight !== undefined;
+    },
     dispose() {
       disposed = true;
       generation += 1;

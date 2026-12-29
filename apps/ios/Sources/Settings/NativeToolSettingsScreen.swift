@@ -53,16 +53,24 @@ struct NativeToolSettingsScreen: View {
         .navigationTitle(self.kind.title)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(NativeToolAgentSubtitle(name: self.kind == .skills ? self.agentName.trimmedNonEmpty : nil))
-        .task(id: self.connectionID) {
-            self.inventory.route = nil
-            self.inventory.skills = []
-            self.inventory.plugins = []
-            self.inventory.hasLoaded = false
-            self.inventory.canEdit = false
-            self.inventory.notice = nil
-            self.artwork.reset()
-            await self.load()
-        }
+        .onAppear { self.inventory.notice = nil }
+        .loadOnce(
+            id: self.connectionID,
+            isLoaded: {
+                self.inventory.hasLoaded && self.inventory.failure == nil && !self.inventory.isOffline &&
+                    self.inventory.unconfirmedChanges.isEmpty
+            },
+            reset: { self.inventory.unconfirmedChanges = [:] },
+            load: {
+                self.inventory.route = nil
+                self.inventory.skills = []
+                self.inventory.plugins = []
+                self.inventory.hasLoaded = false
+                self.inventory.canEdit = false
+                self.inventory.notice = nil
+                self.artwork.reset()
+                await self.load()
+            })
     }
 
     private var inventoryList: some View {
@@ -245,6 +253,8 @@ struct NativeToolSettingsScreen: View {
                     route: currentRoute)
             }
             self.inventory.hasLoaded = true
+            self.inventory.unconfirmedChanges = self.inventory.unconfirmedChanges
+                .filter { self.enabledState(for: $0.key) == !$0.value }
         } catch {
             guard self.inventory.loadID == loadID, !Task.isCancelled else { return }
             self.inventory.canEdit = false
@@ -289,6 +299,7 @@ struct NativeToolSettingsScreen: View {
                 }
                 self.inventory.notice = messages.isEmpty ? nil : messages.joined(separator: "\n")
             }
+            self.inventory.unconfirmedChanges[id] = enabled
             // The write can be acknowledged before the runtime configuration is reloaded.
             let deadline = NativeTimeouts.overrideMilliseconds("ios.tools.readback")
                 .map { Date().addingTimeInterval(Double($0) / 1000) }

@@ -4,7 +4,7 @@ import { posix } from "node:path";
 import { parse } from "@babel/parser";
 import traverse, { type Scope } from "@babel/traverse";
 import * as t from "@babel/types";
-import { isTestOnlyPath } from "./lib/changed-path-facts.mjs";
+import { isTimeoutTestHarness } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 
 const OUTPUT = "docs/reference/operation-timeouts.json";
@@ -49,19 +49,14 @@ function eligible(file: string) {
   if (file === CHANNEL_SCHEMAS) {
     return true;
   }
-  if (file.startsWith("extensions/qa-lab/src/") && JS.test(file)) {
-    return !/(?:^|\/)(?:tests?|__tests__|test-helpers|test-support|fixtures)\/|\.(?:test|spec|test-support|test-helpers|test-harness|e2e|fixture|generated|d)\./u.test(
-      file,
-    );
-  }
   return (
     file !== SCRIPT &&
-    !isTestOnlyPath(file) &&
-    !/(?:^|[./_-])(?:e2e|smoke|vitest|testkit|fixtures?|benchmarks?)(?:[./_-]|$)/iu.test(file) &&
-    !/(?:^|\/)(?:\.|Tests(?:[^/]*Tests)?\/|[^/]*Tests\/|__tests__\/|__fixtures__\/|fixtures\/|e2e\/|docs\/|examples\/|contributing\/|test-utils\/|testkit\/|vendor\/|ThirdParty\/|generated\/)|(?:^|\/)(?:test[-_]|bench[-.]|vitest[.-])|(?:Tests?|_test)\.(?:swift|kt|rs|py|go)$|\.(?:e2e|fixture|generated|d)\./u.test(
+    !isTimeoutTestHarness(file) &&
+    !/(?:^|\/)(?:\.|docs\/|examples\/|contributing\/|vendor\/|ThirdParty\/|generated\/)|\.(?:generated|d)\./u.test(
       file,
     ) &&
     (file === "Dockerfile" ||
+      file === "apps/linux/omarchy/bridge.cpp" ||
       JS.test(file) ||
       /\.(?:kt|swift|rs|go|py|sh|ps1|ya?ml|service)$|\/openclaw\.plugin\.json$|^ui\/index\.html$/u.test(
         file,
@@ -250,12 +245,11 @@ function imported(
 }
 const owners = new Map<string, Surface>([
   ["src/config/timeout-defaults", "operation"],
-  ["openclaw/plugin-sdk/number-runtime", "operation"],
-  ["@openclaw/normalization-core/number-coercion", "operation"],
+  ["packages/normalization-core/src/timeout-defaults", "operation"],
+  ["@openclaw/normalization-core/timeout-defaults", "operation"],
   ...(
     [
       "node-runtime-env.mjs",
-      "packages/normalization-core/src/timeout-defaults",
       "scripts/lib/record-shared.mjs",
       "scripts/lib/plain-gh.mjs",
       "scripts/lib/tooling-dependencies.mjs",
@@ -396,8 +390,12 @@ function js(source: Source, add: Add, findNumber: FindNumber) {
       const [keyNode, valueNode, defaultNode] = node.arguments;
       const line = node.loc!.start.line;
       const target = imported(node.callee, scope, file);
-      const owner = target && owners.get(target.module);
-      if (owner && KEYED_CALL.test(target.name)) {
+      const surface = target && owners.get(target.module);
+      const owner =
+        surface === "operation" && file.startsWith("apps/linux/scripts/")
+          ? "environment operation"
+          : surface;
+      if (target && owner && KEYED_CALL.test(target.name)) {
         const unit = target.name.endsWith("Seconds") ? "s" : "ms";
         const record = (
           keyExpr: t.Node | undefined,
@@ -802,12 +800,12 @@ function native({ file, text: source }: Source, add: Add) {
     text = maskRustTestItems(text);
   }
   const line = (i: number) => text.slice(0, i).split("\n").length;
-  if (file.endsWith(".swift") || file.endsWith(".rs") || file === "apps/linux/omarchy/bridge.py") {
+  if (file.endsWith(".swift") || file.endsWith(".rs") || file === "apps/linux/omarchy/bridge.cpp") {
     const api = file.endsWith(".swift")
       ? /\b((?:NativeTimeouts|AppTimeouts|OpenClawNativeTimeoutDefaults|timeouts)\s*\.(?:milliseconds|seconds|rpc|overrideMilliseconds)|OpenClawChatGatewayRequest)\(\s*/gu
       : file.endsWith(".rs")
         ? /\b(?:openclaw_gateway_client|crate)::(operation_timeout|configured_timeout_ms|configured_timeout)\(\s*/gu
-        : /\b(TIMEOUTS\.get)\(\s*/gu;
+        : /\b(timeoutMs)\(\s*/gu;
     for (const m of text.matchAll(api)) {
       if (/^\s*(?:\/\/|#|\*)/u.test(text.slice(text.lastIndexOf("\n", m.index - 1) + 1, m.index))) {
         continue;
@@ -834,7 +832,7 @@ function native({ file, text: source }: Source, add: Add) {
         add(
           file.endsWith(".swift")
             ? apple
-            : file.endsWith(".py")
+            : file.endsWith(".cpp")
               ? "omarchy"
               : file.startsWith("apps/linux/")
                 ? "desktop"

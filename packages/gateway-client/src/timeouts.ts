@@ -1,7 +1,5 @@
-import {
-  parseStrictPositiveInteger,
-  resolvePackageTimeoutMs,
-} from "@openclaw/normalization-core/number-coercion";
+import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
+import { resolvePackageTimeoutMs } from "@openclaw/normalization-core/timeout-defaults";
 
 function isTestRuntimeEnv(env: NodeJS.ProcessEnv): boolean {
   return (

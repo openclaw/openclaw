@@ -13,6 +13,7 @@ import {
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { resolvePluginInstallRoots, withPluginInstallRoots } from "./install-root-context.js";
 import { createPluginCache, retirePluginCache, withPluginCache } from "./plugin-cache.js";
+import { confirmPluginCapturesRetired } from "./plugin-capture-retirement.js";
 import { createFixture } from "./plugin-generation-artifact.admission.test-support.js";
 import { preparePluginGenerationArtifact } from "./plugin-generation-worker.js";
 import { preparePluginNativeAdmissions } from "./plugin-native-admission-state.js";
@@ -101,6 +102,13 @@ export async function captureLoadedAddonThroughSourceClose(stateDir: string) {
   await retirePluginCache(third.cache);
   await third.probe.close();
   await source.retireIdleBroker();
+  const separateState = fs.mkdtempSync(path.join(stateDir, "sibling-state-"));
+  await confirmPluginCapturesRetired(fs.realpathSync.native(separateState));
+  fs.rmdirSync(separateState);
+  await assert.rejects(
+    confirmPluginCapturesRetired(fs.realpathSync.native(stateDir)),
+    /plugin capture still owns files/,
+  );
   expectExcluded();
   assert(fs.existsSync(captured), "Loaded addon bytes must remain until host exit");
   return { instance, captured };

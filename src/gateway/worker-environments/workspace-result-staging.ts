@@ -60,6 +60,7 @@ import {
 } from "./workspace-result-inventory.js";
 export { adoptStagedWorkerWorkspaceHistory } from "./workspace-result-history.js";
 
+export const WORKER_INPUT_RESULT_SUFFIX = "-inputs";
 const WORKER_RESULT_CLAIM_ID_PATTERN = /^[A-Za-z0-9-]+$/u;
 const workspaceLog = createSubsystemLogger("gateway/worker-workspace");
 
@@ -545,6 +546,28 @@ export async function restoreStagedWorkerWorkspaceResultFromCleanup(params: {
     params.assertCurrent,
     params.workerAuthority,
   );
+}
+
+export async function publishAppliedWorkerWorkspaceResult(params: {
+  root: string;
+  claimId: string;
+  assertCurrent?: SessionSourceAssertion;
+}): Promise<string | undefined> {
+  const root = await fs.realpath(params.root);
+  for (const claimId of [params.claimId, `${params.claimId}${WORKER_INPUT_RESULT_SUFFIX}`]) {
+    const stagedResultRef = workerWorkspaceResultRef(claimId);
+    const preparedRef = preparedWorkerWorkspaceResultRef(stagedResultRef);
+    if (await hasWorkerWorkspaceResultRef({ root, stagedResultRef: preparedRef })) {
+      const objectId = await requireGit(root, ["rev-parse", `${preparedRef}^{commit}`]);
+      await updateWorkspaceResultRefs(
+        root,
+        [{ ref: stagedResultRef, objectId }, { ref: preparedRef }],
+        params.assertCurrent,
+      );
+      return stagedResultRef;
+    }
+  }
+  return undefined;
 }
 
 export async function markWorkerWorkspaceResultReplaced(params: {

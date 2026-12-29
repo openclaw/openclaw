@@ -22,6 +22,7 @@ import {
   buildExecApprovalFollowupTarget,
   buildExecApprovalDeniedToolResult,
   buildExecAutoReviewDeniedToolResult,
+  buildNonInteractiveApprovalDeniedText,
   beginExecAutoReview,
   recordExecAutoReview,
   formatExecApprovalContinuationSourceOutput,
@@ -60,6 +61,7 @@ import {
 } from "./exec-node-path-prepend.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { hasObservedExit } from "./shell-call-receipt.js";
+import { SshMachineCredentialError } from "./ssh-machine-credentials.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 const APPROVED_NODE_INVOKE_SCOPES = [WRITE_SCOPE, APPROVALS_SCOPE];
@@ -180,9 +182,14 @@ async function reviewNodeHostCommand(
       "exec denied: " + APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
     );
   }
-  if (requiresAsk && params.nonInteractiveApproval) {
-    const text = `Exec denied (approval_required): ${params.command}`;
-    return buildExecApprovalDeniedToolResult(text, prepared.cwd, "approval_required");
+  const denyNonInteractiveApproval = () =>
+    buildExecApprovalDeniedToolResult(
+      buildNonInteractiveApprovalDeniedText(params.command),
+      prepared.cwd,
+      "approval_required",
+    );
+  if (requiresAsk && params.nonInteractiveApproval && params.autoReview !== true) {
+    return denyNonInteractiveApproval();
   }
   const registerNodeApproval = async (
     approvalId: string,
@@ -380,6 +387,9 @@ async function reviewNodeHostCommand(
           `Exec auto-review deferred to human approval (${formatExecAutoReviewAssessment(decision)}): ${decision.rationale}`,
         );
       }
+    }
+    if (!inlineApprovedByAsk && params.nonInteractiveApproval) {
+      return denyNonInteractiveApproval();
     }
 
     if (!inlineApprovedByAsk) {
@@ -617,9 +627,11 @@ async function reviewNodeHostCommand(
               return;
             }
             await sendDeniedFollowup(
-              isRecord(error) && typeof error.deniedReason === "string"
-                ? error.deniedReason
-                : "invoke-failed",
+              error instanceof SshMachineCredentialError
+                ? error.message
+                : isRecord(error) && typeof error.deniedReason === "string"
+                  ? error.deniedReason
+                  : "invoke-failed",
             );
           }
         })()

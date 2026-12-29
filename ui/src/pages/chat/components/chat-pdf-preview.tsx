@@ -14,15 +14,17 @@ import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { resolveUiTimeoutMs } from "../../../lib/ui-timeouts.ts";
 import { AttachmentPreviewSkeleton, CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
 import { safeAttachmentHref } from "./chat-attachment-href.ts";
+import {
+  DOCUMENT_PREVIEW_MAX_BYTES,
+  DOCUMENT_PREVIEW_TIMEOUT_MS,
+  readDocumentPreviewBytes,
+} from "./chat-document-preview.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
 import { createPdfPreviewWorker } from "./chat-pdf-worker.ts";
-import { readResponseBytesWithinLimit } from "./chat-response-bytes.ts";
 import type { FilePreviewSource } from "./chat-sidebar-content-types.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
-const PDF_PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
-const PDF_PREVIEW_TIMEOUT_MS = 10_000;
 const PDF_VIEWER_FRAGMENT = "#view=FitH&navpanes=0&zoom=page-width&pagemode=none";
 
 export function ChatPdfPreview(props: {
@@ -74,7 +76,7 @@ export function ChatPdfPreview(props: {
     if (!input[3]) {
       return <AttachmentPreviewSkeleton />;
     }
-    if (sizeBytes !== undefined && sizeBytes > PDF_PREVIEW_MAX_BYTES) {
+    if (sizeBytes !== undefined && sizeBytes > DOCUMENT_PREVIEW_MAX_BYTES) {
       return unavailable();
     }
     // A media-resource notification republishes the attachment model as a new
@@ -91,34 +93,14 @@ export function ChatPdfPreview(props: {
         const controller = new AbortController();
         const timeout = setTimeout(
           () => controller.abort(),
-          resolveUiTimeoutMs("ui.chat.pdf-fetch", PDF_PREVIEW_TIMEOUT_MS),
+          resolveUiTimeoutMs("ui.chat.pdf-fetch", DOCUMENT_PREVIEW_TIMEOUT_MS),
         );
         onCleanup(() => {
           controller.abort();
           clearTimeout(timeout);
         });
         try {
-          const original = file ? await file.download(controller.signal) : null;
-          controller.signal.throwIfAborted();
-          if (file && !original) {
-            throw new Error("PDF file unavailable");
-          }
-          const response =
-            original && "blob" in original
-              ? new Response(original.blob)
-              : await fetch(original?.url ?? src, {
-                  credentials: "same-origin",
-                  redirect: "error",
-                  signal: controller.signal,
-                });
-          if (!response.ok) {
-            await response.body?.cancel().catch(() => undefined);
-            throw new Error("PDF attachment unavailable");
-          }
-          const bytes = await readResponseBytesWithinLimit(response, PDF_PREVIEW_MAX_BYTES);
-          if (!bytes) {
-            throw new Error("PDF attachment exceeds preview limit");
-          }
+          const bytes = await readDocumentPreviewBytes(file ?? src, controller.signal);
           return { ok: true, bytes };
         } catch (cause) {
           return { ok: false, cause };
