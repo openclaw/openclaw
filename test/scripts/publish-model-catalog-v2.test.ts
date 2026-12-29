@@ -24,7 +24,10 @@ afterEach(() => {
   }
 });
 
-function fixtureRoot(videoOnlySeeds = 0) {
+function fixtureRoot(
+  videoOnlySeeds = 0,
+  recommendedModels = ["seed-2", "paid", "seed-0", "video-only"],
+) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-catalog-v2-"));
   roots.push(root);
   const dir = path.join(root, "extensions", "fixture");
@@ -91,7 +94,7 @@ function fixtureRoot(videoOnlySeeds = 0) {
   fs.mkdirSync(path.join(root, "scripts", "lib"), { recursive: true });
   fs.writeFileSync(
     path.join(root, "scripts", "lib", "recommended-models.json"),
-    JSON.stringify(["seed-2", "paid", "seed-0", "video-only"]),
+    JSON.stringify(recommendedModels),
   );
   return root;
 }
@@ -215,8 +218,9 @@ describe("publish model catalog v2", () => {
         if (link) {
           expect(fs.readlinkSync(file)).toBe(link);
         }
-        expect(JSON.parse(fs.readFileSync(target, "utf8")).schemaVersion).toBe(index + 1);
-        expect(fs.readFileSync(file)).toEqual(fs.readFileSync(target));
+        const targetBytes = fs.readFileSync(target);
+        expect(JSON.parse(targetBytes.toString("utf8")).schemaVersion).toBe(index + 1);
+        expect(fs.readFileSync(file)).toEqual(targetBytes);
         expect(
           fs.readdirSync(path.dirname(target)).filter((name) => name.startsWith(".catalog-pair-")),
         ).toEqual([]);
@@ -631,11 +635,7 @@ describe("publish model catalog v2", () => {
       error: "at most 200",
     },
   ])("fails publication on a recommended list with a $problem", async ({ list, error }) => {
-    const rootDir = fixtureRoot();
-    fs.writeFileSync(
-      path.join(rootDir, "scripts", "lib", "recommended-models.json"),
-      JSON.stringify(list),
-    );
+    const rootDir = fixtureRoot(0, list);
     const out = path.join(rootDir, "v1.json");
     fs.writeFileSync(out, "previous v1");
     await expect(
