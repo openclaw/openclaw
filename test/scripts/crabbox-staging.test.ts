@@ -464,12 +464,7 @@ function seed(owner) {
   const blob=crypto.createHash('sha1').update('blob '+bytes.length+'\\0').update(bytes).digest('hex');
   owner.staging.prepared({files:[{path:'source.txt',mode:'100644',blob}],deleted:[]});
   return source;
-}
-function fillProtectedSlots(used) {
-  for(let i=used;i<32;i++){
-    const slot=join(ctx.staging,'mirrors',String(i).padStart(64,'0'));
-    fs.mkdirSync(slot,{mode:0o700});fs.writeFileSync(join(slot,'unknown'),'');
-  }
+
 }`;
 
 function preloadEnv(path: string) {
@@ -512,7 +507,7 @@ const stages=${JSON.stringify(repositories)}.map(repository=>{
   const owner=createMirrorStaging(ctx.staging,repository);const source=seed(owner);owner.finish();
   return {root:owner.staging.root,source,receipt:JSON.parse(fs.readFileSync(join(owner.staging.root,'staging.json'),'utf8'))};
 });
-if(${fillCapacity})fillProtectedSlots(stages.length);
+if(${fillCapacity})for(let i=stages.length;i<32;i++)fs.mkdirSync(join(ctx.staging,'mirrors',String(i).padStart(64,'0')),{mode:0o700});
 console.log(JSON.stringify(stages));`);
   expect(result.status, result.stderr).toBe(0);
   return JSON.parse(result.stdout) as Stage[];
@@ -850,7 +845,7 @@ fs.opendirSync=(path,...args)=>{const directory=open(path,...args);if(resolve(pa
 const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(owner);
 const stage={root:owner.staging.root,source,receipt:JSON.parse(fs.readFileSync(join(owner.staging.root,'staging.json'),'utf8'))};
 owner.discard();
-fillProtectedSlots(1);
+for(let i=1;i<32;i++)fs.mkdirSync(join(ctx.staging,'mirrors',String(i).padStart(64,'0')),{mode:0o700});
 console.log(JSON.stringify(stage));`);
         expect(discarded.status, discarded.stderr).toBe(0);
         const victim = JSON.parse(discarded.stdout) as Stage;
@@ -941,7 +936,7 @@ const owner=createMirrorStaging(ctx.staging,ctx.repository);const source=seed(ow
 if(${receipt})owner.finish();
 const stage={root:owner.staging.root,source,receipt:JSON.parse(fs.readFileSync(join(owner.staging.root,'staging.json'),'utf8'))};
 if(!${receipt})owner.discard();
-fillProtectedSlots(1);
+for(let i=1;i<32;i++)fs.mkdirSync(join(ctx.staging,'mirrors',String(i).padStart(64,'0')),{mode:0o700});
 console.log(JSON.stringify(stage));`);
         expect(initial.status, initial.stderr).toBe(0);
         const victim = JSON.parse(initial.stdout) as Stage;
