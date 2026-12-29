@@ -428,6 +428,60 @@ describe("self-woken continuation projection", () => {
     ]);
   });
 
+  it.each(["exec", "restart", "subagent"] as const)(
+    "places a live %s wake's tool row where the saved one goes",
+    (source) => {
+      const messages = [
+        row("ask", 1, "ask", { role: "user", content: "Review the change" }),
+        row("ask-call", 2, "ask", {
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "ask-tool", name: "exec", arguments: {} }],
+        }),
+        result(3, "ask"),
+      ];
+      const shape = (blocks: ReturnType<typeof frames>) =>
+        blocks.map(({ parts }) =>
+          parts
+            .filter((part) => part.kind !== "stream-run")
+            .map((part) => chatItemGroups(part).map((group) => group.runId)),
+        );
+      const sessionKey = `agent:main:dashboard:live-wake-tools-${source}`;
+      const items = buildChatItems(
+        createProps({
+          sessionKey,
+          messages,
+          runId: "late",
+          soleActiveRunId: "late",
+          liveContinuation: { runId: "late", source },
+          toolMessages: [
+            {
+              role: "assistant",
+              toolCallId: "late-tool",
+              runId: "late",
+              content: [{ type: "toolcall", name: "exec", arguments: {} }],
+              timestamp: 4 * 60_000,
+            },
+          ],
+          runWorking: true,
+          showToolCalls: true,
+        }),
+      );
+      const live = frames(
+        projectTranscriptChain(items, {
+          sessionKey,
+          messages,
+          activeRunId: "late",
+          activeRunIds: ["late"],
+          runWorking: true,
+          searchActive: false,
+        }),
+      );
+      const saved = historyFrames(`${sessionKey}-saved`, [...messages, wake(source, 4, "late")]);
+      expect(saved).toHaveLength(1);
+      expect(shape(live)).toEqual(shape(saved));
+    },
+  );
+
   it("keeps a background wake in the answered block from its first live event", () => {
     const sessionKey = "agent:main:dashboard:live-wake";
     const liveFrames = (
