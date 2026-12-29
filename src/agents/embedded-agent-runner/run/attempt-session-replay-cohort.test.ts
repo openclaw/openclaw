@@ -339,7 +339,11 @@ describe("transcript replay cohorts", () => {
               if (report) {
                 expect(
                   loadTranscriptEventsSync(fixture.target).filter(
-                    (event) => event.customType === report,
+                    (event) =>
+                      typeof event === "object" &&
+                      event !== null &&
+                      "customType" in event &&
+                      event.customType === report,
                   ),
                 ).toHaveLength(1);
                 return;
