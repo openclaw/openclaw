@@ -128,7 +128,15 @@ it("never forwards a model-route credential to the ElevenLabs voice endpoint", a
     },
     async (state) => {
       await state.writeConfig({
-        models: { providers: { elevenlabs: { apiKey: "model-route-key", models: [] } } },
+        models: {
+          providers: {
+            elevenlabs: {
+              apiKey: "model-route-key",
+              baseUrl: "https://models.example.test",
+              models: [],
+            },
+          },
+        },
         tts: { providers: { elevenlabs: {} } },
       });
       vi.spyOn(os, "homedir").mockReturnValue(state.home);
@@ -150,7 +158,13 @@ it("never forwards a model-route credential to the ElevenLabs voice endpoint", a
             provider.listVoices?.({
               cfg: {
                 models: {
-                  providers: { elevenlabs: { apiKey: "model-route-key", models: [] } },
+                  providers: {
+                    elevenlabs: {
+                      apiKey: "model-route-key",
+                      baseUrl: "https://models.example.test",
+                      models: [],
+                    },
+                  },
                 },
                 tts: { providers: { elevenlabs: {} } },
               },
