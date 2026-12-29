@@ -9331,6 +9331,8 @@ const displacedSnapshots: Array<{
   bound: number | undefined;
   prefix?: string;
   later?: string;
+  trailing?: string;
+  revision?: "output_text" | "content_part";
 }> = [
   ...["", "."].flatMap((ending) =>
     [true, false].map((remove) => ({
@@ -9523,6 +9525,52 @@ const displacedSnapshots: Array<{
       })),
     ),
   ),
+  ...(["output_text", "content_part"] as const).flatMap((revision) =>
+    [true, false].map((remove) => ({
+      name: revision + " done extends original remove=" + String(remove),
+      seed: "draft",
+      delta: "",
+      revision,
+      raw: ["draft public\n", "draft:internal"],
+      from: remove ? "draft:internal" : "draft public\n",
+      visible: remove ? "draft public\n" : "draft:internal",
+      bound: remove ? 100 : 20,
+    })),
+  ),
+  ...[true, false].flatMap((remove) => [
+    {
+      name: "whole copy outside sibling remove=" + String(remove),
+      seed: "draft",
+      delta: "",
+      later: " body",
+      raw: ["draft:internal", " body", " | draft body"],
+      from: remove ? "draft:internal" : " | draft body",
+      visible: remove ? " body | draft body" : "draft:internal body",
+      bound: remove ? 80 : 20,
+    },
+    {
+      name: "equal middle siblings remove=" + String(remove),
+      prefix: "old",
+      seed: "OK",
+      delta: "",
+      later: "OK",
+      trailing: "tail",
+      raw: ["new", "OK", "OK", "end"],
+      from: remove ? "newOK" : "OKend",
+      visible: remove ? "OKend" : "newOK",
+      bound: remove ? 80 : 20,
+    },
+    {
+      name: "whole sibling beats shared prefix remove=" + String(remove),
+      seed: "draft",
+      delta: "",
+      later: "draft answer",
+      raw: [remove ? "draft answer!" : "draftdraft answer!"],
+      from: "!",
+      visible: remove ? "draft answer" : "draftdraft answer",
+      bound: remove ? 80 : 20,
+    },
+  ]),
   {
     name: "near duplicate sibling grows",
     seed: "AB",
@@ -9690,27 +9738,15 @@ const displacedSnapshots: Array<{
   },
 ];
 it.each(
-  displacedSnapshots.flatMap(
-    ({ name, seed, delta, raw, from, visible, bound, prefix = "", later = "" }) =>
-      ["item", "response"].flatMap((boundary) =>
-        [false, true].map((part) => ({
-          name,
-          prefix,
-          later,
-          seed,
-          delta,
-          raw,
-          from,
-          visible,
-          bound,
-          boundary,
-          part,
-        })),
-      ),
+  displacedSnapshots.flatMap((example) =>
+    ["item", "response"].flatMap((boundary) =>
+      [false, true].map((part) => ({ name: example.name, example, boundary, part })),
+    ),
   ),
 )(
   "Responses displaced original: $name / $boundary part=$part",
-  async ({ seed, delta, raw, from, visible, bound, boundary, part, prefix, later }) => {
+  async ({ example, boundary, part }) => {
+    const { seed, delta, raw, from, visible, bound, prefix, later, trailing, revision } = example;
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const source = createAssistantMessageEventStream();
@@ -9771,14 +9807,29 @@ it.each(
           delta,
         };
       }
-      if (later) {
+      if (revision) {
+        clock.mockReturnValue(start + 60);
+        const text = seed + ":internal";
+        yield {
+          output_index: 0,
+          item_id: "m",
+          content_index: 0,
+          ...(revision === "output_text"
+            ? { type: "response.output_text.done", text }
+            : { type: "response.content_part.done", part: block(text) }),
+        };
+      }
+      for (const [i, sibling] of [later, trailing].entries()) {
+        if (!sibling) {
+          continue;
+        }
         clock.mockReturnValue(start + 80);
         yield {
           type: "response.content_part.added",
           output_index: 0,
           item_id: "m",
-          content_index: prefix ? 2 : 1,
-          part: block(later),
+          content_index: (prefix ? 2 : 1) + i,
+          part: block(sibling),
         };
       }
       clock.mockReturnValue(start + 100);

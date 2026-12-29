@@ -238,105 +238,125 @@ function retainedPrefix(text: string, context: string, minimum: number) {
   return context.slice(0, lower);
 }
 
+function textGap(source: string, destination: string, sourceStart: number, from: number) {
+  const leading = sharedPrefixLength(source, destination);
+  let trailing = 0;
+  const shared = Math.min(source.length, destination.length);
+  while (
+    trailing < shared &&
+    source[source.length - trailing - 1] === destination[destination.length - trailing - 1]
+  ) {
+    trailing++;
+  }
+  return { source, destination, sourceStart, from, leading, trailing };
+}
+
 function alignTextParts(before: SnapshotPart[], after: SnapshotPart[]) {
   const raw = before.map((part) => part.text).join("");
   const final = after.map((part) => part.text).join("");
-  const shared = Math.min(raw.length, final.length);
-  const embedded = uniquePosition(final, raw);
-  let prefix = sharedPrefixLength(raw, final);
-  let suffix = 0;
-  while (suffix < shared && raw[raw.length - suffix - 1] === final[final.length - suffix - 1]) {
-    suffix++;
-  }
-  if (suffix > prefix) {
-    prefix = Math.min(prefix, shared - suffix);
-  } else {
-    suffix = Math.min(suffix, shared - prefix);
-  }
   const runs = contiguousTextParts(after);
-  let baseOffset = 0;
-  let targetOffset = 0;
-  let lower = 0;
+  let embedded = uniquePosition(final, raw);
+  let sourceOffset = 0;
+  let target = 0;
   const positions = before.map((part, index) => {
     const indexed = after[index];
-    const anchored =
-      part.text.length > 0 &&
-      indexed?.refusal === part.refusal &&
-      indexed.text.startsWith(part.text);
-    const position = {
-      base: baseOffset,
-      target: targetOffset,
-      anchored,
-      lower,
-      upper: final.length,
-    };
-    if (anchored) {
-      lower = targetOffset + part.text.length;
+    const sameKind = part.refusal === indexed?.refusal;
+    if (
+      embedded &&
+      sameKind &&
+      indexed?.text === part.text &&
+      part.text &&
+      sourceOffset + embedded !== target
+    ) {
+      embedded = undefined;
     }
-    baseOffset += part.text.length;
-    targetOffset += indexed?.text.length ?? 0;
+    const position = {
+      part,
+      base: sourceOffset,
+      at: sameKind && part.text && indexed?.text.startsWith(part.text) ? target : undefined,
+      sourceEnd: raw.length,
+      to: final.length,
+    };
+    sourceOffset += part.text.length;
+    target += indexed?.text.length ?? 0;
     return position;
   });
-  positions.reduceRight((upper, position) => {
-    position.upper = upper;
-    return position.anchored ? position.target : upper;
-  }, final.length);
-  return (seed: SnapshotPart, fragment: string, inside: number) => {
-    const text = before[seed.index];
-    const position = positions[seed.index];
-    if (!text || !position || inside < 0 || !fragment || !text.text.startsWith(fragment, inside)) {
+  positions.reduceRight(
+    (next, position) => {
+      const { part, base } = position;
+      position.sourceEnd = next.base;
+      position.to = next.at;
+      const at =
+        embedded !== undefined
+          ? embedded + base
+          : (position.at ??
+            (uniquePosition(raw, part.text) === base
+              ? uniquePosition(final, part.text)
+              : undefined));
+      if (at !== undefined && part.text && at + part.text.length <= next.at) {
+        position.at = at;
+        return { base, at };
+      }
+      position.at = undefined;
+      return next;
+    },
+    { base: raw.length, at: final.length },
+  );
+  let previousSourceEnd = 0;
+  let previousTargetEnd = 0;
+  let gap: ReturnType<typeof textGap> | undefined;
+  const gaps = positions.map(({ part, base, at, sourceEnd, to }) => {
+    if (at !== undefined) {
+      previousSourceEnd = base + part.text.length;
+      previousTargetEnd = at + part.text.length;
+      gap = undefined;
       return undefined;
     }
-    const { base, target } = position;
-    const start = base + inside;
-    const length = fragment.length;
-    const fits = (at: number) =>
+    gap ??= textGap(
+      raw.slice(previousSourceEnd, sourceEnd),
+      final.slice(previousTargetEnd, to),
+      previousSourceEnd,
+      previousTargetEnd,
+    );
+    return gap;
+  });
+  return (seed: SnapshotPart, fragment: string, inside: number) => {
+    const position = positions[seed.index];
+    if (!position || inside < 0 || !fragment || !position.part.text.startsWith(fragment, inside)) {
+      return undefined;
+    }
+    const { part, base, at, to } = position;
+    const fits = (offset: number) =>
       runs.some(
         (run) =>
           run.refusal === seed.refusal &&
-          run.offset <= at &&
-          at + length <= run.offset + run.text.length,
+          run.offset <= offset &&
+          offset + fragment.length <= run.offset + run.text.length,
       );
-    const indexed = after[seed.index];
-    if (embedded !== undefined) {
-      const at = embedded + start;
-      const samePart = indexed && target <= at && at + length <= target + indexed.text.length;
-      if (raw.length > length || samePart) {
-        return fits(at) ? at : undefined;
+    if (at !== undefined) {
+      return fits(at + inside) ? at + inside : undefined;
+    }
+    const window = gaps[seed.index];
+    if (!window) {
+      return undefined;
+    }
+    const { source, destination, sourceStart, from, leading, trailing } = window;
+    const start = base + inside - sourceStart;
+    const retained = retainedPrefix(destination, part.text.slice(inside), fragment.length);
+    if (uniquePosition(source, retained) === start) {
+      const offset = uniquePosition(destination, retained);
+      if (offset !== undefined && fits(from + offset)) {
+        return from + offset;
       }
     }
-    const left = Math.min(base, prefix);
-    const right = Math.min(raw.length - base - text.text.length, suffix);
-    const source = raw.slice(left, raw.length - right);
-    const from = Math.max(left, position.lower);
-    const to = Math.min(final.length - right, position.upper);
-    const destination = final.slice(from, to);
-    const context = text.text.slice(inside);
-    const retained = retainedPrefix(destination, context, length);
-    const original = uniquePosition(source, retained) === start - left;
-    if (original) {
-      const at = uniquePosition(destination, retained);
-      if (at !== undefined && fits(from + at)) {
-        return from + at;
-      }
+    const prefix = start + fragment.length <= leading;
+    const suffix = start >= source.length - trailing;
+    if (prefix && (!suffix || leading >= trailing)) {
+      return fits(from + start) ? from + start : undefined;
     }
-    const aligned =
-      start + length <= prefix
-        ? start
-        : start >= raw.length - suffix && raw.length > length
-          ? start + final.length - raw.length
-          : undefined;
-    if (aligned !== undefined) {
-      return fits(aligned) ? aligned : undefined;
-    }
-    if (
-      original &&
-      indexed?.refusal === seed.refusal &&
-      target >= from &&
-      target + retained.length <= to &&
-      indexed.text.startsWith(retained)
-    ) {
-      return target;
+    if (suffix) {
+      const offset = to - source.length + start;
+      return fits(offset) ? offset : undefined;
     }
     return undefined;
   };
@@ -673,6 +693,20 @@ export function createResponsesOutputTracker(
         project && "content" in item && Array.isArray(item.content)
           ? item.content.map(sourcePart)
           : undefined;
+      if (original) {
+        for (const { part } of entries) {
+          if (!part || !sameIdentity(part.itemId, completed.id)) {
+            continue;
+          }
+          const prior = original[part.index];
+          if (
+            part.index === original.length ||
+            (prior?.refusal === part.refusal && part.text.startsWith(prior.text))
+          ) {
+            original[part.index] = part;
+          }
+        }
+      }
       const alignment = original?.length ? alignTextParts(original, parts) : undefined;
       let offset = 0;
       const offsets = parts.map((part) => {
