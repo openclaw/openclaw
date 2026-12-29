@@ -94,10 +94,10 @@ for (const kind of ["chat", "new-session"] as const) {
       await expect.poll(() => f.query(".chat-composer-mention")?.textContent).toContain("Alex");
       expect(input.hidden).toBe(true);
       focusComposerInput(input);
-      await userEvent.keyboard("{Control>}z{/Control}");
+      await userEvent.keyboard("{ControlOrMeta>}z{/ControlOrMeta}");
       f.refresh();
       expect(f.value()).toEqual({ draft: initial, mentions: [] });
-      await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+      await userEvent.keyboard("{ControlOrMeta>}{Shift>}z{/Shift}{/ControlOrMeta}");
       f.refresh();
       expect(f.value()).toEqual(after);
     },
