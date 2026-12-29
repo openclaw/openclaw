@@ -192,9 +192,10 @@ describe("prepared WhatsApp inbound boundary", () => {
   it.each([
     ["a forwarded message", true as const, "unknown sender"],
     ["a message that was not forwarded", undefined, undefined],
-  ])("sets the forwarded origin for %s", async (_label, forwarded, expectedFrom) => {
+  ])("sets origin and command handling for %s", async (_label, forwarded, expectedFrom) => {
     const { ctxPayload } = await prepare({ msg: message({ forwarded }) });
     expect(ctxPayload.ForwardedFrom).toBe(expectedFrom);
+    expect(ctxPayload.CommandInterpretationSuppressed).toBe(forwarded);
   });
 
   it("projects portable group facts and self identity without transport callbacks", async () => {

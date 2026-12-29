@@ -300,6 +300,17 @@ describe("processMessage inbound context", () => {
     });
   });
 
+  it("hands a forwarded command to the agent as text without command authority", async () => {
+    isControlCommandMessageMock.mockReturnValue(true);
+    shouldComputeCommandAuthorizedMock.mockReturnValue(true);
+
+    await callProcessMessage({ msg: { ...makeBaseMsg({ body: "/reset" }), forwarded: true } });
+
+    const prepared = prepareContext.mock.calls[0]?.[0];
+    expect(prepared).toMatchObject({ bodyForAgent: "/reset", command: { kind: "normal" } });
+    expect(prepared?.command).not.toHaveProperty("authorized");
+  });
+
   it("keeps inbound message content in agent context, not diagnostics", async () => {
     const body = "private WhatsApp message with a confidential quotation";
     const combinedBody = `[WhatsApp 123@g.us] Alice (+15550002222): ${body}`;
