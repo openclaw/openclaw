@@ -22,6 +22,7 @@ private actor DesktopWizardFixture {
     private var selection = "unset"
     private var followUpFailed = false
     private var readAfterOff = false
+    private var interruptedReads: Int?
 
     private func failure(_ receipt: String) -> String {
         """
@@ -65,6 +66,13 @@ private actor DesktopWizardFixture {
             let lastTest = self.followUpFailed && visible == "on" ? #"{"outcome":"failed"}"# : "null"
             var approval = visible == "on" ? "valid" : "missing"
             if visible == "off", scenario == "off-unknown" { approval = "unknown" }
+            if let reads = self.interruptedReads {
+                self.interruptedReads = reads + 1
+                if reads == 1 {
+                    approval = "missing"
+                    actions = #"["setup","off"]"#
+                }
+            }
             return """
             {"desktop":{"hostName":"Fixture Mac","platform":"darwin","target":"\(target)",
             "availability":"\(availability)","selection":"\(visible)","approval":"\(approval)",
@@ -163,7 +171,10 @@ private actor DesktopWizardFixture {
                 #expect(params["sessionId"] as? String == "disable")
                 #expect(answer["stepId"] as? String == "off")
                 #expect(answer["value"] as? String == "off")
-                if scenario == "off-interrupted" { return self.failure("unknown") }
+                if scenario == "off-interrupted" {
+                    self.interruptedReads = 0
+                    return self.failure("unknown")
+                }
                 self.selection = "off"
                 if scenario == "off-incomplete" { return self.failure("unknown") }
                 return #"{"done":false,"step":{"id":"disabled","type":"note","executor":"client"}}"#
@@ -430,7 +441,12 @@ struct OnboardingDashboardHandoffTests {
                 let value: Any? = element.accessibilityValue?()
                 return [AppKitTestSupport.accessibilityName(of: element), value as? String].compactMap { $0 }
             }
-            #expect(labels.contains("The Gateway couldn’t complete this operation."))
+            if recovery == "Refresh Computer Control" {
+                #expect(labels.contains { $0.contains("Could not confirm computer access.") })
+                #expect(!labels.contains("The Gateway couldn’t complete this operation."))
+            } else {
+                #expect(labels.contains("The Gateway couldn’t complete this operation."))
+            }
             #expect(labels.contains(recovery))
             #expect(!labels.contains("Gateway computer access was saved."))
             #expect(!labels.contains("The desktop test passed."))
@@ -636,6 +652,16 @@ struct OnboardingDashboardHandoffTests {
                         expectedMethods += ["wizard.start", "wizard.next", "wizard.next"]
                         if scenario == "off-interrupted" {
                             #expect(setup.operationFailed)
+                            #expect(setup.outcome == "unknown")
+                            #expect(setup.canTurnOff)
+                            #expect(setup.needsRefresh)
+                            try await self.checkDesktopView(
+                                setup,
+                                name: "onboarding-desktop-off-interrupted",
+                                recovery: "Refresh Computer Control")
+                            await setup.refresh()
+                            expectedMethods.append("computer.status")
+                            #expect(setup.desktop?.approval == "missing")
                             #expect(setup.outcome == "unknown")
                             #expect(setup.canTurnOff)
                             #expect(setup.needsRefresh)

@@ -228,7 +228,8 @@ final class OnboardingDesktopSetup {
             self.outcome = "unknown"
             return
         }
-        if refreshing, current?.selection == "on" || current?.selection == "off" {
+        let verifiedOn = current?.selection == "on" && current?.approval == "valid"
+        if refreshing, verifiedOn || self.offConfirmed {
             self.terminalReceipt = nil
             self.operationFailed = false
         }
@@ -237,9 +238,7 @@ final class OnboardingDesktopSetup {
             self.outcome = "off"
         } else if self.terminalReceipt == "unknown" {
             self.outcome = "unknown"
-        } else if self.savedGrant || self.terminalReceipt == "saved" ||
-            (current?.selection == "on" && current?.approval == "valid")
-        {
+        } else if self.savedGrant || self.terminalReceipt == "saved" || verifiedOn {
             self.savedGrant = true
             self.outcome = "saved"
             if current?.lastTest?.outcome == "failed" { self.operationFailed = true }
