@@ -310,6 +310,7 @@ export async function loadCostUsageSummaryFromCache(params: {
   config?: OpenClawConfig;
   agentId: string;
   requestRefresh?: boolean;
+  onInterim?: (summary: CostUsageSummary) => void;
 }): Promise<CostUsageSummary> {
   return loadAggregateCostUsageSummary(params, false);
 }
@@ -365,7 +366,13 @@ async function loadAggregateCostUsageSummary(
     }
     result = await run();
   } else {
-    result = await runUsageReportAfterRefresh(prepared, params, run, losses);
+    result = await runUsageReportAfterRefresh(prepared, params, run, losses, ({ summary }) =>
+      params.onInterim?.({
+        ...summary,
+        updatedAt: Date.now(),
+        cacheStatus: { ...summary.cacheStatus!, status: "refreshing" },
+      }),
+    );
   }
   if (refreshFirst && result.invalidRows.length > 0) {
     requestCostUsageCacheRefresh({
@@ -400,6 +407,7 @@ export async function runUsageReportAfterRefresh<
   params: { config?: OpenClawConfig; agentId: string; publicationDeadline?: number },
   run: () => Promise<T>,
   { missing, record, handleMissing } = collectMissingTranscripts(),
+  onInterim?: (result: T) => void,
 ): Promise<T> {
   const deadline = params.publicationDeadline ?? createUsageCostPublicationDeadline();
   const remaining = () => Math.max(0, deadline - monotonicNow());
@@ -439,6 +447,7 @@ export async function runUsageReportAfterRefresh<
     return first;
   }
   if (first.staleSessionFiles.length) {
+    onInterim?.(first);
     await flushPendingUsageCostRefresh(prepared, record, first.staleSessionFiles, remaining());
   } else if (params.publicationDeadline !== undefined && refresh.completion) {
     refresh.lossReaders.add(record);
