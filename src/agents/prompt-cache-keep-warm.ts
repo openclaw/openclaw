@@ -1773,6 +1773,7 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
   if (isMemoryPressureHigh()) {
     return Date.now() + 60_000;
   }
+  const first = state.recoverAtMs === 0;
   for (const [key, candidate] of state.candidates) {
     if (signal.aborted || isGatewayRestartDraining()) {
       return Date.now() + RECOVERY_RETRY_MS;
@@ -1811,7 +1812,6 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
     candidate.dueAtMs = next ?? retryAtMs;
   }
   if (state.recoverAtMs <= Date.now()) {
-    const level = state.recoverAtMs === 0 ? "warn" : "debug";
     if (state.recoverAtMs === 0) {
       state.recoverUntilMs = Date.now() + MAX_WARM_TTL_MS;
       state.unreadStores.clear();
@@ -1823,10 +1823,13 @@ export async function runPromptCacheKeepWarm(signal: AbortSignal): Promise<numbe
     ).then(
       () => Infinity,
       (error: unknown) => {
-        log[level](`Prompt cache keep-warm recovery failed: ${formatErrorMessage(error)}`);
+        log[first ? "warn" : "debug"](`Keep-warm recovery failed: ${formatErrorMessage(error)}`);
         return Date.now() + RECOVERY_RETRY_MS;
       },
     );
+    if (first) {
+      return runPromptCacheKeepWarm(signal);
+    }
   }
   return Math.min(nextDueAtMs(), state.recoverAtMs);
 }

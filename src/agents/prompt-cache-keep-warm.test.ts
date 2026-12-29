@@ -1342,10 +1342,7 @@ describe("keep-warm eligibility", () => {
 
   describe("recovery of idle chats", () => {
     const keyOf = (name: string) => `agent:main:dashboard:${name}`;
-    const pass = async (signal = new AbortController().signal) => {
-      const next = await runPromptCacheKeepWarm(signal);
-      return next > Date.now() ? next : await runPromptCacheKeepWarm(signal);
-    };
+    const pass = (signal = new AbortController().signal) => runPromptCacheKeepWarm(signal);
 
     function withRecoverableChat(
       name: string,
@@ -1588,6 +1585,7 @@ describe("keep-warm eligibility", () => {
           expect(sent).not.toHaveBeenCalled();
           resetGatewayWorkAdmission();
           now.mockReturnValue(dueNow + 10_000);
+          await expect(pass()).resolves.toBeLessThanOrEqual(dueNow + 10_000);
           await pass();
           expect(sent).toHaveBeenCalledTimes(1);
         } finally {
@@ -1651,7 +1649,47 @@ describe("keep-warm eligibility", () => {
         }
         now.mockReturnValue(dueNow + 10_000);
         await pass();
+        await pass();
         expect(read).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it("recovers and pings an idle chat in one pass", async () => {
+      await withRecoverableChat("one-pass", async () => {
+        const sent = mockPing();
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recoverAtMs = 0;
+        await expect(pass()).resolves.toBeGreaterThan(dueNow);
+        expect(sent).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("ends a pass after one repeat while a database stays unreadable and chats are slow", async () => {
+      await withRecoverableChat("bounded", async ({ now, targets, storePath }) => {
+        targets.mockResolvedValue([{ agentId: "broken", storePath: `${storePath}.broken` }]);
+        const recovery = vi
+          .spyOn(promptCacheRecovery, "readPromptCacheRecoveryKeysInWorker")
+          .mockRejectedValue(new Error("database disk image is malformed"));
+        const read = vi
+          .spyOn(sessionEntryRead, "withSessionEntryReadOnlyInWorker")
+          .mockImplementation(async () => {
+            now.mockReturnValue(Date.now() + 6_000);
+            throw new Error("database is locked");
+          });
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recoverAtMs = 0;
+        for (const name of ["first", "second", "third"]) {
+          promptCacheKeepWarmState.candidates.set(`main\u0000${keyOf(name)}`, {
+            agentId: "main",
+            sessionKey: keyOf(name),
+            storePath,
+            dueAtMs: dueNow,
+          });
+        }
+
+        await expect(pass()).resolves.toBeLessThanOrEqual(dueNow + 36_000);
+        expect(read).toHaveBeenCalledTimes(6);
+        expect(recovery).toHaveBeenCalledTimes(2);
       });
     });
 
