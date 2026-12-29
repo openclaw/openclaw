@@ -55,7 +55,20 @@ function expectPageBytes(page: Record<string, unknown>) {
   expect(page.bytes).toBeLessThanOrEqual(80 * 1024);
 }
 
-it.each(["rewrite", "late-rewrite", "edit", "reset", "append", "busy", "fragments"])(
+const knowledgeTranscriptChanges = [
+  "rewrite",
+  "late-rewrite",
+  "edit",
+  "reset",
+  "append",
+  "busy",
+  "fragments",
+  "hidden-tail",
+  "hidden-middle",
+  "thinking",
+];
+
+it.each(knowledgeTranscriptChanges)(
   "keeps Knowledge pages on one transcript during %s",
   async (change) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -106,6 +119,60 @@ it.each(["rewrite", "late-rewrite", "edit", "reset", "append", "busy", "fragment
         });
       await append(1);
       await append(2);
+      if (change === "hidden-tail" || change === "hidden-middle" || change === "thinking") {
+        const thinking = change === "thinking";
+        if (change === "hidden-tail") {
+          await append(3);
+        }
+        const reply = makeAssistantMessageFixture({
+          timestamp: change === "hidden-tail" ? 4 : 3,
+          stopReason: "stop",
+          errorMessage: undefined,
+          content: thinking
+            ? [
+                { type: "thinking", thinking: "界".repeat(50_000) },
+                { type: "text", text: "answer" },
+              ]
+            : [{ type: "text", text: "NO_REPLY" }],
+        });
+        const entryId = await manager.appendMessageAsync(reply);
+        assert(entryId);
+        if (thinking) {
+          expect(await read(0)).toMatchObject({
+            messages: [
+              {
+                content: expect.arrayContaining([
+                  expect.objectContaining({ type: "text", text: "answer" }),
+                ]),
+              },
+            ],
+            contentTruncated: false,
+          });
+        } else if (change === "hidden-tail") {
+          expect(await read(0, 2)).toMatchObject({
+            messages: [{ content: "row 2" }, { content: "row 3" }],
+            nextOffset: 3,
+          });
+          await rewriteTranscriptEntriesInSessionManager({
+            sessionManager: manager,
+            replacements: [
+              { entryId, message: { ...reply, content: [{ type: "text", text: "replacement" }] } },
+            ],
+          });
+          expect(await read(3)).toMatchObject({ messages: [], windowReset: true });
+        } else {
+          await append(4);
+          expect(await read(0)).toMatchObject({ nextOffset: 1 });
+          await append(5);
+          expect(await read(1, 2)).toMatchObject({
+            messages: [{ content: "row 2" }],
+            nextOffset: 3,
+          });
+          expect(await read(3)).toMatchObject({ messages: [], hasMore: false });
+          expect(work.publicationWindow(key, 4)).toBe(5);
+        }
+        return;
+      }
       if (change === "fragments") {
         await manager.appendMessageAsync(
           makeAssistantMessageFixture({

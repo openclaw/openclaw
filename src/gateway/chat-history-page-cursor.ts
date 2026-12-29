@@ -14,6 +14,8 @@ const cursorSchema = z.object({
   source: z.string().min(1).max(128),
   messageId: z.string().min(1).max(1024),
   direction: z.enum(["older", "newer"]),
+  tailId: z.string().min(1).max(1024).optional(),
+  seq: z.number().int().positive().optional(),
 });
 
 export function encodeChatHistoryPageCursor(cursor: ChatHistoryPageCursor): string | undefined {
@@ -70,6 +72,7 @@ export function resolveChatHistoryPageCursors(
   anchor: ChatHistoryPageAnchor | undefined,
   capped: unknown[],
   original: unknown[],
+  firstCappedSeq?: number,
 ): Pick<ChatHistoryResponsePage, "olderCursor" | "newerCursor"> {
   if (!anchor) {
     return {};
@@ -84,6 +87,10 @@ export function resolveChatHistoryPageCursors(
       source: anchor.source,
       messageId,
       direction,
+      ...(direction === "older" && !anchor.hasNewer ? { tailId: anchor.newestMessageId } : {}),
+      ...(direction === "older" && anchor.direction === "older"
+        ? { seq: cappedOlder ? firstCappedSeq : anchor.oldestSeq }
+        : {}),
     });
   return {
     ...(oldest && (anchor.hasOlder || cappedOlder) ? { olderCursor: cursor(oldest, "older") } : {}),

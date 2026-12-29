@@ -608,10 +608,11 @@ it.each([true, false])("bounds retries per chat (cursors: %s)", async (cursors) 
     offset: number,
     maxChars?: number,
   ) => {
-    const rows = [1, 2].map((timestamp) => ({ role: "user", timestamp, content: generation }));
-    if (sessionKey === other) {
-      rows[1].content = "x".repeat(9000);
-    }
+    const rows = [1, 2].map((timestamp) => ({
+      role: "user",
+      timestamp,
+      content: sessionKey === other && timestamp === 2 ? "x".repeat(9000) : generation,
+    }));
     const source = pagedSource(rows, 1, generation);
     const { tool } = historyFixture(
       (request) => {

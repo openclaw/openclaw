@@ -299,7 +299,12 @@ export function prepareChatHistoryResponsePage(
   const { normalized, activity, cost, byteLimited, capped, responseHistoryBytes } =
     selectChatHistoryResponsePage(...args);
   const pagination = historyPage.pagination;
-  const cursors = resolveChatHistoryPageCursors(historyPage.anchor, capped, normalized);
+  const cursors = resolveChatHistoryPageCursors(
+    historyPage.anchor,
+    capped,
+    normalized,
+    readPageMessageSequence(capped[0], historyPage.anchor?.messageSequences),
+  );
   let candidateNextOffset: number | undefined;
   let hasMore: boolean | undefined;
   if (pagination !== undefined) {

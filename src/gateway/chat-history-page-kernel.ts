@@ -234,6 +234,7 @@ export async function readChatHistoryPageKernel(
               hasOlder: direction === "newer" || (oldestSeq !== undefined && oldestSeq > 1),
               hasNewer: direction === "older" || readPage.offset > 0,
               oldestMessageId: readChatHistoryMessageId(cursorMessages[0]),
+              oldestSeq,
               newestMessageId: readChatHistoryMessageId(cursorMessages.at(-1)),
             },
           }
