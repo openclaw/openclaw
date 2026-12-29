@@ -684,7 +684,7 @@ function applyLayers(text: string, layers: PluginTextReplacement[][], prefix?: Q
       replacements,
       undefined,
       prefix,
-      independent?.[index],
+      prefix?.standalone ? independent?.[index] : undefined,
     );
   }
   return result;
@@ -788,7 +788,10 @@ function transformAssistantEventText(
                 }
                 end += width;
               }
-              return { text: early, end: end > outputStart ? end : 0 };
+              const retained = proven.slices?.find((slice) => slice.end > outputStart);
+              const copiedEnd =
+                retained && !retained.generated ? Math.min(end, retained.end) : undefined;
+              return { text: early, end: end > outputStart ? end : 0, copiedEnd };
             }
           : undefined,
       );

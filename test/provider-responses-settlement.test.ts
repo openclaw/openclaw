@@ -6382,6 +6382,128 @@ it.each([false, true])("shared sticky output rules: stacked=%s", async (stacked)
   expect(await exportedTiming()).toEqual({ first: 20, bound: undefined, generation: 80 });
 });
 
+it.each([
+  "pending",
+  "identity",
+  "empty",
+  "erased",
+  "same leading character",
+  "different character",
+])("projected eligibility: %s", async (mode) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const source = createAssistantMessageEventStream();
+  const model = makeCompletionsModel();
+  const pending = mode === "pending" || mode === "identity";
+  const empty = mode === "empty" || mode === "erased";
+  const head = pending ? "preview" : empty ? "A" : "name=";
+  const body = pending
+    ? "answer"
+    : empty
+      ? "B"
+      : mode === "same leading character"
+        ? "new"
+        : "other";
+  const inner = wrapStreamFnTextTransforms({
+    streamFn: () => source,
+    output: [
+      pending
+        ? { from: /(preview)(answer)/u, to: mode === "pending" ? "$1$2" : "$&" }
+        : empty
+          ? { from: /^A$/u, to: "" }
+          : { from: /^name=(.+)$/u, to: "$1" },
+    ],
+  });
+  const output = empty
+    ? wrapStreamFnTextTransforms({
+        streamFn: inner,
+        output: [{ from: /^$/u, to: mode === "empty" ? "A" : "none" }],
+      })
+    : inner;
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(output, {
+    runId: "eligibility",
+    provider: model.provider,
+    model: model.id,
+    api: model.api,
+    trace: createDiagnosticTraceContext(),
+    nextCallId: () => "eligibility",
+  })(model, { messages: [] });
+  for (const [ms, delta] of [
+    [20, head],
+    [40, body],
+  ] as const) {
+    clock.mockReturnValue(start + ms);
+    const event = { type: "text_delta" as const, contentIndex: 0, delta };
+    recordAssistantEventSnapshot(
+      event,
+      undefined,
+      false,
+      pending && ms === 20 ? "text" : undefined,
+      undefined,
+      true,
+    );
+    source.push(event);
+  }
+  clock.mockReturnValue(start + 100);
+  const message = createAssistantOutput(model);
+  message.content = [{ type: "text", text: pending ? body : head + body }];
+  finalizeTransportStream({ stream: source, output: message, terminalAt: start + 100 });
+  const seen = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      seen.push([event.delta, Boolean(event.buffered)]);
+    }
+  }
+  expect(seen).toEqual([[pending || empty ? head + body : body, false]]);
+  expect((await stream.result()).content).toMatchObject([
+    { type: "text", text: empty ? head + body : body },
+  ]);
+  expect(await exportedTiming()).toEqual(
+    empty
+      ? { first: undefined, bound: 40, generation: undefined }
+      : { first: 40, bound: undefined, generation: 60 },
+  );
+});
+
+it("pending whole-capture checks scale with input length", async () => {
+  const model = makeCompletionsModel();
+  const measure = async (count: number) => {
+    const original = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    for (let i = 0; i < count; i++) {
+      const event = { type: "text_delta" as const, contentIndex: 0, delta: "x" };
+      recordAssistantEventSnapshot(event, undefined, false, "text", undefined, true);
+      original.push(event);
+    }
+    const chunk = await original[Symbol.asyncIterator]().next();
+    if (chunk.done || chunk.value.type !== "text_delta") {
+      throw new Error("missing pending input");
+    }
+    let reads = 0;
+    for (let part = getAssistantEventTimes(chunk.value)?.textAppends; part; part = part.previous) {
+      const pending = part.pendingOutput;
+      Object.defineProperty(part, "pendingOutput", {
+        configurable: true,
+        get() {
+          reads++;
+          return pending;
+        },
+      });
+    }
+    queue.push(chunk.value);
+    const stream = await wrapStreamFnTextTransforms({
+      streamFn: () => queue,
+      output: [{ from: /^(.+)$/u, to: "[$1]" }],
+    })(model, { messages: [] });
+    const out = await stream[Symbol.asyncIterator]().next();
+    expect(out.value).toMatchObject({ type: "text_delta", delta: "[" + "x".repeat(count) + "]" });
+    return reads;
+  };
+  const small = await measure(16);
+  expect(small).toBeGreaterThan(0);
+  expect(await measure(128)).toBeLessThanOrEqual(small * 8);
+});
+
 it.each([false, true])("complete replay of copied owner: needs fresh=%s", async (fresh) => {
   const start = 1_800_000_000_000;
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
