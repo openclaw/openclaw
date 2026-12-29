@@ -811,47 +811,116 @@ describe("question custody", () => {
       );
     });
 
-    it.each([
-      { outcome: "arrives", second: [] },
-      { outcome: "is refused", second: [notice] },
-    ])("waits until the first notice $outcome", async ({ outcome, second }) => {
-      await withUnconfirmedRun(`slow-${outcome}`, async ({ send, loseConfirmations }) => {
-        const steered = createDeferred();
-        const deliver = vi.fn(async () => {
-          await steered.promise;
-          await new Promise(setImmediate);
-          if (outcome === "is refused") {
-            throw new PlatformMessageNotDispatchedError("refused", {
-              cause: undefined,
-              retryable: false,
-            });
-          }
-        });
-        const first = send({ delivery: { deliver } });
-        const next = send({
-          resolve: async (steer) => {
-            const reply = await steer();
-            await vi.waitFor(() => expect(deliver).toHaveBeenCalled());
-            steered.resolve();
-            return reply;
+    function createWaitingMessage() {
+      const queued = createDeferred();
+      const message: Message = {
+        delivery: {
+          transformReplyPayload: (payload) => {
+            queued.resolve();
+            return payload;
           },
-        });
+        },
+      };
+      return {
+        message,
+        waits: async () => {
+          await queued.promise;
+          await new Promise(setImmediate);
+        },
+      };
+    }
+
+    it.each([
+      { outcome: "arrives", first: [notice], second: [] },
+      { outcome: "is refused", first: [notice], second: [notice] },
+      { outcome: "is canceled", first: [], second: [notice] },
+    ])("waits until the first notice $outcome", async ({ outcome, first, second }) => {
+      await withUnconfirmedRun(
+        `slow-${outcome.replaceAll(" ", "-")}`,
+        async ({ send, loseConfirmations }) => {
+          const later = createWaitingMessage();
+          const messages = [
+            send({
+              delivery: {
+                beforeDeliver: async (payload) => {
+                  await later.waits();
+                  return outcome === "is canceled" && payload.text === notice ? null : payload;
+                },
+                deliver: async () => {
+                  if (outcome === "is refused") {
+                    throw new PlatformMessageNotDispatchedError("refused", {
+                      cause: undefined,
+                      retryable: false,
+                    });
+                  }
+                },
+              },
+            }),
+            send(later.message),
+          ];
+          await loseConfirmations();
+          await Promise.all(messages.map(({ result }) => result));
+          expect(messages.map(({ sent }) => sent)).toEqual([first, second]);
+        },
+      );
+    });
+
+    it("sends one notice when the later message is ready first", async () => {
+      await withUnconfirmedRun("later-first", async ({ send, loseConfirmations }) => {
+        const later = createWaitingMessage();
+        const messages = [
+          send({
+            resolve: async (steer) => {
+              const reply = await steer();
+              await later.waits();
+              return reply;
+            },
+          }),
+          send(later.message),
+        ];
         await loseConfirmations();
-        await Promise.all([first.result, next.result]);
-        expect([first.sent, next.sent]).toEqual([[notice], second]);
+        await vi.waitFor(() => expect(messages.map(({ sent }) => sent)).toEqual([[notice], []]));
+        await Promise.all(messages.map(({ result }) => result));
+        expect(messages.map(({ sent }) => sent)).toEqual([[notice], []]);
       });
     });
 
     type RouteResult = Awaited<ReturnType<typeof mocks.routeReply>>;
     const routed: Message = { ctx: { Provider: "slack", Surface: "slack" } };
     const routedTexts = () => mocks.routeReply.mock.calls.map(([params]) => params.payload.text);
+    const routeFirstNotice = (route: () => Promise<RouteResult>, sendStarted = true) =>
+      mocks.routeReply.mockImplementationOnce(async ({ beforeDeliver }) => {
+        if (sendStarted) {
+          await beforeDeliver?.();
+        }
+        return await route();
+      });
     const notSent = (options?: { retryable: false }) => ({
       ok: false,
       delivered: false,
       cause: new PlatformMessageNotDispatchedError("offline", { cause: undefined, ...options }),
     });
 
-    it.each<{ outcome: string; told: boolean; result: RouteResult }>([
+    it("shares one notice between a direct and a routed reply", async () => {
+      await withUnconfirmedRun("direct-and-routed", async ({ send, loseConfirmations }) => {
+        const delivered = createDeferred();
+        const direct = send({ delivery: { deliver: async () => await delivered.promise } });
+        const other = send({
+          ...routed,
+          resolve: async (steer) => {
+            const reply = await steer();
+            await vi.waitFor(() => expect(direct.sent).toEqual([notice]));
+            setTimeout(delivered.resolve, 20);
+            return reply;
+          },
+        });
+        await loseConfirmations();
+        await Promise.all([direct.result, other.result]);
+        expect([direct.sent, routedTexts()]).toEqual([[notice], []]);
+      });
+    });
+
+    it.each<{ outcome: string; told: boolean; sendStarted?: false; result: RouteResult }>([
       { outcome: "arrived", told: true, result: { ok: true, delivered: true } },
       {
         outcome: "is kept for a later retry",
@@ -867,6 +936,18 @@ describe("question custody", () => {
         outcome: "failed for an unknown reason",
         told: true,
         result: { ok: false, delivered: false, cause: new Error("connection reset") },
+      },
+      {
+        outcome: "failed for an unknown reason before the send started",
+        told: false,
+        sendStarted: false,
+        result: { ok: false, delivered: false, cause: new Error("no channel adapter") },
+      },
+      {
+        outcome: "is kept for a later retry before the send started",
+        told: true,
+        sendStarted: false,
+        result: { ...notSent(), queueCustody: "held" },
       },
       {
         outcome: "arrived in part",
@@ -890,22 +971,25 @@ describe("question custody", () => {
         told: false,
         result: { ok: true, delivered: false, suppressed: true },
       },
-    ])("counts a routed notice that $outcome as told: $told", async ({ outcome, told, result }) => {
-      await withUnconfirmedRun(
-        `routed-${outcome.replaceAll(" ", "-")}`,
-        async ({ send, loseConfirmations }) => {
-          const firstRoute = createDeferred<RouteResult>();
-          mocks.routeReply.mockReturnValueOnce(firstRoute.promise);
-          const batch = [send(routed), send(routed), send(routed)];
-          await loseConfirmations();
-          await vi.waitFor(() => expect(routedTexts()).toEqual([notice]));
-          firstRoute.resolve(result);
-          await Promise.all(batch.map((message) => message.result));
-          await send(routed).result;
-          expect(routedTexts()).toEqual(told ? [notice] : [notice, notice]);
-        },
-      );
-    });
+    ])(
+      "counts a routed notice that $outcome as told: $told",
+      async ({ outcome, told, sendStarted, result }) => {
+        await withUnconfirmedRun(
+          `routed-${outcome.replaceAll(" ", "-")}`,
+          async ({ send, loseConfirmations }) => {
+            const firstRoute = createDeferred<RouteResult>();
+            routeFirstNotice(() => firstRoute.promise, sendStarted);
+            const batch = [send(routed), send(routed), send(routed)];
+            await loseConfirmations();
+            await vi.waitFor(() => expect(routedTexts()).toEqual([notice]));
+            firstRoute.resolve(result);
+            await Promise.all(batch.map((message) => message.result));
+            await send(routed).result;
+            expect(routedTexts()).toEqual(told ? [notice] : [notice, notice]);
+          },
+        );
+      },
+    );
 
     it.each([
       { waiting: "another message still waits", others: 1, last: notice },
@@ -966,15 +1050,27 @@ describe("question custody", () => {
       });
     });
 
-    it("does not keep the others waiting when a routed notice throws", async () => {
-      await withUnconfirmedRun("routed-throw", async ({ send, loseConfirmations }) => {
-        mocks.routeReply.mockRejectedValueOnce(new Error("route crashed"));
-        const batch = [send(routed), send(routed)];
-        await loseConfirmations();
-        await Promise.allSettled(batch.map((message) => message.result));
-        expect(routedTexts().filter((text) => text === notice)).toEqual([notice]);
-      });
-    });
+    it.each([
+      { when: "before the send starts", sendStarted: false, texts: [notice, notice] },
+      { when: "after the send started", sendStarted: true, texts: [notice] },
+    ])(
+      "does not keep the others waiting when a routed notice throws $when",
+      async ({ when, sendStarted, texts }) => {
+        await withUnconfirmedRun(
+          `routed-throw-${when.replaceAll(" ", "-")}`,
+          async ({ send, loseConfirmations }) => {
+            routeFirstNotice(async () => {
+              throw new Error("route crashed");
+            }, sendStarted);
+            const batch = [send(routed), send(routed)];
+            await loseConfirmations();
+            const [first] = await Promise.allSettled(batch.map((message) => message.result));
+            expect(first).toMatchObject({ reason: new Error("route crashed") });
+            expect(routedTexts()).toEqual(texts);
+          },
+        );
+      },
+    );
 
     it("still says that an answer is missing when nobody else can send the notice", async () => {
       await withUnconfirmedRun("alone", async ({ send, loseConfirmations }) => {

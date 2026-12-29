@@ -98,11 +98,15 @@ type RoutedReplyResult = {
   cause?: unknown;
 };
 
-export function mayRoutedReplyHaveArrived(result: RoutedReplyResult): boolean {
+export function mayRoutedReplyHaveArrived(
+  result: RoutedReplyResult,
+  sendStarted: boolean,
+): boolean {
   if (result.delivered || result.ambiguous || result.queueCustody === "held") {
     return true;
   }
   return (
+    sendStarted &&
     !result.ok &&
     (!isProvenDeliveryNotSentError(result.cause) || hasDeliverySendEvidence(result.cause))
   );

@@ -382,9 +382,8 @@ export function createReplyDispatcher(
       return outcome;
     };
     try {
-      if (deliveryClaim && !(await deliveryClaim.acquire())) {
-        deliveryInput = null;
-      } else if (beforeDeliver) {
+      deliveryClaim?.queue();
+      if (beforeDeliver) {
         const originalText = payload.text;
         let deliverPayload: ReplyPayload | null;
         try {
@@ -403,6 +402,9 @@ export function createReplyDispatcher(
         if (!deliveryInput && settleCustody) {
           await settleCustody("suppressed", ["prepared"]);
         }
+      }
+      if (deliveryInput && deliveryClaim && !(await deliveryClaim.acquire())) {
+        deliveryInput = null;
       }
       if (deliveryInput && settleCustody && options.pendingFinalDeliveryAdmission !== "deliver") {
         const claim = await settleCustody("queued", ["prepared"]);

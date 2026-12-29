@@ -487,14 +487,21 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     const claim = shouldRouteToOriginating ? payloadMetadata?.deliveryClaim : undefined;
     const mayAttempt = async () => !claim || (await claim.acquire(abortSignal));
     const routeFinalPayload = async (finalPayload: ReplyPayload) => {
-      let mayHaveArrived = true;
+      let mayHaveArrived = false;
       try {
         const routed = await state.routeReplyToOriginating(finalPayload, {
           abortSignal,
           kind: "final",
+          ...(claim
+            ? {
+                beforeDeliver: async () => {
+                  mayHaveArrived = true;
+                },
+              }
+            : {}),
           ...(hasTranscriptOwner || isCommandReply ? { mirror: false } : {}),
         });
-        mayHaveArrived = routed !== null && mayRoutedReplyHaveArrived(routed);
+        mayHaveArrived = routed !== null && mayRoutedReplyHaveArrived(routed, mayHaveArrived);
         return routed;
       } finally {
         claim?.settle(mayHaveArrived);

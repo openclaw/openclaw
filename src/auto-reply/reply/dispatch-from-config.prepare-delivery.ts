@@ -197,6 +197,7 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       responsePrefixContext?: ResponsePrefixContext;
       sessionKey?: string;
       deliveryIntentId?: string;
+      beforeDeliver?: () => Promise<void>;
     },
   ) => {
     const payload = operation.kind === "prepared" ? operation.plan.payload : operation.payload;
@@ -248,6 +249,7 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       runId: state.params.replyOptions?.runId,
       responsePrefixContext: options?.responsePrefixContext,
       deliveryIntentId: options?.deliveryIntentId,
+      ...(options?.beforeDeliver ? { beforeDeliver: options.beforeDeliver } : {}),
     };
     const result =
       operation.kind === "prepared"

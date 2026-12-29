@@ -6,7 +6,7 @@ import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import { readUnsentRecording } from "./user-turn-transcript-admission.js";
 import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
-type UnconfirmedNotice = { attempt?: Promise<boolean>; waiting: number };
+type UnconfirmedNotice = { attempt?: Promise<boolean>; waiting: Set<object> };
 
 type SteeredInputState = {
   recordings?: Set<UserTurnTranscriptRecorder>;
@@ -143,12 +143,15 @@ export function createUnconfirmedInputNoticeClaim(
   onLeftToAnother: () => void,
 ) {
   const notices = (readState(operation).unconfirmedNotices ??= new Map());
-  const notice = notices.get(chat) ?? { waiting: 0 };
+  const notice = notices.get(chat) ?? { waiting: new Set() };
   notices.set(chat, notice);
   let settleAttempt: ((mayHaveArrived: boolean) => void) | undefined;
-  return {
+  const claim = {
+    queue(): void {
+      notice.waiting.add(claim);
+    },
     async acquire(signal?: AbortSignal): Promise<boolean> {
-      notice.waiting += 1;
+      claim.queue();
       try {
         while (notice.attempt) {
           if (await racePromiseWithAbortSignal(notice.attempt, signal)) {
@@ -162,7 +165,7 @@ export function createUnconfirmedInputNoticeClaim(
         }
         throw error;
       } finally {
-        notice.waiting -= 1;
+        notice.waiting.delete(claim);
       }
       const { promise, resolve } = createDeferredCore<boolean>();
       notice.attempt = promise;
@@ -170,17 +173,18 @@ export function createUnconfirmedInputNoticeClaim(
       return true;
     },
     settle(mayHaveArrived: boolean): void {
-      if (!settleAttempt) {
-        return;
-      }
+      notice.waiting.delete(claim);
       if (!mayHaveArrived) {
-        notice.attempt = undefined;
-        if (notice.waiting > 0) {
+        if (settleAttempt) {
+          notice.attempt = undefined;
+        }
+        if (notice.attempt || notice.waiting.size > 0) {
           onLeftToAnother();
         }
       }
-      settleAttempt(mayHaveArrived);
+      settleAttempt?.(mayHaveArrived);
       settleAttempt = undefined;
     },
   };
+  return claim;
 }
