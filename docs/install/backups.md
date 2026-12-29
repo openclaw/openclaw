@@ -331,11 +331,11 @@ backup on top of a complete archive, see [Restore a database](#restore-a-databas
 ### Restore a database
 
 On another machine, a shared SQLite database from version 2026.11.5 or later also needs a
-full archive from the same installation, made with one of those versions too: older archives
-do not have the credential files it needs. Keep the Gateway stopped until both are in place,
+full archive from the same installation. Keep the Gateway stopped until both are in place,
 so that it does not run automations from the older archive:
 
 - Follow steps 1 to 5 of [Restore a full archive](#restore-a-full-archive).
+- If the archive is from before version 2026.11.5, run `openclaw doctor --fix` now. It creates the credential files that the newer database needs.
 - Put the newer databases in place with steps 1 to 4 below.
 - Finish with steps 6 to 8 of the full archive procedure.
 
