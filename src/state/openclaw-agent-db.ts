@@ -33,6 +33,7 @@ import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamatio
 import {
   configureStateSqliteConnectionPragmas,
   configureSqlitePreSchemaPragmas,
+  keepSqliteScratchInMemory,
   type SqliteWalMaintenance,
 } from "../infra/sqlite-wal.js";
 import { SqliteWorkerOpenRefusedError } from "../infra/sqlite-worker-contract.js";
@@ -322,9 +323,6 @@ function* openOpenClawAgentDatabaseSteps(
     }
     db.enableLoadExtension(false);
     enableNodeSqliteKyselyStatementCache(db);
-    if (preparedLease) {
-      db.exec("PRAGMA temp_store = FILE");
-    }
     finishPhase("open");
     const validationDatabase = { db, path: pathname, agentId };
     if (validation && !engineInput) {
@@ -467,6 +465,9 @@ function* openOpenClawAgentDatabaseSteps(
             false,
             integrityCheck,
           );
+        }
+        if (preparedLease) {
+          keepSqliteScratchInMemory(db);
         }
         finishPhase("schema");
         selected = openAgentEngineStore(db, agentId, pathname);
