@@ -71,7 +71,7 @@ export default {
       decline: "Not now",
       setup: "Set up…",
       schedule:
-        "Read the past seven days now and every day at 7 AM. Save decisions and commitments to {store} and update them when they change.",
+        "Read the past seven days now and every day at 7 AM. Keep facts, decisions and commitments up to date in {store}. Save proposals with their approval status.",
       start: "Start daily Scribe",
       starting: "Starting…",
       tools: "What this Scribe can read",

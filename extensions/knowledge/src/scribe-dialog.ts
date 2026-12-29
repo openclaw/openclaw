@@ -117,10 +117,12 @@ export function dialogFrame(title: string, lead?: HTMLElement) {
   };
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
-    close();
+    if (!closeButton.disabled) {
+      close();
+    }
   });
   dialog.append(head, body, feedback, footer);
-  return { dialog, body, feedback, footer, close };
+  return { dialog, body, feedback, footer, close, closeButton };
 }
 
 export function show(dialog: HTMLDialogElement) {

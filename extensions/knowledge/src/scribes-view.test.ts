@@ -2112,6 +2112,15 @@ it.each([
   expect(calls.some(([method]) => method === "cron.add")).toBe(false);
 });
 
+it("honors Cancel while checking a connected Scribe before setup", async () => {
+  const { start, page, create, calls } = await openBoardSetup({});
+  start.click();
+  buttonNamed(page, "Cancel").click();
+  await flush();
+  expect(create).not.toHaveBeenCalled();
+  expect(calls.some(([method]) => method === "cron.add")).toBe(false);
+});
+
 it("stops connected setup if the store changes while confirmation is open", async () => {
   const { start, ui, create, calls, page } = await openBoardSetup({});
   ui.s.expectedVault = "replacement";

@@ -146,6 +146,7 @@ function setup(ui: Page, agentId: string, store: string, { plugin, readers, id, 
   const host = ui.s.context.host;
   const title = t("knowledge.scribes.offer.title", { source: plugin.name });
   const frame = dialogFrame(title, tile());
+  const current = () => frame.dialog.open && ui.viewedAgent() === agentId;
   const target = { scribe: { title, id }, jobs: [], idempotencyKey: newRequestId() };
   let vault = ui.s.expectedVault;
   const details = el("details");
@@ -154,13 +155,14 @@ function setup(ui: Page, agentId: string, store: string, { plugin, readers, id, 
     ...readers.map((tool) => el("p", tool.description, "knowledge-muted")),
   );
   frame.body.append(el("p", t("knowledge.scribes.offer.schedule", { store })), details);
+  const cancel = button(t("knowledge.common.cancel"), frame.close, "knowledge-quiet");
   const start = button(
     t("knowledge.scribes.offer.start"),
     () => void save(),
     "knowledge-button knowledge-primary",
   );
   async function save() {
-    if (start.disabled || ui.viewedAgent() !== agentId) {
+    if (start.disabled || !current()) {
       return;
     }
     const tools = readers.map((tool) => tool.id);
@@ -168,12 +170,15 @@ function setup(ui: Page, agentId: string, store: string, { plugin, readers, id, 
     start.textContent = t("knowledge.scribes.offer.starting");
     try {
       await checkScribeTools(ui.base, agentId, "connected");
+      if (!current()) {
+        return;
+      }
       vault = await ui.base
         .invoke("scribe_destination", { agent: agentId, binding, vault: vault || undefined })
         .catch(() => {
           throw new ScribeActionError(t("knowledge.scribes.offer.checkStore"));
         });
-      if (ui.viewedAgent() !== agentId) {
+      if (!current()) {
         return;
       }
       ui.s.expectedVault = vault;
@@ -183,10 +188,15 @@ function setup(ui: Page, agentId: string, store: string, { plugin, readers, id, 
         throw new ScribeActionError(t("knowledge.scribes.offer.tooLong", { source: plugin.name }));
       }
       const { jobs, complete } = await findJobs(host, agentId);
+      if (!current()) {
+        return;
+      }
       if (!complete) {
         throw new Error("Incomplete schedule list");
       }
       const saved = jobs.get(key)?.[0];
+      cancel.disabled = true;
+      frame.closeButton.disabled = true;
       const job =
         saved ??
         (await declareScribe(host, target, agentId, {
@@ -231,13 +241,15 @@ function setup(ui: Page, agentId: string, store: string, { plugin, readers, id, 
       }
       await ui.load();
     } catch (error) {
+      cancel.disabled = false;
+      frame.closeButton.disabled = false;
       frame.feedback.textContent =
         error instanceof ScribeActionError ? error.message : t("knowledge.scribes.offer.failed");
       start.textContent = t("knowledge.scribes.offer.start");
       start.disabled = false;
     }
   }
-  frame.footer.append(button(t("knowledge.common.cancel"), frame.close, "knowledge-quiet"), start);
+  frame.footer.append(cancel, start);
   show(frame.dialog);
 }
 
