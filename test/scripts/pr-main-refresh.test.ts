@@ -1140,29 +1140,38 @@ ${readFileSync(gitShim, "utf8")}
     },
   );
 
-  it.each(["canonical", "exported"] as const)(
+  it.each(["canonical", "exported", "linked", "linked-exported"] as const)(
     "sets up a qualified existing review through the %s wrapper without matching packages",
     (route) => {
       const f = fixture();
+      const exported = route === "exported" || route === "linked-exported";
+      const from = route === "linked" || route === "linked-exported" ? f.worktree : f.canonical;
       rmSync(join(f.canonical, "node_modules"), { recursive: true, force: true });
       const stalePackage = join(f.canonical, "node_modules/@openclaw/fs-safe/package.json");
       const staleManifest = '{"name":"@openclaw/fs-safe","version":"0.0.0"}\n';
-      if (route === "exported") {
+      if (exported) {
         mkdirSync(dirname(stalePackage), { recursive: true });
         writeFileSync(stalePackage, staleManifest);
         const wrapper = join(f.canonical, "scripts", "pr");
-        writeFileSync(wrapper, `${readFileSync(wrapper, "utf8")}\n# Local wrapper drift.\n`);
-        f.git(f.canonical, "add", "scripts/pr");
-        f.git(f.canonical, "commit", "-m", "test: park wrapper off the workflow anchor");
+        if (route === "linked-exported") {
+          rmSync(wrapper);
+        } else {
+          writeFileSync(wrapper, `${readFileSync(wrapper, "utf8")}\n# Local wrapper drift.\n`);
+          f.git(f.canonical, "add", "scripts/pr");
+          f.git(f.canonical, "commit", "-m", "test: park wrapper off the workflow anchor");
+        }
       }
       f.enableReviewTests();
       const reviewPath = join(f.local, "review.json");
       const before = readFileSync(reviewPath, "utf8");
 
-      const setup = f.run(["review-setup", "42", "--existing-only"]);
+      const setup = f.run(["review-setup", "42", "--existing-only"], "bash", from);
 
       expect(setup.status, setup.stdout + setup.stderr).toBe(0);
-      expect(setup.stderr.includes("running wrapper code materialized")).toBe(route === "exported");
+      expect(setup.stderr.includes("running wrapper code materialized")).toBe(exported);
+      if (route === "linked") {
+        expect(setup.stderr).toContain("running the canonical checkout's wrapper");
+      }
       const firstFileLookup = f
         .events()
         .find(
@@ -1174,7 +1183,7 @@ ${readFileSync(gitShim, "utf8")}
       expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.head);
       expect(readFileSync(reviewPath, "utf8")).toBe(before);
       expect(f.events().filter((event) => event.kind === "pnpm")).toEqual([]);
-      if (route === "exported") {
+      if (exported) {
         expect(readFileSync(stalePackage, "utf8")).toBe(staleManifest);
       } else {
         expect(existsSync(join(f.canonical, "node_modules"))).toBe(false);

@@ -1623,8 +1623,14 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
     pr_batch_wrapper_git bootstrap-cache-recovery-source "$canonical_repo_root" "" >/dev/null || exit 1
   fi
   canonical_self="$canonical_repo_root/scripts/$(basename "${BASH_SOURCE[0]}")"
+  existing_review_needs_handoff=0
+  if [ "$pr_existing_review_only" = 1 ] && [ "$script_self" != "$canonical_self" ]; then
+    existing_review_needs_handoff=1
+  fi
   pr_read_workflow_binding "$@"
-  if [ "$PR_WORKFLOW_BOOTSTRAP" != 1 ] && [ -x "$canonical_self" ] && { [ "$script_self" != "$canonical_self" ] || [ -n "$PR_WORKFLOW_PR" ]; }; then
+  if [ "$PR_WORKFLOW_BOOTSTRAP" != 1 ] &&
+    { [ -x "$canonical_self" ] || [ "$existing_review_needs_handoff" = 1 ]; } &&
+    { [ "$script_self" != "$canonical_self" ] || [ -n "$PR_WORKFLOW_PR" ]; }; then
     linked_inventory=$(pr_git -C "$script_parent_dir" show HEAD:scripts/pr-lib/wrapper-components.txt)
     pr_load_anchor_components "$linked_inventory"
     pr_wrapper_components=("${anchor_components[@]}")
@@ -1638,7 +1644,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
       [ -n "$linked_commit" ] &&
         pr_batch_wrapper_git revisions "$script_parent_dir" "$linked_commit" "${pr_wrapper_components[@]}" 2>/dev/null
     ) || linked_wrapper_revision=""
-    if [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
+    if [ -x "$canonical_self" ] && [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
       canonical_wrapper_revision=$(
         pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${pr_wrapper_components[@]}" 2>/dev/null || true
       ) &&
@@ -1681,14 +1687,18 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
       [ "$linked_wrapper_revision" = "$anchor_wrapper_revision" ]; then
       linked_matches_anchor=1
     fi
-    # Node resolves helper imports from their source directory, not the Git owner.
-    # Reuse the verified materializer for code-only linked PR operations.
-    if [ "$linked_matches_anchor" != "1" ] ||
+    # Existing-only setup can change the linked checkout's source. Keep the
+    # verified launcher and its helpers outside that checkout throughout setup.
+    if [ "$linked_matches_anchor" != "1" ] || [ "$existing_review_needs_handoff" = 1 ] ||
       { [ "$pr_existing_review_only" = 0 ] && is_locked_pr_command "$requested_subcommand" &&
         [ ! -d "$script_parent_dir/../node_modules" ]; }; then
       wrapper_route_reason="differs from $anchor_description"
       if [ "$linked_matches_anchor" = "1" ]; then
-        wrapper_route_reason="matches $anchor_description but has no node_modules directory"
+        if [ "$existing_review_needs_handoff" = 1 ]; then
+          wrapper_route_reason="matches $anchor_description but needs a launcher outside the linked checkout"
+        else
+          wrapper_route_reason="matches $anchor_description but has no node_modules directory"
+        fi
       fi
       requested_classification=$(pr_subcommand_classification "$requested_subcommand" 2>/dev/null || true)
       if [ "$linked_matches_anchor" != "1" ] && [ "$dev_wrapper_opt_in" = "1" ] && [ "$requested_classification" = "advisory" ]; then
@@ -1707,7 +1717,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
         # changes relative to main. When the canonical checkout is byte-identical
         # to the fetched origin/main anchor, exec-ing it runs exactly the trusted
         # anchor code; announce the substitution so it is never silent.
-        if [ "$script_self" != "$canonical_self" ] && [ -n "$anchor_wrapper_revision" ] &&
+        if [ -x "$canonical_self" ] && [ "$script_self" != "$canonical_self" ] && [ -n "$anchor_wrapper_revision" ] &&
           canonical_wrapper_revision=$(
             pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${anchor_components[@]}" 2>/dev/null || true
           ) &&
@@ -1803,6 +1813,10 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           pr_retire_created_anchor "$anchor_exec_dir"
           trap - EXIT HUP INT QUIT PIPE TERM
           exec 9<&-
+        fi
+        if [ "$existing_review_needs_handoff" = 1 ]; then
+          echo "Existing-only review setup could not verify a launcher outside the linked checkout. Run scripts/pr from the canonical checkout." >&2
+          exit 1
         fi
         # HEAD blobs are authoritative here: the uncommitted-wrapper guard above
         # already exited for any staged or unstaged edit to these paths, so
