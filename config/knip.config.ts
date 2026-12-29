@@ -26,6 +26,7 @@ import {
   collectRuntimeProcessManifestEntries,
   compileDynamicConsumerEdges,
 } from "./knip-dynamic-consumers.mjs";
+import { snoozeXmlExportExclusions } from "./knip-snooze-xml-exports.ts";
 import { compileViteConfigConsumers } from "./knip-vite-consumers.mjs";
 
 const BUNDLED_PLUGIN_ROOT_DIR = "extensions";
@@ -37,9 +38,15 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/control-ui-transcript-paint-classify.mjs!",
+  "scripts/compare-release-evidence-zip.mjs!",
   "scripts/lib/npm-packlist-worker.mjs!",
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
+  "scripts/ci-xcodebuild.mjs!",
+  "scripts/swift-build-cache-metadata.mjs!",
+  "apps/android/scripts/capture-session-snooze.mjs!",
+  "apps/android/scripts/verify-snooze-emulator-exit.mjs!",
   "scripts/install.sh!",
   "scripts/knowledge-recover-device.ts!",
   "scripts/bench-control-ui-http-auth.mts!",
@@ -64,6 +71,7 @@ const repositoryScriptEntries = [
   "scripts/finalize-installed-runtime.mjs!",
   // Performance drivers and their preloads are invoked directly from documented commands.
   "scripts/perf/**/*.{js,mjs,cjs,ts,mts,cts}!",
+  "scripts/check-agent-selection-retention.mjs!",
   // Spawned directly by native-allocation-profile.test.ts.
   "test/scripts/fixtures/native-profile-census.mjs!",
   // Spawned directly by mantis-telegram-failure.test.ts.
@@ -115,6 +123,7 @@ const repositoryScriptEntries = [
   "scripts/generate-control-ui-validators.mts!",
   // providers:names:gen/check project manifest provider names for server and clients.
   "scripts/generate-provider-display-names.mts!",
+  "scripts/generate-provider-service-failures.mts!",
   // Immutable activation and release deployment launch this packaged entry by path.
   "gateway-prewarm.mjs!",
   "apps/linux/scripts/test-runtime-boundary.mjs!",
@@ -133,6 +142,8 @@ const repositoryScriptEntries = [
   "scripts/annotate-proof-image.mts!",
   "scripts/render-proof-video.mts!",
   "scripts/ci-shard-timings-refresh.mts!",
+  // PR CI Sweeper runs this report from a one-file sparse checkout.
+  "scripts/ci-failure-clusters.mjs!",
   "scripts/ci-test-observations.mjs!",
   "scripts/ci-adaptive-select.mjs!",
   "scripts/ci-adaptive-evaluate.mjs!",
@@ -154,6 +165,8 @@ const repositoryScriptEntries = [
   "src/gateway/mac-remote-credentials.ts!",
   // CI imports this selector from its trusted harness inside an inline Node script.
   ".github/actions/git-owner/test-prerequisites.mjs!",
+  // The pinned POSIX staging action returns this package-free process entry.
+  ".github/actions/prepare-posix-git-owner/owner.mts!",
   // The frozen Node compatibility action invokes this exact-candidate repair by path.
   ".github/actions/frozen-node-test-compat/apply.mjs!",
   // The compiler below exposes this workflow's inline and generated-config imports.
@@ -166,6 +179,7 @@ const repositoryScriptEntries = [
   ".github/workflows/openclaw-release-publish.yml!",
   // Release validation imports shared policy from its trusted workflow checkout.
   ".github/workflows/full-release-validation.yml!",
+  ".github/actions/prepare-testbox-shell/preserve-command-cwd.mjs!",
   // setup-node-env invokes this helper from composite-action YAML.
   ".github/actions/setup-node-env/dependency-fingerprint.mjs!",
   ".github/actions/setup-node-env/seed-bun-from-image.mjs!",
@@ -285,6 +299,7 @@ const repositoryScriptEntries = [
   // CI invokes the settings owner and its per-source producer by path.
   "scripts/test-macos-mlx-settings.mts!",
   "test/helpers/macos-mlx-settings-producer.ts!",
+  "scripts/check-composite-action-input-interpolation.mjs!",
   "scripts/check-control-ui-performance.mts!",
   "scripts/check-control-ui-setting-ids.mts!",
   "scripts/check-control-ui-precompressed-assets.mts!",
@@ -377,6 +392,8 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/run-with-pty.mjs!",
   "scripts/e2e/lib/sandbox-browser-sidecar/scenario.mjs!",
   "scripts/e2e/lib/session-cold-storage/client.mjs!",
+  // GNU tar launches this gzip filter by filename from the update fixture directory.
+  "scripts/e2e/lib/update-fixture-gzip.mjs!",
   // abandoned-update.sh invokes the upgrade ledger assertions through Node.
   "scripts/e2e/lib/upgrade-survivor/abandoned-update.mjs!",
   // backup-rollback.sh invokes capture and verification through this CLI.
@@ -476,6 +493,7 @@ const repositoryScriptEntries = [
   // Mantis controllers launch these observers and bridge by path inside isolated runtimes.
   "scripts/mantis/observe-request-telegram-qa.mts!",
   "scripts/mantis/observe-request-web-ui.mts!",
+  "scripts/mantis/read-request-evidence.mts!",
   "scripts/mantis/telegram-proof-bridge.mjs!",
   "scripts/mcp-code-mode-gateway-e2e.ts!",
   // The MCP Events live driver and fixture README launch this developer CLI by path.
@@ -869,6 +887,7 @@ const rootEntries = [
   // Native applications load these JavaScript assets directly rather than through Node imports.
   "apps/android/app/src/main/assets/katex/katex.min.js!",
   "apps/android/app/src/main/assets/katex/renderer.js!",
+  "apps/android/app/src/main/assets/live-camera/session.js!",
   // The vendored updater registers this asset through Rust global_api_script_path.
   "apps/linux/src-tauri/updater-plugin/api-iife.js!",
   "apps/linux/ui/main.js!",
@@ -1235,6 +1254,7 @@ const config = {
   // Script exports are checked with every script as an entry and entry-export
   // reporting enabled. Suppress them only in this application-production scan.
   ignoreIssues: {
+    ...snoozeXmlExportExclusions,
     // Direct release-checkout and global-package boundary tests consume these helpers;
     // the full-tree scan still audits their exports against those consumers.
     "src/cli/update-cli/update-command-git.ts": ["exports"],
@@ -1419,6 +1439,8 @@ const config = {
         // shutdown-loaded-measure.ts uses the host fio utility for disk pressure.
         "fio",
         "lsattr",
+        // The transcript paint classifier reads frame dimensions and pixels with ImageMagick.
+        "magick",
         "mint",
         // Muse E2E setup installs this CLI outside npm (scripts/e2e/lib/muse-runtime/setup.sh).
         "muse",
@@ -1586,10 +1608,7 @@ const config = {
       "test/fixtures/codex-app-server.mjs!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/azure-speech`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/beam`]: bundledPluginWorkspace([
-      // Invoked by the plugin's release packaging hook.
-      "scripts/package-cleaners.mjs!",
-    ]),
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/beam`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/browser`]: bundledPluginWorkspace([
       // Core and plugin-SDK facades resolve these shipped Browser surfaces by basename.
       "browser-control-auth.ts!",
@@ -1771,6 +1790,7 @@ const config = {
       // @slack/bolt loads Socket Mode, whose Undici 7 peer must be provided by the plugin.
       ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "undici"],
     },
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/stencil`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/tavily`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/tencent`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/vllm`]: bundledPluginWorkspace(),

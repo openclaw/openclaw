@@ -214,7 +214,19 @@ describe("prepared model catalog view", () => {
       };
       expect(choices({ view: "configured" })).toEqual(["live", "pinned"]);
       expect(choices({ view: "default" })).toEqual(["live", "pinned"]);
+      expect(choices({ view: "all" })).toEqual(
+        provider === "CUSTOM" ? ["live", "pinned"] : ["live", "retired", "pinned"],
+      );
       const retainedModel = { provider: "custom", model: "retired" };
+      const selectedModel = { provider: "custom", model: "pinned" };
+      expect(choices({ view: "all", cfg: {}, selectedModel })).toEqual(
+        provider === "CUSTOM" ? ["live"] : ["live", "retired", "pinned"],
+      );
+      expect(choices({ view: "all", cfg: {}, retainedModel, selectedModel })).toEqual([
+        "live",
+        "retired",
+        "pinned",
+      ]);
       expect(choices({ view: "configured", retainedModel })).toEqual(["live", "retired", "pinned"]);
       expect(choices({ view: "default", cfg: {} })).toEqual(
         provider === "CUSTOM" ? ["live"] : ["live", "retired", "pinned"],
@@ -497,7 +509,7 @@ it.each([
     true,
     undefined,
   ],
-  ["native-without-api-fallback", [base], "native-fixture", false, undefined],
+  ["native-without-api-fallback", [base], "native-fixture", false, base.contextWindows],
   [
     "native-before-api",
     [base, { ...base, nativeRuntime: "native-fixture", contextWindows: undefined }],
@@ -519,3 +531,16 @@ it.each([
     expect(view.selectRuntimeEntry({ entry: base, runtimeId, allowApiFallback })).toEqual(selected);
   },
 );
+
+it("lends another runtime declared sizes only, never a measured limit or a native row's sizes", () => {
+  const select = (entry: ModelCatalogEntry) =>
+    selectModelCatalogRuntimeEntry({
+      entry,
+      routeVariants: [entry],
+      runtimeId: "native-fixture",
+      allowApiFallback: false,
+    }).entry;
+  const measured = { ...base, contextWindow: 32_000, contextTokens: 16_000 };
+  expect(select(measured)).toEqual(base);
+  expect(select({ ...measured, nativeRuntime: "other-fixture" }).contextWindows).toBeUndefined();
+});

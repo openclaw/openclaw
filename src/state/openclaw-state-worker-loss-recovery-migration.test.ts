@@ -4,7 +4,12 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { hasPostgresCatalogColumn } from "../infra/database-engine/postgres-catalog.js";
 import { loadStatePortDescriptor } from "../infra/database-engine/state-port-descriptor.js";
+import {
+  createScopedMigrationSnapshot,
+  restoreScopedMigrationSnapshot,
+} from "../infra/sqlite-migration-scoped-snapshot.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
+import { appendMeetingTranscriptUtterance } from "../transcripts/store-sqlite.js";
 import {
   migrateBoundedStateSchema,
   runStateSchemaMigrationTransaction,
@@ -15,6 +20,7 @@ import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./op
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { withStateMigrationBackupForTest } from "./openclaw-state-schema.test-support.js";
+import { resolveSchemaMigrationBackupTables } from "./schema-migration-backup-scope.js";
 import { SCHEMA_MIGRATION_BACKUP_TABLES } from "./schema-migration-backup-tables.js";
 import { assertSqliteMigrationScopePreserved } from "./sqlite-migration-scope.test-support.js";
 
@@ -57,7 +63,7 @@ function legacy() {
   };
 }
 
-function expectRows(db: DatabaseSync, fixture: ReturnType<typeof legacy>, version: 41 | 42) {
+function expectRows(db: DatabaseSync, fixture: ReturnType<typeof legacy>, version: 41 | 43) {
   expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: version });
   expect(db.prepare("SELECT schema_version FROM schema_meta").get()).toEqual({
     schema_version: version,
@@ -80,7 +86,12 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
       using scope = new DatabaseSync(pathname);
       await assertSqliteMigrationScopePreserved(
         scope,
-        [...SCHEMA_MIGRATION_BACKUP_TABLES.state[42]!, "schema_meta", "config_machine_state"],
+        [
+          ...SCHEMA_MIGRATION_BACKUP_TABLES.state[42]!,
+          "meeting_transcript_sessions",
+          "schema_meta",
+          "config_machine_state",
+        ],
         () => openOpenClawStateDatabase(options),
       );
     });
@@ -88,7 +99,87 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
     await closeOpenClawStateDatabaseAsync();
   }
   using db = new DatabaseSync(pathname, { readOnly: true });
-  expectRows(db, fixture, 42);
+  expect(
+    db
+      .prepare(`SELECT name FROM sqlite_schema WHERE name IN
+    ('idx_state_leases_expiry', 'idx_meeting_transcript_sessions_id')`)
+      .all(),
+  ).toEqual([{ name: "idx_state_leases_expiry" }]);
+  expectRows(db, fixture, 43);
+});
+
+it("restores meetings and their next sequence without resurrecting a released lease", async () => {
+  const { pathname, options } = legacy();
+  const startedAt = "2026-01-01T00:00:00Z";
+  const append = (database: DatabaseSync, sessionId: string, text: string) =>
+    appendMeetingTranscriptUtterance({
+      database,
+      session: { sessionId, startedAt },
+      utterance: { sessionId, text },
+      now: 2,
+      metadataJson: null,
+    });
+  const insert = (db: DatabaseSync, id: string) =>
+    db
+      .prepare(`INSERT INTO meeting_transcript_sessions
+      (session_id, started_at, selector, export_key, session_slug, provider_id, source_json, created_at_ms, updated_at_ms)
+      VALUES (?, ?, ?, ?, ?, 'example', '{"providerId":"example"}', 1, 1)`)
+      .run(id, startedAt, id, id, id);
+  {
+    using source = new DatabaseSync(pathname);
+    insert(source, "saved");
+    append(source, "saved", "original");
+  }
+  const backupPath = pathname + ".scoped.bak";
+  const tables = resolveSchemaMigrationBackupTables({
+    kind: "state",
+    foundVersion: 41,
+    supportedVersion: 43,
+  });
+  await createScopedMigrationSnapshot({
+    sourcePath: pathname,
+    targetPath: backupPath,
+    tables: tables!,
+    beforePublish() {},
+  });
+  const index = "SELECT name FROM sqlite_schema WHERE name = 'idx_meeting_transcript_sessions_id'";
+  try {
+    await withStateMigrationBackupForTest(options, () => openOpenClawStateDatabase(options));
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+  }
+  {
+    using upgraded = new DatabaseSync(pathname);
+    expect(upgraded.prepare(index).get()).toBeUndefined();
+    append(upgraded, "saved", "later");
+    insert(upgraded, "new");
+    append(upgraded, "new", "another meeting");
+    upgraded
+      .prepare(`INSERT INTO meeting_transcript_summaries
+      (session_id, session_started_at, markdown, utterance_count) VALUES ('new', ?, 'summary', 1)`)
+      .run(startedAt);
+    expect(
+      upgraded
+        .prepare("DELETE FROM state_leases WHERE scope = 'fixture' AND owner = 'fixture-owner'")
+        .run().changes,
+    ).toBe(1);
+  }
+  restoreScopedMigrationSnapshot({ sourcePath: pathname, backupPath, assertCurrent() {} });
+  using restored = new DatabaseSync(pathname);
+  expect(restored.prepare(index).get()).toBeDefined();
+  expect(restored.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  append(restored, "saved", "after restore");
+  expect(
+    restored
+      .prepare("SELECT sequence, text FROM meeting_transcript_utterances ORDER BY sequence")
+      .all(),
+  ).toEqual([
+    { sequence: 0, text: "original" },
+    { sequence: 1, text: "after restore" },
+  ]);
+  expect(
+    restored.prepare("SELECT owner FROM state_leases WHERE scope = 'fixture'").get(),
+  ).toBeUndefined();
 });
 
 it("rolls back the v42 column and all version markers on commit refusal", async () => {
@@ -105,28 +196,38 @@ it("rolls back the v42 column and all version markers on commit refusal", async 
         env: options.env,
         versionMigrationOnly: true,
       });
-      expect(steps).toHaveLength(1);
+      expect(steps).toHaveLength(2);
       writeCurrentStateSchemaMetadata(db, 2);
-      expectRows(db, fixture, 42);
+      expectRows(db, fixture, 43);
     };
     expect(() => runStateSchemaMigrationTransaction(db, pathname, migrate, { withCommit })).toThrow(
       refused,
     );
     expectRows(db, fixture, 41);
+    expect(
+      db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'idx_meeting_transcript_sessions_id'")
+        .get(),
+    ).toBeDefined();
     const marker = db.prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?");
     expect(marker.get("state.schema.contentVersion")).toEqual({ value_json: "41" });
   });
 });
 
 it("keeps PostgreSQL port facts aligned with the separate v41 approval and v42 placement steps", async () => {
-  for (const version of [40, 41, 42]) {
+  for (const version of [40, 41, 42, 43]) {
     const descriptor = await loadStatePortDescriptor(version);
+    for (const index of ["idx_state_leases_expiry", "idx_meeting_transcript_sessions_id"]) {
+      expect(descriptor.postData.includes(index)).toBe(version < 43);
+    }
+    expect(descriptor.sqlite).toContain("idx_state_leases_expiry");
+    expect(descriptor.sqlite.includes("idx_meeting_transcript_sessions_id")).toBe(version < 43);
     expect(
       descriptor.tables
         .find((entry) => entry.name === table)
         ?.columns.some((entry) => entry.name === column),
-    ).toBe(version === 42);
-    expect(descriptor.preData.includes(`"${column}" text COLLATE "C"`)).toBe(version === 42);
+    ).toBe(version >= 42);
+    expect(descriptor.preData.includes(`"${column}" text COLLATE "C"`)).toBe(version >= 42);
     expect(
       hasPostgresCatalogColumn(
         descriptor.expectedCatalog,
@@ -134,8 +235,6 @@ it("keeps PostgreSQL port facts aligned with the separate v41 approval and v42 p
         "requested_by_profile_id",
       ),
     ).toBe(version >= 41);
-    expect(hasPostgresCatalogColumn(descriptor.expectedCatalog, table, column)).toBe(
-      version === 42,
-    );
+    expect(hasPostgresCatalogColumn(descriptor.expectedCatalog, table, column)).toBe(version >= 42);
   }
 });

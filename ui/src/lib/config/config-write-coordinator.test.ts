@@ -371,7 +371,7 @@ describe("config write coordinator", () => {
     runtimeConfig.dispose();
   });
 
-  it("defers autosaves behind a manual write and keeps the newer edit", async () => {
+  it.each([1, 3])("saves a newer edit to %i after a manual save", async (next) => {
     vi.useFakeTimers();
     const { request, submissions, firstSet } = createDeferredSetServerMock();
     const { runtimeConfig, state } = await loadHarness(request);
@@ -381,7 +381,7 @@ describe("config write coordinator", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(submissions).toHaveLength(1);
 
-    runtimeConfig.patchForm(["count"], 3);
+    runtimeConfig.patchForm(["count"], next);
     await vi.advanceTimersByTimeAsync(CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS * 2);
     expect(submissions).toHaveLength(1);
 
@@ -391,8 +391,8 @@ describe("config write coordinator", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(submissions).toHaveLength(2);
-    expect(submissions[1]).toEqual({ raw: '{\n  "count": 3\n}\n', baseHash: "hash-2" });
-    expect(state.configForm).toEqual({ count: 3 });
+    expect(submissions[1]).toEqual({ raw: `{\n  "count": ${next}\n}\n`, baseHash: "hash-2" });
+    expect(state.configForm).toEqual({ count: next });
     expect(state.configAutoSaveStatus).toBe("saved");
     runtimeConfig.dispose();
   });

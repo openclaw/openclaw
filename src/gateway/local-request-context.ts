@@ -71,6 +71,7 @@ const unavailableCron: GatewayCronServiceContract = {
   recordReview: cronUnavailable,
   getLoadedJobs: () => undefined,
   readJob: async () => undefined,
+  readCreatorChannels: cronUnavailable,
   readScratch: cronUnavailable,
   writeScratch: cronUnavailable,
   getDefaultAgentId: () => undefined,
@@ -272,7 +273,7 @@ async function createLocalGatewayRequestContext(
 
 export async function withLocalGatewayRequestScope<T>(
   params: LocalGatewayRequestContextParams,
-  run: () => T,
+  run: (localContext?: GatewayRequestContext) => T,
 ): Promise<Awaited<T>> {
   const existing = getPluginRuntimeGatewayRequestScope();
   if (existing?.context || existing?.resolveGatewayContext) {
@@ -289,6 +290,6 @@ export async function withLocalGatewayRequestScope<T>(
       resolveGatewayContext,
       isWebchatConnect: existing?.isWebchatConnect ?? (() => false),
     },
-    run,
+    () => run(context),
   );
 }

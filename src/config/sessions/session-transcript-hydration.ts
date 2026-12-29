@@ -29,7 +29,9 @@ import {
 import { readSessionActorTranscriptAnchors } from "./session-actor-transcript-anchors.js";
 import { captureSessionActorTranscriptRead } from "./session-actor-transcript-read.js";
 import {
+  readHeldSessionActorTranscriptRows,
   readSessionActorTranscriptContext,
+  restoreHeldTranscriptEntries,
   seedSessionActorTranscriptContext,
 } from "./session-actor-transcript-replica.js";
 import { readRestoredSessionTranscriptInWorker } from "./session-cold-storage-read.js";
@@ -391,11 +393,19 @@ export function prepareSessionTranscriptHydration(
         }
       }
     }
-    const load = () =>
-      owner.readTranscript(input, signal).then((prepared) => {
-        retainRead(prepared, resolved);
-        return ownHydration(prepared);
-      });
+    const load = async () => {
+      const hot = readState(resolved);
+      const held =
+        hot && readHeldSessionActorTranscriptRows(readSessionActorTranscriptReplica(hot), hot);
+      const read = await owner.readTranscript(
+        held ? { ...input, held: held.entries } : input,
+        signal,
+      );
+      const prepared =
+        held && read.kind === "bounded" ? restoreHeldTranscriptEntries(read, held.rows) : read;
+      retainRead(prepared, resolved);
+      return ownHydration(prepared);
+    };
     const admittedSource = getSqliteDatabaseAdmissionSourceForPath(databasePath);
     const preparedSource = await prepareSqliteDatabaseAdmissionAsync({
       location: databasePath,

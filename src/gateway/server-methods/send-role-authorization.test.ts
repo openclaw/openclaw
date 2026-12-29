@@ -14,6 +14,7 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
   setOpenClawIdMemberAccountLookup,
 } from "../openclaw-id/tunnel-principal.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { authorizeMessageActionSendAgent } from "./send-role-authorization.js";
 
@@ -77,14 +78,11 @@ it.each(["local", "owner", "member"] as const)(
       setUserProfileRole(profile.id, "operator");
       const cfg: OpenClawConfig = {
         agents: { entries: { first: {}, second: {} } },
-        gateway: {
-          roles: {
-            default: "operator",
-            definitions: {
-              operator: { scopes: ["operator.write"], agents: "*", sessions: { others: "none" } },
-            },
-          },
-        },
+        gateway: gatewayWithRole("operator", {
+          scopes: ["operator.write"],
+          agents: "*",
+          sessions: { others: "none" },
+        }),
       };
       setRuntimeConfigSnapshot(cfg);
       const principal: OpenClawIdTunnelPrincipal =

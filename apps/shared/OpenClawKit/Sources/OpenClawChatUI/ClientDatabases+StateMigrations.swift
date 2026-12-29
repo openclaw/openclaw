@@ -240,4 +240,10 @@ extension OpenClawClientDatabases {
             try db.execute(sql: "ALTER TABLE outbox_commands ADD COLUMN reply_to_id TEXT")
         }
     }
+
+    static func registerOutboxNewChatMigration(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("client-state-outbox-new-chat-v14") { db in
+            try db.execute(sql: "ALTER TABLE outbox_commands ADD COLUMN new_chat_settings_json TEXT")
+        }
+    }
 }

@@ -11,6 +11,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { ExecApprovalManager, type ExecApprovalRecord } from "../exec-approval-manager.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
 import { isApprovalRecordVisibleToClient } from "./approval-record-lookup.js";
@@ -489,8 +490,7 @@ describe("handlePendingApprovalRequest", () => {
     await manager.resolve(record.id, "deny", "control-ui");
     publication.resolve(0);
     await requestPromise;
-    expect(publishRequested).not.toHaveBeenCalled();
-    expect(deliverRequest).not.toHaveBeenCalled();
+    expectNoCalls(publishRequested, deliverRequest);
     expect(respond).toHaveBeenCalledExactlyOnceWith(
       true,
       expect.objectContaining({ id: record.id, decision: "deny" }),
@@ -597,9 +597,7 @@ describe("handlePendingApprovalRequest", () => {
       deliverRequest,
     });
 
-    expect(broadcast).not.toHaveBeenCalled();
-    expect(deliverRequest).not.toHaveBeenCalled();
-    expect(hasApprovalTurnSourceRouteMock).not.toHaveBeenCalled();
+    expectNoCalls(broadcast, deliverRequest, hasApprovalTurnSourceRouteMock);
     expectNoRoute(await manager.getSnapshot(record.id));
     expectDecision(respond, record.id, null);
   });
@@ -631,9 +629,7 @@ describe("handlePendingApprovalRequest", () => {
       expect.objectContaining({ id: record.id }),
       expect.objectContaining({ dropIfSlow: true }),
     );
-    expect(deliverRequest).not.toHaveBeenCalled();
-    expect(publishRequested).not.toHaveBeenCalled();
-    expect(hasApprovalTurnSourceRouteMock).not.toHaveBeenCalled();
+    expectNoCalls(deliverRequest, publishRequested, hasApprovalTurnSourceRouteMock);
     expect((await manager.getSnapshot(record.id))?.resolvedAtMs).toBeUndefined();
 
     expect(await manager.resolve(record.id, "allow-once")).toBe(true);
@@ -667,10 +663,7 @@ describe("handlePendingApprovalRequest", () => {
       afterDecision,
     });
 
-    expect(afterDecision).not.toHaveBeenCalled();
-    expect(deliverRequest).not.toHaveBeenCalled();
-    expect(publishRequested).not.toHaveBeenCalled();
-    expect(hasApprovalTurnSourceRouteMock).not.toHaveBeenCalled();
+    expectNoCalls(afterDecision, deliverRequest, publishRequested, hasApprovalTurnSourceRouteMock);
     expectNoRoute(await manager.getSnapshot(record.id));
     expectDecision(respond, record.id, null);
   });

@@ -244,7 +244,6 @@ export async function prepareWhatsAppInboundContext(params: {
       ? { authorized: params.command.authorized }
       : undefined;
   const quotedContact = params.visibleReplyTo?.contact;
-  const currentContext = params.msg.payload.channelStructuredContext;
   const isSelf = params.msg.platform.fromMe === true;
   const senderName = normalizeOptionalString(params.sender.name);
   const conversationLabel =
@@ -258,21 +257,21 @@ export async function prepareWhatsAppInboundContext(params: {
             id: params.visibleReplyTo.id,
             body: params.visibleReplyTo.body,
             sender: params.visibleReplyTo.sender?.label ?? undefined,
+            structuredContext: quotedContact
+              ? [
+                  {
+                    label: "WhatsApp contact",
+                    source: "whatsapp",
+                    type: quotedContact.kind,
+                    payload: quotedContact,
+                  },
+                ]
+              : undefined,
           }
         : undefined,
       forwarded: params.msg.forwarded ? { from: UNKNOWN_FORWARDER_LABEL } : undefined,
       groupSystemPrompt: params.groupSystemPrompt,
-      channelStructuredContext: quotedContact
-        ? [
-            ...(currentContext ?? []),
-            {
-              label: "Quoted WhatsApp contact",
-              source: "whatsapp",
-              type: quotedContact.kind,
-              payload: quotedContact,
-            },
-          ]
-        : currentContext,
+      channelStructuredContext: params.msg.payload.channelStructuredContext,
     },
     media,
     messageId: eventId,

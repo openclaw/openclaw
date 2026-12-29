@@ -97,7 +97,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     });
   }
 
-  private async deleteStaleSourceFiles(
+  protected async deleteStaleSourceFiles(
     source: MemorySource,
     rows: MemorySourceFileStateRow[],
     activePaths: Set<string> | null,
@@ -367,7 +367,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       }
       const activeCorpusPaths = new Set(
         corpusEntries
-          .filter((entry) => entry.artifactKind === "active-session")
+          .filter((entry) => entry.transcriptSource === "sqlite")
           .map((entry) => this.sessionPathForCorpusEntry(entry)),
       );
       const staleLivePaths = Array.from(targetArchiveFiles)

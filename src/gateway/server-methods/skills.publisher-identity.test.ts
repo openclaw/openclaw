@@ -45,7 +45,11 @@ function searchPayload() {
         displayName: SLUG,
         summary: `Email skill by ${ownerHandle}`,
         icon: SEARCH_ICON_URL,
-        version: "1.0.0",
+        version: null,
+        categories: ["communication"],
+        official: index === 0,
+        native: { slug: SLUG, ownerHandle },
+        publisher: { handle: ownerHandle },
         source: "clawhub",
         install: { kind: "clawhub", reference: `${ownerHandle}/${SLUG}` },
       })),
@@ -217,6 +221,8 @@ describe("ClawHub publisher identity across skills.search and skills.detail", ()
       `skills-sh:acme/tools/${SLUG}`,
     ]);
     expect(results.map((r) => r.installOnly)).toEqual([undefined, undefined, true]);
+    expect(results[0]).toMatchObject({ official: true, categories: ["communication"] });
+    expect(Value.Check(SkillsSearchResultSchema, response)).toBe(true);
   });
 
   it("browses a category by cursor and searches within the same registry category", async () => {

@@ -7,7 +7,6 @@ import {
   createSignal,
   Errored,
   For,
-  isPending,
   latest,
   Loading,
   onSettled,
@@ -266,7 +265,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
             ) : (
               <SettingsEmpty
                 message={
-                  view().identityError ??
+                  view().identityFeedback ??
                   t(
                     !view().selfUser
                       ? "profilePage.identity.unidentified"
@@ -502,9 +501,9 @@ export function ProfilePage(route: { routeData?: string | null }) {
                   <OpenClawIdIdentity />
                   <ChannelAccounts />
                 </Show>
-                <Show when={view().identityError}>
+                <Show when={view().identityFeedback}>
                   <div class="settings-row identity-error" role="alert" data-settings-info>
-                    <span class="settings-row__desc">{view().identityError}</span>
+                    <span class="settings-row__desc">{view().identityFeedback}</span>
                   </div>
                 </Show>
               </SettingsSection>
@@ -580,10 +579,10 @@ export function ProfilePage(route: { routeData?: string | null }) {
                   </>
                 )}
               >
-                <Loading on={latest(identityScope)} fallback={<IdentityContent pending={true} />}>
+                <Loading on={latest(identityScope)} fallback={null}>
                   {(latest(identityRead), null)}
-                  <IdentityContent pending={isPending(identityRead)} />
                 </Loading>
+                <IdentityContent pending={view().identityLoading} />
               </Errored>
             </Show>
           </Show>

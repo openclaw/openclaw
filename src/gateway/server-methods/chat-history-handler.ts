@@ -40,6 +40,7 @@ import {
   getMaxChatHistoryMessagesBytes,
   reportOmittedChatHistory,
 } from "../chat-history-budget.js";
+import { createChatHistoryReset } from "../chat-history-diagnostics.js";
 import {
   decodeChatHistoryPageCursor,
   resolveChatHistorySelectorError,
@@ -345,7 +346,7 @@ export async function handleChatHistoryRequest({
           entries: [{ agentId: sessionAgentId, sessionKey: canonicalKey, entry: undefined }],
         });
     type PreparedPage = NonNullable<Awaited<ReturnType<typeof readPage>>>;
-    let preambleReserve = 0;
+    let runReserve = 0;
     let preambleSource: TranscriptPreambleSource | undefined;
     const presentRead = (read: SessionRowReadView, { historyPage, responsePage }: PreparedPage) => {
       const { messages, messagesBytes, responseHistoryBytes, omission, ...responseFields } =
@@ -462,7 +463,7 @@ export async function handleChatHistoryRequest({
       if (deltaCursor !== undefined) {
         return async () => {
           if (!supportsDelta) {
-            respond(true, { kind: "reset" });
+            respond(true, createChatHistoryReset("unsupported"));
             return undefined;
           }
           const sessionSnapshot = buildGatewaySessionSnapshot({
@@ -545,13 +546,21 @@ export async function handleChatHistoryRequest({
               return "run-changed" as const;
             }
             sessionInfo.activeLeafEntryId = delta.activeLeafEntryId;
+            let wakeOmitted = false;
             const boundedInFlightRun = boundInFlightRunSnapshotForChatHistory({
               snapshot: inFlightRun,
               messages: delta.messages,
               messagesBytes: delta.messagesBytes,
               encodeSnapshot: encodeResponse,
               maxBytes: maxResponseBytes - delta.activityBytes,
+              onBudgetMiss: (_bytes, miss) => {
+                wakeOmitted ||= miss === "wake";
+              },
             });
+            if (wakeOmitted) {
+              respond(true, createChatHistoryReset("too-large"));
+              return undefined;
+            }
             const payload = {
               kind: "delta",
               messages: delta.messages,
@@ -581,20 +590,20 @@ export async function handleChatHistoryRequest({
         encodeSnapshot: encodeResponse,
         maxBytes: maxResponseBytes,
         preambleSource,
-        onPreambleBudgetMiss: (bytes, source) => {
+        onBudgetMiss: (bytes, miss) => {
           if (
             !messageId &&
             !offset &&
             isCurrentSession &&
             responseHistoryBytes === maxResponseBytes &&
-            bytes + 2 <= maxResponseBytes
+            runReserve + bytes + 2 <= maxResponseBytes
           ) {
-            preambleReserve = bytes;
-            preambleSource = source;
+            runReserve += bytes;
+            preambleSource = miss === "wake" ? preambleSource : miss;
           }
         },
       });
-      if (preambleReserve) {
+      if (runReserve) {
         return undefined;
       }
       if (omission) {
@@ -674,12 +683,12 @@ export async function handleChatHistoryRequest({
         selection.readRows((read) => presentRead(read, page)),
       );
     let publish = await presentPage(initialPage);
-    if (preambleReserve) {
-      const page = await readPage(maxResponseBytes - preambleReserve);
+    if (runReserve) {
+      const page = await readPage(maxResponseBytes - runReserve);
       if (!page) {
         return;
       }
-      preambleReserve = 0;
+      runReserve = 0;
       publish = await presentPage(page);
     }
     return typeof publish === "function" ? publish() : publish;

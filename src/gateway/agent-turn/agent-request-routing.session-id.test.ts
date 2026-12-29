@@ -1,5 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import {
+  ErrorCodes,
+  errorShape,
+  type ErrorShape,
+} from "../../../packages/gateway-protocol/src/index.js";
 import { prepareEmbeddedRunSession } from "../../agents/embedded-agent-runner/run/session-bootstrap.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -9,6 +14,8 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as nodeSqlite from "../../infra/node-sqlite.js";
+import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
+import { createAgentDatabaseStartupObservation } from "../../state/agent-database-startup-observation.js";
 import { unregisterOpenClawAgentDatabase } from "../../state/openclaw-agent-db-registry.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -44,10 +51,90 @@ async function route(
     reserveDedupe: vi.fn(),
     bindDedupeSessionTarget: vi.fn(),
     clearDedupe: vi.fn(),
+    authorizeSession: async () => null,
   });
   expect(respond).not.toHaveBeenCalled();
   return routing;
 }
+
+it("checks access to a chat found by session ID before waking recovery", async () => {
+  await withOpenClawTestState({ label: "session-id-recovery" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: {} } },
+      session: { store: state.statePath("sessions.json") },
+    };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    try {
+      const sessionKey = "agent:main:waiting";
+      const target = { agentId: "main", storePath: cfg.session?.store, sessionKey };
+      const ready = { sessionId: "waiting-id", updatedAt: 1 };
+      const pending = { ...ready, pendingProjectGitUrl: "https://example.com/project.git" };
+      await replaceSessionEntry(target, pending);
+      const unavailable = new GatewayOperatorAccessUnavailableError();
+      const recovery = createAgentDatabaseStartupObservation(
+        new Map(),
+        new AbortController().signal,
+      );
+      const prioritize = vi.fn();
+      const settled = new Promise<void>(() => {});
+      const resume = Object.assign(
+        vi.fn(async () => {
+          await replaceSessionEntry(target, ready);
+        }),
+        { settled },
+      );
+      resume.mockRejectedValueOnce(unavailable);
+      recovery.registerInputRecovery("main", {
+        sessions: new Map([[sessionKey, Promise.resolve()]]),
+        completion: new Promise(() => {}),
+        prioritize,
+        deferred: new Map([[sessionKey, resume]]),
+      });
+      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+      context.agentDatabaseStartup = recovery;
+      context.resolveGatewayContext = () => context;
+      const respond = vi.fn();
+      const request = {
+        message: "hello",
+        agentId: "main",
+        sessionId: "waiting-id",
+        idempotencyKey: "waiting",
+      };
+      const preflight = expectDefined(
+        await prepareAgentRequestPreflight({
+          request,
+          context,
+          client: null,
+          io: createAgentTurnIo(respond),
+        }),
+        "agent request preflight",
+      );
+      const routeAs = (refusal: ErrorShape | null) =>
+        prepareAgentRequestRouting({
+          ...preflight,
+          context,
+          respond,
+          isRawModelRun: false,
+          agentDedupeKeys: ["agent:waiting"],
+          reserveDedupe: vi.fn(),
+          bindDedupeSessionTarget: vi.fn(),
+          clearDedupe: vi.fn(),
+          authorizeSession: async () => refusal,
+        });
+      const refusal = errorShape(ErrorCodes.FORBIDDEN, "No access to this chat.");
+      expect(await routeAs(refusal)).toBeUndefined();
+      expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, refusal);
+      expect.soft(prioritize).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+      await expect(routeAs(null)).rejects.toBe(unavailable);
+      expect(resume).toHaveBeenCalledOnce();
+      expect(await routeAs(null)).toMatchObject({ requestedSessionKey: sessionKey });
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+});
 
 it("preserves exact, padded, case-insensitive, omitted and blank agent selectors", async () => {
   await withOpenClawTestState({ label: "agent-selector-routing" }, async (state) => {

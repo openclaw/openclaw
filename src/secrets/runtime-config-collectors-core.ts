@@ -4,6 +4,7 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentEntriesWithSource } from "../agents/agent-scope-config.js";
+import { SSH_MACHINE_CREDENTIALS } from "../config/ssh-machine-credentials.js";
 import {
   resolveConfiguredTalkRealtimeProviderId,
   resolveConfiguredTalkSpeechProviderId,
@@ -38,6 +39,7 @@ import {
   type ResolverContext,
   type SecretDefaults,
 } from "./runtime-shared.js";
+import { runtimeSshMachineSecretOwnerId } from "./runtime-ssh-machine-secret-owner.js";
 import { isRecord } from "./shared.js";
 
 type ProviderLike = {
@@ -318,6 +320,25 @@ function collectGatewayAssignments(params: ConfigCollectorParams): void {
         contract: controlUiGitHub,
       },
     });
+  }
+  const machines =
+    isRecord(gateway.nodes) && isRecord(gateway.nodes.ssh) ? gateway.nodes.ssh : undefined;
+  for (const [name, machine] of Object.entries(machines ?? {})) {
+    if (!isRecord(machine)) {
+      continue;
+    }
+    for (const key of SSH_MACHINE_CREDENTIALS) {
+      collect(machine, key, `${appendConfigPathSegment("gateway.nodes.ssh", name)}.${key}`, {
+        owner: {
+          ownerKind: "capability",
+          ownerId: runtimeSshMachineSecretOwnerId(name),
+          requiredForGateway: false,
+          disposition: "isolate",
+          isolateAnyFailure: true,
+          contract: machine,
+        },
+      });
+    }
   }
 }
 

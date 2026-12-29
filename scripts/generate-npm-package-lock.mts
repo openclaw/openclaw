@@ -421,7 +421,8 @@ function resolvePnpmLockOverridePlan(lockfile: unknown) {
       if (!multiVersionPackageNames.has(dependencyName)) {
         continue;
       }
-      const version = exactVersionFromOverrideSpec(String(dependencySpec));
+      const dependency = parsePnpmPackageKey(`${dependencyName}@${String(dependencySpec)}`);
+      const version = exactVersionFromOverrideSpec(dependency?.version);
       if (!version || !versionsByName.get(dependencyName)?.has(version)) {
         continue;
       }

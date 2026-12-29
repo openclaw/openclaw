@@ -817,18 +817,23 @@ describe("session_status tool", () => {
         [key]: fixtureSession("s-current", { ...overrides, updatedAt: literal ? 20 : 10 }),
       });
       const result = await getSessionStatusTool(literal ? "main" : key, {
+        inputProvenance: { kind: "external_user" },
         activeModelProvider: "openai",
         activeModelId: "gpt-5.2",
       }).execute("current-model", { sessionKey: "current" });
       const statusArg = buildStatusMessageMock.mock.calls[0]?.[0] as {
         sessionEntry: SessionEntry;
         primaryModelLabelOverride: string;
+        fallbackSessionEntry?: SessionEntry;
+        modelSelectionContext?: "chat";
       };
+      expect(statusArg.modelSelectionContext).toBe(literal ? undefined : "chat");
       if (literal) {
         expect(result.details).toMatchObject({ ok: true, sessionKey: key });
         expect(statusArg).toMatchObject({ sessionEntry: overrides });
         expect(statusArg.primaryModelLabelOverride).not.toBe("openai/gpt-5.2");
       } else {
+        expect(statusArg.fallbackSessionEntry).toMatchObject(overrides);
         expect(statusArg.sessionEntry.providerOverride).toBeUndefined();
         expect(statusArg.sessionEntry.modelOverride).toBeUndefined();
         expect(statusArg.primaryModelLabelOverride).toBe("openai/gpt-5.2");

@@ -85,6 +85,7 @@ export type CliBackendPreparedExecution = {
   beforeExecution?: () => Promise<void>;
   cleanup?: () => Promise<void>;
   toolAvailabilityEnforced?: true;
+  singleUseSession?: boolean;
   /** @deprecated Use executeV2 to receive host-owned native worktree admission. */
   execute?: CliBackendExecute;
   executeV2?: CliBackendExecuteV2;
@@ -169,6 +170,7 @@ export type CliBackendMessageInjection = {
     withCurrent: (submit: () => void) => Promise<void>,
     options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
       images?: readonly CliBackendInputImage[];
+      onInputWritten?: () => void;
     },
   ): Promise<void | { cliSessionId: string; externalId: string }>;
 };
@@ -176,6 +178,23 @@ export type CliBackendMessageInjection = {
 export type CliBackendInputImage = {
   data: string;
   mimeType: string;
+};
+
+export type CliBackendInputSessionStdin = {
+  write: (data: string) => void;
+  end: () => void;
+};
+
+export type CliBackendInputSession = {
+  output?: CliBackendConfig["output"];
+  args: (args: readonly string[]) => readonly string[];
+  start: (io: {
+    stdin: CliBackendInputSessionStdin;
+    cwd: string;
+    promptSubmitted: () => void;
+    finished: () => void;
+  }) => void;
+  readStdout: (chunk: string) => string;
 };
 
 export type CliBackendTurnInterrupt = {
@@ -417,6 +436,11 @@ type CliBackendPluginBase = {
         output?: CliBackendConfig["output"];
       }
     | undefined;
+  openInputSession?: (input: {
+    prompt: string;
+    images: readonly CliBackendInputImage[];
+    cwd: string;
+  }) => CliBackendInputSession | undefined;
   validateExecution?: (input: {
     command: string;
     leadingArgv: readonly string[];

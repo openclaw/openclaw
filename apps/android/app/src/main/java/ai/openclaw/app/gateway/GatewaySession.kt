@@ -47,8 +47,10 @@ import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -234,6 +236,7 @@ data class GatewayHelloSummary(
   val authRole: String? = null,
   val authScopes: List<String> = emptyList(),
   val authSessionCap: String? = null,
+  val authRoleAllowsAdmin: Boolean? = null,
   val methods: Set<String>? = null,
   val capabilities: Set<String>? = null,
   val profileActivityViewerId: String? = null,
@@ -288,12 +291,22 @@ internal class GatewayRequestRejected(
 internal class GatewayRequestTooLarge : GatewayRequestDefinitiveFailure("request too large to send")
 
 private const val GATEWAY_MAX_OUTGOING_FRAME_BYTES = 16L * 1024L * 1024L
+private const val FOREGROUND_PROBE_MAX_QUEUED_BYTES = 64L * 1024L
 internal const val GATEWAY_FRAME_ATTACHMENT_BUDGET_BYTES = ((GATEWAY_MAX_OUTGOING_FRAME_BYTES - 256L * 1024L) * 3L) / 4L
 
 /** Request frame was sent, but no response proved whether the gateway applied it. */
 internal class GatewayRequestOutcomeUnknown(
   message: String,
 ) : IllegalStateException(message)
+
+internal class GatewayRealtimeOfferTransportUnavailable :
+  IllegalStateException(
+    nativeString("Live camera cannot use a Gateway behind Basic proxy authentication. Connect without Basic proxy authentication and try again."),
+  )
+
+internal class GatewayRealtimeOfferRejected(
+  val statusCode: Int,
+) : IllegalStateException("Live camera offer rejected ($statusCode)")
 
 internal enum class NodeEventSendOutcome {
   COMPLETED,
@@ -360,6 +373,8 @@ class GatewaySession(
     val controlUiCredential: NativeControlUiCredential? = null,
     private val advertisedCapabilities: Set<String> = emptySet(),
     private val reconnectIfCurrentImpl: () -> Unit = {},
+    private val mediaTransportHeadersImpl: () -> Map<String, String> = { emptyMap() },
+    private val exchangeRealtimeOfferImpl: (suspend (String, String, Map<String, String>, String) -> String)? = null,
     private val requestImpl: suspend (method: String, paramsJson: String?, timeoutMs: Long, withEnqueue: (() -> Unit) -> Unit) -> String,
   ) {
     fun isCurrent(): Boolean = isCurrentImpl()
@@ -367,6 +382,21 @@ class GatewaySession(
     fun supportsMethod(method: String): Boolean = method in advertisedMethods
 
     fun supportsCapability(capability: String): Boolean = capability in advertisedCapabilities
+
+    fun requireRealtimeOfferTransport() {
+      check(isCurrent()) { "Reconnect the Gateway before starting live camera." }
+      requireRealtimeBearerAuthorization(mediaTransportHeadersImpl())
+    }
+
+    suspend fun exchangeRealtimeOffer(
+      offerUrl: String,
+      clientSecret: String,
+      headers: Map<String, String>,
+      sdp: String,
+    ): String {
+      check(isCurrent()) { "Reconnect the Gateway before starting live camera." }
+      return checkNotNull(exchangeRealtimeOfferImpl) { "Live camera transport is unavailable." }(offerUrl, clientSecret, headers, sdp)
+    }
 
     suspend fun closeTalkSession(
       sessionId: String,
@@ -587,6 +617,10 @@ class GatewaySession(
     signalReconnect(resumeAuthPaused = false)
   }
 
+  internal fun checkConnectionOnForeground() {
+    currentConnection?.probeReadyConnection(onForeground = true)
+  }
+
   private fun signalReconnect(resumeAuthPaused: Boolean) {
     val connectionToClose: Connection?
     synchronized(lifecycleLock) {
@@ -596,7 +630,7 @@ class GatewaySession(
       } else {
         if (target.reconnectPausedForAuthFailure) return
         if (currentConnection?.hasOpenTransport() == true) {
-          currentConnection?.probeAfterNetworkRestore()
+          currentConnection?.probeReadyConnection(onForeground = false)
           return
         }
       }
@@ -892,6 +926,11 @@ class GatewaySession(
         advertisedMethods = conn.advertisedMethods,
         controlUiCredential = conn.controlUiCredential,
         advertisedCapabilities = conn.advertisedCapabilities,
+        mediaTransportHeadersImpl = conn::mediaTransportHeaders,
+        exchangeRealtimeOfferImpl = { url, secret, headers, sdp ->
+          check(currentConnection === conn && conn.isReady()) { "Gateway connection changed." }
+          conn.exchangeRealtimeOffer(url, secret, headers, sdp)
+        },
         reconnectIfCurrentImpl = {
           synchronized(lifecycleLock) {
             if (currentConnection === conn && conn.isReady()) reconnect()
@@ -1090,6 +1129,7 @@ class GatewaySession(
     private var connectHandshakeJob: Job? = null
 
     private var networkRestoreProbe: Job? = null
+    private var networkRestoreProbeOnForeground = false
 
     @Volatile
     private var connectRequestId: String? = null
@@ -1381,6 +1421,45 @@ class GatewaySession(
         null
       }
 
+    suspend fun exchangeRealtimeOffer(
+      offerUrl: String,
+      clientSecret: String,
+      headers: Map<String, String>,
+      sdp: String,
+    ): String =
+      withContext(Dispatchers.IO) {
+        val route = URI(offerUrl)
+        check(!route.isAbsolute && route.rawAuthority == null && route.rawQuery == null && route.rawFragment == null && route.rawPath == "/plugins/openai/realtime/calls") {
+          "Gateway returned an unsupported live camera offer route."
+        }
+        val scheme = if (tlsConfig != null) "https" else "http"
+        val url = "$scheme://${formatGatewayAuthority(target.endpoint.host, target.endpoint.port)}${target.endpoint.contextPath}${route.rawPath}"
+        val request = Request.Builder().url(url)
+        val transportHeaders = mediaTransportHeaders()
+        requireRealtimeBearerAuthorization(transportHeaders)
+        for ((name, value) in transportHeaders + headers) request.header(name, value)
+        request.header("Authorization", "Bearer $clientSecret")
+        request.post(sdp.toRequestBody("application/sdp".toMediaType()))
+        check(currentConnection === this@Connection && isReady()) { "Gateway connection changed." }
+        val call =
+          client
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+            .newCall(request.build())
+        call.timeout().timeout(45, java.util.concurrent.TimeUnit.SECONDS)
+        call.useCancellableResponse { response ->
+          if (!response.isSuccessful) throw GatewayRealtimeOfferRejected(response.code)
+          val body = checkNotNull(response.body) { "Gateway returned no live camera answer." }
+          val source = body.source()
+          source.request(256 * 1024L + 1)
+          val answer = source.buffer.readUtf8()
+          check(answer.isNotBlank() && answer.toByteArray().size <= 256 * 1024) { "Gateway returned an invalid live camera answer." }
+          answer
+        }
+      }
+
     private suspend fun <T> Call.useCancellableResponse(block: (Response) -> T): T =
       suspendCancellableCoroutine { continuation ->
         // Keep cancellation attached through body reads, not just until response headers arrive.
@@ -1413,7 +1492,7 @@ class GatewaySession(
       return TicketedMediaRequest(url = url, headers = headers)
     }
 
-    private fun mediaTransportHeaders(): Map<String, String> {
+    fun mediaTransportHeaders(): Map<String, String> {
       if (tlsConfig == null) return emptyMap()
       val authorization = ingressAuthorization ?: return GatewayCustomHeaders.sanitized(customHeadersProvider?.invoke(target.endpoint.stableId).orEmpty())
       if (state.get() == ConnectionState.CLOSED) throw GatewayExternalAuthorizationException()
@@ -1518,13 +1597,20 @@ class GatewaySession(
 
     fun hasOpenTransport(): Boolean = state.get() != ConnectionState.CLOSED && connectHandshakeJob != null
 
-    fun probeAfterNetworkRestore() {
+    fun probeReadyConnection(onForeground: Boolean) {
       synchronized(lifecycleLock) {
-        if (!isReady() || networkRestoreProbe?.isActive == true) return
+        if (!isReady()) return
+        if (networkRestoreProbe?.isActive == true) {
+          if (onForeground || !networkRestoreProbeOnForeground) return
+          networkRestoreProbe?.cancel()
+        }
         val probe =
           connectionScope.launch(lifecycleDispatcher, start = CoroutineStart.LAZY) {
             try {
-              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000)
+              request("health", buildJsonObject { put("probe", JsonPrimitive(false)) }, timeoutMs = 15_000) { enqueue ->
+                if (onForeground && (socket?.queueSize() ?: 0L) > FOREGROUND_PROBE_MAX_QUEUED_BYTES) throw CancellationException()
+                enqueue()
+              }
             } catch (err: CancellationException) {
               throw err
             } catch (_: Exception) {
@@ -1533,6 +1619,7 @@ class GatewaySession(
             }
           }
         networkRestoreProbe = probe
+        networkRestoreProbeOnForeground = onForeground
         probe.start()
       }
     }
@@ -2078,6 +2165,7 @@ class GatewaySession(
             authRole = authRole,
             authScopes = authScopes,
             authSessionCap = authSessionCap,
+            authRoleAllowsAdmin = authObj?.get("roleAllowsAdmin").asBooleanOrNull(),
             methods = featureSet("methods"),
             capabilities = featureSet("capabilities"),
             profileActivityViewerId = authObj?.get("profileActivityViewerId").asJsonStringOrNull(),
@@ -2892,4 +2980,8 @@ internal fun resolveInvokeExecutionTimeoutMs(invokeTimeoutMs: Long?): Long? {
   val normalized = invokeTimeoutMs ?: 30_000L
   if (normalized <= 0L) return null
   return normalized.coerceAtMost(Int.MAX_VALUE.toLong())
+}
+
+private fun requireRealtimeBearerAuthorization(headers: Map<String, String>) {
+  if (headers.keys.any { it.equals("Authorization", ignoreCase = true) }) throw GatewayRealtimeOfferTransportUnavailable()
 }

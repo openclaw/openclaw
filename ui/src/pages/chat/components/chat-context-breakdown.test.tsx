@@ -156,6 +156,33 @@ it("keeps total usage when session replacement rejects a report from another inc
   expect(total.getAttribute("aria-valuetext")).toBe("~80k of 1M tokens");
 });
 
+it("shows context from the provider that answered after a model fallback", async () => {
+  const request = createGatewayRequestMock().mockResolvedValue(
+    usage("first", "first", { ...report, provider: "backup", model: "small" }),
+  );
+  const { gateway } = usageGateway(request);
+  const view = mountSolid(() => (
+    <ChatContextBreakdown
+      gateway={gateway}
+      session={{
+        key: "agent:main:first",
+        kind: "direct",
+        sessionId: "first",
+        modelProvider: "primary",
+        model: "large",
+        activeModelProvider: "backup",
+        activeModel: "small",
+      }}
+      used={50000}
+      limit={100000}
+      popover
+    />
+  ));
+  await expect
+    .poll(() => view.container.querySelectorAll("[data-context-category]").length)
+    .toBeGreaterThan(0);
+});
+
 it("keeps one pending read while the token count moves and shows its breakdown", async () => {
   const pending = createDeferredCore<ReturnType<typeof usage>>();
   const request = createGatewayRequestMock()

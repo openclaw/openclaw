@@ -23,7 +23,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { buildDashboardSessionTitleSource } from "../../../gateway/dashboard-session-title.js";
 import { deriveTaskSessionTitle } from "../../../gateway/derive-goal-session-title.js";
 import type { FreshChildSession } from "../../../gateway/in-process-session-run.js";
-import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { ProjectRequester } from "../../../gateway/project-access.js";
 import {
   normalizeTrustedGroupMetadata,
@@ -102,6 +102,7 @@ export async function createInitialSubagentSession(input: {
   inheritedToolAllowlist?: string[];
   inheritedToolDenylist?: string[];
   inheritedToolPolicySource?: SessionEntry["inheritedToolPolicySource"];
+  inheritedToolPolicyScope?: SessionEntry["inheritedToolPolicyScope"];
   operatorAuthority?: AdmittedRunOperatorAuthority;
   delegatedToolPolicy?: SessionEntry["delegatedToolPolicy"];
   modelPatch: Partial<
@@ -132,12 +133,14 @@ export async function createInitialSubagentSession(input: {
     ...(params.delegatedToolPolicy ? { delegatedToolPolicy: params.delegatedToolPolicy } : {}),
     ...(params.inheritedToolPolicySource
       ? { inheritedToolPolicySource: params.inheritedToolPolicySource }
-      : {}),
+      : params.inheritedToolPolicyScope
+        ? { inheritedToolPolicyScope: params.inheritedToolPolicyScope }
+        : {}),
     ...inheritedToolAllowPatch(params.inheritedToolAllowlist),
     ...inheritedToolDenyPatch(params.inheritedToolDenylist),
     ...params.modelPatch,
     ...(params.operatorAuthority?.participationCeiling
-      ? { delegatedOperatorSource: captureQueuedOperatorRecoverySource(params.operatorAuthority) }
+      ? { delegatedOperatorSource: captureOrdinaryOperatorRecoverySource(params.operatorAuthority) }
       : {}),
     ...(params.collect ? { swarmCollector: true } : {}),
     ...(params.outputSchema ? { swarmOutputSchema: params.outputSchema } : {}),

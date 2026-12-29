@@ -8,14 +8,14 @@ read_when:
   - You need the complete synchronous-to-async SDK method mapping
 ---
 
-This page is the complete synchronous-to-async SQLite SDK mapping. **The final compatibility day is December 31, 2026 (`2026-12-31`).** Removal ships in the **first January 2027 stable release**, without a Plugin SDK major version. See the [removal timeline](/plugins/sdk-migration/removal-timeline). For semantics and examples, follow the links in each section to [How to migrate](/plugins/sdk-migration/how-to-migrate).
+This page maps every synchronous SQLite SDK method to its async replacement. **The final compatibility day is December 31, 2026 (`2026-12-31`).** Removal ships in the **first January 2027 stable release**, without a Plugin SDK major version. For behavior and examples, follow the links in each section to [How to migrate](/plugins/sdk-migration/how-to-migrate).
 
 - For direct `Async` replacements, keep the arguments and await the result.
 - Factories that return adapters or prepared readers can stay synchronous; await the operations on the returned object.
-- A Promise wrapper around a native database callback still runs that callback on the caller's thread. Migrate the callback contract, not only the call site.
-- Await a write before reading its result or publishing an external effect. Never retry a failed awaited operation through a deprecated synchronous path.
-- External plugins should declare the host version that supplies the capabilities they use.
-- Stored data, schemas, retention, and update behavior do not change.
+- Do not wrap a synchronous database callback in a Promise. It still blocks. Move to the new callback contract.
+- Await a write before you read its result or publish an external effect. Never retry a failed awaited operation through a deprecated synchronous path.
+- Declare the host version that supplies the APIs you use.
+- Stored data, schemas, and retention do not change.
 
 ## Session reads and inbound envelopes
 
@@ -57,8 +57,7 @@ const entry = await api.runtime.agent.session.getSessionEntryAsync(target);
 - Prepare the envelope builder once per inbound message. It returns a synchronous formatter that yields the body string (the old builder returned `{ storePath, body }`). For a store path, use `runtime.channel.session.resolveStorePath`. For custom formatting, await `readSessionUpdatedAtAsync` once and pass the timestamp in.
 - `listSessionEntriesAsync` is a read-only metadata projection; see [session metadata listings](/plugins/sdk-migration/how-to-migrate#await-session-metadata-listings).
 
-For entry writes, replace opaque callbacks with owner preparation or an
-already-prepared patch:
+For entry writes, replace callbacks with one of these:
 
 | Before                                       | After                                                                                                             |
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -148,7 +147,7 @@ isConfigured: (context) => isProviderApiKeyConfigured(context),
 isConfiguredAsync: async (context) => await isProviderApiKeyConfiguredAsync(context),
 ```
 
-The host prefers the async hook and does not retry a failed async hook through the legacy one. Keep the synchronous hooks the provider type requires through 2026-12-31.
+The host prefers the async hook and does not fall back to the synchronous one when it fails. Keep the synchronous hooks the provider type requires through 2026-12-31.
 
 ## Approval routing and command authorization
 
@@ -232,7 +231,7 @@ const binding = await manager.getByConversationIdAsync(conversationId);
 | `setMatrixThreadBindingIdleTimeoutBySessionKey`                                                                        | `await setMatrixThreadBindingIdleTimeoutBySessionKeyAsync(...)`                     |
 | `setMatrixThreadBindingMaxAgeBySessionKey`                                                                             | `await setMatrixThreadBindingMaxAgeBySessionKeyAsync(...)`                          |
 
-Channel-specific setters stay on their local channel surfaces. Custom adapters own their storage and must implement the V2 async and current-owner contracts.
+Custom adapters own their storage and must implement the V2 async contracts.
 
 Native harnesses must migrate ownership, not just rename a getter:
 
@@ -277,7 +276,7 @@ const stored = await store.lookup("item");
 | Sync `update`, `deleteIf`                                                         | V2 `observe` plus `compareAndApply`, or an owner-defined worker `createOperation`         |
 | V1 `openKeyedStore` / `createPluginStateKeyedStore` receiver `update`, `deleteIf` | Open V2 and replace the callback with `observe` / `compareAndApply`, or `createOperation` |
 
-V1 callback methods return promises, but their callbacks still run in a native host transaction. Do not replace an atomic update with an unconditional lookup and write. For `deleteIf`, evaluate the predicate from an observation, then apply `{ operation: "delete", action: "delete" }` with that observation's comparison. A conflict means nothing committed. Ordinary V1 data-only methods are not the removal target. See the [`compareAndApply` example](/plugins/sdk-migration/how-to-migrate#await-plugin-state-and-conversation-bindings).
+V1 callbacks still run inside a host transaction. Do not replace an atomic update with an unconditional lookup and write. For `deleteIf`, evaluate the predicate from an observation, then apply `{ operation: "delete", action: "delete" }` with that observation's comparison. A conflict means nothing was written. V1 methods without callbacks are not deprecated. See the [`compareAndApply` example](/plugins/sdk-migration/how-to-migrate#await-plugin-state-and-conversation-bindings).
 
 ## SessionManager, extension persistence, and replay
 
@@ -340,7 +339,7 @@ Use `ExtensionActionsV2`, `ExtensionRuntimeV2`, and `bindCoreAsync` for awaited 
 | `validateCodexSessionTranscriptContextVersion`                                                                                                            | Use `createCodexSessionContextReader` with a prepared current source                              |
 | `readCodexSessionContext`                                                                                                                                 | Await the reader returned by `createCodexSessionContextReader`                                    |
 
-See [locked transcript preparation](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation) for the write example. For Codex context reads, the owner keeps admission, validation, and cleanup for the whole read; do not call the validators separately:
+See [locked transcript preparation](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation) for the write example. For Codex context reads, do not call the validators separately:
 
 ```ts
 // Before
@@ -350,7 +349,7 @@ const readContext = createCodexSessionContextReader(owner);
 const context = await readContext(target, projectContext);
 ```
 
-Memory manager implementations should provide `statusAsync` (optional on the legacy interface). `readMemorySearchManagerStatus(manager)` uses `statusAsync` when present, otherwise `status`, and does not retry an async failure synchronously. The built-in synchronous `status()` warns once per calling plugin and method. The third-party `status` fallback stays through 2026-12-31 and is removed in the first January 2027 stable release.
+Memory manager implementations should provide `statusAsync` (optional on the legacy interface). `readMemorySearchManagerStatus(manager)` uses `statusAsync` when present, otherwise `status`. The `status` fallback is removed in the first January 2027 stable release.
 
 ## Reply, observer, and harness preparation
 
@@ -430,16 +429,14 @@ These `sqlite-runtime` operations have no async SQL wrapper. Use `openOpenClawAg
 | `runSqliteImmediateTransaction`, `runSqliteImmediateTransactionSync`                                                                   | Transaction inside the worker backend                                   |
 | `executeSqliteQuerySync`, `executeSqliteQueryTakeFirstSync`, `iterateSqliteQuerySync`, `prepareSqliteQuerySync`, `getNodeSqliteKysely` | Worker-local primitives; expose a data-only operation to the host       |
 
-Read-only inspection, offline Doctor/CLI maintenance, and worker-local primitives stay supported; they do not permit writable native handles in Gateway handlers. See [worker store example](/plugins/sdk-migration/how-to-migrate#replace-native-sqlite-runtime-writes).
+Read-only inspection, offline Doctor and CLI maintenance, and code inside the worker backend can still use synchronous SQLite. Gateway handlers cannot hold writable native handles. See [worker store example](/plugins/sdk-migration/how-to-migrate#replace-native-sqlite-runtime-writes).
 
 ## Verify the migration
 
-- Read once after an awaited write for each migrated owner.
-- For conditional updates, prove a competing write produces a conflict instead of being lost.
+- Read once after an awaited write.
+- For conditional updates, check that a competing write produces a conflict instead of being lost.
 - Release resources in `finally`.
-- Confirm the flow emits no synchronous SQLite deprecation warning and errors propagate without a legacy retry.
-
-Unrelated aliases, other compatibility records, prepared SQL-free overloads, and private implementation kernels keep their own contracts. Removing the public adapters in January does not remove live security checks or change stored data.
+- Confirm that the flow emits no synchronous SQLite deprecation warning.
 
 ## Worker statement diagnostics
 

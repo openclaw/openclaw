@@ -43,13 +43,8 @@ async function restoreRecentSourceTemplates(
     return;
   }
   const active = [...recipes];
-  const discoveryByRepo = new Map(
-    active.map(([, recipe]) => [recipe.request.template.repoRoot, recipe.discovery]),
-  );
-  recipes.clear();
   for (const record of restored.toReversed()) {
-    const discovery = discoveryByRepo.get(record.repoRoot) ?? { nextFetchAt: 0 };
-    discoveryByRepo.set(record.repoRoot, discovery);
+    const discovery = recipes.discoveryFor(record.repoRoot);
     recipes.set(record.cacheKey, {
       request: { template: record, sourceOnly: true },
       usedAt: record.lastUsedAt,
@@ -58,7 +53,9 @@ async function restoreRecentSourceTemplates(
       preparedCommit: record.sourceCommit,
     });
   }
+  // Keep active templates more recent than the ones we just restored.
   for (const [key, recipe] of active) {
+    recipes.delete(key);
     recipes.set(key, recipe);
   }
 }

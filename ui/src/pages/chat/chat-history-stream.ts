@@ -82,13 +82,18 @@ export function readRunProjections(state: ChatState, sessionKey: string, agentId
   ).runs;
 }
 
+export const receivedTails = new WeakMap<object, unknown>();
+export { projectedPrompts } from "./chat-outbox-owner.ts";
+export const submittedChatLeaves = new WeakMap<object, (leaf?: string | null) => boolean>();
 export function applyHistoryRun(
   state: ChatHistoryHost,
   {
+    kind,
+    messages: rows,
     inFlightRun: run,
     sessionInfo,
     observation: { run: historyRun },
-  }: Pick<ObservedChatHistoryResult, "inFlightRun" | "sessionInfo" | "observation">,
+  }: ObservedChatHistoryResult & { kind?: "delta" },
   [previousRunProjections, runProjectionsBeforeApply, currentRunProjections]: [
     atRead: ReturnType<typeof readRunProjections>,
     beforeApply: ReturnType<typeof readRunProjections>,
@@ -102,14 +107,21 @@ export function applyHistoryRun(
     state.chatQueue.some(
       (item) => item.sendState === "sending" && item.sendRunId && item.sendRunId !== runId,
     );
-  const inFlightRunId = run?.runId?.trim();
-  if (!inFlightRunId || !run) {
+  const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
+    ? sessionInfo.activeRunIds
+    : undefined;
+  const soleActiveRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
+  const inFlightRunId =
+    run?.runId?.trim() ??
+    (state.chatRunId && soleActiveRunId !== state.chatRunId ? soleActiveRunId : undefined);
+  if (!inFlightRunId) {
     if (
       !sessionInfo ||
       !runProjectionsUnchanged(previousRunProjections, runProjectionsBeforeApply)
     ) {
       return;
     }
+    receivedTails.set(sessionInfo, kind ? asOptionalRecord(rows?.at(-1))?.message : rows?.at(-1));
     const localRunId = state.chatRunId?.trim();
     if (
       localRunId &&
@@ -175,9 +187,10 @@ export function applyHistoryRun(
               : "error",
         suppressErrorNotice: sessionInfo.suppressErrorNotice,
         errorMessage:
-          sessionInfo.status === "failed" || sessionInfo.status === "timeout"
-            ? (failureMessage ?? sessionInfo.lastRunError)
-            : sessionInfo.lastRunError,
+          sessionInfo.status === "killed"
+            ? sessionInfo.lastRunError
+            : (failureMessage ??
+              (sessionInfo.status === "done" ? undefined : sessionInfo.lastRunError)),
       });
       setChatRunOwner(state, terminalRunId);
       const terminal = projection.runs[terminalRunId];
@@ -202,9 +215,6 @@ export function applyHistoryRun(
     return;
   }
   const projectedInFlightRun = currentRunProjections[inFlightRunId];
-  const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
-    ? sessionInfo.activeRunIds
-    : undefined;
   if (
     !isSessionRunStateActive(sessionInfo ?? {}) ||
     (activeRunIds && !activeRunIds.includes(inFlightRunId)) ||
@@ -232,7 +242,7 @@ export function applyHistoryRun(
   ) {
     adoptStartedChatRun(state, inFlightRunId, Date.now());
   }
-  if (state.chatRunId !== inFlightRunId) {
+  if (!run || state.chatRunId !== inFlightRunId) {
     return;
   }
   const live = runProjectionsBeforeApply[inFlightRunId];

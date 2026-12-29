@@ -5,6 +5,7 @@ import { measureAgentStartup } from "../agents/startup-timing.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
 import { readAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import { shouldShowDebugDetails } from "../cli/failure-output.js";
+import { withSqliteAuthReaderReuse } from "../infra/sqlite-readonly-worker-context.js";
 import {
   startOneShotDiagnosticsExporters,
   type OneShotDiagnosticsHandle,
@@ -12,7 +13,7 @@ import {
 import { readProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
-import { createYieldFollower } from "./agent-gateway-reply.js";
+import { createYieldFollower, printAgentReplyPayloads } from "./agent-gateway-reply.js";
 
 type EmbeddedAgentCommandOpts = Parameters<typeof import("./agent.js").agentCommand>[0];
 
@@ -80,7 +81,7 @@ export async function runLocalAgentCliTurn(
   opts: EmbeddedAgentCommandOpts & { abortSignal: AbortSignal },
   runtime: RuntimeEnv,
 ) {
-  const runTurn = async () => await runEmbeddedAgentCommand(opts, runtime);
+  const runTurn = () => withSqliteAuthReaderReuse(() => runEmbeddedAgentCommand(opts, runtime));
   const startedAt = Date.now();
   const [
     { onAgentEvent },
@@ -94,7 +95,7 @@ export async function runLocalAgentCliTurn(
     import("../agents/command/delivery.js"),
   ]);
   const timeoutMs = clampPositiveTimerTimeoutMs(Number(opts.timeout) * 1000);
-  const follower = opts.json ? createYieldFollower({ json: true, runtime }) : undefined;
+  const follower = createYieldFollower({ json: opts.json, runtime });
   let sessionKey = opts.sessionKey;
   let sessionId: string | undefined;
   let spawned = true;
@@ -163,7 +164,7 @@ export async function runLocalAgentCliTurn(
     if (turnRun.has(event.runId) && event.sessionKey) {
       sessionKey = event.sessionKey;
     }
-    follower?.onEvent({ type: "event", event: "agent", payload: event });
+    follower.onEvent({ type: "event", event: "agent", payload: event });
   });
   try {
     const result = await runTurn();
@@ -175,13 +176,15 @@ export async function runLocalAgentCliTurn(
     const stop = timeoutMs
       ? AbortSignal.any([opts.abortSignal, AbortSignal.timeout(timeoutMs)])
       : opts.abortSignal;
-    const followed = await follower?.follow({
+    const followed = await follower.follow({
       turn: result,
       envelope,
       sessionKey,
       connection: stop,
       outstandingChildRunIds:
-        outcome === "completed" ? (await ownChildren()).map((child) => child.runId) : [],
+        opts.json && outcome === "completed"
+          ? (await ownChildren()).map((child) => child.runId)
+          : [],
       readRun: async ({ runId }) => {
         const snapshot = await waitForAgentJob({
           runId,
@@ -191,14 +194,17 @@ export async function runLocalAgentCliTurn(
         return snapshot ? projectAgentJobObservation(snapshot) : undefined;
       },
     });
-    if (outcome === "completed" && !follower?.stoppedEarly && spawned) {
+    if (outcome === "completed" && !follower.stoppedEarly && spawned) {
       const { waitForGatewayRootWorkIdle } = await import("../process/gateway-work-admission.js");
       await waitForGatewayRootWorkIdle({ signal: stop });
     }
     await stopRunWork();
-    if (followed || (follower && stopped.length > 0)) {
-      follower?.finish(sessionKey, stopped);
-    } else if (follower) {
+    if (followed || (opts.json && stopped.length > 0)) {
+      const payloads = follower.finish(sessionKey, stopped);
+      if (payloads?.length) {
+        await printAgentReplyPayloads(payloads, runtime);
+      }
+    } else if (opts.json) {
       writeRuntimeJson(runtime, envelope);
     }
     return result;

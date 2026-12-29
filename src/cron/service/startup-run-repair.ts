@@ -212,6 +212,9 @@ export function restoreFinalizedStartupRun(params: {
       (lastAlert === undefined || lastAlert < endedAt || lastAlert > state.deps.nowMs())
     ) {
       job.state.lastFailureAlertAtMs = endedAt;
+      if (entry.status === "skipped") {
+        job.state.failureAlertIncident = { scope: "run" };
+      }
     }
   }
   if (params.triggerEval) {

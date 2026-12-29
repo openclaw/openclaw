@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import {
   collectDependencyManifestChanges,
+  dependencyDeclarationFields,
   isMaintainerDependencyWorkspaceChange,
 } from "./dependency-manifests.mjs";
 import {
@@ -477,8 +478,7 @@ async function approverRole(guard, user, { author = false } = {}) {
                 !path.startsWith("patches/") &&
                 !(workspaceChanges && path === "pnpm-workspace.yaml") &&
                 (!isPackageLockfile(path) || file.previous_filename)) ||
-                (isDependencyManifest(path) &&
-                  ["added", "removed", "copied"].includes(file.status))),
+                (isDependencyManifest(path) && ["removed", "copied"].includes(file.status))),
           ),
         )
       ) {
@@ -495,7 +495,7 @@ async function approverRole(guard, user, { author = false } = {}) {
             patchChanges ||
             !files.some((file) => isPackageLockfile(file.filename)) ||
             guard.dependencyManifestChanges.some((change) =>
-              change.fields.some((field) => field !== "version"),
+              change.fields.some((field) => dependencyDeclarationFields.includes(field)),
             ))
         ) {
           return "maintain";

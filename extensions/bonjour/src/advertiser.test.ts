@@ -2,12 +2,12 @@ import { once } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
-import type { CiaoLogger, ServiceOptions } from "@homebridge/ciao/native.js";
+import type { CiaoLogger, CiaoService, ServiceOptions } from "@homebridge/ciao/native.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type PublishedService = Required<
   Pick<ServiceOptions, "name" | "type" | "domain" | "hostname" | "port">
-> & { txt: Record<string, string> };
+>;
 
 const {
   createService,
@@ -40,18 +40,20 @@ function mockCiaoService() {
   const listeners = new Map<string, (value: unknown) => void>();
   const service = {
     listeners,
+    getHostname: vi.fn<() => string>(),
+    updateTxt: vi.fn<(txt: Record<string, string>) => void>(),
     advertise: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
     destroy: vi.fn().mockResolvedValue(undefined),
     serviceState: "announced",
     on: (event: string, listener: (value: unknown) => void) => listeners.set(event, listener),
   };
-  createService.mockImplementation((options) =>
-    Object.assign(service, {
+  createService.mockImplementation((options) => {
+    service.getHostname.mockReturnValue(`${options.hostname}.${options.domain}.`);
+    return Object.assign(service, {
       getFQDN: () => `${options.type}.${options.domain}.`,
-      getHostname: () => options.hostname,
       getPort: () => options.port,
-    }),
-  );
+    });
+  });
   getResponder.mockReturnValue({ createService, shutdown });
   return service;
 }
@@ -87,11 +89,14 @@ function required<T>(value: T | undefined): T {
   }
   return value;
 }
-const serviceOptions = () => required(createService.mock.calls[0]?.[0]);
 const responderLogger = () => required(getResponder.mock.calls[0]?.[0]?.logger);
 
 describe("gateway bonjour advertiser", () => {
   let service: ReturnType<typeof mockCiaoService>;
+  const serviceOptions = () => ({
+    ...required(createService.mock.calls[0]?.[0]),
+    txt: required(service.updateTxt.mock.lastCall?.[0]),
+  });
   beforeEach(() => {
     vi.stubEnv("VITEST", undefined);
     vi.stubEnv("NODE_ENV", "development");
@@ -134,6 +139,106 @@ describe("gateway bonjour advertiser", () => {
     expectCalledOnce(service.advertise);
     pending.resolve();
     await Promise.resolve();
+  });
+
+  const fullPath = `/${"é".repeat(123)}`;
+  const fullDns = `${("a".repeat(59) + ".").repeat(4)}test`;
+
+  it("keeps TXT entries that use all 255 bytes including the key and equals sign", async () => {
+    const instanceName = "界".repeat(81);
+    await startAdvertiser({ instanceName, cliPath: fullPath, tailnetDns: fullDns });
+    expect(serviceOptions().txt).toMatchObject({
+      displayName: instanceName,
+      cliPath: fullPath,
+      tailnetDns: fullDns,
+    });
+    expectCalledOnce(service.advertise);
+  });
+
+  it("shortens a long display name and skips only the oversized hint", async () => {
+    await startAdvertiser({
+      instanceName: "🚀".repeat(61),
+      cliPath: `${fullPath}x`,
+      tailnetDns: fullDns,
+    });
+    const { txt } = serviceOptions();
+    expect(txt.displayName).toBe("🚀".repeat(60));
+    expect(txt.cliPath).toBeUndefined();
+    expect(txt.tailnetDns).toBe(fullDns);
+    expectCalledOnce(service.advertise);
+    expectWarnContaining("omitting cliPath");
+    expect(warnMessages()).not.toContain(fullPath);
+  });
+
+  it("omits an oversized DNS name without dropping the path", async () => {
+    await startAdvertiser({ cliPath: fullPath, tailnetDns: `x${fullDns}` });
+    const { txt } = serviceOptions();
+    expect(txt.tailnetDns).toBeUndefined();
+    expect(txt.cliPath).toBe(fullPath);
+    expectWarnContaining("omitting tailnetDns");
+    expect(warnMessages()).not.toContain(fullDns);
+  });
+
+  const longHost = "h".repeat(60);
+  it.each([
+    [longHost, "OpenClaw (2)", "OpenClaw [2]", longHost],
+    ["studio lab (0)", "OpenClaw", "OpenClaw", "studio-lab-0"],
+    ["studio lab", "OpenClaw (2)", "OpenClaw (2)", "studio-lab-(2)"],
+  ])("encodes matching TXT and SRV records for %s", async (host, instanceName, name, target) => {
+    vi.stubEnv("OPENCLAW_MDNS_HOSTNAME", host);
+    const ciao = await vi.importActual<typeof import("@homebridge/ciao/native.js")>(
+      "@homebridge/ciao/native.js",
+    );
+    const { NetworkManager } = await import("@homebridge/ciao/lib/NetworkManager.js");
+    const network = new NetworkManager({ interface: "127.0.0.1" });
+    try {
+      await network.waitForInit();
+      let created: CiaoService | undefined;
+      createService.mockImplementationOnce((options) => {
+        created = new ciao.CiaoService(network, options);
+        vi.spyOn(created, "advertise").mockResolvedValue(undefined);
+        return created;
+      });
+      await startAdvertiser({ instanceName, cliPath: `${fullPath}x`, tailnetDns: fullDns });
+      const published = required(created);
+      published.rebuildServiceRecords();
+      expect(published.getFQDN()).toBe(`${name}._openclaw-gw._tcp.local.`);
+      const srv = published.srvRecord();
+      expect(srv.hostname).toBe(`${target}.local.`);
+      const txt = published.txtRecord();
+      const entries = txt.txt.map((entry) => entry.toString());
+      expect(entries).toContain(`lanHost=${srv.hostname.slice(0, -1)}`);
+      const data = txt.getRawData();
+      expect(data.includes(`tailnetDns=${fullDns}`)).toBe(true);
+      expect(data.includes("cliPath=")).toBe(false);
+    } finally {
+      network.shutdown();
+    }
+  });
+
+  it("leaves a suffix across a line break alone like Ciao", async () => {
+    const hostname = `${"h".repeat(59)}-(1)`;
+    const name = "OpenClaw\u2028Lab (10)";
+    vi.stubEnv("OPENCLAW_MDNS_HOSTNAME", hostname);
+    await startAdvertiser({ instanceName: name });
+    expect(serviceOptions()).toMatchObject({ name, hostname });
+  });
+
+  it.each([
+    ["OpenClaw (0)", "OpenClaw [0]", "studio-(00)", "studio-00"],
+    [`${"a".repeat(59)} (0) extra`, `${"a".repeat(59)} [0]`, "studio (0)", "studio-0"],
+    ["OpenClaw (2)", "OpenClaw (2)", "studio-(2)", "studio-(2)"],
+    ["OpenClaw (2)", "OpenClaw (2)", "e".repeat(59), "e".repeat(59)],
+    ["OpenClaw (2)", "OpenClaw [2]", `${"h".repeat(59)}-(0)`, `${"h".repeat(59)}-0`],
+    ["界".repeat(20), "界".repeat(20), "studio-(2)", "studio-2"],
+  ])("keeps Ciao labels valid for %s as %s on %s", async (instanceName, name, host, hostname) => {
+    vi.stubEnv("OPENCLAW_MDNS_HOSTNAME", host);
+    await startAdvertiser({ instanceName });
+    expect(serviceOptions()).toMatchObject({
+      name,
+      hostname,
+      txt: { displayName: instanceName, lanHost: `${hostname}.local` },
+    });
   });
 
   it("omits cliPath and sshPort in minimal mode", async () => {
@@ -181,6 +286,20 @@ describe("gateway bonjour advertiser", () => {
     const started = await startAdvertiser();
     expect(createService).toHaveBeenCalledTimes(enabled ? 1 : 0);
     await expect(started.stop()).resolves.toBeUndefined();
+  });
+
+  it("releases the responder when Ciao rejects the service options", async () => {
+    const failure = new Error("invalid service");
+    createService.mockImplementationOnce(() => {
+      throw failure;
+    });
+    const cleanupException = vi.fn();
+    const cleanupRejection = vi.fn();
+    registerUncaughtExceptionHandler.mockReturnValue(cleanupException);
+    registerUnhandledRejectionHandler.mockReturnValue(cleanupRejection);
+    await expect(startAdvertiser()).rejects.toBe(failure);
+    expectCalledOnce(shutdown, cleanupException, cleanupRejection);
+    expect(service.advertise).not.toHaveBeenCalled();
   });
 
   it("cleans up ciao process handlers after shutdown, only once for concurrent stops", async () => {
@@ -235,7 +354,7 @@ describe("gateway bonjour advertiser", () => {
     await startAdvertiser();
     await Promise.resolve();
     expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
-      `bonjour: advertise failed (gateway fqdn=openclaw-gw.local. host=test-host port=18789 state=unannounced): ${formatted}`,
+      `bonjour: advertise failed (gateway fqdn=openclaw-gw.local. host=test-host.local. port=18789 state=unannounced): ${formatted}`,
     );
   });
 
@@ -306,7 +425,9 @@ describe("gateway bonjour advertiser", () => {
       await vi.advanceTimersByTimeAsync(60_000);
     }
     service.listeners.get("name-change")?.("test-host (OpenClaw) (2)");
+    service.getHostname.mockReturnValue("test-host-(2).local.");
     service.listeners.get("hostname-change")?.("test-host-(2)");
+    expect(serviceOptions().txt.lanHost).toBe("test-host-(2).local");
     expectWarnContaining('name conflict resolved; newName="test-host (OpenClaw) (2)"');
     expectWarnContaining('hostname conflict resolved; newHostname="test-host-(2)"');
     expectCalledOnce(createService, service.advertise);

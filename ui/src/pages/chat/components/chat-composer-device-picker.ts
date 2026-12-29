@@ -35,12 +35,14 @@ export function createDevicePicker(environments: readonly EnvironmentSummary[]) 
     },
     insert(host: SlashMenuHost, completion: InlineSlashCompletion, name: string) {
       const nameStart = completion.start + token.length + 1;
-      const remainder = host.getDraft().slice(nameStart).toLowerCase();
+      const editingName = completion.end > nameStart;
+      const suffix = host.getDraft().slice(nameStart);
+      const remainder = editingName ? suffix.toLowerCase() : suffix;
       let end = completion.end;
       for (const option of names) {
         if (
           nameStart + option.length > end &&
-          remainder.startsWith(option.toLowerCase()) &&
+          remainder.startsWith(editingName ? option.toLowerCase() : option) &&
           !/^[\p{L}\p{N}_-]/u.test(remainder.slice(option.length))
         ) {
           end = nameStart + option.length;

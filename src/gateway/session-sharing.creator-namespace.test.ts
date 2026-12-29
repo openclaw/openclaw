@@ -8,6 +8,7 @@ import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { linkEmail } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { resolveSessionMutationAuthorizationAsync } from "./session-sharing-authorization-async.js";
 import {
@@ -18,18 +19,11 @@ import {
 import { canReceivePreparedSessionEvent } from "./session-sharing.test-utils.js";
 
 const readerConfig = (): OpenClawConfig => ({
-  gateway: {
-    roles: {
-      default: "reader",
-      definitions: {
-        reader: {
-          sessions: { others: "none" },
-          agents: "*",
-          scopes: ["operator.read", "operator.write"],
-        },
-      },
-    },
-  },
+  gateway: gatewayWithRole("reader", {
+    sessions: { others: "none" },
+    agents: "*",
+    scopes: ["operator.read", "operator.write"],
+  }),
 });
 const profileClient = (profileId: string) =>
   ({

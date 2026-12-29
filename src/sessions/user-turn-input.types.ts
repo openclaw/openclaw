@@ -3,17 +3,20 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { ChatAppContextAttachment } from "../../packages/gateway-protocol/src/chat-app-context.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
+import type { ExternalReplyReference } from "../chat/external-reply.js";
 import type { MessageClientSource } from "../chat/message-client-source.js";
 import type { TranscriptSenderIdentity } from "../chat/sender-identity.js";
 import type { AttachedChatWorkContext } from "../chat/work-context.js";
 import type { MediaFactInput } from "../media/media-facts.js";
 import type { SubagentCompletion } from "../shared/subagent-completion.js";
 import type { InputProvenance } from "./input-provenance.js";
+import type { ReplyRecipient } from "./reply-recipient.js";
 
 export type PersistedUserTurnMediaInput = Pick<
   MediaFactInput,
   | "audioCaption"
   | "nativeAudio"
+  | "audioUpload"
   | "contentType"
   | "durationMs"
   | "fileName"
@@ -40,6 +43,7 @@ export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> &
     humanMentions?: readonly HumanMention[];
     humanAddressed?: true;
     widgetPrompt?: true;
+    replyRecipient?: ReplyRecipient;
     chatSendDelivery?: {
       deliver?: boolean;
       originatingChannel?: string;
@@ -48,6 +52,7 @@ export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> &
       originatingThreadId?: string;
     };
     chatSendRuntime?: {
+      recordingRevision?: string;
       thinking?: string;
       fastMode?: FastMode;
       fastAutoOnSeconds?: number;
@@ -64,6 +69,7 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   workContext?: AttachedChatWorkContext;
   mentions?: readonly HumanMention[];
   humanAddressed?: true;
+  replyRecipient?: ReplyRecipient;
   suggestedBy?: { id: string; name?: string };
   media?: readonly PersistedUserTurnMediaInput[] | null;
   mediaImageLayout?: {
@@ -75,6 +81,7 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   } | null;
   timestamp?: number;
   idempotencyKey?: string;
+  externalReply?: ExternalReplyReference;
   replyToId?: string;
   replyToPreview?: { text: string; senderLabel?: string | null } | null;
   senderIsOwner?: boolean;

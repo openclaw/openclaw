@@ -119,6 +119,7 @@ it("keeps schedule/manual orchestration read-only and delegates to the reusable 
   expect(scheduledWorkflow.on?.workflow_dispatch?.inputs).toMatchObject({
     run_bun_global_install_smoke: optInBoolean,
     update_baseline_version: { default: "latest", type: "string" },
+    published_prebuilt_only: optInBoolean,
   });
   expect(scheduledWorkflow.on?.workflow_call).toBeUndefined();
   expect(scheduledWorkflow.permissions).toEqual(readOnlyPermissions);
@@ -135,6 +136,24 @@ it("keeps schedule/manual orchestration read-only and delegates to the reusable 
   });
   expect(delegated.with).not.toHaveProperty("run_bun_only_runtime_smoke");
   expect(readFileSync(INSTALL_SMOKE, "utf8")).not.toContain("packages: write");
+});
+
+it.each([
+  ["schedule", false, true, false],
+  ["workflow_dispatch", false, true, false],
+  ["workflow_dispatch", true, false, true],
+] as const)("routes %s with published_prebuilt_only=%s", (eventName, only, regular, published) => {
+  const wrapper = readWorkflow(INSTALL_SMOKE);
+  const context = {
+    eventName,
+    repository: "openclaw/openclaw",
+    runAttempt: 1,
+    inputs: eventName === "schedule" ? {} : { published_prebuilt_only: only },
+  };
+  expect(evaluateWorkflowCondition(job("install_smoke", wrapper).if!, context)).toBe(regular);
+  expect(evaluateWorkflowCondition(job("published_prebuilt", wrapper).if!, context)).toBe(
+    published,
+  );
 });
 
 it("makes the reusable core artifact-only and rejects registry transport", () => {
@@ -687,7 +706,7 @@ verify-upload`);
   assertText(bunVerify.run).contains(`install-smoke-candidate-payload.mts verify
 --run-id "$PRODUCER_RUN_ID"
 --run-attempt "$PRODUCER_RUN_ATTEMPT"`);
-  expect(step(bunConsumer, "Install Bun for global smoke").run).toBe("npm install -g bun@1.4.4");
+  expect(step(bunConsumer, "Install Bun for global smoke").run).toBe("npm install -g bun@1.5.0");
   expect(step(bunConsumer, "Run Bun global install candidate-payload smoke")).toMatchObject({
     "working-directory": ".release-harness",
     env: {
@@ -793,7 +812,9 @@ it("packages candidate code only in an isolated image and verifies the sealed pa
   expect(download.run).toContain(
     '"https://codeload.github.com/${TARGET_REPOSITORY}/tar.gz/${TARGET_SHA}"',
   );
-  expect(step(producer, "Build pinned candidate packaging harness").run).toContain("--load");
+  assertText(step(producer, "Build pinned candidate packaging harness").run).contains(
+    `--load\n--target candidate-packager`,
+  );
   const packageStep = step(producer, "Package candidate only inside pinned harness");
   assertText(packageStep.run).contains(`--user node
 --cap-drop ALL
@@ -805,6 +826,7 @@ install -d -m 0750 "$payload_dir"
 --user "$(id -u):$(id -g)"`);
   expect(seal.run).not.toContain('chmod 0777 "$payload_dir"');
   assertText(seal.run).contains(`install-smoke-candidate-payload.mts seal
+--archive-reader /usr/local/bin/install-smoke-archive-reader
 --harness-sha`);
   for (const consumerName of ["installer_smoke_update", "installer_smoke_nonroot"]) {
     const consumer = job(consumerName);

@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as doctorMaintenance from "../../commands/doctor-maintenance.js";
 import { SystemdInspectionTimeout } from "../../daemon/service-inspection-error.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
@@ -24,6 +23,7 @@ import {
 } from "../../infra/update-run-ledger.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { getFileLockProcessStartTime } from "../../shared/pid-alive.js";
+import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
 import * as utils from "../../utils.js";
 import * as restartHealth from "../daemon-cli/restart-health.js";
 import * as shared from "./shared.js";
@@ -189,7 +189,7 @@ vi.mock("../../config/config.js", async (original) => ({
   readConfigFileSnapshot: async () => validConfigSnapshot,
 }));
 
-const dirs = useAutoCleanupTempDirTracker(afterEach);
+const dirs = useStateDatabaseTempDirs();
 const pending = {
   pluginId: "synthetic-retained-state",
   reason: "Retained migration inputs are still pending.",

@@ -18,6 +18,7 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { progressCardStore } from "../progress-card-store.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import * as transcriptPreview from "../session-transcript-preview.js";
@@ -51,18 +52,11 @@ async function withInvitedRead(
 async function readFixture(invitation: boolean) {
   const cfg: OpenClawConfig = {
     agents: { entries: { main: {} } },
-    gateway: {
-      roles: {
-        default: "guest",
-        definitions: {
-          guest: {
-            agents: "*",
-            scopes: ["operator.sessions.read"],
-            sessions: { others: "invited" },
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("guest", {
+      agents: "*",
+      scopes: ["operator.sessions.read"],
+      sessions: { others: "invited" },
+    }),
   };
   setRuntimeConfigSnapshot(cfg);
   const owner = ensureProfileForEmail("read-owner@invited.test");

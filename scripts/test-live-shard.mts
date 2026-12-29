@@ -106,12 +106,20 @@ const OPTIONAL_LIVE_SHARD_FILE_ENVS = new Map([
     ["OPENCLAW_LIVE_CODEX_HARNESS_PERSONAL_STOP"],
   ],
   ["src/gateway/gateway-trajectory-export.live.test.ts", ["OPENCLAW_LIVE_CODEX_HARNESS"]],
+  [
+    "src/gateway/gateway.background-compaction.live.test.ts",
+    ["OPENCLAW_LIVE_BACKGROUND_COMPACTION"],
+  ],
   ["src/gateway/node-plugin-tool-inventory.live.test.ts", ["OPENCLAW_LIVE_NODE_INVENTORY"]],
   ["src/infra/push-apns-http2.live.test.ts", ["OPENCLAW_LIVE_APNS_REACHABILITY"]],
   ["test/e2e/crabbox-sandbox.live.test.ts", ["OPENCLAW_E2E_CRABBOX"]],
+  ["test/e2e/mxc-duplex.live.test.ts", ["OPENCLAW_E2E_MXC"]],
+  ["test/e2e/mxc-plugin-command.live.test.ts", ["OPENCLAW_E2E_MXC"]],
   ["test/image-generation.infer-cli.live.test.ts", ["OPENCLAW_LIVE_INFER_CLI_TEST"]],
 ]);
 const SKIPPED_ASSERTION_STATUSES = new Set(["disabled", "pending", "skipped", "todo"]);
+const DECISION_FILE = "test/decision-index-providers.live.test.ts";
+const DECISION_OPT_OUT_TITLE = "Decision provider live coverage disabled (opt-in)";
 const QA_RUNTIME_LIVE_TEST = "extensions/qa-lab/src/matrix-channel-driver.lifecycle.live.test.ts";
 const QA_RUNTIME_ARTIFACT = "dist/extensions/qa-lab/runtime-api.js";
 const SOURCE_PERFORMANCE_ARTIFACT = `dist/${RUNTIME_POSTBUILD_STAMP_FILE}`;
@@ -548,8 +556,9 @@ function isDisabledOptInAssertion(assertion: Record<string, unknown>) {
 
 function buildFilePassEvidence(result: Record<string, unknown>) {
   const statuses: string[] = [];
+  const disabledOptInTitles: unknown[] = [];
   const evidence = {
-    disabledOptInPassed: 0,
+    disabledOptInTitles,
     passed: 0,
     statuses,
   };
@@ -563,7 +572,7 @@ function buildFilePassEvidence(result: Record<string, unknown>) {
       if (status === "passed") {
         evidence.passed += 1;
         if (isDisabledOptInAssertion(assertion)) {
-          evidence.disabledOptInPassed += 1;
+          disabledOptInTitles.push(assertion.title);
         }
       }
     }
@@ -580,7 +589,7 @@ type FilePassEvidence = ReturnType<typeof buildFilePassEvidence>;
 
 function mergeFilePassEvidence(left: FilePassEvidence, right: FilePassEvidence) {
   return {
-    disabledOptInPassed: left.disabledOptInPassed + right.disabledOptInPassed,
+    disabledOptInTitles: [...left.disabledOptInTitles, ...right.disabledOptInTitles],
     passed: left.passed + right.passed,
     statuses: [...left.statuses, ...right.statuses],
   };
@@ -611,41 +620,33 @@ function isDisabledOptionalLiveShardFile(
   evidence: FilePassEvidence | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ) {
-  const requiredEnvNames = OPTIONAL_LIVE_SHARD_FILE_ENVS.get(file);
-  if (
-    !requiredEnvNames ||
-    requiredEnvNames.some((name) => parsePermissiveBooleanToken(env[name]) === true)
-  ) {
+  const optInEnvNames = OPTIONAL_LIVE_SHARD_FILE_ENVS.get(file);
+  const titles = evidence?.disabledOptInTitles;
+  const optedOut =
+    file === DECISION_FILE
+      ? titles?.length === 1 && titles[0] === DECISION_OPT_OUT_TITLE
+      : optInEnvNames &&
+        !optInEnvNames.some((name) => parsePermissiveBooleanToken(env[name]) === true);
+  if (!optedOut) {
     return false;
   }
   const statuses = evidence?.statuses ?? [];
   const nonSentinelStatuses = statuses.filter((status) => status !== "passed");
   return (
     statuses.length > 0 &&
-    evidence?.passed === evidence?.disabledOptInPassed &&
+    evidence?.passed === titles?.length &&
     nonSentinelStatuses.every((status) => SKIPPED_ASSERTION_STATUSES.has(status))
   );
 }
 
-function countEnabledLivePasses(
-  file: string,
-  evidence: FilePassEvidence | undefined,
-  env: NodeJS.ProcessEnv = process.env,
-) {
-  if (
-    OPTIONAL_LIVE_SHARD_FILE_ENVS.has(file) &&
-    isDisabledOptionalLiveShardFile(file, evidence, env)
-  ) {
-    return 0;
-  }
-  return Math.max(0, (evidence?.passed ?? 0) - (evidence?.disabledOptInPassed ?? 0));
+function countEnabledLivePasses(evidence: FilePassEvidence | undefined) {
+  return Math.max(0, (evidence?.passed ?? 0) - (evidence?.disabledOptInTitles.length ?? 0));
 }
 
 export function removeLiveShardReportFile(reportPath: fs.PathLike) {
   fs.rmSync(reportPath, { force: true });
 }
 
-const DECISION_FILE = "test/decision-index-providers.live.test.ts";
 const DECISION_PROVIDERS = ["celeris", "fastino", "nace", "perplexity-decisions"];
 
 // The frozen native harness registers exactly one runIf case per provider. Never
@@ -739,9 +740,7 @@ export function validateLiveShardReportPayload(
         reason: `Vitest report missing selected live test file evidence: ${missingFiles.join(", ")}`,
       };
     }
-    if (
-      !normalizedFiles.some((file) => countEnabledLivePasses(file, fileEvidence.get(file), env) > 0)
-    ) {
+    if (!normalizedFiles.some((file) => countEnabledLivePasses(fileEvidence.get(file)) > 0)) {
       return {
         ok: false,
         reason: "Vitest report has no enabled selected live test files with passing assertions.",
@@ -750,7 +749,7 @@ export function validateLiveShardReportPayload(
     const noPassFiles = normalizedFiles.filter((file) => {
       const evidence = fileEvidence.get(file);
       return (
-        countEnabledLivePasses(file, evidence, env) < 1 &&
+        countEnabledLivePasses(evidence) < 1 &&
         !isDisabledOptionalLiveShardFile(file, evidence, env)
       );
     });

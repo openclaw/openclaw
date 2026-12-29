@@ -172,21 +172,22 @@ it("replays an untagged command answer without rebinding it or accepting conflic
 it("replays a tagged command answer without duplicating it or accepting conflicts", () =>
   checkCommandReplay(true));
 
-it("does not broadcast a conflicting command answer as a successful replacement", async () => {
-  await using fixture = await createCommandFixture();
-  const { context, scope } = fixture;
-  const runId = "command-conflict";
+function createCommandFinalizer(
+  { context, scope }: Awaited<ReturnType<typeof createCommandFixture>>,
+  runId: string,
+  backingSessionId: string | undefined,
+) {
   const commandText = "/whoami";
   const recorder = createUserTurnTranscriptRecorder({
     input: { text: commandText, idempotencyKey: `${runId}:user` },
     target: { ...scope, sessionEntry: loadSessionEntry(scope) },
   });
-  const finalize = (text: string) =>
+  return (text: string) =>
     finalizeChatSendDispatchedReplies({
       context,
       session: {
         ...scope,
-        backingSessionId: scope.sessionId,
+        backingSessionId,
         cfg: context.getRuntimeConfig(),
         clientRunId: runId,
         sessionLoadOptions: { agentId: scope.agentId },
@@ -201,6 +202,29 @@ it("does not broadcast a conflicting command answer as a successful replacement"
       suppressReplies: false,
       state: "final",
     });
+}
+
+it.each([undefined, "previous-session"])(
+  "keeps the command run off an answer when the backing session is %s",
+  async (backingSessionId) => {
+    await using fixture = await createCommandFixture();
+    const finalize = createCommandFinalizer(fixture, "command-session-mismatch", backingSessionId);
+    await finalize("Unlinked answer");
+
+    const answer = readTranscriptEventMessage(fixture.readTranscript().at(-1));
+    expect(answer).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: "Unlinked answer" }],
+    });
+    expect(answer).not.toHaveProperty("__openclaw.runId");
+  },
+);
+
+it("does not broadcast a conflicting command answer as a successful replacement", async () => {
+  await using fixture = await createCommandFixture();
+  const { context, scope } = fixture;
+  const runId = "command-conflict";
+  const finalize = createCommandFinalizer(fixture, runId, scope.sessionId);
   await finalize("Committed answer");
   const before = fixture.readTranscript();
   expect(readTranscriptEventMessage(before.at(-1))).toMatchObject({

@@ -45,6 +45,7 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import * as sharingFactsRead from "../session-sharing-facts-read.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { broadcastChatDelta } from "./chat-broadcast.js";
@@ -63,14 +64,11 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 type ReaderOptions = Pick<GatewayRequestHandlerOptions, "client">;
 
 const limitedConfig = (): OpenClawConfig => ({
-  gateway: {
-    roles: {
-      default: "limited",
-      definitions: {
-        limited: { sessions: { others: "none" }, agents: "*", scopes: ["operator.read"] },
-      },
-    },
-  },
+  gateway: gatewayWithRole("limited", {
+    sessions: { others: "none" },
+    agents: "*",
+    scopes: ["operator.read"],
+  }),
 });
 
 async function callCron(
@@ -136,6 +134,25 @@ async function withCronTranscript(
       restoreActivePluginRegistrySnapshot(registry);
     }
   }
+}
+
+async function startSuccessor(baseKey: string) {
+  const cronSession = await prepareCronSession({
+    cfg: { agents: { entries: { main: {} } } },
+    agentId: "main",
+    sessionKey: baseKey,
+    nowMs: Date.now(),
+    forceNew: true,
+  });
+  await createPersistCronSessionEntry({
+    cronSession,
+    agentSessionKey: baseKey,
+    workspaceDir: process.cwd(),
+    persistSessionEntry: createCronSessionRowWriter({
+      agentId: "main",
+      agentSessionKey: baseKey,
+    }),
+  })();
 }
 
 async function setup() {
@@ -529,22 +546,7 @@ it.each([false, true])(
         .mockImplementation(async (...args) => {
           reads += 1;
           if (reads === 2) {
-            const cronSession = await prepareCronSession({
-              cfg: { agents: { entries: { main: {} } } },
-              agentId: "main",
-              sessionKey: baseKey,
-              nowMs: Date.now(),
-              forceNew: true,
-            });
-            await createPersistCronSessionEntry({
-              cronSession,
-              agentSessionKey: baseKey,
-              workspaceDir: process.cwd(),
-              persistSessionEntry: createCronSessionRowWriter({
-                agentId: "main",
-                agentSessionKey: baseKey,
-              }),
-            })();
+            await startSuccessor(baseKey);
             if (revokeSharing) {
               await patchSessionEntryCore({ agentId: "main", sessionKey: baseKey }, () => ({
                 visibility: "draft",
@@ -616,22 +618,7 @@ it.each([false, true])(
               const facts = await read(input, publishSource);
               if (!rotated && input.sessionKeys.includes(baseKey)) {
                 rotated = true;
-                const cronSession = await prepareCronSession({
-                  cfg: { agents: { entries: { main: {} } } },
-                  agentId: "main",
-                  sessionKey: baseKey,
-                  nowMs: Date.now(),
-                  forceNew: true,
-                });
-                await createPersistCronSessionEntry({
-                  cronSession,
-                  agentSessionKey: baseKey,
-                  workspaceDir: process.cwd(),
-                  persistSessionEntry: createCronSessionRowWriter({
-                    agentId: "main",
-                    agentSessionKey: baseKey,
-                  }),
-                })();
+                await startSuccessor(baseKey);
                 if (revokeSharing) {
                   await patchSessionEntryCore({ agentId: "main", sessionKey: baseKey }, () => ({
                     visibility: "draft",
@@ -759,22 +746,7 @@ it("keeps completed history stable as a successor replaces the root and finishes
       cronStorePath: storePath,
       readChatStartupProjection: async () => {
         if (++reads === 1) {
-          const cronSession = await prepareCronSession({
-            cfg: { agents: { entries: { main: {} } } },
-            agentId: "main",
-            sessionKey: baseKey,
-            nowMs: Date.now(),
-            forceNew: true,
-          });
-          await createPersistCronSessionEntry({
-            cronSession,
-            agentSessionKey: baseKey,
-            workspaceDir: process.cwd(),
-            persistSessionEntry: createCronSessionRowWriter({
-              agentId: "main",
-              agentSessionKey: baseKey,
-            }),
-          })();
+          await startSuccessor(baseKey);
         } else {
           await patchSessionEntryCore({ agentId: "main", sessionKey: baseKey }, () => ({
             status: "done",

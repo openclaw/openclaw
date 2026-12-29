@@ -9,6 +9,7 @@ import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { normalizeGoogleProviderConfig } from "./provider-policy.js";
 import {
   DEFAULT_GOOGLE_API_BASE_URL,
+  isGoogleVertexBaseUrl,
   isOfficialGoogleAiStudioBaseUrl,
 } from "./src/google-api-base-url.js";
 
@@ -18,6 +19,29 @@ export { resolveModelAuthPolicy } from "./model-auth-policy.js";
 
 export function normalizeConfig(params: { provider: string; providerConfig: ModelProviderConfig }) {
   return normalizeGoogleProviderConfig(params.provider, params.providerConfig);
+}
+
+export function supportsNativeAudioInput(ctx: {
+  provider: string;
+  modelId: string;
+  api: string;
+  baseUrl?: string;
+}): boolean {
+  if (!isGoogleGeminiTextModelId(ctx.modelId)) {
+    return false;
+  }
+  if (ctx.provider === "google") {
+    return (
+      isOfficialGoogleAiStudioBaseUrl(ctx.baseUrl) &&
+      (ctx.api === "google-interactions" ||
+        ctx.api === "google-generative-ai" ||
+        ctx.api === "openclaw-google-generative-ai-transport")
+    );
+  }
+  if (ctx.provider === "google-vertex") {
+    return ctx.api === "google-vertex" && (!ctx.baseUrl || isGoogleVertexBaseUrl(ctx.baseUrl));
+  }
+  return false;
 }
 
 export function resolveModelRoutes(

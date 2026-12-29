@@ -26,6 +26,7 @@ import {
 import { createSyncSuiteTempRootTracker } from "../plugins/test-helpers/fs-fixtures.js";
 import { resetCommandQueueStateForTest } from "../process/command-queue.test-support.js";
 import type { Deferred } from "../shared/deferred.js";
+import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
@@ -81,7 +82,10 @@ describe("plugin background completion transport", () => {
     }) => Promise<void>,
   ) {
     const roots = createSyncSuiteTempRootTracker("plugin-complete-transport");
-    onTestFinished(roots.cleanup);
+    onTestFinished(async () => {
+      await closeOpenClawStateDatabaseAsync();
+      roots.cleanup();
+    });
     const root = fs.realpathSync(roots.makeTempDir());
     const providerDir = path.join(root, "provider");
     fs.mkdirSync(providerDir);

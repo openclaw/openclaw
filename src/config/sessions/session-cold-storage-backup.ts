@@ -29,6 +29,7 @@ async function sourceRevision(logStore: string): Promise<SourceRevision> {
   if (before) {
     for (const file of (await trajectoryLogFiles(logStore)).toSorted()) {
       const stat = await fs.stat(file, { bigint: true }).catch((error: unknown) => {
+        // SAFETY: fs.stat rejects missing files with a Node error carrying the ENOENT code.
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
           throw new TrajectoryCaptureChangedError("Trajectory log disappeared during capture");
         }
@@ -87,6 +88,7 @@ export async function prepareSessionArchiveSnapshot(sourceStorePath: string, sta
         await fs
           .copyFile(entry.file, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
           .catch((error: unknown) => {
+            // SAFETY: fs.copyFile rejects missing files with a Node error carrying the ENOENT code.
             if ((error as NodeJS.ErrnoException).code === "ENOENT") {
               throw new TrajectoryCaptureChangedError("Trajectory log disappeared during staging");
             }

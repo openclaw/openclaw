@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { isValidProfileName } from "../cli/profile-name.js";
 import { resolveStateDir } from "../config/paths.js";
 import type {
   ClientCredentialOperation,
@@ -54,12 +55,8 @@ const responseSchema = z.discriminatedUnion("ok", [
 
 function controlDirectory(env: NodeJS.ProcessEnv): string {
   const profile = env.OPENCLAW_PROFILE?.trim();
-  if (
-    profile &&
-    profile.toLowerCase() !== "default" &&
-    (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile) || ["gateway", "mac", "node"].includes(profile))
-  ) {
-    throw new Error("Client credentials require a valid macOS app profile.");
+  if (profile && !isValidProfileName(profile)) {
+    throw new Error("Client credentials require a valid profile name.");
   }
   return path.join(
     resolveRequiredOsHomeDir(env),

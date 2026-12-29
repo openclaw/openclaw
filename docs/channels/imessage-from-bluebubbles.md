@@ -9,7 +9,7 @@ title: "Coming from BlueBubbles"
 
 BlueBubbles support was removed. OpenClaw supports iMessage only through the official `@openclaw/imessage` plugin, which runs the [`imsg`](https://github.com/steipete/imsg) CLI on your Messages Mac. It needs no server, webhook, or port.
 
-This guide is the only supported migration path from `channels.bluebubbles` to `channels.imessage`. OpenClaw ignores a leftover `channels.bluebubbles` block. For the short version, see the [announcement](/announcements/bluebubbles-imessage).
+OpenClaw ignores a leftover `channels.bluebubbles` block. Follow this guide to move it to `channels.imessage`.
 
 <a id="migration-checklist" />
 <a id="what-imsg-does" />
@@ -39,7 +39,7 @@ This guide is the only supported migration path from `channels.bluebubbles` to `
    ```
 
    - `unable to open database file`, empty output, or `authorization denied`: grant Full Disk Access to the process that launches `imsg` (terminal, editor, Node, Gateway service, or SSH parent), then reopen it.
-   - Sends need Automation permission for Messages.app. If reads work but sends fail with AppleEvents `-1743`, see [SSH wrapper sends fail with AppleEvents -1743](/channels/imessage#requirements-and-permissions-macos).
+   - Sends need Automation permission for Messages.app. If reads work but sends fail with AppleEvents `-1743`, see [SSH wrapper sends fail with AppleEvents -1743](/channels/imessage/setup#requirements-and-permissions-macos).
 
 4. Enable the private API bridge. Replies, tapbacks, effects, polls, attachment replies, read receipts, typing, and group actions depend on it; basic send, history, and watch do not:
 
@@ -48,7 +48,7 @@ This guide is the only supported migration path from `channels.bluebubbles` to `
    imsg status --json
    ```
 
-   `imsg launch` requires SIP to be disabled and, on modern macOS, relaxed library validation. See [Enabling the imsg private API](/channels/imessage#enabling-the-imsg-private-api).
+   `imsg launch` requires SIP to be disabled and, on modern macOS, relaxed library validation. See [Enabling the imsg private API](/channels/imessage/private-api#enabling-the-imsg-private-api).
 
 5. Back up your config:
 
@@ -67,7 +67,7 @@ These keys move from `channels.bluebubbles` to `channels.imessage` with the same
 | `serverUrl`, `password`, webhook URLs | Removed. Drop them.                                                                                                                                                                                                                                                   |
 | `cliPath`                             | New. Path to `imsg` (default `imsg`). If the Gateway is not on the Messages Mac, use an absolute path to an SSH wrapper on the Gateway host.                                                                                                                          |
 | `dbPath`                              | New. Optional `chat.db` override; for SSH, an absolute path on the Messages Mac.                                                                                                                                                                                      |
-| `remoteHost`                          | New. Messages Mac as `host` or `user@host`. Simple SSH wrappers are detected automatically; set it for complex ones. Enables attachment transfer over SSH/SCP. If cleanup fails, OpenClaw warns and owner-only files can remain on the Mac.                           |
+| `remoteHost`                          | New. Messages Mac as `host` or `user@host`. Simple SSH wrappers are detected automatically; set it for complex ones. Enables attachment transfer over SSH/SCP.                                                                                                        |
 | `remoteAttachmentRoots`               | New. Only used with `remoteHost`.                                                                                                                                                                                                                                     |
 | `groupAllowFrom`                      | When unset, falls back to `allowFrom`. An explicit `[]` blocks all groups under `groupPolicy: "allowlist"`.                                                                                                                                                           |
 | `groups`                              | Copy `"*"` verbatim; re-key other entries by numeric `chat_id` ([Group registry footgun](#group-registry-footgun)). `requireMention`, `tools`, `toolsBySender`, and `systemPrompt` carry over.                                                                        |
@@ -137,7 +137,7 @@ Drops are logged at `warn`:
    openclaw channels status --probe --channel imessage   # expect "works"; --json shows privateApi.available: true
    ```
 
-   If `privateApi.available` is `false`, see [Capability detection](/channels/imessage#private-api-actions). The check needs a reachable Gateway and an enabled account.
+   If `privateApi.available` is `false`, see [Verify the bridge](/channels/imessage/private-api#setup). The check needs a reachable Gateway and an enabled account.
 
 3. Send the agent a direct message and confirm the reply.
 
@@ -151,7 +151,7 @@ Drops are logged at `warn`:
 
 The iMessage plugin supports the actions BlueBubbles offered: text and SMS fallback, media, threaded replies, tapbacks, edit and unsend (macOS 13+ recipients), screen effects, rich text, group rename, icon, and membership changes, read receipts, typing, and URL-preview coalescing. The plugin adds native polls (`actions.polls`; recipients need iOS/macOS 26+ for native rendering).
 
-Messages missed while the Gateway was down are recovered automatically, with a wider window on local setups. See [Inbound recovery after a bridge or gateway restart](/channels/imessage#inbound-recovery-after-a-bridge-or-gateway-restart).
+Messages missed while the Gateway was down are recovered automatically, with a wider window on local setups. See [Inbound recovery after a bridge or gateway restart](/channels/imessage/messaging#inbound-recovery-after-a-bridge-or-gateway-restart).
 
 ## Pairing, sessions, and ACP bindings
 

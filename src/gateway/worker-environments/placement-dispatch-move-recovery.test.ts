@@ -14,12 +14,18 @@ import { runCommandWithTimeout } from "../../process/exec.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { createGatewayWorkerPlacementReclaimBarriers } from "../server-worker-placement-reclaim.js";
 import { sessionRuntime } from "../server-worker-placement-reclaim.test-support.js";
-import { REQUEST, seedActivePlacement } from "./placement-dispatch-test-fixtures.js";
+import {
+  createDispatchEnvironmentFixtures,
+  REQUEST,
+  seedActivePlacement,
+} from "./placement-dispatch-test-fixtures.js";
 import { createHarness } from "./placement-dispatch-test-harness.js";
 import type { createWorkerPlacementDispatchService } from "./placement-dispatch.js";
 import { makeClaimInput } from "./placement-lifecycle.test-support.js";
 import { projectWorkerPlacementMove } from "./placement-projector.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import { placementSource } from "./placement-suite.test-support.js";
+import { seedAttachedPlacementEnvironment } from "./placement-test-fixtures.js";
 import * as support from "./service.test-support.js";
 import { workerWorkspaceResultRef } from "./workspace-result-staging.js";
 
@@ -46,11 +52,7 @@ describe("worker Gateway move recovery", () => {
     await expect(
       harness.service.move({
         ...REQUEST,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" },
       }),
     ).rejects.toThrow("workspace conflict");
@@ -92,6 +94,22 @@ describe("worker Gateway move recovery", () => {
     expect(await placementStore.getPlacementMoveAsync(REQUEST.sessionId)).toBeUndefined();
   });
 
+  async function seedActiveMoveSource() {
+    const database = support.testState.stateDb;
+    const placements = createWorkerSessionPlacementStore({ database });
+    const { environmentId } = createDispatchEnvironmentFixtures();
+    seedAttachedPlacementEnvironment(database, {
+      environmentId,
+      sessionId: REQUEST.sessionId,
+      ownerEpoch: 2,
+    });
+    const active = await seedActivePlacement(placements, { environmentId, ownerEpoch: 2 });
+    if (active.state !== "active") {
+      throw new Error("Move source was not active");
+    }
+    return { placements, active };
+  }
+
   async function abandonmentFixture() {
     const placements = createWorkerSessionPlacementStore({ database: support.testState.stateDb });
     const options = { deviceRunnerAvailable: false, workspacePath: support.testState.root };
@@ -108,11 +126,7 @@ describe("worker Gateway move recovery", () => {
       active,
       request: {
         ...REQUEST,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" as const },
         abandonSource: true as const,
       },
@@ -195,19 +209,10 @@ describe("worker Gateway move recovery", () => {
   it.each(["claim-replaced", "policy-activated", "policy-after-prepare"] as const)(
     "preserves the accepted checkpoint when pending Gateway move recovery is %s",
     async (mode) => {
-      const placements = createWorkerSessionPlacementStore({ database: support.testState.stateDb });
-      const original = await createHarness(support.testState.stateDb, placements);
-      const active = await original.placements.seedActive(2);
-      if (active.state !== "active") {
-        throw new Error("Move source was not active");
-      }
+      const { placements, active } = await seedActiveMoveSource();
       const begun = await placements.beginPlacementMove({
         sessionId: active.sessionId,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" },
       });
       if (begun.placement.state !== "draining") {
@@ -299,23 +304,14 @@ describe("worker Gateway move recovery", () => {
   ] as const)(
     "Stop settles an accepted $kind result with $source source without resuming a policy-rejected Gateway move",
     async ({ kind, source }) => {
-      const placements = createWorkerSessionPlacementStore({ database: support.testState.stateDb });
-      const original = await createHarness(support.testState.stateDb, placements);
-      const active = await original.placements.seedActive(2);
-      if (active.state !== "active") {
-        throw new Error("Move source was not active");
-      }
+      const { placements, active } = await seedActiveMoveSource();
       let claim =
         kind === "ordinary"
           ? await placements.claimTurn(makeClaimInput(active, "ordinary-policy-stop"))
           : undefined;
       await placements.beginPlacementMove({
         sessionId: active.sessionId,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" },
       });
       if (claim) {
@@ -386,8 +382,7 @@ describe("worker Gateway move recovery", () => {
     "materializes a torn-down Gateway move before local recovery while its owner is %s",
     async (owner) => {
       const placements = createWorkerSessionPlacementStore({ database: support.testState.stateDb });
-      const original = await createHarness(support.testState.stateDb, placements);
-      const ready = await support.seedReady(original.ready.environmentId);
+      const ready = await support.seedReady(createDispatchEnvironmentFixtures().environmentId);
       const environments = support.createService(support.createProvider());
       const attached = await environments.attachSession({
         environmentId: ready.environmentId,
@@ -403,11 +398,7 @@ describe("worker Gateway move recovery", () => {
       }
       const begun = await placements.beginPlacementMove({
         sessionId: active.sessionId,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" },
       });
       const reconciling = await placements.startReconcile({
@@ -524,19 +515,10 @@ describe("worker Gateway move recovery", () => {
   ])(
     "recovers a persisted draining $name under current policy without blocking Stop",
     async ({ target, allowed }) => {
-      const placements = createWorkerSessionPlacementStore({ database: support.testState.stateDb });
-      const original = await createHarness(support.testState.stateDb, placements);
-      const active = await original.placements.seedActive(2);
-      if (active.state !== "active") {
-        throw new Error("Move source was not active");
-      }
+      const { placements, active } = await seedActiveMoveSource();
       const begun = await placements.beginPlacementMove({
         sessionId: active.sessionId,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target,
       });
       await support.reopenWorkerEnvironmentStore();
